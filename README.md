@@ -1,87 +1,102 @@
 # Taube
 
-Taube lets Codex, Claude Code, and Grok Build delegate tasks to one another.
-Each host loads a native plugin with the same dispatch skill. The `taube` command runs the target agent through `acpx`.
+Taube lets Codex CLI, Claude Code, and Grok Build hand tasks to each other from the terminal. You stay in the original conversation and get the other agent’s answer there.
 
-## Requirements
+> Ask Codex to review my current diff. Report any bugs with file names and line numbers.
 
-- Bun 1.4.2 or later, Node.js 22.13 or later, and npm
-- The host CLI where you want to load the plugin
-- Authentication for each target agent you want to dispatch. `acpx` uses the target's ACP adapter and may bootstrap it through npm on first use.
+Each host plugin adds the `taube-dispatch` skill. It calls the same local CLI in all three hosts. Taube starts a fresh target session through the Agent Client Protocol (ACP), without an MCP server. [acpx documentation](https://acpx.sh/)
 
-## Set up the Taube command
+```text
+Claude Code → taube → acpx → Codex
+```
 
-From the Taube checkout, install the dependencies and link the command into your Bun bin directory. Make sure `bun` and the directory printed by `bun pm bin -g` are on your `PATH`.
+You can also use the Taube command directly from a shell or script.
+
+## Install Taube
+
+You need Bun 1.4.2 or later, Node.js 22.13 or later, npm, and Git. Install the CLI for the host you want to use. Sign in to each target agent you plan to dispatch.
+
+Install the Taube command from GitHub. Keep `bun` on your `PATH` during installation. If you use npm 12, add `--allow-git=root` to the install command.
 
 ```sh
-bun install --frozen-lockfile
-bun link
+npm install --prefix "$HOME/.local/share/taube" github:lorenzh/taube
+export PATH="$HOME/.local/share/taube/node_modules/.bin:$PATH"
 taube surfaces
 ```
 
-`taube surfaces` returns JSON with the supported targets, their effort option, and whether the ACP launcher is on `PATH`. The command is local. Account access and concrete model IDs and effort values depend on the target and are verified separately.
+Add the `export PATH` line to your shell startup file to use Taube in future sessions.
 
-## Install a host plugin
+`taube surfaces` lists the supported targets and names their effort options in JSON. It checks your `PATH` for each target's ACP launcher. Sign-in status remains unverified. On first use, `acpx` can install the target's adapter through npm.
 
-Run the installation commands from the Taube checkout. Start a new host session after installing.
+### Install your host plugin
 
-### Codex
+Choose the host you use to start the task. Start the host from a shell with `taube` on its `PATH`.
+
+#### Codex
 
 ```sh
-codex plugin marketplace add "$PWD"
+codex plugin marketplace add https://github.com/lorenzh/taube.git
 codex plugin add taube@taube-plugins
-codex plugin list --marketplace taube-plugins
 ```
 
-Type `$` in Codex and select `taube-dispatch` from the Taube plugin.
+Start a new Codex session. Type `$` and select `taube-dispatch`.
 
-### Claude Code
+#### Claude Code
 
 ```sh
-claude plugin marketplace add "$PWD"
+claude plugin marketplace add https://github.com/lorenzh/taube.git
 claude plugin install taube@taube-plugins
-claude plugin details taube@taube-plugins
 ```
 
-Run `/taube:taube-dispatch` in Claude Code. To try the plugin for one session, run `claude --plugin-dir "$PWD/plugins/taube"`.
+Start a new Claude Code session and run `/taube:taube-dispatch`.
 
-### Grok Build
+#### Grok Build
 
 ```sh
-grok plugin install "$PWD/plugins/taube" --trust
-grok plugin details taube
+grok plugin install 'lorenzh/taube#plugins/taube' --trust
 ```
 
-`--trust` confirms the local plugin install. Run `/taube-dispatch` in Grok Build or look for `taube-dispatch` in `grok inspect`.
+`--trust` confirms that you trust the plugin from this repository. Start a new Grok Build session and run `/taube-dispatch`.
 
 ## Dispatch a task
 
-In the host, ask Taube to delegate a scoped task to a target. An agent orchestration workflow can also use `taube-dispatch` to discover the dispatch surface and pass it an authorized brief.
+Ask Taube in your host to delegate a task to `codex`, `claude`, or `grok`. Include the working directory, the scope, and the result you want. An orchestration workflow can call `taube surfaces` to list targets before handing off a brief through `taube-dispatch`.
 
-From a shell, send the brief on standard input. The working directory defaults to the current directory. Pass `--model ID` and `--effort LEVEL` when you need explicit target settings. Omitted settings use the target adapter's defaults.
+From a shell or script, send the brief on standard input.
 
 ```sh
 taube dispatch codex --cwd "$PWD" <<'BRIEF'
-Read README.md and summarize the setup steps in three bullets. Leave the files untouched.
+Review the recent changes for bugs. Return findings with file names and line numbers. Leave the files unchanged.
 BRIEF
 ```
 
-Each dispatch starts a fresh target session. The target uses its own permission settings and login. Taube does not inherit the caller's Auto mode. Model and effort can be selected independently. The source host must let the child process reach its provider and access its session files. A sandboxed host may require approval for the specific dispatch.
+The working directory defaults to the current directory. Use `--model ID` and `--effort LEVEL` to set individual options. If you omit either option, Taube uses the target's default for that option. Use model IDs and effort values supported by the target adapter.
 
-Run Taube in workspaces you trust. acpx honors local project configuration, including custom agent launchers. Taube streams the target's answer to stdout and reports process failures and incomplete ACP turns with a nonzero exit code. If an adapter sends a provider error as ordinary assistant text and marks the turn complete, that text reaches the caller as an answer.
+Taube streams the agent's answer to stdout and writes diagnostics to stderr. If the process fails or the turn is incomplete, Taube exits with a nonzero status. Some adapters return provider errors as answer text and mark the turn complete.
 
-## Run the tests
+### Authentication and permissions
+
+The target uses its own login and permission settings. Taube does not inherit the calling host's Auto mode. Taube runs without interactive permission prompts. The calling host must allow the child process to reach its provider and access its session files.
+
+Run Taube in workspaces you trust. The `acpx` CLI reads local project configuration. That configuration can set a custom launcher.
+
+## Development
+
+Run the checks from a local copy of the repository.
 
 ```sh
+bun install --frozen-lockfile
 bun run check
 bun test
 ```
 
-To check discovery through all three native loaders, put `codex`, `claude`, and `grok` on `PATH` and run the plugin tests with isolated configuration directories. These tests do not require an account or send model prompts.
+To test all three native plugins, put `codex`, `claude`, and `grok` on your `PATH`. The tests use isolated configuration directories and do not send model prompts.
 
 ```sh
 TAUBE_TEST_NATIVE_PLUGINS=1 bun test test/plugins.test.ts
 ```
+
+Contributions go through pull requests. CI checks the build, types, formatting, tests, and synchronized patch versions. [Contributor instructions](AGENTS.md)
 
 ## License
 
