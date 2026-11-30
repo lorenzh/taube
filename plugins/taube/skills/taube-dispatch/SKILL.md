@@ -1,6 +1,6 @@
 ---
 name: taube-dispatch
-description: Taube dispatch surface for agent orchestration. Use when orchestrating-agents or orchestrate-agents looks up available dispatch surfaces, or when the user asks to delegate coding work to Codex, Claude Code, or Grok through Taube.
+description: Taube dispatch surface for agent orchestration. Use when orchestrating-agents or orchestrate-agents looks up available dispatch surfaces, or when the user asks to delegate coding work to Codex, Claude Code, Grok, or Cursor through Taube.
 ---
 
 # Dispatch coding agents with Taube
@@ -21,7 +21,7 @@ Done when the orchestrator has the available choices or the reason discovery cou
 
 Use the target, working directory, and settings authorized by the user or the enclosing orchestration workflow. Write a self-contained brief with the task, relevant files, scope, and expected result.
 
-Pass the brief on stdin to `taube dispatch <codex|claude|grok> [--model ID] [--effort LEVEL] [--cwd DIR]`. When a model or effort is selected, pass it explicitly. Omit an optional setting only when the target default is acceptable to the caller. If the target cannot select a required setting, report the limit and ask for a supported choice before dispatch.
+Pass the brief on stdin to `taube dispatch <codex|claude|grok|cursor> [--model ID] [--effort LEVEL] [--cwd DIR]`. When a model or effort is selected, pass it explicitly. Omit an optional setting only when the target default is acceptable to the caller. If the target cannot select a required setting, report the limit and ask for a supported choice before dispatch.
 
 Done when Taube has accepted the authorized brief or returned a dispatch error.
 

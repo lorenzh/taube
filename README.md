@@ -1,10 +1,10 @@
 # Taube
 
-Taube lets Codex CLI, Claude Code, and Grok Build hand tasks to each other from the terminal. You stay in the original conversation and get the other agent’s answer there.
+Taube lets Codex CLI, Claude Code, Cursor, and Grok Build hand tasks to each other from the terminal. You stay in the original conversation and get the other agent’s answer there.
 
 > Ask Codex to review my current diff. Report any bugs with file names and line numbers.
 
-Each host plugin adds the `taube-dispatch` skill. It calls the same local CLI in all three hosts. Taube starts a fresh target session through the Agent Client Protocol (ACP), without an MCP server. [acpx documentation](https://acpx.sh/)
+Each host plugin adds the `taube-dispatch` skill. It calls the same local CLI in all four hosts. Taube starts a fresh target session through the Agent Client Protocol (ACP), without an MCP server. [acpx documentation](https://acpx.sh/)
 
 ```text
 Claude Code → taube → acpx → Codex
@@ -50,6 +50,22 @@ claude plugin install taube@taube-plugins
 
 Start a new Claude Code session and run `/taube:taube-dispatch`.
 
+#### Cursor
+
+Add the GitHub marketplace from a terminal signed in to Cursor:
+
+```sh
+cursor-agent plugin marketplace add https://github.com/lorenzh/taube.git
+```
+
+Start `cursor-agent`, open `/plugins`, and install **Taube** from **taube-plugins**. In a fresh session, ask Cursor to use `taube-dispatch` to list the available targets. If you use the `agent` command, check `agent --version` first. Both Cursor and Grok can provide that name.
+
+For a single CLI session, Cursor can also load the plugin included with the Taube command installed above:
+
+```sh
+cursor-agent --plugin-dir "$HOME/.local/share/taube/node_modules/@lorenzh/taube/plugins/taube"
+```
+
 #### Grok Build
 
 ```sh
@@ -60,7 +76,7 @@ grok plugin install 'lorenzh/taube#plugins/taube' --trust
 
 ## Dispatch a task
 
-Ask Taube in your host to delegate a task to `codex`, `claude`, or `grok`. Include the working directory, the scope, and the result you want. An orchestration workflow can call `taube surfaces` to list targets before handing off a brief through `taube-dispatch`.
+Ask Taube in your host to delegate a task to `codex`, `claude`, `cursor`, or `grok`. Include the working directory, the scope, and the result you want. An orchestration workflow can call `taube surfaces` to list targets before handing off a brief through `taube-dispatch`.
 
 From a shell or script, send the brief on standard input.
 
@@ -70,7 +86,7 @@ Review the recent changes for bugs. Return findings with file names and line num
 BRIEF
 ```
 
-The working directory defaults to the current directory. Use `--model ID` and `--effort LEVEL` to set individual options. If you omit either option, Taube uses the target's default for that option. Use model IDs and effort values supported by the target adapter.
+The working directory defaults to the current directory. Use `--model ID` and `--effort LEVEL` to set individual options. If you omit either option, Taube uses the target's default for that option. Use model IDs and effort values supported by the target adapter. To dispatch to Cursor, put `cursor-agent` on your `PATH` and sign in with `cursor-agent login`. Choose a model variant offered by Cursor with `--model`. The Cursor adapter in this setup does not expose a separate `--effort` setting.
 
 Taube streams the agent's answer to stdout and writes diagnostics to stderr. If the process fails or the turn is incomplete, Taube exits with a nonzero status. Some adapters return provider errors as answer text and mark the turn complete.
 
@@ -90,7 +106,7 @@ bun run check
 bun test
 ```
 
-To test all three native plugins, put `codex`, `claude`, and `grok` on your `PATH`. The tests use isolated configuration directories and do not send model prompts.
+To run installation checks for Codex, Claude Code, and Grok Build, put `codex`, `claude`, and `grok` on your `PATH`. The tests use isolated configuration directories and do not send model prompts.
 
 ```sh
 TAUBE_TEST_NATIVE_PLUGINS=1 bun test test/plugins.test.ts
