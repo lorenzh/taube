@@ -1,18 +1,20 @@
-name: Prepare patch version
+name: Prepare patch and publish npm package
 
 on:
+  push:
+    branches: [main]
   pull_request_target:
     branches: [main]
     types: [opened, reopened, synchronize, edited]
 
 permissions: {}
 
-concurrency:
-  group: prepare-patch-${{ github.event.number }}
-  cancel-in-progress: false
-
 jobs:
   prepare:
+    if: github.event_name == 'pull_request_target'
+    concurrency:
+      group: prepare-patch-${{ github.event.number }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -31,3 +33,86 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.number }}
         run: bun .github/scripts/prepare-patch.ts
+
+  pack:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+      integrity: ${{ steps.compare.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.16.0
+      - name: Build and compare both npm tarballs
+        id: compare
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/before" "$BEFORE"
+          for revision in before after; do
+            source="$GITHUB_WORKSPACE"
+            if [[ "$revision" == before ]]; then source="$RUNNER_TEMP/before"; fi
+            out="$RUNNER_TEMP/$revision-pack"
+            mkdir "$out"
+            (cd "$source" && bun install --frozen-lockfile --ignore-scripts && bun run build && npm pack --ignore-scripts --pack-destination "$out")
+            mv "$out"/*.tgz "$out/taube.tgz"
+            tar -xzf "$out/taube.tgz" -C "$out"
+            bun .github/scripts/normalize-payload.ts "$out/package"
+          done
+          if git diff --no-index --quiet "$RUNNER_TEMP/before-pack/package" "$RUNNER_TEMP/after-pack/package"; then
+            echo 'The npm package has no release changes.'
+            exit 0
+          else
+            [[ $? == 1 ]]
+          fi
+          archive="$RUNNER_TEMP/after-pack/taube.tgz"
+          smoke="$RUNNER_TEMP/consumer"
+          npm install --prefix "$smoke" --ignore-scripts --no-audit --no-fund "$archive"
+          "$smoke/node_modules/.bin/taube" surfaces
+          echo "integrity=sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)" >> "$GITHUB_OUTPUT"
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.compare.outputs.changed == 'true'
+        with:
+          name: taube-npm-${{ github.sha }}
+          path: ${{ runner.temp }}/after-pack/taube.tgz
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: pack
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.pack.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: publish-taube-npm
+      queue: max
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.16.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: taube-npm-${{ github.sha }}
+          path: ${{ runner.temp }}/publish
+      - name: Verify and publish the prepared tarball
+        working-directory: ${{ runner.temp }}/publish
+        env:
+          INTEGRITY: ${{ needs.pack.outputs.integrity }}
+        run: node "$GITHUB_WORKSPACE/.github/scripts/publish-npm.ts"
