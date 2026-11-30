@@ -101,7 +101,7 @@ function preparePatch() {
           input: {
             branch: {
               repositoryNameWithOwner: repo,
-              refName: `refs/heads/${pr.head.ref}`,
+              branchName: pr.head.ref,
             },
             expectedHeadOid: head,
             message: { headline },
