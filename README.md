@@ -14,12 +14,16 @@ You can also use the Taube command directly from a shell or script.
 
 ## Install Taube
 
-You need Node.js 22.13 or later and npm to install the Taube command. Install the CLI for the host you want to use. Sign in to each target agent you plan to dispatch.
+You need Node.js 22.13 or later and npm. Install the CLI for the host where you start tasks. Sign in to each target agent you plan to use.
+
+Install Taube globally from [npm](https://www.npmjs.com/package/@losoft/taube).
 
 ```sh
 npm install -g @losoft/taube
 taube surfaces
 ```
+
+The `taube surfaces` command lists supported targets and their effort options in JSON. The `launcher.onPath` field shows whether Taube found the ACP launcher for that target on `PATH`. Taube reports the sign-in status as `unverified`. On the first dispatch to a target, `acpx` can install its adapter through npm.
 
 ### Install from GitHub
 
@@ -32,8 +36,6 @@ taube surfaces
 ```
 
 Add the `export PATH` line to your shell startup file to use Taube in future sessions.
-
-`taube surfaces` lists the supported targets and names their effort options in JSON. It checks your `PATH` for each target's ACP launcher. Sign-in status remains unverified. On first use, `acpx` can install the target's adapter through npm.
 
 ### Install your host plugin
 
@@ -125,7 +127,9 @@ To run installation checks for Codex, Claude Code, and Grok Build, put `codex`, 
 TAUBE_TEST_NATIVE_PLUGINS=1 bun test test/plugins.test.ts
 ```
 
-Contributions go through pull requests. CI checks the build, types, formatting, tests, and synchronized patch versions. [Contributor instructions](AGENTS.md)
+Contributions go through pull requests. CI checks the build, types, formatting, tests, and synchronized patch versions.
+
+When a merge changes the npm package, CI publishes a new npm version. For this check, CI ignores the root README, version numbers, and development metadata. [Contributor instructions](AGENTS.md)
 
 ## License
 

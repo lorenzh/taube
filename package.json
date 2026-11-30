@@ -1,6 +1,6 @@
 {
   "name": "@losoft/taube",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Delegate a coding task to Codex, Claude Code, Grok Build, or Cursor through acpx.",
   "type": "module",
   "license": "MIT",
