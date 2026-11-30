@@ -14,9 +14,16 @@ You can also use the Taube command directly from a shell or script.
 
 ## Install Taube
 
-You need Bun 1.4.2 or later, Node.js 22.13 or later, npm, and Git. Install the CLI for the host you want to use. Sign in to each target agent you plan to dispatch.
+You need Node.js 22.13 or later and npm to install the Taube command. Install the CLI for the host you want to use. Sign in to each target agent you plan to dispatch.
 
-Install the Taube command from GitHub. Keep `bun` on your `PATH` during installation. If you use npm 12, add `--allow-git=root` to the install command.
+```sh
+npm install -g @losoft/taube
+taube surfaces
+```
+
+### Install from GitHub
+
+To install from GitHub, you also need Git and Bun 1.4.2 or later. Keep `bun` on your `PATH` during installation. If you use npm 12, add `--allow-git=root` to the install command.
 
 ```sh
 npm install --prefix "$HOME/.local/share/taube" github:lorenzh/taube
@@ -60,10 +67,16 @@ cursor-agent plugin marketplace add https://github.com/lorenzh/taube.git
 
 Start `cursor-agent`, open `/plugins`, and install **Taube** from **taube-plugins**. In a fresh session, ask Cursor to use `taube-dispatch` to list the available targets. If you use the `agent` command, check `agent --version` first. Both Cursor and Grok can provide that name.
 
-For a single CLI session, Cursor can also load the plugin included with the Taube command installed above:
+For a single CLI session, Cursor can also load the plugin included with a global npm installation.
 
 ```sh
-cursor-agent --plugin-dir "$HOME/.local/share/taube/node_modules/@lorenzh/taube/plugins/taube"
+cursor-agent --plugin-dir "$(npm root -g)/@losoft/taube/plugins/taube"
+```
+
+If you installed from GitHub with the prefix above, use this path.
+
+```sh
+cursor-agent --plugin-dir "$HOME/.local/share/taube/node_modules/@losoft/taube/plugins/taube"
 ```
 
 #### Grok Build
