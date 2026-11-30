@@ -15,6 +15,7 @@ const skill = "taube-dispatch";
 const marketplace = "taube@taube-plugins";
 const codexMarketplace = join(repo, ".agents/plugins/marketplace.json");
 const claudeMarketplace = join(repo, ".claude-plugin/marketplace.json");
+const cursorMarketplace = join(repo, ".cursor-plugin/marketplace.json");
 const nativeTest = test.skipIf(process.env.TAUBE_TEST_NATIVE_PLUGINS !== "1");
 
 function run(args: string[], cwd: string, env: NodeJS.ProcessEnv) {
@@ -53,19 +54,22 @@ function withHostConfig(check: (home: string) => void) {
 }
 
 test("native manifests and marketplace entries share the Taube skill root", () => {
-  for (const host of ["codex", "claude", "grok"]) {
+  const { version } = JSON.parse(
+    readFileSync(join(repo, "package.json"), "utf8"),
+  );
+  for (const host of ["codex", "claude", "grok", "cursor"]) {
     const manifest = JSON.parse(
       readFileSync(join(plugin, `.${host}-plugin/plugin.json`), "utf8"),
     );
     expect(manifest.name).toBe("taube");
-    expect(manifest.version).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(manifest.version).toBe(version);
     expect(resolve(plugin, manifest.skills ?? "skills")).toBe(
       join(plugin, "skills"),
     );
     expect(manifest.mcpServers).toBeUndefined();
   }
 
-  for (const file of [codexMarketplace, claudeMarketplace]) {
+  for (const file of [codexMarketplace, claudeMarketplace, cursorMarketplace]) {
     const catalog = JSON.parse(readFileSync(file, "utf8"));
     const [entry] = catalog.plugins;
     expect(`${entry.name}@${catalog.name}`).toBe(marketplace);
@@ -86,7 +90,7 @@ test("the dispatch skill is discoverable by orchestration workflows", () => {
     /^description: .*orchestrating-agents.*orchestrate-agents/m,
   );
   expect(instructions).toContain("`taube surfaces`");
-  expect(instructions).toContain("`taube dispatch <codex|claude|grok>");
+  expect(instructions).toContain("`taube dispatch <codex|claude|grok|cursor>");
 });
 
 nativeTest(

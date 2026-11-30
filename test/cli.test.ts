@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const node = Bun.which("node") ?? "node";
@@ -57,9 +57,11 @@ async function run(
 const dispatch = (id: string) => ["dispatch", id, "--cwd", workspace];
 
 test("discovery checks local launchers without executing or authenticating them", async () => {
-  const launcher = join(temporary, "grok");
-  await writeFile(launcher, "#!/bin/sh\nexit 37\n");
-  await chmod(launcher, 0o755);
+  for (const name of ["grok", "agent"]) {
+    const launcher = join(temporary, name);
+    await writeFile(launcher, "#!/bin/sh\nexit 37\n");
+    await chmod(launcher, 0o755);
+  }
   const { status, out } = await run(["surfaces"], "", { PATH: temporary });
   expect(status).toBe(0);
   expect(
@@ -74,7 +76,65 @@ test("discovery checks local launchers without executing or authenticating them"
     ["codex", false, "unverified"],
     ["claude", false, "unverified"],
     ["grok", true, "unverified"],
+    ["cursor", false, "unverified"],
   ]);
+});
+test("Cursor uses cursor-agent acp and selects advertised model variants", async () => {
+  const bin = await mkdtemp(join(temporary, "cursor-bin-"));
+  const launcher = join(bin, "cursor-agent");
+  await writeFile(
+    launcher,
+    '#!/bin/sh\n[ "$#" -eq 1 ] && [ "$1" = acp ] || exit 64\nexec "$TEST_BUN" "$TEST_PEER" cursor\n',
+    { mode: 0o755 },
+  );
+  const env = {
+    PATH: [bin, process.env.PATH].join(delimiter),
+    TEST_BUN: process.execPath,
+    TEST_PEER: peer,
+  };
+  const { out } = await run(["surfaces"], "", env);
+  expect(JSON.parse(out).targets).toContainEqual({
+    id: "cursor",
+    profile: "cursor",
+    launcher: { command: "cursor-agent", onPath: true },
+    account: "unverified",
+    effortOption: null,
+  });
+  const model = "alternate[effort=high]";
+  for (const args of [[], ["--model", model]]) {
+    const instruction = "  review\n\n";
+    const result = await run(
+      [...dispatch("cursor"), ...args],
+      instruction,
+      env,
+    );
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.out)).toMatchObject({
+      target: "cursor",
+      cwd: workspace,
+      instruction,
+      selections: { model: args.length ? model : "standard" },
+    });
+  }
+  const missing = await run(
+    [...dispatch("cursor"), "--model", "missing"],
+    "request",
+    env,
+  );
+  expect(missing.status).not.toBe(0);
+  expect(missing.err).toContain("missing");
+  expect(missing.out).toBe("");
+});
+test("Cursor declines separate effort before reading a prompt", async () => {
+  const { status, out, err } = await run([
+    ...dispatch("cursor"),
+    "--effort",
+    "high",
+  ]);
+  expect(status).not.toBe(0);
+  expect(err).toContain("--effort");
+  expect(err).toContain("--model");
+  expect(out).toBe("");
 });
 test("help and invalid invocations", async () => {
   expect((await run(["--help"])).out).toContain("taube dispatch");
@@ -87,7 +147,7 @@ test("help and invalid invocations", async () => {
     expect((await run(args)).status).not.toBe(0);
   }
 });
-test("all target names and effort options work with one-shot acpx, including concurrent calls", async () => {
+test("targets with effort options work with one-shot acpx, including concurrent calls", async () => {
   const requests = ["codex", "claude", "grok", "codex"];
   const cases = await Promise.all(
     requests.map(async (id, index) => {

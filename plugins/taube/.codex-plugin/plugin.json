@@ -6,7 +6,7 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Taube",
-    "shortDescription": "Dispatch Codex, Claude Code, or Grok",
+    "shortDescription": "Dispatch Codex, Claude Code, Cursor, or Grok",
     "category": "Productivity"
   }
 }

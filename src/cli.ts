@@ -28,16 +28,25 @@ const targets = [
     launcher: "grok",
     effortOption: "reasoning_effort",
   },
+  {
+    id: "cursor",
+    profile: "cursor",
+    launcher: "cursor-agent",
+    effortOption: null,
+  },
 ] as const;
 
+const targetIds = targets.map(({ id }) => id);
 const help = `Usage:
   taube surfaces
-  taube dispatch <codex|claude|grok> [--model ID] [--effort LEVEL] [--cwd DIR]
+  taube dispatch <${targetIds.join("|")}> [--model ID] [--effort LEVEL] [--cwd DIR]
 
 surfaces lists supported targets and checks each built-in ACP launcher on PATH.
 dispatch reads one instruction from stdin, starts a fresh session, and streams
 assistant text to stdout. Diagnostics go to stderr. A partial turn exits nonzero.
-Omit model and effort to use the target defaults.`;
+Omit model and effort to use the target defaults.
+For Cursor, select an advertised model variant with --model. Cursor through
+acpx does not expose a separate --effort setting.`;
 
 function executableOnPath(command: string) {
   const extensions =
@@ -210,7 +219,7 @@ async function main([command, targetId, ...args]: string[]) {
   if (command !== "dispatch")
     throw new Error("Expected surfaces or dispatch. See taube --help.");
   const target = targets.find(({ id }) => id === targetId);
-  if (!target) throw new Error("Choose one target: codex, claude, or grok.");
+  if (!target) throw new Error(`Choose one target: ${targetIds.join(", ")}.`);
   const { values } = parseArgs({
     args,
     options: {
@@ -241,8 +250,13 @@ async function main([command, targetId, ...args]: string[]) {
   ];
   if (values.model) acpxArgs.push("--model", values.model);
   acpxArgs.push(target.profile, "exec", "--file", "-");
-  if (values.effort)
+  if (values.effort) {
+    if (!target.effortOption)
+      throw new Error(
+        "Cursor through acpx does not support a separate --effort setting. Use --model with an advertised Cursor model variant.",
+      );
     acpxArgs.push("--config-option", `${target.effortOption}=${values.effort}`);
+  }
   return runAcpx(acpxArgs, cwd, target.id === "codex");
 }
 

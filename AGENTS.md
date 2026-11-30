@@ -1,6 +1,6 @@
 # Taube repository instructions
 
-Taube provides native plugins for Codex, Claude Code and Grok. The plugins use the `acpx` CLI to run coding agents.
+Taube provides native plugins for Codex, Claude Code, Grok, and Cursor. The plugins use the `acpx` CLI to run coding agents.
 
 - Use the native plugin format for each host.
 - Use the pinned `acpx` CLI for agent calls.

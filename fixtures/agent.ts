@@ -2,11 +2,13 @@
 import { createInterface } from "node:readline";
 
 const target = process.argv[2];
-const effortId = target === "claude" ? "effort" : "reasoning_effort";
-const selections: Record<string, string> = {
-  model: "standard",
-  [effortId]: "low",
-};
+const selections: Record<string, string> = { model: "standard" };
+if (target !== "cursor")
+  selections[target === "claude" ? "effort" : "reasoning_effort"] = "low";
+const models = [
+  "standard",
+  target === "cursor" ? "alternate[effort=high]" : "alternate",
+];
 const sessionId = crypto.randomUUID();
 let promptId: number | undefined;
 
@@ -20,9 +22,10 @@ function options() {
     type: "select",
     category: id === "model" ? "model" : "thought_level",
     currentValue,
-    options: (id === "model" ? ["standard", "alternate"] : ["low", "high"]).map(
-      (value) => ({ name: value, value }),
-    ),
+    options: (id === "model" ? models : ["low", "high"]).map((value) => ({
+      name: value,
+      value,
+    })),
   }));
 }
 function chunk(text: string) {
