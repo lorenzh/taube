@@ -1,0 +1,122 @@
+import { access, readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { executableOnPath, type Target } from "./targets.ts";
+
+// Exact releases within the built-in adapter ranges of acpx 0.23.0.
+const packages = {
+  codex: "@agentclientprotocol/codex-acp@1.13.1",
+  claude: "@agentclientprotocol/claude-agent-acp@0.95.0",
+} as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function configuredArgv(cwd: string, profile: Target["profile"]) {
+  const path = join(cwd, ".acpxrc.json");
+  let source: string;
+  try {
+    source = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+
+  let config: unknown;
+  try {
+    config = JSON.parse(source);
+  } catch (cause) {
+    throw new Error(`Invalid JSON in ${path}`, { cause });
+  }
+  if (!isRecord(config)) throw new Error(`Expected an object in ${path}`);
+  const { agents } = config;
+  if (agents === undefined) return;
+  if (!isRecord(agents))
+    throw new Error(`Expected an agents object in ${path}`);
+  if (!Object.hasOwn(agents, profile)) return;
+
+  // The direct client recognizes this workspace launcher override during migration.
+  const agent = agents[profile];
+  if (!isRecord(agent) || Object.keys(agent).some((key) => key !== "argv")) {
+    throw new Error(
+      `The direct adapter accepts only agents.${profile}.argv in ${path}`,
+    );
+  }
+  const { argv } = agent;
+  if (
+    !Array.isArray(argv) ||
+    !argv.every((arg) => typeof arg === "string" && !arg.includes("\0")) ||
+    !argv[0]?.trim()
+  ) {
+    throw new Error(
+      `agents.${profile}.argv in ${path} requires a command and string arguments`,
+    );
+  }
+  return argv as [string, ...string[]];
+}
+
+function requiresWindowsShell(command: string) {
+  return process.platform === "win32" && /\.(bat|cmd)$/i.test(command);
+}
+
+async function packageLauncher(spec: string, launcher: string) {
+  const npx = executableOnPath("npx");
+  if (!npx) throw new Error(`Install ${launcher} or put npx on PATH.`);
+
+  const args = ["--yes", "--package", spec, "--", launcher];
+  if (!requiresWindowsShell(npx)) return { command: npx, args };
+
+  // Standard Windows npm installs place the JS entry point beside the npx shim.
+  const entry = join(dirname(npx), "node_modules", "npm", "bin", "npx-cli.js");
+  try {
+    await access(entry);
+  } catch (cause) {
+    throw new Error(
+      `Could not find npx-cli.js beside ${npx}. Install ${launcher} as a native executable.`,
+      { cause },
+    );
+  }
+  return { command: process.execPath, args: [entry, ...args] };
+}
+
+export async function resolveAdapter(
+  target: Target,
+  cwd: string,
+): Promise<{ command: string; args: string[]; env: NodeJS.ProcessEnv }> {
+  const codexPath =
+    target.id === "codex" && process.env.CODEX_PATH === undefined
+      ? executableOnPath("codex")
+      : undefined;
+  const env = codexPath
+    ? { ...process.env, CODEX_PATH: codexPath }
+    : process.env;
+
+  const override = await configuredArgv(cwd, target.profile);
+  if (override) {
+    const [command, ...args] = override;
+    if (requiresWindowsShell(command))
+      throw new Error(
+        "On Windows, set the adapter command to a native executable or an interpreter.",
+      );
+    return { command, args, env };
+  }
+
+  const command = executableOnPath(target.launcher);
+  if (target.id === "codex" || target.id === "claude") {
+    if (command && !requiresWindowsShell(command))
+      return { command, args: [], env };
+    return {
+      ...(await packageLauncher(packages[target.id], target.launcher)),
+      env,
+    };
+  }
+  if (!command)
+    throw new Error(`Install ${target.launcher} and put it on PATH.`);
+  if (requiresWindowsShell(command))
+    throw new Error(
+      `Install ${target.launcher} as a native Windows executable.`,
+    );
+
+  const args = target.id === "grok" ? ["agent", "stdio"] : ["acp"];
+  return { command, args, env };
+}

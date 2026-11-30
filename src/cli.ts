@@ -50,7 +50,17 @@ async function main([command, targetId, ...args]: string[]) {
     if (typeof value === "string" && !value.trim())
       throw new Error(`--${name} needs a non-empty value`);
   }
-  return runAcpx(target, values);
+  switch (process.env.TAUBE_ACP_BACKEND) {
+    case undefined:
+    case "acpx":
+      return runAcpx(target, values);
+    case "direct": {
+      const { runDirectAcp } = await import("./direct-acp.ts");
+      return runDirectAcp(target, values);
+    }
+    default:
+      throw new Error("TAUBE_ACP_BACKEND must be acpx or direct.");
+  }
 }
 
 try {
