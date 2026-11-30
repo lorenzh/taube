@@ -1,6 +1,6 @@
 {
   "name": "@lorenzh/taube",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "Delegate a coding task to Codex, Claude Code, or Grok Build through acpx.",
   "type": "module",
