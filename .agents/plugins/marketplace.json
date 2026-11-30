@@ -1,0 +1,20 @@
+{
+  "name": "taube-plugins",
+  "interface": {
+    "displayName": "Taube Plugins"
+  },
+  "plugins": [
+    {
+      "name": "taube",
+      "source": {
+        "source": "local",
+        "path": "./plugins/taube"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

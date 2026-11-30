@@ -1,0 +1,153 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const cli = resolve(import.meta.dir, "../src/cli.ts");
+const node = Bun.which("node") ?? "node";
+const peer = resolve(import.meta.dir, "../fixtures/agent.ts");
+let temporary: string;
+let workspace: string;
+
+beforeAll(async () => {
+  temporary = await mkdtemp(join(tmpdir(), "taube-test-"));
+  workspace = join(temporary, "project with spaces");
+  await mkdir(workspace);
+  const targets = ["codex", "claude", "grok-build"];
+  const agents = Object.fromEntries(
+    targets.map((id) => [id, { argv: [process.execPath, peer, id] }]),
+  );
+  await writeFile(
+    join(workspace, ".acpxrc.json"),
+    JSON.stringify({ agents, defaultPermissions: "approve-reads" }),
+  );
+});
+afterAll(() => rm(temporary, { recursive: true, force: true }));
+
+function start(args: string[], input = "", env = {}) {
+  return Bun.spawn(
+    [
+      node,
+      "--disable-warning=ExperimentalWarning",
+      "--experimental-strip-types",
+      cli,
+      ...args,
+    ],
+    {
+      env: { ...process.env, HOME: temporary, ...env },
+      stdin: new Blob([input]),
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+}
+async function run(
+  args: string[],
+  input?: string,
+  env?: Record<string, string>,
+) {
+  const child = start(args, input, env);
+  const [status, out, err] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  return { status, out, err };
+}
+const dispatch = (id: string) => ["dispatch", id, "--cwd", workspace];
+
+test("discovery checks local launchers without executing or authenticating them", async () => {
+  const launcher = join(temporary, "grok");
+  await writeFile(launcher, "#!/bin/sh\nexit 37\n");
+  await chmod(launcher, 0o755);
+  const { status, out } = await run(["surfaces"], "", { PATH: temporary });
+  expect(status).toBe(0);
+  expect(
+    JSON.parse(out).targets.map(
+      (entry: {
+        id: string;
+        launcher: { onPath: boolean };
+        account: string;
+      }) => [entry.id, entry.launcher.onPath, entry.account],
+    ),
+  ).toEqual([
+    ["codex", false, "unverified"],
+    ["claude", false, "unverified"],
+    ["grok", true, "unverified"],
+  ]);
+});
+test("help and invalid invocations", async () => {
+  expect((await run(["--help"])).out).toContain("taube dispatch");
+  for (const args of [
+    ["dispatch", "invalid"],
+    [...dispatch("codex"), "--model"],
+    [...dispatch("claude"), "--approve-all"],
+    dispatch("grok"),
+  ]) {
+    expect((await run(args)).status).not.toBe(0);
+  }
+});
+test("all target names and effort options work with one-shot acpx, including concurrent calls", async () => {
+  const requests = ["codex", "claude", "grok", "codex"];
+  const cases = await Promise.all(
+    requests.map(async (id, index) => {
+      const instruction =
+        index % 2
+          ? `\n  second line\n$HOME '\`' ${index}\n`
+          : '["literal JSON"]';
+      const { status, out, err } = await run(
+        [...dispatch(id), "--model", "alternate", "--effort", "high"],
+        instruction,
+        { CODEX_PATH: "custom-codex" },
+      );
+      expect({ status, err }).toEqual({ status: 0, err: "" });
+      const reply = JSON.parse(out);
+      expect(reply.target).toBe(id === "grok" ? "grok-build" : id);
+      expect(reply.instruction).toBe(instruction);
+      expect(reply.cwd).toBe(workspace);
+      expect(reply.codexPath).toBe("custom-codex");
+      expect(reply.selections).toEqual({
+        model: "alternate",
+        [id === "claude" ? "effort" : "reasoning_effort"]: "high",
+      });
+      return reply.sessionId;
+    }),
+  );
+  expect(new Set(cases).size).toBe(requests.length);
+});
+test("unsupported model and effort fail before a prompt", async () => {
+  for (const option of ["--model", "--effort"]) {
+    const { status, err, out } = await run(
+      [...dispatch("codex"), option, "missing"],
+      "request",
+    );
+    expect(status).not.toBe(0);
+    expect(err.length).toBeGreaterThan(0);
+    expect(out).toBe("");
+  }
+});
+test("permission denied through a pipe fails visibly", async () => {
+  const { status, err } = await run(dispatch("grok"), "permission");
+  expect(status).not.toBe(0);
+  expect(err).toMatch(/permission/i);
+});
+test("partial output survives cancelled and truncated turns", async () => {
+  for (const reason of ["cancelled", "max_tokens"]) {
+    const { status, err, out } = await run(dispatch("claude"), reason);
+    expect(status).toBe(reason === "cancelled" ? 130 : 1);
+    expect(out).toBe("partial");
+    expect(err).toContain(reason);
+  }
+});
+test("a signal to taube interrupts its own acpx prompt", async () => {
+  const child = start(dispatch("grok"), "wait");
+  const reader = child.stdout.getReader();
+  try {
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe("ready");
+  } finally {
+    child.kill("SIGTERM");
+    reader.releaseLock();
+  }
+  expect(await child.exited).toBe(143);
+  expect(await new Response(child.stderr).text()).toContain("SIGTERM");
+}, 15000);

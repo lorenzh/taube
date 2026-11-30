@@ -1,0 +1,14 @@
+{
+  "name": "taube-plugins",
+  "description": "Taube plugins for dispatching coding agents.",
+  "owner": {
+    "name": "Taube contributors"
+  },
+  "plugins": [
+    {
+      "name": "taube",
+      "source": "./plugins/taube",
+      "description": "Dispatch coding agents from the terminal with Taube."
+    }
+  ]
+}
