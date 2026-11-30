@@ -1,4 +1,5 @@
-// Minimal local ACP peer for end-to-end tests with the pinned acpx CLI.
+// Minimal local ACP peer for end-to-end dispatch tests.
+import { closeSync, writeSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const target = process.argv[2];
@@ -13,7 +14,7 @@ const sessionId = crypto.randomUUID();
 let promptId: number | undefined;
 
 function send(message: object) {
-  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  writeSync(1, `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 }
 function options() {
   return Object.entries(selections).map(([id, currentValue]) => ({
@@ -47,6 +48,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
       break;
     case "session/new":
+      if (process.env.TAUBE_FIXTURE_SIGNED_OUT === "1") {
+        send({
+          id,
+          error: { code: -32000, message: "Authentication required" },
+        });
+        break;
+      }
       send({ id, result: { sessionId, configOptions: options() } });
       break;
     case "session/set_config_option":
@@ -86,6 +94,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       } else if (instruction === "wait") {
         promptId = id;
         chunk("ready");
+      } else if (instruction === "exit before completion") {
+        process.exit(0);
+      } else if (instruction === "close stdout during a turn") {
+        chunk("partial");
+        closeSync(1);
       } else if (instruction === "cancelled" || instruction === "max_tokens") {
         chunk("partial");
         send({ id, result: { stopReason: instruction } });

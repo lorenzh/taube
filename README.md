@@ -111,6 +111,18 @@ The target uses its own login and permission settings. Taube does not inherit th
 
 Run Taube in workspaces you trust. The `acpx` CLI reads local project configuration. That configuration can set a custom launcher.
 
+### Try the direct ACP client
+
+The default backend is `acpx`. To test Taube's own client on one dispatch, set `TAUBE_ACP_BACKEND=direct` for that command.
+
+```sh
+printf '%s\n' 'Summarize this project.' | TAUBE_ACP_BACKEND=direct taube dispatch claude --cwd "$PWD"
+```
+
+The direct client starts `codex-acp`, `claude-agent-acp`, `cursor-agent acp`, or `grok agent stdio`. For Codex and Claude it can use a pinned npm adapter when the launcher is missing from `PATH`. Each dispatch opens a fresh session using the target's local login.
+
+The direct client declines permission prompts and reports them as dispatch failures. It does not offer client-side file or terminal operations. The target may still use its own built-in tools under its own permissions. The preview supports an explicit launcher argument array in `agents[profile].argv` in the working directory's `.acpxrc.json`. Use the default backend for other acpx configuration or permission policies.
+
 ## Development
 
 Run the checks from a local copy of the repository.
