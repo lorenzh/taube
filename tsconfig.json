@@ -8,5 +8,11 @@
     "skipLibCheck": true,
     "types": ["bun"]
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "fixtures/**/*.ts"]
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "fixtures/**/*.ts",
+    "scripts/**/*.ts",
+    ".github/scripts/**/*.ts"
+  ]
 }
