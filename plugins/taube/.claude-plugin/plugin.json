@@ -1,6 +1,6 @@
 {
   "name": "taube",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Dispatch coding agents from the terminal with Taube.",
   "author": {
     "name": "Taube contributors"
