@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import manifest from "../package.json" with { type: "json" };
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
@@ -90,15 +90,19 @@ test("discovery checks local launchers without executing or authenticating them"
     ["codex", false, false, null],
     ["claude", false, false, null],
     ["grok", true, false, null],
-    ["cursor", false, false, null],
   ]);
 });
 test("help and invalid invocations", async () => {
   expect((await runCli(["--help"])).out).toContain("taube dispatch");
   for (const args of [
+    ["surfaces", "missing", "--models"],
+    ["surfaces", "codex", "claude", "--models"],
+    ["surfaces", "--cwd", workspace],
     ["dispatch", "invalid"],
     [...dispatch("codex"), "--model"],
     [...dispatch("claude"), "--approve-all"],
+    [...dispatch("codex"), "--accept-edits", "--prompt", "test"],
+    [...dispatch("grok"), "--accept-edits", "--detach", "--prompt", "test"],
     dispatch("grok"),
   ]) {
     expect((await runCli(args)).status).not.toBe(0);
@@ -115,64 +119,6 @@ test("the version flags print the package version", async () => {
 });
 
 describe("dispatch", () => {
-  test("Cursor uses cursor-agent acp and selects advertised model variants", async () => {
-    const bin = await mkdtemp(join(temporary, "cursor-bin-"));
-    const launcher = join(bin, "cursor-agent");
-    await writeFile(
-      launcher,
-      '#!/bin/sh\n[ "$#" -eq 1 ] && [ "$1" = acp ] || exit 64\nexec "$TEST_BUN" "$TEST_PEER" cursor\n',
-      { mode: 0o755 },
-    );
-    const env = {
-      PATH: [bin, process.env.PATH].join(delimiter),
-      TEST_BUN: process.execPath,
-      TEST_PEER: peer,
-    };
-    const { out } = await runCli(["surfaces"], "", env);
-    expect(JSON.parse(out).targets).toContainEqual({
-      id: "cursor",
-      profile: "cursor",
-      launcher: { command: "cursor-agent", onPath: true },
-      authenticated: false,
-      checkedAt: null,
-      effortOption: null,
-    });
-    const model = "alternate[effort=high]";
-    for (const args of [[], ["--model", model]]) {
-      const instruction = "  review\n\n";
-      const result = await runCli(
-        [...dispatch("cursor"), ...args],
-        instruction,
-        env,
-      );
-      expect(result.status).toBe(0);
-      expect(JSON.parse(result.out)).toMatchObject({
-        target: "cursor",
-        cwd: workspace,
-        instruction,
-        selections: { model: args.length ? model : "standard" },
-      });
-    }
-    const missing = await runCli(
-      [...dispatch("cursor"), "--model", "missing"],
-      "request",
-      env,
-    );
-    expect(missing.status).not.toBe(0);
-    expect(missing.err).toContain("missing");
-    expect(missing.out).toBe("");
-  });
-  test("Cursor declines separate effort before reading a prompt", async () => {
-    const { status, out, err } = await runCli([
-      ...dispatch("cursor"),
-      "--effort",
-      "high",
-    ]);
-    expect(status).not.toBe(0);
-    expect(err).toContain("--effort");
-    expect(err).toContain("--model");
-    expect(out).toBe("");
-  });
   test("targets with effort options work with fresh sessions, including concurrent calls", async () => {
     const requests = ["codex", "claude", "grok", "codex"];
     const cases = await Promise.all(
@@ -181,8 +127,9 @@ describe("dispatch", () => {
           index % 2
             ? `\n  second line\n$HOME '\`' ${index}\n`
             : '["literal JSON"]';
+        const model = index % 2 ? "alternate[effort=high]" : "alternate";
         const { status, out, err } = await runCli(
-          [...dispatch(id), "--model", "alternate", "--effort", "high"],
+          [...dispatch(id), "--model", model, "--effort", "high"],
           instruction,
           { CODEX_PATH: "custom-codex" },
         );
@@ -193,8 +140,9 @@ describe("dispatch", () => {
         expect(reply.cwd).toBe(workspace);
         expect(reply.codexPath).toBe("custom-codex");
         expect(reply.selections).toEqual({
-          model: "alternate",
+          model,
           [id === "claude" ? "effort" : "reasoning_effort"]: "high",
+          ...(id === "claude" ? { mode: "default" } : {}),
         });
         return reply.sessionId;
       }),
@@ -209,13 +157,93 @@ describe("dispatch", () => {
       );
       expect(status).not.toBe(0);
       expect(err.length).toBeGreaterThan(0);
+      if (option === "--model")
+        expect(err).toContain('"alternate[effort=high]"');
       expect(out).toBe("");
     }
   });
   test("permission denied through a pipe fails visibly", async () => {
-    const { status, err } = await runCli(dispatch("grok"), "permission");
+    const { status, err, out } = await runCli(dispatch("grok"), "permission");
     expect(status).not.toBe(0);
-    expect(err).toMatch(/permission/i);
+    expect(out).toBe("");
+    expect(err).toContain("edit / Write file");
+    expect(err).toContain("permission_required target=grok");
+    expect(err).not.toContain("PRIVATE");
+  });
+  test.each(["foreground", "detached"])(
+    "%s Claude dispatch still cancels interactive requests in acceptEdits mode",
+    async (mode) => {
+      const requestId = `permission-${mode}`;
+      const run = await runCli([
+        ...dispatch("claude"),
+        "--accept-edits",
+        "--output",
+        "json",
+        "--request-id",
+        requestId,
+        "--prompt",
+        "permission by id",
+        ...(mode === "detached" ? ["--detach"] : []),
+      ]);
+      const failure = {
+        code: "permission_required",
+        toolKind: "edit",
+        toolTitle: "Write file",
+        acpErrorCode: -32042,
+      };
+      const expected = {
+        target: "claude",
+        requestId,
+        failure,
+        status: "failed",
+        exitCode: 1,
+      };
+      const envelope = JSON.parse(run.out);
+      if (mode === "detached") {
+        expect(run.status).toBe(0);
+        expect(run.err).toBe("");
+        expect(envelope.status).toBe("registered");
+      } else {
+        expect(run.status).toBe(1);
+        expect(envelope).toMatchObject({
+          ...expected,
+          text: "",
+          error: expect.stringContaining("requested permission"),
+        });
+        expect(run.err).toContain(requestId);
+      }
+      const waited = await runCli([
+        "sessions",
+        "wait",
+        envelope.sessionId,
+        "--timeout-ms",
+        "5000",
+      ]);
+      expect(waited.status).toBe(0);
+      expect(JSON.parse(waited.out).sessions[0]).toMatchObject(expected);
+      expect(run.out + run.err + waited.out).not.toContain("PRIVATE");
+    },
+  );
+  test("detached Claude prompt runs in the requested native mode", async () => {
+    const receipt = await runCli([
+      ...dispatch("claude"),
+      "--detach",
+      "--accept-edits",
+      "--prompt",
+      "test",
+    ]);
+    expect(receipt.status).toBe(0);
+    const waited = await runCli([
+      "sessions",
+      "wait",
+      JSON.parse(receipt.out).sessionId,
+      "--include-response",
+      "--timeout-ms",
+      "5000",
+    ]);
+    const [session] = JSON.parse(waited.out).sessions;
+    expect(session.status).toBe("completed");
+    expect(JSON.parse(session.response).selections.mode).toBe("acceptEdits");
   });
   test("partial output survives cancelled and truncated turns", async () => {
     for (const reason of ["cancelled", "max_tokens"]) {

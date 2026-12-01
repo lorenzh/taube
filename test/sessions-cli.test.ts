@@ -9,6 +9,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import type { SessionRecord as Session } from "../src/sessions.ts";
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const peer = resolve(import.meta.dir, "../fixtures/agent.ts");
@@ -16,18 +17,6 @@ const node = Bun.which("node") ?? "node";
 let home: string;
 let workspace: string;
 let stateHome: string;
-
-type Session = {
-  id: string;
-  acpSessionId: string | null;
-  target: string;
-  dispatcher: string | null;
-  status: "running" | "completed" | "failed" | "interrupted";
-  startedAt: string;
-  finishedAt: string | null;
-  exitCode: number | null;
-  cwd: string;
-};
 
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "taube-sessions-test-"));
@@ -110,10 +99,12 @@ async function awaitPrompt(child: ReturnType<typeof startCli>) {
 async function readState(dir: string): Promise<string> {
   const entries = await readdir(dir, { withFileTypes: true });
   const contents = await Promise.all(
-    entries.map((entry) => {
-      const path = join(dir, entry.name);
-      return entry.isDirectory() ? readState(path) : readFile(path, "utf8");
-    }),
+    entries
+      .filter((entry) => !(dir === stateHome && entry.name === "turns"))
+      .map((entry) => {
+        const path = join(dir, entry.name);
+        return entry.isDirectory() ? readState(path) : readFile(path, "utf8");
+      }),
   );
   return contents.join("\n");
 }
@@ -146,6 +137,10 @@ test("concurrent dispatchers see their own running sessions by default", async (
       {
         id: expect.any(String),
         acpSessionId: expect.any(String),
+        selection: {
+          requested: { model: null, effort: null },
+          confirmed: { model: "standard", effort: "low" },
+        },
         target: "codex",
         dispatcher: "left",
         status: "running",
@@ -153,6 +148,8 @@ test("concurrent dispatchers see their own running sessions by default", async (
         finishedAt: null,
         exitCode: null,
         cwd: workspace,
+        dispatcherCwd: process.cwd(),
+        dispatcherProject: expect.any(String),
       },
     ]);
     expect(rightSessions).toEqual([

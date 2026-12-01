@@ -1,0 +1,35 @@
+import { readFile } from "node:fs/promises";
+import { addAbortSignal } from "node:stream";
+import { text } from "node:stream/consumers";
+
+type PromptSource = { prompt?: string; promptFile?: string };
+
+export function promptSource(
+  prompt?: string,
+  promptFile?: string,
+): PromptSource {
+  if (prompt !== undefined && promptFile !== undefined)
+    throw new Error("Choose either --prompt or --prompt-file.");
+  if (promptFile !== undefined && !promptFile.trim())
+    throw new Error("--prompt-file needs a file path.");
+  return { prompt, promptFile };
+}
+
+export async function readPrompt(
+  { prompt, promptFile }: PromptSource,
+  signal?: AbortSignal,
+): Promise<string> {
+  let instruction: string;
+  if (prompt !== undefined) instruction = prompt;
+  else if (promptFile !== undefined)
+    instruction = await readFile(promptFile, { encoding: "utf8", signal });
+  else
+    instruction = await text(
+      signal ? addAbortSignal(signal, process.stdin) : process.stdin,
+    );
+  if (!instruction.trim())
+    throw new Error(
+      "Supply a non-empty instruction with --prompt, --prompt-file or stdin.",
+    );
+  return instruction;
+}

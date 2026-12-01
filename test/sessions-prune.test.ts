@@ -1,0 +1,392 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { type SessionRecord, sessionRecordName } from "../src/sessions.ts";
+
+const cli = resolve(import.meta.dir, "../src/cli.ts");
+const node = Bun.which("node") ?? "node";
+const age = ["--older-than", "30d"];
+let root: string;
+let home: string;
+let sessions: string;
+let turns: string;
+let project: string;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(await realpath(tmpdir()), "taube-prune-"));
+  home = join(root, "store");
+  sessions = join(home, "sessions");
+  turns = join(home, "turns");
+  project = join(root, "project");
+  for (const dir of [sessions, turns, project])
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+});
+afterEach(() => rm(root, { recursive: true, force: true }));
+
+function spawn(args: string[], dispatcher = "mine") {
+  return Bun.spawn([node, ...args], {
+    env: {
+      ...process.env,
+      HOME: root,
+      LOSOFT_TABE_HOME: home,
+      TAUBE_DISPATCHER: dispatcher,
+      CODEX_THREAD_ID: "",
+      CLAUDE_CODE_SESSION_ID: "",
+      NODE_NO_WARNINGS: "1",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 10_000,
+  });
+}
+async function run(args: string[], dispatcher?: string, preload?: string) {
+  const options = preload
+    ? ["--import", `data:text/javascript,${encodeURIComponent(preload)}`]
+    : [];
+  const child = spawn(
+    [...options, cli, "sessions", "prune", ...args],
+    dispatcher,
+  );
+  const [code, out, err] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  return { code, out, err };
+}
+
+async function seed(changes: Partial<SessionRecord> = {}) {
+  const session = {
+    id: randomUUID(),
+    dispatcher: "mine",
+    status: "completed",
+    exitCode: 0,
+    startedAt: "2001-01-01T00:00:00.000Z",
+    finishedAt: "2001-02-01T00:00:00.000Z",
+    cwd: project,
+    target: "codex",
+    acpSessionId: null,
+    ...changes,
+  };
+  const path = join(sessions, sessionRecordName(session));
+  const journal = join(turns, `${session.id}.ndjson`);
+  await writeFile(
+    path,
+    JSON.stringify({ owner: { pid: process.pid, identity: null }, session }),
+  );
+  await writeFile(journal, "private transcript");
+  return { id: session.id, path, journal };
+}
+
+test("preview and apply use recorded finish time and dispatcher scope, including legacy records without journals", async () => {
+  const old = await seed();
+  const named = await seed({
+    status: "failed",
+    exitCode: 1,
+    requestId: "../../a/name",
+  });
+  const interrupted = await seed({ status: "interrupted", exitCode: 130 });
+  await rm(interrupted.journal);
+  const foreign = await seed({ dispatcher: "foreign" });
+  const unowned = await seed({ dispatcher: null });
+  const kept = [foreign, unowned];
+  for (const changes of [
+    { status: "running" as const },
+    { status: "interrupted" as const, finishedAt: null },
+    { status: "unknown" as SessionRecord["status"] },
+    { finishedAt: new Date().toISOString() },
+    { finishedAt: "2001-02-30T00:00:00.000Z" },
+    { finishedAt: "yesterday" },
+    { finishedAt: "2000-01-01T00:00:00.000Z" },
+    { exitCode: null },
+  ])
+    kept.push(await seed(changes));
+
+  const ids = [old.id, named.id, interrupted.id].sort();
+  const report = {
+    mode: "preview",
+    selectedIds: ids,
+    selectedCount: 3,
+    deletedCount: 0,
+    failedIds: [],
+  };
+  const before = await readdir(sessions);
+  const workspaceFile = join(project, old.id);
+  await writeFile(workspaceFile, "project content");
+  for (const scope of [[], ["--mine"]]) {
+    const preview = await run([...age, ...scope]);
+    expect(preview.code).toBe(0);
+    expect(JSON.parse(preview.out)).toEqual(report);
+  }
+  expect(await readdir(sessions)).toEqual(before);
+  expect(await readFile(named.journal, "utf8")).toBe("private transcript");
+  expect(
+    JSON.parse((await run([...age, "--dispatcher", "foreign"])).out)
+      .selectedIds,
+  ).toEqual([foreign.id]);
+  expect(JSON.parse((await run([...age, "--all"])).out).selectedIds).toEqual(
+    [...ids, foreign.id, unowned.id].sort(),
+  );
+  const applied = await run([...age, "--apply"]);
+  expect(applied.code).toBe(0);
+  expect(JSON.parse(applied.out)).toEqual({
+    ...report,
+    mode: "applied",
+    deletedCount: 3,
+  });
+  for (const item of [old, named, interrupted]) {
+    expect(await Bun.file(item.path).exists()).toBe(false);
+    expect(await Bun.file(item.journal).exists()).toBe(false);
+  }
+  for (const item of kept) {
+    expect(await Bun.file(item.path).exists()).toBe(true);
+    expect(await Bun.file(item.journal).exists()).toBe(true);
+  }
+  expect(await readFile(workspaceFile, "utf8")).toBe("project content");
+  expect(JSON.parse((await run([...age, "--apply"])).out).selectedCount).toBe(
+    0,
+  );
+});
+
+test("the cutoff is strict to the millisecond", async () => {
+  const before = await seed({ finishedAt: "2001-02-01T23:59:59.999Z" });
+  await seed({ finishedAt: "2001-02-02T00:00:00.000Z" });
+  const preview = await run(
+    age,
+    "mine",
+    'Date.now = () => Date.parse("2001-03-04T00:00:00.000Z");',
+  );
+  expect(JSON.parse(preview.out).selectedIds).toEqual([before.id]);
+});
+
+test("prune rejects missing or ambiguous scope and invalid ages before modifying the store", async () => {
+  const old = await seed();
+  const cases = [
+    [],
+    ["--older-than", "0d"],
+    ["--older-than", "-1d"],
+    ["--older-than", "1.5d"],
+    ["--older-than", "99999999999999999999999d"],
+    ["--older-than", "30"],
+    [...age, "--mine", "--all"],
+    [...age, "--mine", "--dispatcher", "x"],
+    [...age, "--dispatcher", "x", "--dispatcher", "y"],
+    [...age, "--older-than", "1d"],
+    [...age, "--all", "--dispatcher", "x"],
+    [...age, "--dispatcher", " "],
+    [...age, "unexpected"],
+    [...age, "--status", "completed"],
+  ];
+  const invalid = await Promise.all(
+    cases.map((args) => run([...args, "--apply"])),
+  );
+  invalid.push(await run([...age, "--apply"], ""));
+  for (const result of invalid) {
+    expect(result.code).toBe(1);
+    expect(result.out).toBe("");
+  }
+  expect(await Bun.file(old.path).exists()).toBe(true);
+  expect((await run(["--help"])).out).toContain(
+    "sessions prune --older-than 30d",
+  );
+});
+
+test("only exact record filenames may select a unique journal UUID", async () => {
+  const live = await seed({
+    dispatcher: "foreign",
+    status: "running",
+    finishedAt: null,
+    exitCode: null,
+  });
+  const impostor = await seed({ requestId: "forged" });
+  const traversal = await seed({ requestId: "invalid-id" });
+  const wrongHash = await seed({ requestId: "wrong-name" });
+  const alias = await seed();
+  const incomplete = await seed();
+  const stored = JSON.parse(await readFile(incomplete.path, "utf8"));
+  delete stored.owner;
+  await writeFile(incomplete.path, JSON.stringify(stored));
+  const projectFile = join(project, "target.ndjson");
+  await writeFile(projectFile, "project");
+  for (const [path, id] of [
+    [impostor.path, live.id],
+    [traversal.path, "../../project/target"],
+  ]) {
+    const stored = JSON.parse(await readFile(path, "utf8"));
+    stored.session.id = id;
+    await writeFile(path, JSON.stringify(stored));
+  }
+  const fake = join(sessions, `request-${"0".repeat(64)}.json`);
+  await rename(wrongHash.path, fake);
+  const target = join(project, "record.json");
+  await rename(alias.path, target);
+  await symlink(target, alias.path);
+  await writeFile(join(sessions, `${randomUUID()}.json`), "not json");
+  const extra = await seed();
+  await rename(extra.path, join(sessions, "other.json"));
+  const before = await readdir(sessions);
+  const res = await run([...age, "--apply"]);
+  expect(res.code).toBe(0);
+  expect(JSON.parse(res.out).selectedCount).toBe(0);
+  expect(await readdir(sessions)).toEqual(before);
+  expect(await readFile(projectFile, "utf8")).toBe("project");
+  expect(await readFile(live.journal, "utf8")).toBe("private transcript");
+  expect((await lstat(alias.path)).isSymbolicLink()).toBe(true);
+});
+
+test("an unsafe journal preserves the claim, reports partial failure, and can be retried", async () => {
+  const bad = await seed({ requestId: "retry" });
+  const good = await seed();
+  const outside = join(project, "important");
+  await writeFile(outside, "keep");
+  await rm(bad.journal);
+  await symlink(outside, bad.journal);
+  const partial = await run([...age, "--apply"]);
+  expect(partial.code).toBe(1);
+  expect(JSON.parse(partial.out)).toEqual({
+    mode: "applied",
+    selectedIds: [bad.id, good.id].sort(),
+    selectedCount: 2,
+    deletedCount: 1,
+    failedIds: [bad.id],
+  });
+  expect(await Bun.file(bad.path).exists()).toBe(true);
+  expect((await lstat(bad.journal)).isSymbolicLink()).toBe(true);
+  expect(await readFile(outside, "utf8")).toBe("keep");
+  await rm(bad.journal);
+  await rm(turns, { recursive: true });
+  await symlink(project, turns, "dir");
+  const sentinel = join(project, `${bad.id}.ndjson`);
+  await writeFile(sentinel, "keep");
+  expect((await run([...age, "--apply"])).code).toBe(1);
+  expect(await readFile(sentinel, "utf8")).toBe("keep");
+  await rm(turns);
+  const retry = await run([...age, "--apply"]);
+  expect(retry.code).toBe(0);
+  expect(JSON.parse(retry.out).deletedCount).toBe(1);
+});
+
+test("symlinked session and home directories are refused and a missing store stays absent", async () => {
+  const old = await seed();
+  await rename(sessions, join(project, "sessions"));
+  await symlink(join(project, "sessions"), sessions, "dir");
+  expect((await run([...age, "--apply"])).code).toBe(1);
+  await rm(sessions);
+  await rename(home, join(root, "original"));
+  await symlink(project, home, "dir");
+  expect((await run([...age, "--apply"])).code).toBe(1);
+  expect(await readdir(join(project, "sessions"))).toEqual([`${old.id}.json`]);
+  await rm(home);
+  expect(JSON.parse((await run([...age, "--apply"])).out).selectedCount).toBe(
+    0,
+  );
+  expect(await readdir(root)).toEqual(["original", "project"]);
+});
+
+test.skipIf(process.platform === "win32")(
+  "directory replacement cannot redirect an in-flight unlink",
+  async () => {
+    const old = await seed();
+    for (const dir of ["sessions", "turns"]) await mkdir(join(project, dir));
+    const record = join(project, "sessions", `${old.id}.json`);
+    const transcript = join(project, "turns", `${old.id}.ndjson`);
+    for (const file of [record, transcript]) await writeFile(file, "keep");
+    const res = await run(
+      [...age, "--apply"],
+      "mine",
+      `
+    import fs from "node:fs";
+    import {join} from "node:path";
+    import {syncBuiltinESMExports} from "node:module";
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = path => {
+      if (path.endsWith(".ndjson")) {
+        for (const dir of ["sessions", "turns"]) {
+          const original = join(process.env.LOSOFT_TABE_HOME, dir);
+          fs.renameSync(original, original + ".moved");
+          fs.symlinkSync(join(process.env.HOME, "project", dir), original);
+        }
+      }
+      return unlink(path);
+    };
+    syncBuiltinESMExports();
+  `,
+    );
+    expect(res.code).toBe(1);
+    expect(JSON.parse(res.out).failedIds).toEqual([old.id]);
+    for (const file of [record, transcript])
+      expect(await readFile(file, "utf8")).toBe("keep");
+  },
+);
+
+test("a killed pruner releases its lock and concurrent retries preserve a reused name", async () => {
+  const old = await seed({ requestId: "reuse" });
+  // Stop exactly between the two unlinks. The process leaves its marker and
+  // named record behind, reproducing an interrupted apply on real files.
+  const interrupted = await run(
+    [...age, "--apply"],
+    "mine",
+    `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = path => {
+      unlink(path);
+      if (path.endsWith(".ndjson")) process.exit(23);
+    };
+    syncBuiltinESMExports();
+  `,
+  );
+  expect(interrupted.code).toBe(23);
+  expect(await Bun.file(old.path).exists()).toBe(true);
+  expect(await Bun.file(old.journal).exists()).toBe(false);
+  const replacement = spawn([
+    "--input-type=module",
+    "-e",
+    `
+    import {startSession} from "./src/sessions.ts";
+    import {setTimeout as delay} from "node:timers/promises";
+    for (;;) {
+      try {
+        const handle = await startSession("grok", ".", "mine", undefined, {requestId: "reuse"});
+        console.log(handle.id);
+        break;
+      } catch (error) {
+        if (!error.message.includes("already exists")) throw error;
+        await delay(1);
+      }
+    }
+  `,
+  ]);
+  const reports = await Promise.all(
+    Array.from({ length: 5 }, () => run([...age, "--apply"])),
+  );
+  expect(await replacement.exited).toBe(0);
+  const id = (await new Response(replacement.stdout).text()).trim();
+  expect(id).not.toBe(old.id);
+  expect(reports.map((r) => r.code)).toEqual([0, 0, 0, 0, 0]);
+  expect(reports.flatMap((r) => JSON.parse(r.out).selectedIds)).toEqual([
+    old.id,
+  ]);
+  expect(JSON.parse(await readFile(old.path, "utf8")).session).toMatchObject({
+    id,
+    requestId: "reuse",
+    status: "running",
+  });
+  expect(await readdir(sessions)).toEqual([
+    sessionRecordName({ id, dispatcher: "mine", requestId: "reuse" }),
+  ]);
+}, 15_000);

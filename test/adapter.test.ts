@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { resolveAdapter } from "../src/adapter.ts";
 import { targets } from "../src/targets.ts";
 
-const [codex, claude, grok, cursor] = targets;
+const [codex, claude, grok] = targets;
 
 test("workspace launcher overrides preserve argv and reject invalid shapes", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "taube-adapter-"));
@@ -60,7 +60,7 @@ test.skipIf(process.platform === "win32")(
     try {
       process.env.PATH = cwd;
       delete process.env.CODEX_PATH;
-      for (const name of ["codex", "npx", "grok", "cursor-agent"]) {
+      for (const name of ["codex", "npx", "grok"]) {
         await writeFile(join(cwd, name), "", { mode: 0o755 });
       }
       expect(await resolveAdapter(codex, cwd)).toMatchObject({
@@ -87,10 +87,6 @@ test.skipIf(process.platform === "win32")(
       expect(await resolveAdapter(grok, cwd)).toMatchObject({
         command: join(cwd, "grok"),
         args: ["agent", "stdio"],
-      });
-      expect(await resolveAdapter(cursor, cwd)).toMatchObject({
-        command: join(cwd, "cursor-agent"),
-        args: ["acp"],
       });
 
       const installed = join(cwd, "codex-acp");

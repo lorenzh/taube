@@ -1,0 +1,272 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import type { SessionRecord } from "../src/sessions.ts";
+
+const cli = resolve(import.meta.dir, "../src/cli.ts");
+const peer = resolve(import.meta.dir, "../fixtures/agent.ts");
+const node = Bun.which("node") ?? "node";
+const children: ReturnType<typeof Bun.spawn>[] = [];
+let home: string;
+let workspace: string;
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), "taube-watch-cli-"));
+  workspace = join(home, "workspace");
+  await mkdir(workspace);
+  await writeFile(
+    join(workspace, ".acpxrc.json"),
+    JSON.stringify({
+      agents: { codex: { argv: [process.execPath, peer, "codex"] } },
+    }),
+  );
+});
+
+afterEach(async () => {
+  for (const child of children) {
+    if (child.exitCode === null && child.signalCode === null)
+      child.kill("SIGTERM");
+  }
+  await Promise.all(children.splice(0).map((child) => child.exited));
+  await rm(home, { recursive: true, force: true });
+});
+
+async function startCli(args: string[], dispatcher?: string, input = "") {
+  const files = await mkdtemp(join(home, "cli-"));
+  const stdin = Bun.file(join(files, "stdin"));
+  const stdout = Bun.file(join(files, "stdout"));
+  const stderr = Bun.file(join(files, "stderr"));
+  await Bun.write(stdin, input);
+  const child = Bun.spawn(
+    [
+      node,
+      "--disable-warning=ExperimentalWarning",
+      "--experimental-strip-types",
+      cli,
+      ...args,
+    ],
+    {
+      cwd: workspace,
+      env: {
+        ...process.env,
+        HOME: home,
+        LOSOFT_TABE_HOME: join(home, "state"),
+        TAUBE_DISPATCHER: dispatcher,
+        CODEX_THREAD_ID: undefined,
+        CLAUDE_CODE_SESSION_ID: undefined,
+        TAUBE_FIXTURE_SIGNED_OUT: undefined,
+      },
+      timeout: 15_000,
+      killSignal: "SIGKILL",
+      stdin,
+      stdout,
+      stderr,
+    },
+  );
+  children.push(child);
+  return { child, stdout, stderr };
+}
+
+type CliRun = Awaited<ReturnType<typeof startCli>>;
+
+async function result({ child, stdout, stderr }: CliRun) {
+  const status = await child.exited;
+  const [out, err] = await Promise.all([stdout.text(), stderr.text()]);
+  return { status, out, err };
+}
+
+async function waitForOutput(
+  { child, stdout, stderr }: CliRun,
+  ready: (out: string) => boolean,
+) {
+  const deadline = Date.now() + 8_000;
+  let out: string;
+  do {
+    out = await stdout.text();
+    if (ready(out)) return out;
+    if (child.exitCode !== null || child.signalCode !== null) break;
+    await Bun.sleep(20);
+  } while (Date.now() < deadline);
+  throw new Error(
+    `Expected CLI output was missing. stdout=${out} stderr=${await stderr.text()}`,
+  );
+}
+
+const watch = ["sessions", "watch"];
+const dispatch = ["dispatch", "codex"];
+const lines = (out: string) => out.trimEnd().split("\n");
+
+test("watch --once emits the registered terminal session and enforces dispatcher scope", async () => {
+  const completed = await result(
+    await startCli(dispatch, "owner", "turn usage only"),
+  );
+  expect(completed.status).toBe(0);
+  const listed = await result(await startCli(["sessions", "--all"]));
+  expect(listed.status).toBe(0);
+  const { sessions }: { sessions: SessionRecord[] } = JSON.parse(listed.out);
+  expect(sessions).toEqual([
+    expect.objectContaining({ dispatcher: "owner", status: "completed" }),
+  ]);
+  const [session] = sessions;
+  expect(session).not.toHaveProperty("contextWindow");
+  const once = [...watch, "--once", "--id", session.id];
+  const cases: [string[], string?][] = [
+    [once, "owner"],
+    [[...once, "--all", "--status", "finished"]],
+    [[...once, "--dispatcher", "owner"], "another"],
+    [once],
+    [once, "another"],
+    [[...watch, "--once", "--id", crypto.randomUUID()], "owner"],
+  ];
+  const [mine, all, explicit, unidentified, outOfScope, unknown] =
+    await Promise.all(
+      cases.map(async ([args, dispatcher]) =>
+        result(await startCli(args, dispatcher)),
+      ),
+    );
+  for (const { status, out, err } of [mine, all, explicit]) {
+    expect({ status, err }).toEqual({ status: 0, err: "" });
+    expect(out.endsWith("\n")).toBe(true);
+    expect(lines(out).map((line) => JSON.parse(line))).toEqual([
+      { type: "status", session },
+    ]);
+  }
+  expect(unidentified.err).toMatch(/dispatcher/i);
+  expect(outOfScope.err).toMatch(/session/i);
+  expect(unknown.err).toMatch(/session/i);
+  for (const { status, out } of [unidentified, outOfScope, unknown]) {
+    expect(status).not.toBe(0);
+    expect(out).toBe("");
+  }
+}, 25_000);
+
+test("ACP context usage reaches live list and watch records and the final wait result", async () => {
+  const run = await startCli(
+    [...dispatch, "--model", "alternate"],
+    "owner",
+    "context window",
+  );
+  await waitForOutput(run, (out) => out === "ready");
+  const watching = await startCli(watch, "owner");
+  const initial = await waitForOutput(watching, (out) => out.includes("\n"));
+  const [snapshot] = lines(initial).map((line) => JSON.parse(line));
+  const [session]: SessionRecord[] = snapshot.sessions;
+  expect(session.status).toBe("running");
+  expect(session).not.toHaveProperty("contextWindow");
+  const waiting = await startCli(
+    ["sessions", "wait", session.id, "--timeout-ms", "12000"],
+    "owner",
+  );
+  const once = await startCli(
+    [...watch, "--once", "--id", session.id],
+    "owner",
+  );
+
+  await writeFile(join(workspace, "report-context"), "");
+  const live = { ...session, contextWindow: { used: 0, size: 128 } };
+  const changed = await waitForOutput(
+    watching,
+    (out) => out.split("\n").length >= 3,
+  );
+  expect(lines(changed).map((line) => JSON.parse(line))).toEqual([
+    snapshot,
+    { type: "status", session: live },
+  ]);
+  const listed = await result(await startCli(["sessions", "list"], "owner"));
+  expect(listed.status).toBe(0);
+  expect(JSON.parse(listed.out)).toEqual({ sessions: [live] });
+  expect(await once.stdout.text()).toBe("");
+
+  await writeFile(join(workspace, "finish-context"), "");
+  expect((await result(run)).status).toBe(0);
+  const finished = await result(waiting);
+  expect(finished.status).toBe(0);
+  const final = {
+    ...session,
+    contextWindow: { used: 12, size: 256 },
+    status: "completed",
+    exitCode: 0,
+    finishedAt: expect.any(String),
+  };
+  expect(JSON.parse(finished.out)).toEqual({ sessions: [final] });
+  const terminal = await result(once);
+  expect(terminal.status).toBe(0);
+  expect(JSON.parse(terminal.out)).toEqual({ type: "status", session: final });
+  const observed = await waitForOutput(watching, (out) =>
+    out.includes('"status":"completed"'),
+  );
+  expect(JSON.parse(lines(observed).at(-1) ?? "")).toEqual({
+    type: "status",
+    session: final,
+  });
+}, 25_000);
+
+test("continuous watch emits a scoped snapshot followed by the session's status change", async () => {
+  const [mine, theirs] = await Promise.all([
+    startCli([...dispatch, "--model", "alternate"], "owner", "wait"),
+    startCli(dispatch, "another", "wait"),
+  ]);
+  await Promise.all(
+    [mine, theirs].map((run) => waitForOutput(run, (out) => out === "ready")),
+  );
+
+  const watching = await startCli(watch, "owner");
+  const initial = await waitForOutput(watching, (out) => out.includes("\n"));
+  const first = lines(initial).map((line) => JSON.parse(line));
+  expect(first).toEqual([
+    {
+      type: "snapshot",
+      sessions: [
+        expect.objectContaining({
+          dispatcher: "owner",
+          status: "running",
+          target: "codex",
+          selection: {
+            requested: { model: "alternate", effort: null },
+            confirmed: { model: "alternate", effort: "low" },
+          },
+        }),
+      ],
+    },
+  ]);
+  const [session]: SessionRecord[] = first[0].sessions;
+  const once = await startCli(
+    [...watch, "--once", "--id", session.id],
+    "owner",
+  );
+  expect(watching.child.exitCode).toBeNull();
+
+  theirs.child.kill("SIGTERM");
+  expect(await theirs.child.exited).toBe(143);
+  mine.child.kill("SIGTERM");
+  expect(await mine.child.exited).toBe(143);
+  const changed = await waitForOutput(
+    watching,
+    (out) => out.split("\n").length >= 3,
+  );
+  const statusEvent = {
+    type: "status",
+    session: {
+      ...session,
+      status: "interrupted",
+      finishedAt: expect.any(String),
+      exitCode: 143,
+    },
+  };
+  expect(lines(changed).map((line) => JSON.parse(line))).toEqual([
+    ...first,
+    statusEvent,
+  ]);
+  const finished = await result(once);
+  expect({ status: finished.status, err: finished.err }).toEqual({
+    status: 0,
+    err: "",
+  });
+  expect(lines(finished.out).map((line) => JSON.parse(line))).toEqual([
+    statusEvent,
+  ]);
+  expect(watching.child.exitCode).toBeNull();
+  watching.child.kill("SIGTERM");
+  expect((await result(watching)).err).toBe("");
+}, 25_000);

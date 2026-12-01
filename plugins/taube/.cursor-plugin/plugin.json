@@ -1,9 +1,0 @@
-{
-  "name": "taube",
-  "version": "0.1.7",
-  "description": "Dispatch coding agents from the terminal with Taube.",
-  "author": {
-    "name": "Taube contributors"
-  },
-  "license": "MIT"
-}

@@ -1,12 +1,31 @@
+import { accessSync, constants as fsConstants, statSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { executableOnPath, type Target } from "./targets.ts";
+import { delimiter, dirname, join, resolve } from "node:path";
+import type { Target } from "./targets.ts";
 
 // Pinned fallback releases for adapters missing from PATH.
 const packages = {
   codex: "@agentclientprotocol/codex-acp@1.13.1",
   claude: "@agentclientprotocol/claude-agent-acp@0.95.0",
 } as const;
+
+export function executableOnPath(command: string) {
+  const extensions =
+    process.platform === "win32"
+      ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";")
+      : [""];
+  for (const directory of (process.env.PATH ?? "").split(delimiter)) {
+    for (const extension of extensions) {
+      const candidate = resolve(directory, command + extension);
+      try {
+        accessSync(candidate, fsConstants.X_OK);
+        if (statSync(candidate).isFile()) return candidate;
+      } catch {
+        // Continue searching PATH.
+      }
+    }
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -78,10 +97,17 @@ async function packageLauncher(spec: string, launcher: string) {
   return { command: process.execPath, args: [entry, ...args] };
 }
 
+export type Adapter = {
+  source: "worktree-override" | "path" | "pinned-npx";
+  command: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+};
+
 export async function resolveAdapter(
   target: Target,
   cwd: string,
-): Promise<{ command: string; args: string[]; env: NodeJS.ProcessEnv }> {
+): Promise<Adapter> {
   const codexPath =
     target.id === "codex" && process.env.CODEX_PATH === undefined
       ? executableOnPath("codex")
@@ -97,14 +123,15 @@ export async function resolveAdapter(
       throw new Error(
         "On Windows, set the adapter command to a native executable or an interpreter.",
       );
-    return { command, args, env };
+    return { source: "worktree-override", command, args, env };
   }
 
   const command = executableOnPath(target.launcher);
   if (target.id === "codex" || target.id === "claude") {
     if (command && !requiresWindowsShell(command))
-      return { command, args: [], env };
+      return { source: "path", command, args: [], env };
     return {
+      source: "pinned-npx",
       ...(await packageLauncher(packages[target.id], target.launcher)),
       env,
     };
@@ -116,6 +143,5 @@ export async function resolveAdapter(
       `Install ${target.launcher} as a native Windows executable.`,
     );
 
-  const args = target.id === "grok" ? ["agent", "stdio"] : ["acp"];
-  return { command, args, env };
+  return { source: "path", command, args: ["agent", "stdio"], env };
 }

@@ -1,7 +1,7 @@
 {
   "name": "@losoft/taube",
-  "version": "0.1.7",
-  "description": "Delegate a coding task to Codex, Claude Code, Grok Build, or Cursor over the Agent Client Protocol.",
+  "version": "0.1.8",
+  "description": "Delegate a coding task to Codex, Claude Code, or Grok Build over the Agent Client Protocol.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -18,8 +18,7 @@
     "dist",
     "plugins",
     ".agents/plugins",
-    ".claude-plugin",
-    ".cursor-plugin"
+    ".claude-plugin"
   ],
   "packageManager": "bun@1.4.2",
   "engines": {

@@ -1,73 +1,290 @@
-import type {
-  ClientContext,
-  NewSessionResponse,
-  SessionConfigOption,
+import {
+  type ClientContext,
+  type NewSessionResponse,
+  PROTOCOL_VERSION,
+  RequestError,
+  type SessionConfigOption,
 } from "@agentclientprotocol/sdk";
+import { ModeError } from "./permission.ts";
+import type { DispatcherLocation, Selection } from "./sessions.ts";
 import type { Target } from "./targets.ts";
 
-export type DirectOptions = {
+export type DirectOptions = DispatcherLocation & {
+  prompt?: string;
+  promptFile?: string;
+  output?: "text" | "json";
   cwd?: string;
   model?: string;
   effort?: string;
+  acceptEdits?: boolean;
   dispatcher?: string | null;
+  requestId?: string;
+  resume?: { sourceId: string; acpSessionId: string };
 };
 
 // Older adapters advertise this extension in session/new.
 type LegacyModels = {
-  models?: { availableModels?: { modelId: string }[] };
+  models?: { currentModelId?: string; availableModels?: { modelId: string }[] };
 };
+type ModelMetadata = LegacyModels & Pick<NewSessionResponse, "configOptions">;
 
-async function setOption(
+export async function openSession(
   agent: ClientContext,
-  sessionId: string,
-  option: SessionConfigOption | undefined,
-  flag: string,
-  value: string,
+  cwd: string,
+  acpSessionId?: string,
 ) {
-  if (
-    option?.type !== "select" ||
-    !option.options.some((entry) =>
-      "group" in entry
-        ? entry.options.some((choice) => choice.value === value)
-        : entry.value === value,
-    )
-  )
-    throw new Error(`The adapter does not advertise --${flag} ${value}.`);
-  const result = await agent.request("session/set_config_option", {
-    sessionId,
-    configId: option.id,
-    value,
+  const init = await agent.request("initialize", {
+    protocolVersion: PROTOCOL_VERSION,
+    clientCapabilities: {},
   });
-  return result.configOptions;
+  if (init?.protocolVersion !== PROTOCOL_VERSION)
+    throw new Error(
+      `Unsupported ACP protocol version: ${init?.protocolVersion}.`,
+    );
+  if (acpSessionId !== undefined) {
+    if (init.agentCapabilities?.loadSession !== true)
+      throw new Error("The adapter does not support session/load.");
+    const loaded = await agent.request("session/load", {
+      cwd,
+      mcpServers: [],
+      sessionId: acpSessionId,
+    });
+    return { ...loaded, sessionId: acpSessionId };
+  }
+  const session = await agent.request("session/new", { cwd, mcpServers: [] });
+  if (typeof session?.sessionId !== "string" || !session.sessionId)
+    throw new Error("The adapter did not return an ACP session ID.");
+  return session;
 }
 
-export async function configureSession(
-  agent: ClientContext,
+function modelSelector(options: SessionConfigOption[]) {
+  return (
+    options.find((option) => option.id === "model") ??
+    options.find((option) => option.category === "model")
+  );
+}
+
+function effortSelector(options: SessionConfigOption[], target: Target) {
+  return (
+    options.find((option) => option.id === target.effortOption) ??
+    options.find((option) => option.category === "thought_level")
+  );
+}
+
+function currentId(value: unknown) {
+  return typeof value === "string" && value.trim() ? value : null;
+}
+
+function currentValue(selector: SessionConfigOption | undefined) {
+  return selector?.type === "select" ? currentId(selector.currentValue) : null;
+}
+
+function modeSelector(options: SessionConfigOption[], id?: string) {
+  return options.find(
+    (option) =>
+      (id === undefined || option.id === id) &&
+      (option.category === "mode" ||
+        (option.id === "mode" && option.category == null)),
+  );
+}
+
+function optionValues(option: SessionConfigOption) {
+  if (option.type !== "select") return null;
+  return option.options.flatMap((entry) =>
+    "group" in entry
+      ? entry.options.map((choice) => choice.value)
+      : [entry.value],
+  );
+}
+
+export function advertisedModelIds(session: ModelMetadata) {
+  const selector = modelSelector(session.configOptions ?? []);
+  const values = selector
+    ? optionValues(selector)
+    : session.models?.availableModels?.map((choice) => choice.modelId);
+  if (!values) return null;
+  // The SDK exposes typed responses, but peers can send malformed metadata.
+  if (!values.every((id) => typeof id === "string" && id.trim()))
+    throw new Error("The adapter returned invalid model IDs.");
+  return [...new Set(values)];
+}
+
+export function advertisedModeIds(session: NewSessionResponse) {
+  // Mode metadata is optional. A malformed mode list must not hide valid models.
+  try {
+    const options = session.configOptions ?? [];
+    const selector =
+      options.find((option) => option.category === "mode") ??
+      options.find((option) => option.id === "mode");
+    const values =
+      (selector && optionValues(selector)) ??
+      session.modes?.availableModes.map((mode) => mode.id);
+    if (values?.every((id) => typeof id === "string" && id.trim()))
+      return [...new Set(values)];
+  } catch {
+    // Omit mode IDs when the peer sends invalid metadata.
+  }
+}
+
+function verifyValue(
+  flag: "model" | "effort",
+  requested: string | null,
+  confirmed: string | null,
+) {
+  if (requested !== null && confirmed !== null && confirmed !== requested)
+    throw new Error(
+      `Requested --${flag} ${requested}, but the adapter confirmed ${confirmed}.`,
+    );
+}
+
+export function verifySelection({ requested, confirmed }: Selection) {
+  verifyValue("model", requested.model, confirmed.model);
+  verifyValue("effort", requested.effort, confirmed.effort);
+}
+
+export function sessionConfiguration(
   session: NewSessionResponse & LegacyModels,
   target: Target,
-  { model, effort }: DirectOptions,
 ) {
-  const { sessionId } = session;
   let options = session.configOptions ?? [];
-  if (model) {
-    const selector =
-      options.find((option) => option.id === "model") ??
-      options.find((option) => option.category === "model");
-    if (
-      !selector &&
-      session.models?.availableModels?.some(
-        (choice) => choice.modelId === model,
-      )
+  let legacyModel: string | null = null;
+  let effectiveMode: string | null = null;
+  let modeConfigId: string | undefined;
+  function applyOptions(
+    snapshot: SessionConfigOption[],
+    currentModelId?: string | null,
+  ) {
+    options = snapshot;
+    const mode = modeSelector(options, modeConfigId);
+    if (mode || modeConfigId !== undefined) effectiveMode = currentValue(mode);
+    const selector = modelSelector(options);
+    // A modern model selector supersedes legacy state from an earlier reply.
+    if (selector) legacyModel = null;
+    else if (currentModelId !== undefined) legacyModel = currentModelId;
+    return {
+      model: currentValue(selector) ?? currentModelId ?? legacyModel,
+      effort: currentValue(effortSelector(options, target)),
+    };
+  }
+  async function selectOption(
+    agent: ClientContext,
+    selector: SessionConfigOption,
+    value: string,
+  ) {
+    const before = options;
+    const result = await agent.request("session/set_config_option", {
+      sessionId: session.sessionId,
+      configId: selector.id,
+      value,
+    });
+    // A session/update can supply the fresh snapshot before a bare acknowledgement.
+    return applyOptions(
+      result?.configOptions ?? (options === before ? [] : options),
+    );
+  }
+  async function selectLegacyModel(agent: ClientContext, modelId: string) {
+    const before = options;
+    legacyModel = null;
+    const result = await agent.request<
+      ModelMetadata & { currentModelId?: string }
+    >("session/set_model", { sessionId: session.sessionId, modelId });
+    legacyModel = currentId(
+      result?.models?.currentModelId ?? result?.currentModelId,
+    );
+    if (result?.configOptions || before !== options)
+      return applyOptions(result?.configOptions ?? options, legacyModel);
+    // Keep advertised effort choices for a later setter. The pre-switch
+    // defaults cannot confirm the state of the newly selected model.
+    return { model: legacyModel, effort: null };
+  }
+  return {
+    initial: applyOptions(options, currentId(session.models?.currentModelId)),
+    applyOptions,
+    modeChanged(mode: string) {
+      effectiveMode = mode;
+    },
+    verifyAcceptEdits() {
+      if (effectiveMode !== "acceptEdits")
+        throw new ModeError("mode_unconfirmed");
+    },
+    async configureAcceptEdits(
+      agent: ClientContext,
+      report: (confirmed: Selection["confirmed"]) => Promise<void>,
     ) {
-      await agent.request("session/set_model", { sessionId, modelId: model });
-    } else {
-      options = await setOption(agent, sessionId, selector, "model", model);
-    }
-  }
-  if (effort) {
-    const selector =
-      options.find((option) => option.id === target.effortOption) ??
-      options.find((option) => option.category === "thought_level");
-    await setOption(agent, sessionId, selector, "effort", effort);
-  }
+      const modeId = "acceptEdits";
+      const selector = modeSelector(options);
+      if (
+        target.id !== "claude" ||
+        !(selector
+          ? optionValues(selector)?.includes(modeId)
+          : session.modes?.availableModes?.some((mode) => mode.id === modeId))
+      )
+        throw new ModeError("mode_unavailable");
+      // Only a fresh effective value from the setter or a session update
+      // can confirm this request, including when the initial value matched.
+      effectiveMode = null;
+      modeConfigId = selector?.id;
+      let snapshot: SessionConfigOption[] | null | undefined;
+      try {
+        if (selector) {
+          const result = await agent.request("session/set_config_option", {
+            sessionId: session.sessionId,
+            configId: selector.id,
+            value: modeId,
+          });
+          snapshot = result?.configOptions;
+        } else {
+          await agent.request("session/set_mode", {
+            sessionId: session.sessionId,
+            modeId,
+          });
+        }
+      } catch (error) {
+        throw new ModeError(
+          "mode_unconfirmed",
+          error instanceof RequestError ? error.code : undefined,
+        );
+      }
+      if (snapshot) {
+        const reported = currentValue(modeSelector(snapshot, modeConfigId));
+        if (effectiveMode !== null && effectiveMode !== reported)
+          throw new ModeError("mode_unconfirmed");
+        await report(applyOptions(snapshot));
+      }
+      this.verifyAcceptEdits();
+    },
+    async configure(
+      agent: ClientContext,
+      { model, effort }: Selection["requested"],
+      report: (confirmed: Selection["confirmed"]) => Promise<void>,
+    ) {
+      if (model !== null) {
+        const ids = advertisedModelIds({
+          configOptions: options,
+          models: session.models,
+        });
+        if (!ids?.includes(model)) {
+          const hint = ids?.length
+            ? `Advertised models: ${ids.map((id) => JSON.stringify(id)).join(", ")}.`
+            : `Run taube surfaces ${target.id} --models in the dispatch working directory.`;
+          throw new Error(
+            `The adapter does not advertise --model ${JSON.stringify(model)}. ${hint}`,
+          );
+        }
+        const selector = modelSelector(options);
+        const confirmed = selector
+          ? await selectOption(agent, selector, model)
+          : await selectLegacyModel(agent, model);
+        await report(confirmed);
+        verifyValue("model", model, confirmed.model);
+      }
+      if (effort !== null) {
+        const selector = effortSelector(options, target);
+        if (!selector || !optionValues(selector)?.includes(effort))
+          throw new Error(`The adapter does not advertise --effort ${effort}.`);
+        const confirmed = await selectOption(agent, selector, effort);
+        await report(confirmed);
+      }
+    },
+  };
 }

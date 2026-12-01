@@ -1,74 +1,78 @@
-import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { constants } from "node:os";
 import { resolve } from "node:path";
-import { Writable } from "node:stream";
-import { text } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   client,
   ndJsonStream,
-  PROTOCOL_VERSION,
   RequestError,
   type StopReason,
 } from "@agentclientprotocol/sdk";
+import { adapterOutput, shutdownGrace, stopAdapter } from "./acp-process.ts";
 import { resolveAdapter } from "./adapter.ts";
 import { recordAuth } from "./auth-state.ts";
-import { configureSession, type DirectOptions } from "./direct-session.ts";
+import {
+  type DirectOptions,
+  openSession,
+  sessionConfiguration,
+  verifySelection,
+} from "./direct-session.ts";
+import { FinalResponseCapture } from "./final-response.ts";
 import { taubeHome } from "./home.ts";
-import { startSession } from "./sessions.ts";
+import {
+  type DispatchFailure,
+  ModeError,
+  PermissionTools,
+} from "./permission.ts";
+import { readPrompt } from "./prompt.ts";
+import { type FollowUp, openSessionChannel } from "./session-channel.ts";
+import { initialSelection, type Selection, startSession } from "./sessions.ts";
 import type { Target } from "./targets.ts";
-
-const shutdownGrace = 300;
-
-async function stopAdapter(child: ChildProcess, exited: Promise<unknown>) {
-  if (!child.pid) return;
-  if (process.platform === "win32") {
-    if (child.exitCode === null && child.signalCode === null) {
-      // Windows has no POSIX process groups. Terminate the tree while its root exists.
-      await new Promise<void>((done) =>
-        execFile(
-          "taskkill.exe",
-          ["/PID", String(child.pid), "/T", "/F"],
-          {
-            timeout: 2000,
-            windowsHide: true,
-          },
-          () => done(),
-        ),
-      );
-      child.kill();
-    }
-    return;
-  }
-  // npm launchers may exit while their adapter or agent still owns a pipe.
-  const group = -child.pid;
-  const signalGroup = (signal: NodeJS.Signals) => {
-    try {
-      process.kill(group, signal);
-      return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-      throw error;
-    }
-  };
-  if (signalGroup("SIGTERM")) {
-    await Promise.race([
-      exited,
-      delay(shutdownGrace, undefined, { ref: false }),
-    ]);
-    signalGroup("SIGKILL");
-  }
-}
+import { openTurnJournal } from "./turn-journal.ts";
 
 type SessionHandle = Awaited<ReturnType<typeof startSession>>;
+type TurnJournal = Awaited<ReturnType<typeof openTurnJournal>>;
 type Outcome = {
   status: "completed" | "failed" | "interrupted";
   exitCode: number;
+  error: string | null;
+  failure?: DispatchFailure;
 };
 
+class FollowUpQueue {
+  compactAvailable = false;
+  private pending:
+    | { request: FollowUp; messageId: string; ready: Promise<void> }[]
+    | null = [];
+
+  async accept(request: FollowUp, messageId: string, journal: TurnJournal) {
+    if (!this.pending || this.pending.length >= 16) return false;
+    if (request.type === "compact" && !this.compactAvailable)
+      return "unsupported" as const;
+    // Reserve the slot before yielding. Concurrent sends keep their arrival
+    // order even when their journal writes share a flush.
+    const ready = journal.queue(messageId);
+    this.pending.push({ request, messageId, ready });
+    await ready;
+    return true;
+  }
+
+  next() {
+    return this.pending?.shift();
+  }
+
+  close() {
+    this.pending = null;
+  }
+}
+
 function signalOutcome(signal: NodeJS.Signals): Outcome {
-  console.error(`taube: interrupted (${signal})`);
-  return { status: "interrupted", exitCode: 128 + constants.signals[signal] };
+  return {
+    status: "interrupted",
+    exitCode: 128 + constants.signals[signal],
+    error: `interrupted (${signal})`,
+  };
 }
 
 async function rememberAuth(target: Target, authenticated: boolean) {
@@ -85,60 +89,175 @@ async function rememberAuth(target: Target, authenticated: boolean) {
 export async function runDirectAcp(
   target: Target,
   options: DirectOptions,
+  onRegistered?: (sessionId: string) => Promise<void>,
 ): Promise<number> {
-  if (options.effort && !target.effortOption)
-    throw new Error(
-      "Cursor does not support a separate --effort setting. Use --model with an advertised Cursor model variant.",
-    );
-  const cwd = resolve(options.cwd ?? ".");
-  const instruction = await text(process.stdin);
-  if (!instruction.trim())
-    throw new Error("Supply a non-empty instruction on stdin.");
-
   const controller = new AbortController();
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   const onSignal = (signal: NodeJS.Signals) => controller.abort(signal);
   for (const signal of signals) process.on(signal, onSignal);
+  const followUps = new FollowUpQueue();
+  const journalReady = Promise.withResolvers<TurnJournal | undefined>();
+  const selection = initialSelection(options);
+  let channel: Awaited<ReturnType<typeof openSessionChannel>> | undefined;
   let record: SessionHandle | undefined;
-  let outcome: Outcome = { status: "failed", exitCode: 1 };
+  let journal: TurnJournal | undefined;
+  let resumeLock: { close(): void } | undefined;
+  let registered = false;
+  const chunks: string[] | undefined =
+    options.output === "json" ? [] : undefined;
+  let outcome: Outcome;
   try {
-    record = await startSession(target.id, cwd, options.dispatcher ?? null);
+    const cwd = resolve(options.cwd ?? ".");
+    const instruction = await readPrompt(options, controller.signal);
+    controller.signal.throwIfAborted();
+    if (options.resume) {
+      const { acquireResume } = await import("./session-resume.ts");
+      resumeLock = await acquireResume(
+        target.id,
+        cwd,
+        options.dispatcher ?? null,
+        options.resume,
+      );
+    }
+    const id = randomUUID();
+    try {
+      channel = await openSessionChannel(id, async (request, messageId) => {
+        const writer = await journalReady.promise;
+        return (
+          !!writer &&
+          !controller.signal.aborted &&
+          followUps.accept(request, messageId, writer)
+        );
+      });
+    } catch {
+      // The ACP connection can still serve the initial prompt without local IPC.
+      console.error(
+        "taube: local IPC unavailable. This dispatch cannot accept follow-up messages.",
+      );
+    }
+    controller.signal.throwIfAborted();
+    record = await startSession(
+      target.id,
+      cwd,
+      options.dispatcher ?? null,
+      id,
+      {
+        requestId: options.requestId,
+        resumedFromSessionId: options.resume?.sourceId,
+        selection,
+        dispatcherCwd: options.dispatcherCwd,
+        dispatcherProject: options.dispatcherProject,
+      },
+    );
+    journal = await openTurnJournal(id);
+    journalReady.resolve(journal);
+    if (onRegistered) {
+      controller.signal.throwIfAborted();
+      await onRegistered(id);
+      registered = true;
+    }
     outcome = await runAdapter(
       target,
-      options,
       instruction,
       cwd,
       record,
       controller.signal,
+      chunks,
+      followUps,
+      journal,
+      options,
     );
   } catch (error) {
-    if (!controller.signal.aborted) throw error;
+    outcome = {
+      status: "failed",
+      exitCode: 1,
+      failure: error instanceof ModeError ? error.failure : undefined,
+      error:
+        (error instanceof Error ? error.message : String(error)) ||
+        "Dispatch failed.",
+    };
   } finally {
+    followUps.close();
+    journalReady.resolve(undefined);
+    try {
+      await channel?.close();
+    } catch (error) {
+      console.error(
+        "taube: could not close the session channel:",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+  try {
     if (controller.signal.aborted)
       outcome = signalOutcome(controller.signal.reason);
     try {
-      await record?.finish(outcome.status, outcome.exitCode);
+      await journal?.close(outcome.status);
     } catch (error) {
-      if (outcome.exitCode === 0) outcome = { status: "failed", exitCode: 1 };
-      console.error(
-        "taube: could not finish session record:",
-        error instanceof Error ? error.message : String(error),
-      );
-    } finally {
-      for (const signal of signals) process.off(signal, onSignal);
+      const message = `could not finish turn journal: ${error instanceof Error ? error.message : String(error)}`;
+      if (outcome.exitCode === 0)
+        outcome = { status: "failed", exitCode: 1, error: message };
+      else console.error(`taube: ${message}`);
     }
+    const reportedModel =
+      outcome.status === "completed" ? journal?.reportedModel : undefined;
+    try {
+      await record?.finish(outcome.status, outcome.exitCode, {
+        failure: outcome.failure,
+        reportedModel,
+      });
+    } catch (error) {
+      const message = `could not finish session record: ${error instanceof Error ? error.message : String(error)}`;
+      if (outcome.exitCode === 0)
+        outcome = { status: "failed", exitCode: 1, error: message };
+      else console.error(`taube: ${message}`);
+    }
+    if (outcome.status === "completed") await rememberAuth(target, true);
+    if (onRegistered && !registered)
+      throw new Error(outcome.error ?? "Dispatch registration failed.");
+    if (outcome.error) {
+      const request =
+        options.requestId === undefined
+          ? ""
+          : ` requestId=${JSON.stringify(options.requestId)}`;
+      const context = outcome.failure
+        ? ` [${outcome.failure.code} target=${target.id}${request}]`
+        : "";
+      console.error(`taube: ${outcome.error}${context}`);
+    }
+    if (chunks)
+      console.log(
+        JSON.stringify({
+          target: target.id,
+          sessionId: record?.id ?? null,
+          requestId: options.requestId,
+          resumedFromSessionId: options.resume?.sourceId,
+          acpSessionId: record?.acpSessionId ?? null,
+          selection: record?.selection ?? selection,
+          ...outcome,
+          text: chunks.join(""),
+          reportedModel,
+          finalResponse:
+            outcome.status === "completed" ? journal?.finalResponse : undefined,
+        }),
+      );
+  } finally {
+    resumeLock?.close();
+    for (const signal of signals) process.off(signal, onSignal);
   }
-  if (outcome.status === "completed") await rememberAuth(target, true);
   return outcome.exitCode;
 }
 
 async function runAdapter(
   target: Target,
-  options: DirectOptions,
   instruction: string,
   cwd: string,
   record: SessionHandle,
   signal: AbortSignal,
+  chunks: string[] | undefined,
+  followUps: FollowUpQueue,
+  journal: TurnJournal,
+  { acceptEdits, resume }: Pick<DirectOptions, "acceptEdits" | "resume">,
 ): Promise<Outcome> {
   signal.throwIfAborted();
   const adapter = await resolveAdapter(target, cwd);
@@ -162,49 +281,145 @@ async function runAdapter(
     });
   });
   let sessionId: string | undefined;
-  let prompting = false;
-  let attaching: Promise<void> | undefined;
-  let permissionDenied = false;
+  // session/new can advertise commands before we know which session it opened.
+  const earlyCompact = new Set<string>();
+  let capture: FinalResponseCapture | undefined;
+  const usageModels = new Set<string>();
+  let configuration: ReturnType<typeof sessionConfiguration> | undefined;
+  let finished = false;
+  let saving: Promise<void> | undefined;
+  const report = async (confirmed: Selection["confirmed"]) => {
+    if (!finished) {
+      saving = record.confirm(confirmed);
+      await saving;
+    }
+  };
+  const tools = new PermissionTools();
+  let permissionDenied: ReturnType<PermissionTools["denied"]> | undefined;
   let graceTimer: NodeJS.Timeout | undefined;
   const failAfterGrace = (reason: Error) => {
     graceTimer ??= setTimeout(() => fail(reason), shutdownGrace);
   };
 
   let flushed = Promise.resolve();
+  let persisted = Promise.resolve();
+  const persist = (write: Promise<void>) => {
+    if (persisted === write) return;
+    persisted = write;
+    void write.catch(fail);
+  };
+  let pendingPrompt:
+    | {
+        text: string;
+        messageId?: string;
+        earlyText: string;
+        capture: FinalResponseCapture;
+      }
+    | undefined;
+  let promptWrite = Promise.resolve();
+  const writeText = (chunk: string) => {
+    if (chunks) {
+      chunks.push(chunk);
+      return;
+    }
+    flushed = new Promise<void>((done) => {
+      process.stdout.write(chunk, (error) => {
+        if (error) fail(error);
+        done();
+      });
+    });
+  };
   // Gate reads from the child on downstream writes. This also bounds queued
   // updates when the SDK consumes its NDJSON input faster than stdout drains.
-  const bytes = child.stdout[Symbol.asyncIterator]();
-  const input = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      await flushed;
-      const next = await bytes.next();
-      if (next.done) controller.close();
-      else controller.enqueue(next.value);
-    },
-    cancel() {
-      child.stdout.destroy();
+  const input = adapterOutput(child.stdout, async () => {
+    await Promise.all([
+      flushed,
+      journal.backpressure,
+      saving,
+      pendingPrompt?.earlyText ? promptWrite : undefined,
+    ]);
+  });
+  // A web stream made with Writable.toWeb can acknowledge a small write
+  // before the pipe reports EPIPE. Confirm each envelope at the pipe instead.
+  const output = new WritableStream<Uint8Array>({
+    write(bytes) {
+      return new Promise<void>((done, reject) => {
+        child.stdin.write(bytes, (error) => (error ? reject(error) : done()));
+      });
     },
   });
+  const transport = ndJsonStream(output, input);
+  const outbound = transport.writable.getWriter();
   const connection = client()
     .onNotification("session/update", ({ params }) => {
       const { update } = params;
       if (
-        prompting &&
-        params.sessionId === sessionId &&
-        update.sessionUpdate === "agent_message_chunk" &&
-        update.content.type === "text"
+        finished ||
+        (sessionId !== undefined && params.sessionId !== sessionId)
+      )
+        return;
+      if (
+        update.sessionUpdate === "tool_call" ||
+        update.sessionUpdate === "tool_call_update"
       ) {
-        const chunk = update.content.text;
-        flushed = new Promise<void>((done) => {
-          process.stdout.write(chunk, (error) => {
-            if (error) fail(error);
-            done();
-          });
-        });
+        tools.update(params.sessionId, update);
+        return;
+      }
+      if (update.sessionUpdate === "available_commands_update") {
+        const available =
+          Array.isArray(update.availableCommands) &&
+          update.availableCommands.some(
+            (command) => command?.name === "compact",
+          );
+        if (sessionId !== undefined) followUps.compactAvailable = available;
+        else if (available) earlyCompact.add(params.sessionId);
+        else earlyCompact.delete(params.sessionId);
+        return;
+      }
+      if (sessionId === undefined) return;
+      if (update.sessionUpdate === "current_mode_update") {
+        configuration?.modeChanged(update.currentModeId);
+        return;
+      }
+      if (update.sessionUpdate === "usage_update") {
+        // Claude reports the model that produced the usage separately from its selection alias.
+        const model = update._meta?.["_claude/model"];
+        if (
+          capture &&
+          target.id === "claude" &&
+          typeof model === "string" &&
+          /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}$/u.test(model) &&
+          usageModels.size < 2
+        )
+          usageModels.add(model);
+        const write = record.reportContextWindow(update);
+        if (write) {
+          saving = write;
+          void write.catch(fail);
+        }
+        return;
+      }
+      if (configuration && update.sessionUpdate === "config_option_update") {
+        void report(configuration.applyOptions(update.configOptions)).catch(
+          fail,
+        );
+        return;
+      }
+      if (capture && update.sessionUpdate === "agent_message_chunk") {
+        capture.add(update);
+        if (update.content.type !== "text") return;
+        // An update can race the pipe's write callback. It belongs in the
+        // journal only after the prompt itself has been delivered.
+        if (pendingPrompt) pendingPrompt.earlyText += update.content.text;
+        else persist(journal.text(update.content.text));
+        writeText(update.content.text);
       }
     })
-    .onRequest("session/request_permission", () => {
-      permissionDenied = true;
+    .onRequest("session/request_permission", ({ params }) => {
+      permissionDenied ??= params.toolCall
+        ? tools.denied(params.sessionId, params.toolCall)
+        : {};
+      followUps.close();
       failAfterGrace(
         new Error(
           "The adapter requested permission during a non-interactive dispatch.",
@@ -212,9 +427,33 @@ async function runAdapter(
       );
       return { outcome: { outcome: "cancelled" } };
     })
-    .connect(ndJsonStream(Writable.toWeb(child.stdin), input));
+    .connect({
+      readable: transport.readable,
+      writable: new WritableStream({
+        async write(message) {
+          const prompt =
+            "method" in message && message.method === "session/prompt"
+              ? pendingPrompt
+              : undefined;
+          if (!prompt) return outbound.write(message);
+          promptWrite = (async () => {
+            if (finished || permissionDenied || signal.aborted)
+              throw new Error("Dispatch stopped before issuing the prompt.");
+            if (acceptEdits) configuration?.verifyAcceptEdits();
+            tools.clear();
+            capture = prompt.capture;
+            await outbound.write(message);
+            persist(journal.start(prompt.text, prompt.messageId));
+            if (prompt.earlyText) persist(journal.text(prompt.earlyText));
+            pendingPrompt = undefined;
+          })();
+          await promptWrite;
+        },
+      }),
+    });
   const { agent } = connection;
   const cancel = () => {
+    followUps.close();
     if (sessionId)
       void agent.notify("session/cancel", { sessionId }).catch(fail);
     failAfterGrace(new Error(`Interrupted (${signal.reason})`));
@@ -223,50 +462,103 @@ async function runAdapter(
   process.stdout.on("error", fail);
   child.stdin.on("error", fail);
   child.stdout.on("error", fail);
-  let finished = false;
   const onExit = async () => {
     // A launcher can exit with its output still buffered or with a descendant
     // holding stdout open. Allow all in-flight output to drain before treating
     // an open, idle pipe as an incomplete exchange.
     let pending: Promise<void>;
+    let writing: Promise<void>;
+    let savingRecord: Promise<void> | undefined;
     do {
       pending = flushed;
-      await pending;
+      writing = persisted;
+      savingRecord = saving;
+      await Promise.all([pending, writing, savingRecord]).catch(fail);
       await delay(shutdownGrace, undefined, { ref: false });
-    } while (!finished && pending !== flushed);
+    } while (
+      !finished &&
+      (pending !== flushed || writing !== persisted || savingRecord !== saving)
+    );
     if (!finished)
       fail(new Error("The adapter exited before completing the ACP exchange."));
   };
   child.once("exit", onExit);
 
   const run = async () => {
-    const init = await agent.request("initialize", {
-      protocolVersion: PROTOCOL_VERSION,
-      clientCapabilities: {},
-    });
-    if (init?.protocolVersion !== PROTOCOL_VERSION)
-      throw new Error(
-        `Unsupported ACP protocol version: ${init?.protocolVersion}.`,
-      );
-    const session = await agent.request("session/new", { cwd, mcpServers: [] });
-    if (typeof session?.sessionId !== "string" || !session.sessionId)
-      throw new Error("The adapter did not return an ACP session ID.");
+    const session = await openSession(agent, cwd, resume?.acpSessionId);
     if (finished) return;
     sessionId = session.sessionId;
-    attaching = record.attach(sessionId);
-    await attaching;
-    if (finished || signal.aborted) return;
-    await configureSession(agent, session, target, options);
+    followUps.compactAvailable = earlyCompact.has(sessionId);
+    earlyCompact.clear();
+    configuration = sessionConfiguration(session, target);
+    saving = record.attach(sessionId, configuration.initial);
+    await saving;
     if (finished || signal.aborted || permissionDenied) return;
-    prompting = true;
+    await configuration.configure(agent, record.selection.requested, report);
+    if (acceptEdits && !finished && !signal.aborted && !permissionDenied)
+      await configuration.configureAcceptEdits(agent, report);
+    if (finished || signal.aborted || permissionDenied) return;
+    let prompt = instruction;
+    let messageId: string | undefined;
     try {
-      const result = await agent.request("session/prompt", {
-        sessionId,
-        prompt: [{ type: "text", text: instruction }],
-      });
-      return result?.stopReason;
+      for (;;) {
+        verifySelection(record.selection);
+        if (acceptEdits) configuration.verifyAcceptEdits();
+        const turnCapture = new FinalResponseCapture();
+        usageModels.clear();
+        pendingPrompt = {
+          text: prompt,
+          earlyText: "",
+          messageId,
+          capture: turnCapture,
+        };
+        const result = await agent.request("session/prompt", {
+          sessionId,
+          prompt: [{ type: "text", text: prompt }],
+        });
+        capture = undefined;
+        await promptWrite;
+        if (finished) return;
+        if (pendingPrompt)
+          throw new Error("Prompt response preceded transmission.");
+        journal.setStopReason(
+          typeof result?.stopReason === "string" ? result.stopReason : null,
+          result?.stopReason === "end_turn" ? turnCapture.response() : null,
+          usageModels.size === 1
+            ? usageModels.values().next().value
+            : undefined,
+        );
+        if (
+          result?.stopReason !== "end_turn" ||
+          signal.aborted ||
+          permissionDenied
+        )
+          return result?.stopReason;
+        let next = followUps.next();
+        if (next === undefined) return result.stopReason;
+        await journal.end("completed");
+        for (;;) {
+          await next.ready;
+          if (finished || signal.aborted || permissionDenied) return;
+          await journal.sending(next.messageId);
+          if (finished || signal.aborted || permissionDenied) return;
+          if (next.request.type === "message" || followUps.compactAvailable) {
+            prompt =
+              next.request.type === "message" ? next.request.text : "/compact";
+            messageId = next.messageId;
+            break;
+          }
+          // A command can disappear while this item waits behind another turn.
+          await journal.discard(next.messageId);
+          next = followUps.next();
+          if (next === undefined) return result.stopReason;
+        }
+        writeText("\n");
+      }
     } finally {
-      prompting = false;
+      // Refuse new sends before yielding after the final queue check.
+      followUps.close();
+      capture = undefined;
       await flushed;
     }
   };
@@ -281,6 +573,7 @@ async function runAdapter(
     failure = error;
   } finally {
     finished = true;
+    followUps.close();
     child.off("exit", onExit);
     clearTimeout(graceTimer);
     connection.close();
@@ -299,20 +592,38 @@ async function runAdapter(
       child.stdin.destroy();
       child.stdout.destroy();
       clearTimeout(graceTimer);
-      if (signal.aborted && process.stdout.writableLength)
+      if (!chunks && signal.aborted && process.stdout.writableLength)
         process.stdout.destroy();
       process.stdout.off("error", fail);
       signal.removeEventListener("abort", cancel);
-      await attaching;
+      // An ACP error can reach us before the pipe reports a successful write.
+      // Settle its delivery evidence before the journal is closed.
+      await promptWrite.catch(() => {});
+      await saving;
     }
   }
 
   signal.throwIfAborted();
+  if (permissionDenied) {
+    const tool = [permissionDenied.toolKind, permissionDenied.toolTitle]
+      .filter(Boolean)
+      .join(" / ");
+    return {
+      status: "failed",
+      exitCode: 1,
+      error: `The adapter requested permission during a non-interactive dispatch.${tool ? ` Tool: ${tool}.` : ""}`,
+      failure: {
+        code: "permission_required",
+        ...permissionDenied,
+        acpErrorCode:
+          failure instanceof RequestError && Number.isSafeInteger(failure.code)
+            ? failure.code
+            : undefined,
+      },
+    };
+  }
+  if (failure instanceof ModeError) throw failure;
   if (exitSignal) return signalOutcome(exitSignal);
-  if (permissionDenied)
-    throw new Error(
-      "The adapter requested permission during a non-interactive dispatch.",
-    );
   if (failure instanceof RequestError && failure.code === -32000) {
     await rememberAuth(target, false);
     throw new Error(
@@ -321,17 +632,22 @@ async function runAdapter(
   }
   // Node also uses negative errno values when the child could not start.
   if (status !== null && status > 0) {
-    console.error(`taube: adapter exited with status ${status}`);
-    return { status: "failed", exitCode: status };
+    return {
+      status: "failed",
+      exitCode: status,
+      error: `adapter exited with status ${status}`,
+    };
   }
   if (failure) throw failure;
   if (!stopReason)
     throw new Error("The adapter returned an incomplete prompt response.");
   if (stopReason !== "end_turn") {
-    console.error(`taube: target stopped with ${stopReason}`);
-    return stopReason === "cancelled"
-      ? { status: "interrupted", exitCode: 130 }
-      : { status: "failed", exitCode: 1 };
+    const cancelled = stopReason === "cancelled";
+    return {
+      status: cancelled ? "interrupted" : "failed",
+      exitCode: cancelled ? 130 : 1,
+      error: `target stopped with ${stopReason}`,
+    };
   }
-  return { status: "completed", exitCode: 0 };
+  return { status: "completed", exitCode: 0, error: null };
 }

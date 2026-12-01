@@ -1,6 +1,6 @@
 # Taube repository instructions
 
-Taube provides native plugins for Codex, Claude Code, Grok, and Cursor. The Taube CLI connects to coding agents over the Agent Client Protocol (ACP).
+Taube provides native plugins for Codex, Claude Code, and Grok. The Taube CLI connects to coding agents over the Agent Client Protocol (ACP).
 
 - Use the native plugin format for each host.
 - Use the pinned ACP SDK for dispatch. Each invocation starts an adapter and opens a fresh session.

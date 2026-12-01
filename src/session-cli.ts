@@ -1,0 +1,408 @@
+import { execFile } from "node:child_process";
+import { isAbsolute } from "node:path";
+import { parseArgs } from "node:util";
+import { promptSource, readPrompt } from "./prompt.ts";
+import { compactSession, sendSessionMessage } from "./session-channel.ts";
+import { watchSessions } from "./session-watch.ts";
+import {
+  findSessionByRequestId,
+  listSessions,
+  matchesStatus,
+} from "./sessions.ts";
+import { targets } from "./targets.ts";
+
+export function findDispatcherProject(cwd: string): Promise<string> {
+  const env = { ...process.env };
+  // Discover the repository from the invocation directory.
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  delete env.GIT_COMMON_DIR;
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      ["rev-parse", "--show-toplevel"],
+      { cwd, env, timeout: 1000 },
+      (error, stdout) => {
+        const root = stdout.replace(/\n$/, "");
+        resolve(!error && isAbsolute(root) ? root : cwd);
+      },
+    );
+  });
+}
+
+export function currentDispatcher(explicit?: string): string | null {
+  if (explicit !== undefined) {
+    if (!explicit.trim())
+      throw new Error("--dispatcher needs a non-empty value");
+    return explicit;
+  }
+  if (process.env.TAUBE_DISPATCHER?.trim()) return process.env.TAUBE_DISPATCHER;
+  const codex = process.env.CODEX_THREAD_ID?.trim();
+  const claude = process.env.CLAUDE_CODE_SESSION_ID?.trim();
+  if (codex && !claude) return `codex:${codex}`;
+  if (claude && !codex) return `claude:${claude}`;
+  return null;
+}
+
+const scopeOptions = {
+  dispatcher: { type: "string" },
+  mine: { type: "boolean" },
+  all: { type: "boolean" },
+} as const;
+
+function sessionScope(values: {
+  dispatcher?: string;
+  mine?: boolean;
+  all?: boolean;
+}) {
+  if (
+    [values.mine, values.all, values.dispatcher !== undefined].filter(Boolean)
+      .length > 1
+  )
+    throw new Error("Choose one of --mine, --dispatcher ID or --all.");
+  const dispatcher = values.all ? null : currentDispatcher(values.dispatcher);
+  if (!values.all && dispatcher === null)
+    throw new Error(
+      "Could not identify the current dispatcher. Use --dispatcher ID to select a dispatcher or --all to include every dispatcher.",
+    );
+  return dispatcher;
+}
+
+async function resolveSession(
+  dispatcher: string | null,
+  id: string | undefined,
+  requestId: string | undefined,
+) {
+  if (requestId !== undefined && !requestId.trim())
+    throw new Error("--request-id needs a non-empty value");
+  const sessions = await listSessions();
+  const session =
+    requestId === undefined
+      ? sessions.find(
+          (entry) =>
+            entry.id === id &&
+            (dispatcher === null || entry.dispatcher === dispatcher),
+        )
+      : findSessionByRequestId(sessions, requestId, dispatcher);
+  if (!session)
+    throw new Error(
+      `Session ${requestId ?? id} was not found in the selected scope.`,
+    );
+  return session;
+}
+
+async function resumeSession(args: string[], help: string) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      dispatcher: scopeOptions.dispatcher,
+      mine: scopeOptions.mine,
+      "request-id": { type: "string", multiple: true },
+      prompt: { type: "string" },
+      "prompt-file": { type: "string" },
+      output: { type: "string" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (values.help) {
+    console.log(help);
+    return 0;
+  }
+  const output = values.output ?? "text";
+  if (output !== "text" && output !== "json")
+    throw new Error("--output must be text or json.");
+  try {
+    const ids = values["request-id"] ?? [];
+    if (positionals.length + ids.length !== 1 || positionals[0]?.trim() === "")
+      throw new Error("Usage: taube sessions resume (ID | --request-id NAME)");
+    const prompt = promptSource(values.prompt, values["prompt-file"]);
+    if (values.mine && values.dispatcher !== undefined)
+      throw new Error("Choose one of --mine or --dispatcher ID.");
+    const dispatcher = currentDispatcher(values.dispatcher);
+    if (dispatcher === null)
+      throw new Error(
+        "Could not identify the current dispatcher. Use --dispatcher ID to resume a session.",
+      );
+    const source = await resolveSession(dispatcher, positionals[0], ids[0]);
+    if (source.status !== "completed")
+      throw new Error(
+        `Session ${source.id} is ${source.status}. Resume requires a completed session.`,
+      );
+    if (typeof source.acpSessionId !== "string" || !source.acpSessionId.trim())
+      throw new Error("The source has no ACP session ID.");
+    if (!isAbsolute(source.cwd))
+      throw new Error("The source has no absolute working directory.");
+    const target = targets.find(({ id }) => id === source.target);
+    if (!target) throw new Error(`Unknown source target: ${source.target}.`);
+    const dispatcherCwd = process.cwd();
+    const { runDirectAcp } = await import("./direct-acp.ts");
+    return runDirectAcp(target, {
+      ...prompt,
+      output,
+      cwd: source.cwd,
+      dispatcher,
+      dispatcherCwd,
+      dispatcherProject: await findDispatcherProject(dispatcherCwd),
+      resume: { sourceId: source.id, acpSessionId: source.acpSessionId },
+    });
+  } catch (error) {
+    if (output === "json")
+      console.log(
+        JSON.stringify({
+          sessionId: null,
+          status: "failed",
+          exitCode: 1,
+          error: error instanceof Error ? error.message : String(error),
+          text: "",
+        }),
+      );
+    throw error;
+  }
+}
+
+async function queueFollowUp(
+  command: "send" | "compact",
+  args: string[],
+  help: string,
+) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      ...scopeOptions,
+      "request-id": { type: "string", multiple: true },
+      prompt: { type: "string" },
+      "prompt-file": { type: "string" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (values.help) {
+    console.log(help);
+    return 0;
+  }
+  const [id] = positionals;
+  const requestIds = values["request-id"] ?? [];
+  const requestId = requestIds.at(-1);
+  if (
+    command === "compact" &&
+    (values.prompt !== undefined || values["prompt-file"] !== undefined)
+  )
+    throw new Error("sessions compact takes no prompt.");
+  if (
+    (command === "compact" && requestIds.length > 1) ||
+    (requestId === undefined
+      ? positionals.length !== 1 || !id.trim()
+      : positionals.length !== 0)
+  )
+    throw new Error(
+      `Usage: taube sessions ${command} (ID | --request-id NAME)${command === "send" ? " [--prompt TEXT | --prompt-file FILE]" : ""}`,
+    );
+  const source = promptSource(values.prompt, values["prompt-file"]);
+  const dispatcher = sessionScope(values);
+  const session = await resolveSession(dispatcher, id, requestId);
+  if (session.status !== "running")
+    throw new Error(`Session ${requestId ?? id} is ${session.status}.`);
+  const messageId =
+    command === "compact"
+      ? await compactSession(session.id)
+      : await sendSessionMessage(session.id, await readPrompt(source));
+  console.log(
+    JSON.stringify({ sessionId: session.id, status: "queued", messageId }),
+  );
+  return 0;
+}
+
+async function streamJson(
+  events: (signal: AbortSignal) => AsyncIterable<unknown>,
+) {
+  const controller = new AbortController();
+  const close = () => controller.abort();
+  const fail = (error: Error) => controller.abort(error);
+  process.stdout.once("close", close);
+  process.stdout.on("error", fail);
+  try {
+    for await (const event of events(controller.signal)) {
+      await new Promise<void>((resolve, reject) => {
+        process.stdout.write(`${JSON.stringify(event)}\n`, (error) =>
+          error ? reject(error) : resolve(),
+        );
+      });
+    }
+  } catch (error) {
+    if (
+      (error as NodeJS.ErrnoException)?.code !== "EPIPE" &&
+      !controller.signal.aborted
+    )
+      throw error;
+  } finally {
+    process.stdout.off("close", close);
+    process.stdout.off("error", fail);
+  }
+  const reason = controller.signal.reason;
+  if (
+    reason instanceof Error &&
+    reason.name !== "AbortError" &&
+    (reason as NodeJS.ErrnoException).code !== "EPIPE"
+  )
+    throw reason;
+  return 0;
+}
+
+async function showTurns(args: string[], help: string) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      ...scopeOptions,
+      "request-id": { type: "string", multiple: true },
+      watch: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (values.help) {
+    console.log(help);
+    return 0;
+  }
+  const [id] = positionals;
+  const requestIds = values["request-id"] ?? [];
+  if (
+    positionals.length + requestIds.length !== 1 ||
+    (id !== undefined && !id.trim())
+  )
+    throw new Error(
+      "Usage: taube sessions turns (ID | --request-id NAME) [--watch] [--dispatcher ID | --mine | --all]",
+    );
+  const dispatcher = sessionScope(values);
+  const session = await resolveSession(dispatcher, id, requestIds[0]);
+  const { turnHistory } = await import("./turn-history.ts");
+  return streamJson((signal) =>
+    turnHistory(session, { watch: !!values.watch, signal }),
+  );
+}
+
+async function waitSessions(args: string[], help: string) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      ...scopeOptions,
+      "request-id": { type: "string", multiple: true },
+      "timeout-ms": { type: "string" },
+      any: { type: "boolean" },
+      "include-result": { type: "boolean" },
+      "include-response": { type: "boolean" },
+      "include-final-response": { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (values.help) {
+    console.log(help);
+    return 0;
+  }
+  const { waitForSessions } = await import("./sessions-wait.ts");
+  const result = await waitForSessions({
+    ids: positionals,
+    requestIds: values["request-id"] ?? [],
+    dispatcher: sessionScope(values),
+    timeout: values["timeout-ms"],
+    any: values.any,
+    includeResult: values["include-result"],
+    includeResponse: values["include-response"],
+    includeFinalResponse: values["include-final-response"],
+  });
+  console.log(JSON.stringify(result));
+  return 0;
+}
+
+async function prune(args: string[], help: string) {
+  const { values, tokens } = parseArgs({
+    args,
+    tokens: true,
+    options: {
+      ...scopeOptions,
+      "older-than": { type: "string" },
+      apply: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (values.help) {
+    console.log(help);
+    return 0;
+  }
+  for (const name of ["older-than", "dispatcher"]) {
+    if (tokens.filter((t) => t.kind === "option" && t.name === name).length > 1)
+      throw new Error(`Use --${name} only once.`);
+  }
+  const { pruneSessions } = await import("./sessions-prune.ts");
+  const result = await pruneSessions({
+    dispatcher: sessionScope(values),
+    olderThan: values["older-than"],
+    apply: !!values.apply,
+  });
+  console.log(JSON.stringify(result));
+  return result.failedIds.length ? 1 : 0;
+}
+
+export async function showSessions(args: string[], help: string) {
+  if (args[0] === "resume") return resumeSession(args.slice(1), help);
+  if (args[0] === "prune") return prune(args.slice(1), help);
+  if (args[0] === "turns") return showTurns(args.slice(1), help);
+  if (args[0] === "send" || args[0] === "compact")
+    return queueFollowUp(args[0], args.slice(1), help);
+  if (args[0] === "wait") return waitSessions(args.slice(1), help);
+  const watching = args[0] === "watch";
+  const { values } = parseArgs({
+    args: watching || args[0] === "list" ? args.slice(1) : args,
+    options: {
+      ...scopeOptions,
+      status: { type: "string" },
+      id: { type: "string" },
+      "request-id": { type: "string" },
+      once: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (values.help) {
+    console.log(help);
+    return 0;
+  }
+  const dispatcher = sessionScope(values);
+  const statuses = [
+    "running",
+    "finished",
+    "completed",
+    "failed",
+    "interrupted",
+  ];
+  const status = values.status;
+  if (status !== undefined && !statuses.includes(status))
+    throw new Error(`Choose a --status: ${statuses.join(", ")}.`);
+  const requestId = values["request-id"];
+  if (watching) {
+    if (values.id !== undefined && requestId !== undefined)
+      throw new Error("Choose one of --id ID or --request-id NAME.");
+    if (values.id !== undefined && !values.id.trim())
+      throw new Error("--id needs a Taube session ID.");
+    const id =
+      requestId === undefined
+        ? values.id
+        : (await resolveSession(dispatcher, undefined, requestId)).id;
+    return streamJson((signal) =>
+      watchSessions({ dispatcher, status, id, once: values.once, signal }),
+    );
+  }
+  if (requestId !== undefined)
+    throw new Error(
+      "Use --request-id with taube sessions send, compact, turns, watch or wait.",
+    );
+  if (values.id !== undefined || values.once)
+    throw new Error("Use --id and --once with taube sessions watch.");
+  const sessions = (await listSessions()).filter(
+    (session) =>
+      (dispatcher === null || session.dispatcher === dispatcher) &&
+      matchesStatus(session, status),
+  );
+  console.log(JSON.stringify({ sessions }, null, 2));
+  return 0;
+}
