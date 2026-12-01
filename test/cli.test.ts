@@ -25,7 +25,7 @@ beforeAll(async () => {
 });
 afterAll(() => rm(temporary, { recursive: true, force: true }));
 
-function startCli(args: string[], input = "", env?: Record<string, string>) {
+function startCli(args: string[], input = "", env?: NodeJS.ProcessEnv) {
   return Bun.spawn(
     [
       node,
@@ -35,12 +35,14 @@ function startCli(args: string[], input = "", env?: Record<string, string>) {
       ...args,
     ],
     {
+      cwd: temporary,
       env: {
         ...process.env,
         TAUBE_DISPATCHER: "cli-fixture",
-        ...env,
         HOME: temporary,
-        LOSOFT_TABE_HOME: join(temporary, "state"),
+        USERPROFILE: temporary,
+        LOSOFT_TAUBE_HOME: join(temporary, "state"),
+        ...env,
       },
       timeout: 10_000,
       killSignal: "SIGKILL",
@@ -50,11 +52,7 @@ function startCli(args: string[], input = "", env?: Record<string, string>) {
     },
   );
 }
-async function runCli(
-  args: string[],
-  input?: string,
-  env?: Record<string, string>,
-) {
+async function runCli(args: string[], input?: string, env?: NodeJS.ProcessEnv) {
   const child = startCli(args, input, env);
   const [status, out, err] = await Promise.all([
     child.exited,
@@ -120,6 +118,35 @@ test("the version flags print the package version", async () => {
 });
 
 describe("dispatch", () => {
+  test.each([
+    ["both set", " canonical home ", "old", " canonical home "],
+    ["legacy alone", undefined, " legacy home ", " legacy home "],
+    ["blank canonical", " \t", "legacy", "legacy"],
+    ["both blank", "", " \t", ".taube"],
+    ["both unset", undefined, undefined, ".taube"],
+  ] as const)(
+    "state directory with %s",
+    async (_, canonical, legacy, expected) => {
+      const { status, out, err } = await runCli(
+        dispatch("codex"),
+        "check home",
+        {
+          LOSOFT_TAUBE_HOME: canonical,
+          LOSOFT_TABE_HOME: legacy,
+        },
+      );
+      expect({ status, err }).toEqual({ status: 0, err: "" });
+      const home = join(temporary, expected);
+      const reply = JSON.parse(out);
+      expect(reply).toMatchObject({ taubeHome: home, legacyHome: home });
+      expect(
+        await Bun.file(
+          join(home, "sessions", `${reply.dispatcher}.json`),
+        ).exists(),
+      ).toBe(true);
+    },
+  );
+
   test("targets with effort options work with fresh sessions, including concurrent calls", async () => {
     const requests = ["codex", "claude", "grok", "codex"];
     const cases = await Promise.all(

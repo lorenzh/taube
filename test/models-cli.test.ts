@@ -84,7 +84,7 @@ async function runSurfaces(cwd: string, ...args: string[]) {
       env: {
         ...process.env,
         HOME: temporary,
-        LOSOFT_TABE_HOME: state,
+        LOSOFT_TAUBE_HOME: state,
         PATH: bin,
         CODEX_PATH: undefined,
         TAUBE_TEST_MODEL_TRACE: trace,

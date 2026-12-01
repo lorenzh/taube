@@ -27,12 +27,12 @@ const id = randomUUID();
 const endpoint = () => join(home, "channels", `${id}.json`);
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "taube-channel-"));
-  previous = process.env.LOSOFT_TABE_HOME;
-  process.env.LOSOFT_TABE_HOME = home;
+  previous = process.env.LOSOFT_TAUBE_HOME;
+  process.env.LOSOFT_TAUBE_HOME = home;
 });
 afterEach(async () => {
-  if (previous === undefined) delete process.env.LOSOFT_TABE_HOME;
-  else process.env.LOSOFT_TABE_HOME = previous;
+  if (previous === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+  else process.env.LOSOFT_TAUBE_HOME = previous;
   await rm(home, { recursive: true, force: true });
 });
 

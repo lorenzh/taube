@@ -77,7 +77,7 @@ async function runCli(
         ...process.env,
         HOME: temporary,
         XDG_STATE_HOME: join(temporary, "xdg"),
-        LOSOFT_TABE_HOME: join(temporary, "taube-home"),
+        LOSOFT_TAUBE_HOME: join(temporary, "taube-home"),
         PATH: bin,
         CODEX_PATH: fakeCodex,
         TAUBE_FIXTURE_SIGNED_OUT: undefined,
@@ -139,7 +139,7 @@ test("auth check caches definitive results and surfaces only reads the cache", a
   const cachedYes = { authenticated: true, checkedAt: yes.checkedAt };
   expect(await codexSurface()).toEqual(cachedYes);
   expect(
-    await codexSurface({ LOSOFT_TABE_HOME: join(temporary, "another-home") }),
+    await codexSurface({ LOSOFT_TAUBE_HOME: join(temporary, "another-home") }),
   ).toEqual(unchecked);
 
   const [offline, missing] = await Promise.all([

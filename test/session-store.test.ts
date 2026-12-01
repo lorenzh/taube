@@ -13,8 +13,8 @@ const { mkdtemp, readFile, rm, stat, writeFile } = fs;
 
 test("concurrent processes leave one named record even when the winner exits before finishing", async () => {
   const home = await mkdtemp(join(tmpdir(), "taube-named-store-"));
-  const previous = process.env.LOSOFT_TABE_HOME;
-  process.env.LOSOFT_TABE_HOME = home;
+  const previous = process.env.LOSOFT_TAUBE_HOME;
+  process.env.LOSOFT_TAUBE_HOME = home;
   const launch = () =>
     Bun.spawn(
       [
@@ -33,7 +33,7 @@ test("concurrent processes leave one named record even when the winner exits bef
       ],
       {
         cwd: join(import.meta.dir, ".."),
-        env: { ...process.env, LOSOFT_TABE_HOME: home },
+        env: { ...process.env, LOSOFT_TAUBE_HOME: home },
         stderr: "inherit",
         timeout: 5000,
       },
@@ -52,16 +52,16 @@ test("concurrent processes leave one named record even when the winner exits bef
     expect(await Promise.all([launch(), launch()])).toEqual([17, 17]);
     expect(await listSessions()).toEqual(history);
   } finally {
-    if (previous === undefined) delete process.env.LOSOFT_TABE_HOME;
-    else process.env.LOSOFT_TABE_HOME = previous;
+    if (previous === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+    else process.env.LOSOFT_TAUBE_HOME = previous;
     await rm(home, { recursive: true, force: true });
   }
 }, 15_000);
 
 test("session updates retain the ACP ID, selection, context and outcome under concurrent writes", async () => {
   const home = await mkdtemp(join(tmpdir(), "taube-store-"));
-  const previous = process.env.LOSOFT_TABE_HOME;
-  process.env.LOSOFT_TABE_HOME = home;
+  const previous = process.env.LOSOFT_TAUBE_HOME;
+  process.env.LOSOFT_TAUBE_HOME = home;
   try {
     expect(await listSessions()).toEqual([]);
     const handle = await startSession("grok", home, null);
@@ -112,8 +112,8 @@ test("session updates retain the ACP ID, selection, context and outcome under co
       expect((await stat(join(home, "sessions"))).mode & 0o077).toBe(0);
     }
   } finally {
-    if (previous === undefined) delete process.env.LOSOFT_TABE_HOME;
-    else process.env.LOSOFT_TABE_HOME = previous;
+    if (previous === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+    else process.env.LOSOFT_TAUBE_HOME = previous;
     await rm(home, { recursive: true, force: true });
   }
 });
@@ -122,8 +122,8 @@ test.skipIf(process.platform !== "linux")(
   "PID reuse requires comparable owner and observer metadata",
   async () => {
     const home = await mkdtemp(join(tmpdir(), "taube-owner-view-"));
-    const previous = process.env.LOSOFT_TABE_HOME;
-    process.env.LOSOFT_TABE_HOME = home;
+    const previous = process.env.LOSOFT_TAUBE_HOME;
+    process.env.LOSOFT_TAUBE_HOME = home;
     try {
       const handle = await startSession("grok", ".", "mine");
       const path = join(home, "sessions", `${handle.id}.json`);
@@ -152,8 +152,8 @@ test.skipIf(process.platform !== "linux")(
         expect(await readFile(path, "utf8")).toBe(contents);
       }
     } finally {
-      if (previous === undefined) delete process.env.LOSOFT_TABE_HOME;
-      else process.env.LOSOFT_TABE_HOME = previous;
+      if (previous === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+      else process.env.LOSOFT_TAUBE_HOME = previous;
       await rm(home, { recursive: true, force: true });
     }
   },
@@ -178,7 +178,7 @@ test("the worker's finish wins when it exits during an observer's first read", a
     ],
     {
       cwd: join(import.meta.dir, ".."),
-      env: { ...process.env, LOSOFT_TABE_HOME: home },
+      env: { ...process.env, LOSOFT_TAUBE_HOME: home },
       stdin: "pipe",
       stdout: "pipe",
       stderr: "inherit",

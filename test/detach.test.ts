@@ -62,7 +62,7 @@ async function run(
       env: {
         ...process.env,
         HOME: home,
-        LOSOFT_TABE_HOME: home,
+        LOSOFT_TAUBE_HOME: home,
         TAUBE_DISPATCHER: "caller",
       },
       stdin,

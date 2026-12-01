@@ -49,7 +49,7 @@ function startCli(
       env: {
         ...process.env,
         HOME: home,
-        LOSOFT_TABE_HOME: stateHome,
+        LOSOFT_TAUBE_HOME: stateHome,
         TAUBE_DISPATCHER: undefined,
         CODEX_THREAD_ID: undefined,
         CLAUDE_CODE_SESSION_ID: undefined,

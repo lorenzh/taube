@@ -49,7 +49,7 @@ function start(args: string[], input = "") {
     cwd: args[0] === "dispatch" ? workspace : caller,
     env: {
       ...process.env,
-      LOSOFT_TABE_HOME: state,
+      LOSOFT_TAUBE_HOME: state,
       GIT_CEILING_DIRECTORIES: home,
       TAUBE_DISPATCHER: "owner",
       NODE_NO_WARNINGS: "1",
