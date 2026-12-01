@@ -37,6 +37,7 @@ function startCli(args: string[], input = "", env?: Record<string, string>) {
     {
       env: {
         ...process.env,
+        TAUBE_DISPATCHER: "cli-fixture",
         ...env,
         HOME: temporary,
         LOSOFT_TABE_HOME: join(temporary, "state"),
