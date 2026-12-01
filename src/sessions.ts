@@ -1,20 +1,51 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
+  link,
   mkdir,
   readdir,
   readFile,
+  readlink,
   rename,
   rm,
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
 import { taubeHome } from "./home.ts";
+import type { DispatchFailure } from "./permission.ts";
 
 type FinishedStatus = "completed" | "failed" | "interrupted";
 
-export interface SessionRecord {
+type SelectionValues = { model: string | null; effort: string | null };
+export type Selection = {
+  requested: SelectionValues;
+  confirmed: SelectionValues;
+};
+
+type ContextWindow = { used: number; size: number };
+
+export function initialSelection({
+  model = null,
+  effort = null,
+}: Partial<SelectionValues> = {}): Selection {
+  return {
+    requested: { model, effort },
+    confirmed: { model: null, effort: null },
+  };
+}
+
+export type DispatcherLocation = {
+  dispatcherCwd?: string;
+  dispatcherProject?: string;
+};
+
+export interface SessionRecord extends DispatcherLocation {
   id: string;
+  requestId?: string;
+  resumedFromSessionId?: string;
   acpSessionId: string | null;
+  selection: Selection;
+  contextWindow?: ContextWindow;
+  reportedModel?: string;
   target: string;
   cwd: string;
   dispatcher: string | null;
@@ -22,54 +53,157 @@ export interface SessionRecord {
   startedAt: string;
   finishedAt: string | null;
   exitCode: number | null;
+  failure?: DispatchFailure;
 }
 
-type Owner = { pid: number; identity: string | null };
-type StoredSession = { owner: Owner; session: SessionRecord };
+type Owner = {
+  pid: number;
+  identity: string | null;
+  pidNamespace?: string;
+  timeNamespace?: string;
+};
+export type StoredSession = { owner?: Owner; session: SessionRecord };
 
-async function linuxProcess(pid: number) {
+export function sessionsDirectory() {
+  return join(taubeHome(), "sessions");
+}
+
+export function sessionRecordName({
+  id,
+  dispatcher,
+  requestId,
+}: Pick<SessionRecord, "id" | "dispatcher" | "requestId">) {
+  const basename =
+    requestId === undefined
+      ? id
+      : `request-${createHash("sha256")
+          .update(JSON.stringify([dispatcher, requestId]))
+          .digest("hex")}`;
+  return `${basename}.json`;
+}
+
+export function sessionRecordPath(
+  session: Pick<SessionRecord, "id" | "dispatcher" | "requestId">,
+) {
+  return join(sessionsDirectory(), sessionRecordName(session));
+}
+
+export function findSessionByRequestId(
+  sessions: SessionRecord[],
+  requestId: string,
+  dispatcher: string | null,
+): SessionRecord | undefined {
+  const matches = sessions.filter(
+    (session) =>
+      session.requestId === requestId &&
+      (dispatcher === null || session.dispatcher === dispatcher),
+  );
+  if (matches.length > 1)
+    throw new Error(
+      `Request ID ${requestId} is ambiguous in the selected scope. Select a dispatcher with --dispatcher ID.`,
+    );
+  return matches[0];
+}
+
+export function matchesStatus(session: SessionRecord, status?: string) {
+  return (
+    status === undefined ||
+    (status === "finished"
+      ? session.status !== "running"
+      : session.status === status)
+  );
+}
+
+async function linuxProcessView() {
   if (process.platform !== "linux") return;
   try {
-    const [stat, boot] = await Promise.all([
-      readFile(`/proc/${pid}/stat`, "utf8"),
+    const [boot, pidNamespace, timeNamespace, status] = await Promise.all([
       readFile("/proc/sys/kernel/random/boot_id", "utf8"),
+      readlink("/proc/self/ns/pid"),
+      readlink("/proc/self/ns/time").catch(() => undefined),
+      readFile("/proc/self/status", "utf8"),
     ]);
-    // The comm field can contain spaces and parentheses. The suffix starts at field 3.
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    // An inherited procfs can index processes by an ancestor namespace's PIDs.
+    // NSpid lists every PID from the procfs mount's namespace down to ours.
+    const pids = /^NSpid:(.*)$/m.exec(status)?.[1]?.trim();
+    if (pids === String(process.pid) && boot.trim() && pidNamespace)
+      return { boot: boot.trim(), pidNamespace, timeNamespace };
+  } catch {
+    // The sandbox can hide any of these files.
+  }
+}
+
+async function linuxProcessStat(pid: number) {
+  const stat = await readFile(`/proc/${pid}/stat`, "utf8");
+  // The comm field can contain spaces and parentheses. The suffix starts at field 3.
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  if (/^\d+$/.test(fields[19]))
     return {
-      identity: `${boot.trim()}:${fields[19]}`,
+      start: fields[19],
       zombie: fields[0] === "Z" || fields[0] === "X",
     };
-  } catch {
-    // A restricted or unavailable procfs still permits the PID existence check.
-    return;
-  }
 }
 
-async function ownerAlive(owner: Owner) {
-  const proc = await linuxProcess(owner.pid);
-  if (proc)
-    return (
-      !proc.zombie && (!owner.identity || proc.identity === owner.identity)
-    );
+export async function currentOwner(): Promise<Owner> {
+  const pid = process.pid;
+  const view = await linuxProcessView();
+  if (view) {
+    const stat = await linuxProcessStat(pid).catch(() => undefined);
+    if (stat)
+      return {
+        pid,
+        identity: `${view.boot}:${stat.start}`,
+        pidNamespace: view.pidNamespace,
+        timeNamespace: view.timeNamespace,
+      };
+  }
+  return { pid, identity: null };
+}
+
+export async function ownerIsDead(owner: Owner | undefined) {
+  if (
+    !owner?.pidNamespace ||
+    typeof owner.identity !== "string" ||
+    !Number.isSafeInteger(owner.pid) ||
+    owner.pid <= 0
+  )
+    return false;
+  const identity = /^([^:]+):(\d+)$/.exec(owner.identity);
+  if (!identity) return false;
+  const [, boot, start] = identity;
+  const view = await linuxProcessView();
+  if (!view || owner.pidNamespace !== view.pidNamespace || boot !== view.boot)
+    return false;
   try {
-    process.kill(owner.pid, 0);
-    return true;
+    const stat = await linuxProcessStat(owner.pid);
+    // Start times in /proc are relative to the reader's time namespace.
+    return (
+      !!stat &&
+      (stat.zombie ||
+        (!!owner.timeNamespace &&
+          owner.timeNamespace === view.timeNamespace &&
+          start !== stat.start))
+    );
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-    if ((error as NodeJS.ErrnoException).code === "EPERM") return true;
-    throw error;
+    // A hidden procfs entry alone does not establish that the PID is gone.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+    try {
+      process.kill(owner.pid, 0);
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ESRCH";
+    }
+    return false;
   }
 }
 
-async function save(path: string, value: StoredSession) {
+async function save(path: string, value: StoredSession, publish = rename) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     await writeFile(temporary, JSON.stringify(value), {
       mode: 0o600,
       flag: "wx",
     });
-    await rename(temporary, path);
+    await publish(temporary, path);
   } finally {
     await rm(temporary, { force: true });
   }
@@ -79,27 +213,57 @@ export async function startSession(
   target: string,
   cwd: string,
   dispatcher: string | null,
+  id: string = randomUUID(),
+  {
+    requestId,
+    resumedFromSessionId,
+    selection = initialSelection(),
+    dispatcherCwd,
+    dispatcherProject,
+  }: DispatcherLocation & {
+    requestId?: string;
+    resumedFromSessionId?: string;
+    selection?: Selection;
+  } = {},
 ) {
-  const directory = join(taubeHome(), "sessions");
+  const directory = sessionsDirectory();
   await mkdir(directory, { mode: 0o700, recursive: true });
-  const id = randomUUID();
-  const path = join(directory, `${id}.json`);
-  const owner = {
-    pid: process.pid,
-    identity: (await linuxProcess(process.pid))?.identity ?? null,
-  };
+  // The named record itself is the claim. A crash before link leaves only an
+  // ignored temporary file. After link, even an interrupted owner has history.
+  const path = sessionRecordPath({ id, dispatcher, requestId });
+  const owner = await currentOwner();
   let session: SessionRecord = {
     id,
+    requestId,
+    resumedFromSessionId,
     acpSessionId: null,
+    selection,
     target,
     cwd,
     dispatcher,
+    dispatcherCwd,
+    dispatcherProject,
     status: "running",
     startedAt: new Date().toISOString(),
     finishedAt: null,
     exitCode: null,
   };
-  await save(path, { session, owner });
+  try {
+    await save(
+      path,
+      { session, owner },
+      requestId === undefined ? rename : link,
+    );
+  } catch (error) {
+    if (
+      requestId !== undefined &&
+      (error as NodeJS.ErrnoException).code === "EEXIST"
+    )
+      throw new Error(
+        `Request ID ${requestId} already exists for this dispatcher.`,
+      );
+    throw error;
+  }
   let pending = Promise.resolve();
   function update(changes: Partial<SessionRecord>) {
     session = { ...session, ...changes };
@@ -110,18 +274,59 @@ export async function startSession(
   }
   return {
     id,
-    attach: (acpSessionId: string) => update({ acpSessionId }),
-    finish: (status: FinishedStatus, exitCode: number) =>
-      update({ status, exitCode, finishedAt: new Date().toISOString() }),
+    get acpSessionId() {
+      return session.acpSessionId;
+    },
+    get selection() {
+      return session.selection;
+    },
+    attach: (acpSessionId: string, confirmed = session.selection.confirmed) =>
+      update({ acpSessionId, selection: { ...session.selection, confirmed } }),
+    confirm: (confirmed: SelectionValues) =>
+      update({ selection: { ...session.selection, confirmed } }),
+    reportContextWindow({ used, size }: ContextWindow) {
+      if (
+        session.status !== "running" ||
+        !Number.isSafeInteger(used) ||
+        used < 0 ||
+        !Number.isSafeInteger(size) ||
+        size <= 0 ||
+        (session.contextWindow?.used === used &&
+          session.contextWindow.size === size)
+      )
+        return;
+      return update({ contextWindow: { used, size } });
+    },
+    finish: (
+      status: FinishedStatus,
+      exitCode: number,
+      details: Pick<SessionRecord, "reportedModel" | "failure"> = {},
+    ) =>
+      update({
+        status,
+        exitCode,
+        ...details,
+        finishedAt: new Date().toISOString(),
+      }),
   };
 }
 
-async function read(path: string): Promise<StoredSession> {
-  return JSON.parse(await readFile(path, "utf8"));
+export async function readCurrentSession(path: string): Promise<SessionRecord> {
+  let contents = await readFile(path, "utf8");
+  while (true) {
+    const { session, owner }: StoredSession = JSON.parse(contents);
+    session.selection ??= initialSelection();
+    if (session.status !== "running" || !(await ownerIsDead(owner)))
+      return session;
+    // The worker may have published its terminal record and exited during the probe.
+    const latest = await readFile(path, "utf8");
+    if (latest === contents) return { ...session, status: "interrupted" };
+    contents = latest;
+  }
 }
 
 export async function listSessions(): Promise<SessionRecord[]> {
-  const directory = join(taubeHome(), "sessions");
+  const directory = sessionsDirectory();
   let names: string[];
   try {
     names = await readdir(directory);
@@ -133,19 +338,12 @@ export async function listSessions(): Promise<SessionRecord[]> {
   for (const name of names) {
     if (!name.endsWith(".json")) continue;
     const path = join(directory, name);
-    let entry = await read(path);
-    if (
-      entry.session.status === "running" &&
-      !(await ownerAlive(entry.owner))
-    ) {
-      // The owner could have completed and exited after the first read.
-      entry = await read(path);
-      if (entry.session.status === "running") {
-        entry.session.status = "interrupted";
-        await save(path, entry);
-      }
+    try {
+      sessions.push(await readCurrentSession(path));
+    } catch (error) {
+      // A concurrent prune can remove a terminal record after readdir.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    sessions.push(entry.session);
   }
   return sessions.sort(
     (a, b) =>

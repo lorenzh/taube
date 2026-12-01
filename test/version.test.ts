@@ -12,7 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { patchVersion } from "../scripts/version";
 
 const script = resolve(import.meta.dir, "../scripts/version.ts");
-const manifests = ["codex", "claude", "grok", "cursor"].map(
+const manifests = ["codex", "claude", "grok"].map(
   (host) => `plugins/taube/.${host}-plugin/plugin.json`,
 );
 

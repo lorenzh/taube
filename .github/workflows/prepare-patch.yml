@@ -78,7 +78,7 @@ jobs:
           archive="$RUNNER_TEMP/after-pack/taube.tgz"
           smoke="$RUNNER_TEMP/consumer"
           npm install --prefix "$smoke" --ignore-scripts --no-audit --no-fund "$archive"
-          "$smoke/node_modules/.bin/taube" surfaces
+          "$smoke/node_modules/.bin/taube" surfaces | jq -e '[.targets[].id] == ["codex", "claude", "grok"]'
           echo "integrity=sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)" >> "$GITHUB_OUTPUT"
           echo 'changed=true' >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4

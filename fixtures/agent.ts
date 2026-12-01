@@ -1,17 +1,18 @@
 // Minimal local ACP peer for end-to-end dispatch tests.
-import { closeSync, writeSync } from "node:fs";
+import { closeSync, existsSync, writeSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 
 const target = process.argv[2];
-const selections: Record<string, string> = { model: "standard" };
-if (target !== "cursor")
-  selections[target === "claude" ? "effort" : "reasoning_effort"] = "low";
-const models = [
-  "standard",
-  target === "cursor" ? "alternate[effort=high]" : "alternate",
-];
+const selections: Record<string, string> = {
+  model: "standard",
+  [target === "claude" ? "effort" : "reasoning_effort"]: "low",
+  ...(target === "claude" ? { mode: "default" } : {}),
+};
+const models = ["standard", "alternate", "alternate[effort=high]"];
 const sessionId = crypto.randomUUID();
 let promptId: number | undefined;
+let permissionError = false;
 
 function send(message: object) {
   writeSync(1, `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
@@ -21,9 +22,14 @@ function options() {
     id,
     name: id,
     type: "select",
-    category: id === "model" ? "model" : "thought_level",
+    category: id === "model" || id === "mode" ? id : "thought_level",
     currentValue,
-    options: (id === "model" ? models : ["low", "high"]).map((value) => ({
+    options: (id === "model"
+      ? models
+      : id === "mode"
+        ? ["default", "acceptEdits"]
+        : ["low", "high"]
+    ).map((value) => ({
       name: value,
       value,
     })),
@@ -41,8 +47,18 @@ function chunk(text: string) {
     },
   });
 }
+function usage(fields: object, id = sessionId) {
+  send({
+    method: "session/update",
+    params: {
+      sessionId: id,
+      update: { sessionUpdate: "usage_update", ...fields },
+    },
+  });
+}
+const turnUsage = { inputTokens: 7, outputTokens: 3, totalTokens: 10 };
 for await (const line of createInterface({ input: process.stdin })) {
-  const { id, method, params } = JSON.parse(line);
+  const { id, method, params, result } = JSON.parse(line);
   switch (method) {
     case "initialize":
       send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
@@ -73,8 +89,32 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case "session/prompt": {
       const instruction = params.prompt[0].text;
-      if (instruction === "permission") {
+      if (instruction === "permission" || instruction === "permission by id") {
         promptId = id;
+        permissionError = instruction === "permission by id";
+        const detail = { title: "Write file: PRIVATE_PATH", kind: "edit" };
+        if (permissionError) {
+          for (const [peer, toolCallId, fields] of [
+            [sessionId, "write", { kind: "edit", title: "Edit" }],
+            [sessionId, "write", { title: detail.title }],
+            [sessionId, "other", { title: "Read", kind: "read" }],
+            ["foreign", "write", { title: "Bash", kind: "execute" }],
+          ] as const) {
+            send({
+              method: "session/update",
+              params: {
+                sessionId: peer,
+                update: {
+                  sessionUpdate:
+                    "kind" in fields ? "tool_call" : "tool_call_update",
+                  toolCallId,
+                  ...fields,
+                  rawOutput: "PRIVATE_OUTPUT",
+                },
+              },
+            });
+          }
+        }
         send({
           id: "permit",
           method: "session/request_permission",
@@ -82,8 +122,8 @@ for await (const line of createInterface({ input: process.stdin })) {
             sessionId,
             toolCall: {
               toolCallId: "write",
-              title: "Write fixture",
-              kind: "edit",
+              ...(permissionError ? {} : detail),
+              rawInput: { contents: "PRIVATE_INPUT" },
             },
             options: [
               { optionId: "allow", name: "Allow", kind: "allow_once" },
@@ -94,6 +134,50 @@ for await (const line of createInterface({ input: process.stdin })) {
       } else if (instruction === "wait") {
         promptId = id;
         chunk("ready");
+      } else if (instruction === "context window") {
+        chunk("ready");
+        while (!existsSync("report-context")) await delay(10);
+        usage({ used: 0, size: 128 });
+        while (!existsSync("finish-context")) await delay(10);
+        usage({ used: 12, size: 256 });
+        send({
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: "config_option_update",
+              configOptions: options(),
+            },
+          },
+        });
+        usage({ used: 99, size: 256 }, `${sessionId}-foreign`);
+        usage({ used: -1, size: 256 });
+        usage({ used: 1.5, size: 256 });
+        usage({ used: Number.MAX_SAFE_INTEGER + 1, size: 256 });
+        usage({ used: 8, size: Number.MAX_SAFE_INTEGER + 1 });
+        usage({ used: 8, size: 0 });
+        usage({ used: 8 });
+        send({ id, result: { stopReason: "end_turn", usage: turnUsage } });
+      } else if (
+        instruction === "observed model" ||
+        instruction === "mixed models"
+      ) {
+        chunk("done");
+        usage({
+          used: 50,
+          size: 100,
+          _meta: { "_claude/model": "concrete-1" },
+        });
+        if (instruction === "mixed models")
+          usage({
+            used: 51,
+            size: 100,
+            _meta: { "_claude/model": "concrete-2" },
+          });
+        send({ id, result: { stopReason: "end_turn" } });
+      } else if (instruction === "turn usage only") {
+        usage({ used: 8 });
+        send({ id, result: { stopReason: "end_turn", usage: turnUsage } });
       } else if (instruction === "exit before completion") {
         process.exit(0);
       } else if (instruction === "close stdout during a turn") {
@@ -122,7 +206,17 @@ for await (const line of createInterface({ input: process.stdin })) {
       send({ id: promptId, result: { stopReason: "cancelled" } });
       break;
     default:
-      if (id === "permit")
-        send({ id: promptId, result: { stopReason: "end_turn" } });
+      if (id === "permit") {
+        if (result?.outcome?.outcome !== "cancelled")
+          throw new Error("Expected cancellation");
+        send(
+          permissionError
+            ? {
+                id: promptId,
+                error: { code: -32042, message: "PRIVATE_ERROR" },
+              }
+            : { id: promptId, result: { stopReason: "end_turn" } },
+        );
+      }
   }
 }

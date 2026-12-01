@@ -92,11 +92,7 @@ function authenticated(
   )
     return false;
   if (code !== 0) return;
-  const signedIn =
-    target === "codex"
-      ? /^logged in using\s+/i
-      : /^(?:logged in(?:\s+as\s+.+)?|authenticated(?:\s+as\s+.+)?)[.!]?$/i;
-  if (lines.some((line) => signedIn.test(line))) return true;
+  if (lines.some((line) => /^logged in using\s+/i.test(line))) return true;
 }
 
 export async function checkAuth(target: Target["id"]) {
@@ -104,7 +100,6 @@ export async function checkAuth(target: Target["id"]) {
     codex: [process.env.CODEX_PATH ?? "codex", "login", "status"],
     claude: ["claude", "auth", "status", "--json"],
     grok: ["grok", "usage", "--json"],
-    cursor: ["cursor-agent", "status"],
   };
   const [command, ...args] = commands[target];
   const { code, stdout, stderr } = await probe(target, command, args);

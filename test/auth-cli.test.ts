@@ -119,12 +119,7 @@ const authCheck = ["auth", "check", "codex"];
 
 test("auth check caches definitive results and surfaces only reads the cache", async () => {
   const initial = await surfaces();
-  expect(initial.map(({ id }) => id)).toEqual([
-    "codex",
-    "claude",
-    "grok",
-    "cursor",
-  ]);
+  expect(initial.map(({ id }) => id)).toEqual(["codex", "claude", "grok"]);
   expect(initial.find(({ id }) => id === "codex")?.launcher.onPath).toBe(true);
   for (const target of initial) expect(target).toMatchObject(unchecked);
 

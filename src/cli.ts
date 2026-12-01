@@ -1,59 +1,78 @@
 #!/usr/bin/env node
+import { constants } from "node:os";
 import { parseArgs } from "node:util";
 import manifest from "../package.json" with { type: "json" };
-import { listSessions } from "./sessions.ts";
+import type { DirectOptions } from "./direct-session.ts";
+import { promptSource } from "./prompt.ts";
+import {
+  currentDispatcher,
+  findDispatcherProject,
+  showSessions,
+} from "./session-cli.ts";
 import { surfaces, targets } from "./targets.ts";
 
 const targetIds = targets.map(({ id }) => id);
 const help = `Usage:
   taube --version
-  taube surfaces
+  taube surfaces [--models [--cwd DIR]]
+  taube surfaces <${targetIds.join("|")}> --models [--cwd DIR]
   taube auth check <${targetIds.join("|")}>
   taube sessions [list] [--dispatcher ID | --mine | --all] [--status STATUS]
-  taube dispatch <${targetIds.join("|")}> [--model ID] [--effort LEVEL] [--cwd DIR] [--dispatcher ID]
+  taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]
+  taube sessions turns (ID | --request-id NAME) [--watch] [--dispatcher ID | --mine | --all]
+  taube sessions wait [ID ...] [--request-id NAME ...] [--dispatcher ID | --mine | --all] [--any] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result]
+  taube sessions watch [--id ID | --request-id NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS]
+  taube sessions send (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--dispatcher ID | --mine | --all]
+  taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID | --mine]
+  taube sessions compact (ID | --request-id NAME) [--dispatcher ID | --mine | --all]
+  taube dispatch <${targetIds.join("|")}> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] [--cwd DIR] [--dispatcher ID] [--request-id NAME]
 
 surfaces lists the target launchers and their last known authentication status.
 auth check queries one target CLI and records its login status.
 sessions prints JSON listing dispatches started by the current dispatcher.
-dispatch reads one instruction from stdin and starts a fresh ACP session.
+sessions prune previews terminal sessions by recorded finish time. With --apply, it deletes their local records and transcripts.
+sessions turns prints one session's prompts and responses. With --watch, it streams snapshots until the session finishes.
+sessions wait prints a single JSON result after all selected sessions finish by default.
+sessions compact queues the adapter's advertised /compact command. Match the receipt's messageId to its turn in sessions turns output to check completion.
+dispatch sends one instruction to a fresh ACP session.
 Assistant text streams to stdout. Diagnostics go to stderr. Partial turns and
 permission requests exit nonzero.
 
   --cwd DIR       Run the adapter in DIR (default: current directory).
+  --prompt TEXT   Use TEXT as the instruction. With no input flag, read stdin to EOF.
+  --prompt-file FILE  Read the instruction from a UTF-8 text file.
+  --output FORMAT Stream text (default) or emit one JSON result when dispatch ends.
+  --detach        Print a JSON registration receipt and run the dispatch in the background.
+  --models        Query the selected adapters for model and mode IDs in DIR.
   --model ID      Select a model advertised by the adapter.
   --effort LEVEL  Select an advertised reasoning effort for Codex, Claude or Grok.
+  --accept-edits  Request Claude's advertised acceptEdits mode before sending the prompt.
   --dispatcher ID  Identify the caller of a dispatch, or filter sessions by caller.
-  --mine           List sessions started by the current dispatcher (default).
-  --all            List sessions from all dispatchers.
+  --mine           Select sessions started by the current dispatcher (default).
+  --all            Include sessions from all dispatchers.
+  --id ID          Watch one Taube session within the selected dispatcher scope.
+  --request-id NAME  Identify a dispatch by a caller-chosen name unique to its dispatcher. Repeat with sessions wait.
+  --once           Wait for one matching status event, print it, then exit.
+  --any            Return as soon as any selected session finishes. Include all finished selections, pendingSessionIds for running sessions and pendingRequestIds for requests awaiting registration.
+  --timeout-ms MS    Limit the wait for session registration and completion.
+  --include-result  Return the latest completed turn as result {source, text}, or null.
+  --include-response  Add the latest recorded reply to each returned session (null if no turn was recorded).
+  --include-final-response  Add the final assistant message as finalResponse, or null when unavailable.
   --status STATUS  Filter by running, finished, completed, failed or interrupted.
+  --older-than Nd  Select sessions finished more than N whole 24-hour days ago (N > 0).
+  --apply          Delete the sessions selected by prune. Omit to preview.
   -V, --version    Print the installed Taube version.
   -h, --help       Show this help.
 
-Omit --model and --effort to use the target defaults. For Cursor, use --model
-to select a model variant with the desired effort.`;
+Omit --model and --effort to use the target defaults.`;
 
-function currentDispatcher(explicit?: string): string | null {
-  if (explicit !== undefined) {
-    if (!explicit.trim())
-      throw new Error("--dispatcher needs a non-empty value");
-    return explicit;
-  }
-  if (process.env.TAUBE_DISPATCHER?.trim()) return process.env.TAUBE_DISPATCHER;
-  const codex = process.env.CODEX_THREAD_ID?.trim();
-  const claude = process.env.CLAUDE_CODE_SESSION_ID?.trim();
-  if (codex && !claude) return `codex:${codex}`;
-  if (claude && !codex) return `claude:${claude}`;
-  return null;
-}
-
-async function showSessions(args: string[]) {
-  const { values } = parseArgs({
-    args: args[0] === "list" ? args.slice(1) : args,
+async function showSurfaces(args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
     options: {
-      dispatcher: { type: "string" },
-      mine: { type: "boolean" },
-      all: { type: "boolean" },
-      status: { type: "string" },
+      models: { type: "boolean" },
+      cwd: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -61,39 +80,46 @@ async function showSessions(args: string[]) {
     console.log(help);
     return 0;
   }
+  const target = targets.find(({ id }) => id === positionals[0]);
   if (
-    [values.mine, values.all, values.dispatcher !== undefined].filter(Boolean)
-      .length > 1
+    positionals.length &&
+    (positionals.length !== 1 || !target || !values.models)
   )
-    throw new Error("Choose one of --mine, --dispatcher ID or --all.");
-  const dispatcher = values.all ? null : currentDispatcher(values.dispatcher);
-  if (!values.all && dispatcher === null)
     throw new Error(
-      "Could not identify the current dispatcher. Use --dispatcher ID to select a dispatcher or --all to list every session.",
+      `Usage: taube surfaces <${targetIds.join("|")}> --models [--cwd DIR]`,
     );
-  const statuses = [
-    "running",
-    "finished",
-    "completed",
-    "failed",
-    "interrupted",
-  ];
-  const status = values.status;
-  if (status !== undefined && !statuses.includes(status))
-    throw new Error(`Choose a --status: ${statuses.join(", ")}.`);
-  const sessions = (await listSessions()).filter(
-    (session) =>
-      (dispatcher === null || session.dispatcher === dispatcher) &&
-      (!status ||
-        (status === "finished"
-          ? session.status !== "running"
-          : session.status === status)),
-  );
-  console.log(JSON.stringify({ sessions }, null, 2));
-  return 0;
+  if (values.cwd !== undefined && (!values.models || !values.cwd.trim()))
+    throw new Error("Usage: taube surfaces --models --cwd DIR");
+  if (!values.models) {
+    console.log(JSON.stringify(await surfaces(), null, 2));
+    return 0;
+  }
+  const controller = new AbortController();
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  const interrupt = (signal: NodeJS.Signals) => controller.abort(signal);
+  for (const signal of signals) process.on(signal, interrupt);
+  try {
+    const result = await surfaces({
+      target,
+      cwd: values.cwd,
+      signal: controller.signal,
+    });
+    if (controller.signal.aborted) {
+      const signal: NodeJS.Signals = controller.signal.reason;
+      return 128 + constants.signals[signal];
+    }
+    console.log(JSON.stringify(result, null, 2));
+    return 0;
+  } finally {
+    for (const signal of signals) process.off(signal, interrupt);
+  }
 }
 
 async function main([command, targetId, ...args]: string[]) {
+  if (command === "_dispatch-worker" && process.send) {
+    const { runDetachedWorker } = await import("./detach.ts");
+    return runDetachedWorker();
+  }
   if (command === "--version" || command === "-V") {
     if (targetId !== undefined) throw new Error("Usage: taube --version");
     console.log(manifest.version);
@@ -109,10 +135,8 @@ async function main([command, targetId, ...args]: string[]) {
     console.log(help);
     return 0;
   }
-  if (command === "surfaces" && !targetId) {
-    console.log(JSON.stringify(await surfaces(), null, 2));
-    return 0;
-  }
+  if (command === "surfaces")
+    return showSurfaces(targetId === undefined ? [] : [targetId, ...args]);
   if (command === "auth") {
     const target = targets.find(({ id }) => id === args[0]);
     if (targetId !== "check" || args.length !== 1 || !target)
@@ -123,7 +147,10 @@ async function main([command, targetId, ...args]: string[]) {
     return result.authenticated ? 0 : 1;
   }
   if (command === "sessions")
-    return showSessions(targetId === undefined ? [] : [targetId, ...args]);
+    return showSessions(
+      targetId === undefined ? [] : [targetId, ...args],
+      help,
+    );
   if (command !== "dispatch")
     throw new Error(
       "Expected surfaces, auth, sessions or dispatch. See taube --help.",
@@ -135,8 +162,14 @@ async function main([command, targetId, ...args]: string[]) {
     options: {
       cwd: { type: "string" },
       dispatcher: { type: "string" },
+      detach: { type: "boolean" },
+      "request-id": { type: "string" },
+      prompt: { type: "string" },
+      "prompt-file": { type: "string" },
+      output: { type: "string" },
       model: { type: "string" },
       effort: { type: "string" },
+      "accept-edits": { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -144,15 +177,44 @@ async function main([command, targetId, ...args]: string[]) {
     console.log(help);
     return 0;
   }
-  for (const [name, value] of Object.entries(values)) {
+  const {
+    prompt,
+    "prompt-file": file,
+    output = "text",
+    detach,
+    ...settings
+  } = values;
+  const source = promptSource(prompt, file);
+  if (output !== "text" && output !== "json")
+    throw new Error("--output must be text or json.");
+  for (const [name, value] of Object.entries(settings)) {
     if (typeof value === "string" && !value.trim())
       throw new Error(`--${name} needs a non-empty value`);
   }
+  const {
+    "request-id": requestId,
+    "accept-edits": acceptEdits,
+    ...options
+  } = settings;
+  if (acceptEdits && target.id !== "claude")
+    throw new Error("--accept-edits requires the claude target.");
+  const dispatcherCwd = process.cwd();
+  const dispatch: DirectOptions = {
+    ...options,
+    acceptEdits,
+    requestId,
+    ...source,
+    output,
+    dispatcher: currentDispatcher(settings.dispatcher),
+    dispatcherCwd,
+    dispatcherProject: await findDispatcherProject(dispatcherCwd),
+  };
+  if (detach) {
+    const { dispatchDetached } = await import("./detach.ts");
+    return dispatchDetached(import.meta.url, target, dispatch);
+  }
   const { runDirectAcp } = await import("./direct-acp.ts");
-  return runDirectAcp(target, {
-    ...values,
-    dispatcher: currentDispatcher(values.dispatcher),
-  });
+  return runDirectAcp(target, dispatch);
 }
 
 try {

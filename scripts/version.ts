@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 
 export const requiredVersionFiles: readonly string[] = [
   "package.json",
-  ...["codex", "claude", "grok", "cursor"].map(
+  ...["codex", "claude", "grok"].map(
     (host) => `plugins/taube/.${host}-plugin/plugin.json`,
   ),
 ];

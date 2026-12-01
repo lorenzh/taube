@@ -1,0 +1,174 @@
+import { lstat, mkdir, open } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { taubeHome } from "./home.ts";
+
+type Status = "completed" | "failed" | "interrupted";
+const textFlushMs = 20;
+const highWaterMark = 64 * 1024;
+type Entry =
+  | { type: "queued" | "sending" | "discarded"; messageId: string }
+  | {
+      type: "start";
+      number: number;
+      startedAt: string;
+      prompt: string;
+      messageId?: string;
+    }
+  | { type: "text"; number: number; text: string }
+  | {
+      type: "end";
+      number: number;
+      finishedAt: string;
+      status: Status;
+      stopReason: string | null;
+      reportedModel?: string;
+      finalResponse?: string;
+    };
+
+export async function openTurnJournal(id: string) {
+  if (
+    !/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(
+      id,
+    )
+  )
+    throw new Error("Expected a Taube session ID.");
+  const directory = join(taubeHome(), "turns");
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const stat = await lstat(directory);
+  if (
+    !stat.isDirectory() ||
+    (process.getuid &&
+      (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0))
+  )
+    throw new Error(
+      "The turn journal directory must be private to the current user.",
+    );
+  const file = await open(join(directory, `${id}.ndjson`), "ax", 0o600);
+  let number = 0;
+  let active = false;
+  let closed = false;
+  let stopReason: string | null = null;
+  let finalResponse: string | undefined;
+  let reportedModel: string | undefined;
+  let queued: Entry[] = [];
+  let queuedChars = 0;
+  let pending: Promise<void> | undefined;
+  function enqueue(entry: Entry) {
+    if (entry.type === "text") queuedChars += entry.text.length;
+    const last = queued.at(-1);
+    if (
+      entry.type === "text" &&
+      last?.type === "text" &&
+      last.number === entry.number
+    )
+      last.text += entry.text;
+    else queued.push(entry);
+    // Give small streamed chunks a fixed window to accumulate. An idle
+    // adapter's last chunk is flushed without waiting for another update.
+    pending ??= (
+      entry.type === "text" ? delay(textFlushMs) : Promise.resolve()
+    ).then(async () => {
+      while (queued.length) {
+        const batch = queued;
+        queued = [];
+        queuedChars = 0;
+        await file.appendFile(
+          `${batch.map((item) => JSON.stringify(item)).join("\n")}\n`,
+        );
+        if (
+          batch.some(
+            (item) => item.type === "queued" || item.type === "sending",
+          )
+        )
+          await file.sync();
+      }
+      pending = undefined;
+    });
+    return pending;
+  }
+  function checkActive() {
+    if (closed || !active) throw new Error("No active journal turn.");
+  }
+  function end(status: Status) {
+    checkActive();
+    active = false;
+    if (status !== "completed" || stopReason !== "end_turn") {
+      finalResponse = undefined;
+      reportedModel = undefined;
+    }
+    return enqueue({
+      type: "end",
+      number,
+      finishedAt: new Date().toISOString(),
+      status,
+      stopReason,
+      finalResponse,
+      reportedModel,
+    });
+  }
+  return {
+    get reportedModel() {
+      return active ? undefined : reportedModel;
+    },
+    get finalResponse() {
+      return active ? undefined : finalResponse;
+    },
+    get backpressure() {
+      return queuedChars >= highWaterMark ? pending : undefined;
+    },
+    queue(messageId: string) {
+      if (closed) throw new Error("Turn journal is already closed.");
+      return enqueue({ type: "queued", messageId });
+    },
+    sending(messageId: string) {
+      if (closed) throw new Error("Turn journal is already closed.");
+      return enqueue({ type: "sending", messageId });
+    },
+    discard(messageId: string) {
+      if (closed) throw new Error("Turn journal is already closed.");
+      return enqueue({ type: "discarded", messageId });
+    },
+    start(prompt: string, messageId?: string) {
+      if (closed || active) throw new Error("Cannot start a journal turn.");
+      active = true;
+      number++;
+      stopReason = null;
+      reportedModel = undefined;
+      finalResponse = undefined;
+      return enqueue({
+        type: "start",
+        number,
+        startedAt: new Date().toISOString(),
+        prompt,
+        messageId,
+      });
+    },
+    text(text: string) {
+      checkActive();
+      return enqueue({ type: "text", number, text });
+    },
+    // Permission denial or a process failure can override a normal ACP stop.
+    setStopReason(
+      reason: string | null,
+      response: string | null = null,
+      model?: string,
+    ) {
+      checkActive();
+      stopReason = reason;
+      reportedModel = model;
+      finalResponse = response ?? undefined;
+    },
+    end,
+    async close(status: Status) {
+      if (closed) throw new Error("Turn journal is already closed.");
+      if (active) end(status);
+      closed = true;
+      try {
+        await pending;
+      } finally {
+        await file.close();
+      }
+    },
+  };
+}

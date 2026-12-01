@@ -1,5 +1,5 @@
-import { accessSync, constants as fsConstants, statSync } from "node:fs";
-import { delimiter, resolve } from "node:path";
+import { resolve } from "node:path";
+import { executableOnPath, resolveAdapter } from "./adapter.ts";
 import { readAuth } from "./auth-state.ts";
 
 export const targets = [
@@ -21,46 +21,38 @@ export const targets = [
     launcher: "grok",
     effortOption: "reasoning_effort",
   },
-  {
-    id: "cursor",
-    profile: "cursor",
-    launcher: "cursor-agent",
-    effortOption: null,
-  },
 ] as const;
 
 export type Target = (typeof targets)[number];
 
-export function executableOnPath(command: string) {
-  const extensions =
-    process.platform === "win32"
-      ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";")
-      : [""];
-  for (const directory of (process.env.PATH ?? "").split(delimiter)) {
-    for (const extension of extensions) {
-      const candidate = resolve(directory, command + extension);
-      try {
-        accessSync(candidate, fsConstants.X_OK);
-        if (statSync(candidate).isFile()) return candidate;
-      } catch {
-        // Continue searching PATH.
-      }
-    }
-  }
-}
-
-export async function surfaces() {
+export async function surfaces(probe?: {
+  cwd?: string;
+  signal: AbortSignal;
+  target?: Target;
+}) {
+  const discovery = probe ? await import("./model-discovery.ts") : null;
+  const cwd = resolve(probe?.cwd ?? ".");
+  const selected = probe?.target ? [probe.target] : targets;
   const entries = await Promise.all(
-    targets.map(async ({ id, profile, effortOption, launcher }) => ({
-      id,
-      profile,
-      effortOption,
-      launcher: {
-        command: launcher,
-        onPath: Boolean(executableOnPath(launcher)),
-      },
-      ...(await readAuth(id)),
-    })),
+    selected.map(async (target) => {
+      const { id, profile, effortOption, launcher } = target;
+      const onPath = Boolean(executableOnPath(launcher));
+      const auth = await readAuth(id);
+      const { source, ...models } = discovery
+        ? await discovery.discoverModels(target, cwd, probe?.signal)
+        : await resolveAdapter(target, cwd).then(
+            ({ source }) => ({ source }),
+            () => ({ source: "unavailable" as const }),
+          );
+      return {
+        id,
+        profile,
+        effortOption,
+        launcher: { command: launcher, onPath, source },
+        ...auth,
+        ...models,
+      };
+    }),
   );
   return { targets: entries };
 }

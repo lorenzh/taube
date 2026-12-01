@@ -1,0 +1,279 @@
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { taubeHome } from "./home.ts";
+import { uuidPattern } from "./session-channel.ts";
+import {
+  currentOwner,
+  ownerIsDead,
+  type StoredSession,
+  sessionRecordName,
+  sessionsDirectory,
+} from "./sessions.ts";
+
+const day = 86_400_000;
+
+function missing(error: unknown) {
+  return (error as NodeJS.ErrnoException).code === "ENOENT";
+}
+
+type Directory = { path: string; dev: bigint; ino: bigint };
+
+function storeDirectory(path: string): Directory | undefined {
+  const parent = dirname(path);
+  if (parent !== path && !storeDirectory(parent)) return;
+  try {
+    const stat = lstatSync(path, { bigint: true });
+    if (!stat.isDirectory())
+      throw new Error(`Expected a directory without symlinks: ${path}`);
+    return { path, dev: stat.dev, ino: stat.ino };
+  } catch (error) {
+    if (missing(error)) return;
+    throw error;
+  }
+}
+
+class DirectoryChanged extends Error {}
+
+// Node has no portable unlinkat. The standalone prune CLI uses the working
+// directory as the directory handle. Verify it after chdir and use only
+// relative names until the synchronous operation returns. A symlink swap
+// cannot redirect an unlink, and no other JS callback runs with this cwd.
+function inDirectory<T>(directory: Directory, operation: () => T): T {
+  const previous = process.cwd();
+  try {
+    process.chdir(directory.path);
+  } catch (error) {
+    if (missing(error))
+      throw new DirectoryChanged("Session store directory disappeared.");
+    throw error;
+  }
+  try {
+    const here = statSync(".", { bigint: true });
+    if (
+      here.dev !== directory.dev ||
+      here.ino !== directory.ino ||
+      realpathSync.native(".") !== directory.path
+    )
+      throw new DirectoryChanged("Session store directory changed.");
+    return operation();
+  } finally {
+    process.chdir(previous);
+  }
+}
+
+function releaseMarker(directory: Directory, name: string) {
+  try {
+    inDirectory(directory, () => unlinkSync(name));
+  } catch (error) {
+    // A moved store retains the marker for crash recovery.
+    if (!(error instanceof DirectoryChanged)) throw error;
+  }
+}
+
+// Announce before looking for peers. Two pruners cannot both pass this scan
+// while their markers exist. Each removes only its own unique marker or one
+// whose process is dead, so even concurrent crash recovery is safe.
+const markerPattern = /^\.prune\.([A-Za-z0-9_-]+)\.(.+)$/;
+async function withPruneLock<T>(directory: Directory, work: () => T) {
+  const owner = await currentOwner();
+  // Publish identity and namespace atomically with the unique marker.
+  const identity = Buffer.from(JSON.stringify(owner)).toString("base64url");
+  const name = `.prune.${identity}.${randomUUID()}`;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    inDirectory(directory, () => closeSync(openSync(name, "wx", 0o600)));
+    try {
+      let busy = false;
+      for (const other of inDirectory(directory, () => readdirSync("."))) {
+        const match = markerPattern.exec(other);
+        if (!match || !uuidPattern.test(match[2]) || other === name) continue;
+        let peer: StoredSession["owner"];
+        try {
+          peer = JSON.parse(
+            Buffer.from(match[1], "base64url").toString("utf8"),
+          );
+        } catch {
+          // A marker with unknown ownership must never be treated as abandoned.
+        }
+        if (!(await ownerIsDead(peer))) {
+          busy = true;
+          break;
+        }
+        try {
+          inDirectory(directory, () => {
+            const stat = lstatSync(other);
+            if (stat.isFile() && stat.size === 0) unlinkSync(other);
+          });
+        } catch (error) {
+          if (!missing(error)) throw error;
+        }
+      }
+      if (!busy) return work();
+    } finally {
+      releaseMarker(directory, name);
+    }
+    await delay(50 + Math.random() * 100);
+  }
+  throw new Error("Another session prune is active. Retry after it finishes.");
+}
+
+function storedTime(value: unknown) {
+  if (typeof value !== "string") return NaN;
+  const time = Date.parse(value);
+  // Accept Taube's UTC timestamps and whole-second UTC timestamps. Reject
+  // ambiguous local dates and invalid calendar dates normalized by Date.parse.
+  if (!Number.isFinite(time)) return NaN;
+  const iso = new Date(time).toISOString();
+  return value === iso || value === iso.replace(".000Z", "Z") ? time : NaN;
+}
+
+function readRecord(path: string): StoredSession | undefined {
+  try {
+    const file = openSync(
+      path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      if (!fstatSync(file).isFile()) return;
+      return JSON.parse(readFileSync(file, "utf8"));
+    } finally {
+      closeSync(file);
+    }
+  } catch (error) {
+    if (
+      error instanceof SyntaxError ||
+      missing(error) ||
+      (error as NodeJS.ErrnoException).code === "ELOOP"
+    )
+      return;
+    throw error;
+  }
+}
+
+function nonempty(value: unknown) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function select(dispatcher: string | null, cutoff: number) {
+  const candidates = new Map<string, string>();
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  function claim(id: string) {
+    if (seen.has(id)) duplicates.add(id);
+    seen.add(id);
+  }
+  for (const entry of readdirSync(".", { withFileTypes: true })) {
+    const { name } = entry;
+    if (!name.endsWith(".json")) continue;
+    const stem = name.slice(0, -5).toLowerCase();
+    const unnamed = uuidPattern.test(stem);
+    if (unnamed) claim(stem);
+    else if (!/^request-[\da-f]{64}\.json$/.test(name)) continue;
+    if (!entry.isFile()) continue;
+    const record = readRecord(name);
+    if (!record) continue;
+    const { session } = record;
+    if (typeof session?.id !== "string" || !uuidPattern.test(session.id))
+      continue;
+    // Named records identify their journal by UUID. Even a record outside the
+    // selected scope can establish a conflicting claim on that transcript.
+    const id = session.id.toLowerCase();
+    if (!unnamed || id !== stem) claim(id);
+    if (
+      session.id !== id ||
+      !record.owner ||
+      !Number.isSafeInteger(record.owner.pid) ||
+      record.owner.pid < 1 ||
+      !nonempty(session.target) ||
+      !nonempty(session.cwd) ||
+      (session.dispatcher !== null && !nonempty(session.dispatcher)) ||
+      (dispatcher !== null && dispatcher !== session.dispatcher) ||
+      (session.requestId !== undefined && !nonempty(session.requestId)) ||
+      sessionRecordName(session) !== name ||
+      !["completed", "failed", "interrupted"].includes(session.status) ||
+      !Number.isSafeInteger(session.exitCode)
+    )
+      continue;
+    const finished = storedTime(session.finishedAt);
+    if (storedTime(session.startedAt) <= finished && finished < cutoff)
+      candidates.set(id, name);
+  }
+  for (const id of duplicates) candidates.delete(id);
+  return candidates;
+}
+
+function removeJournal(id: string) {
+  const name = `${id}.ndjson`;
+  try {
+    if (!lstatSync(name).isFile())
+      throw new Error("Expected a regular turn journal.");
+    unlinkSync(name);
+  } catch (error) {
+    if (!missing(error)) throw error;
+  }
+}
+
+export async function pruneSessions(options: {
+  olderThan?: string;
+  dispatcher: string | null;
+  apply: boolean;
+}) {
+  const days =
+    options.olderThan && /^([1-9]\d*)d$/.exec(options.olderThan)?.[1];
+  const age = Number(days) * day;
+  if (!days || !Number.isSafeInteger(age))
+    throw new Error(
+      "--older-than requires a positive whole number of days, for example 30d.",
+    );
+  const cutoff = Date.now() - age;
+  const turns = join(taubeHome(), "turns");
+  const result = {
+    mode: options.apply ? "applied" : "preview",
+    selectedIds: [] as string[],
+    selectedCount: 0,
+    deletedCount: 0,
+    failedIds: [] as string[],
+  };
+  function run(directory: Directory) {
+    const candidates = inDirectory(directory, () =>
+      select(options.dispatcher, cutoff),
+    );
+    result.selectedIds = [...candidates.keys()].sort();
+    result.selectedCount = result.selectedIds.length;
+    if (options.apply) {
+      for (const [id, name] of candidates) {
+        try {
+          // The record holds the request name until its journal is gone. A
+          // missing journal (legacy record or interrupted prune) is harmless.
+          const journals = storeDirectory(turns);
+          if (journals) inDirectory(journals, () => removeJournal(id));
+          inDirectory(directory, () => unlinkSync(name));
+          result.deletedCount++;
+        } catch (error) {
+          result.failedIds.push(id);
+          console.error(
+            `taube: could not prune ${id}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+    }
+    return result;
+  }
+  const directory = storeDirectory(sessionsDirectory());
+  if (!directory) return result;
+  return options.apply
+    ? withPruneLock(directory, () => run(directory))
+    : run(directory);
+}

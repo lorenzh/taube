@@ -1,0 +1,137 @@
+import { type FSWatcher, watch } from "node:fs";
+import {
+  listSessions,
+  matchesStatus,
+  type SessionRecord,
+  sessionsDirectory,
+} from "./sessions.ts";
+
+type WatchOptions = {
+  dispatcher: string | null;
+  id?: string;
+  once?: boolean;
+  signal?: AbortSignal;
+  snapshots?: boolean;
+  status?: string;
+};
+
+type SessionEvent =
+  | { type: "snapshot"; sessions: SessionRecord[] }
+  | { type: "status"; session: SessionRecord };
+
+export async function* watchSessions({
+  dispatcher,
+  id,
+  once,
+  signal,
+  snapshots,
+  status,
+}: WatchOptions): AsyncGenerator<SessionEvent, void> {
+  if (signal?.aborted) return;
+  const directory = sessionsDirectory();
+
+  // Subscribe before reading. Changes during a scan or a yield request another scan.
+  let dirty = true;
+  let resume: (() => void) | undefined;
+  function wake() {
+    dirty = true;
+    resume?.();
+  }
+  let watcher: FSWatcher | undefined;
+  let reconcile: ReturnType<typeof setTimeout> | undefined;
+  function subscribe() {
+    try {
+      watcher = watch(directory, (_event, name) => {
+        if (!name || name.endsWith(".json")) wake();
+      });
+      watcher.on("error", () => {
+        watcher?.close();
+        watcher = undefined;
+        clearTimeout(reconcile);
+        reconcile = setTimeout(wake, 100);
+      });
+    } catch {
+      // The directory may not exist yet, or the sandbox may only permit reads.
+      // Poll until we can subscribe. listSessions still reports read failures.
+    }
+  }
+  function close() {
+    watcher?.close();
+    clearTimeout(reconcile);
+    signal?.removeEventListener("abort", close);
+    wake();
+  }
+  signal?.addEventListener("abort", close, { once: true });
+
+  try {
+    let previous: Map<string, SessionRecord> | undefined;
+    while (!signal?.aborted) {
+      if (!dirty)
+        await new Promise<void>((resolve) => {
+          resume = resolve;
+        });
+      resume = undefined;
+      if (signal?.aborted) return;
+      if (!watcher) subscribe();
+      // Also reconcile killed owners and missed notifications on an active watch.
+      clearTimeout(reconcile);
+      reconcile = setTimeout(wake, watcher ? 5_000 : 100);
+      dirty = false;
+      const sessions = (await listSessions()).filter(
+        (session) =>
+          (dispatcher === null || session.dispatcher === dispatcher) &&
+          (id === undefined || session.id === id),
+      );
+      if (signal?.aborted) return;
+      if (id !== undefined && sessions.length === 0)
+        throw new Error(`Session ${id} was not found in the selected scope.`);
+
+      if (snapshots) {
+        yield { type: "snapshot", sessions };
+        continue;
+      }
+
+      const baseline = previous;
+      const current = new Map(sessions.map((session) => [session.id, session]));
+      previous = current;
+      // A replacement snapshot lets monitors drop flights that were pruned.
+      const removed =
+        baseline && Array.from(baseline.keys()).some((id) => !current.has(id));
+      if (!once && (!baseline || removed)) {
+        yield {
+          type: "snapshot",
+          sessions: sessions.filter((session) =>
+            matchesStatus(session, status),
+          ),
+        };
+        continue;
+      }
+
+      for (const session of sessions) {
+        if (signal?.aborted) return;
+        if (!matchesStatus(session, status)) {
+          if (once && id !== undefined && session.status !== "running")
+            throw new Error(
+              `Session ${id} is ${session.status} and cannot match --status ${status}.`,
+            );
+          continue;
+        }
+        if (!baseline && (id === undefined || session.status === "running"))
+          continue;
+        const before = baseline?.get(session.id);
+        if (
+          before?.status === session.status &&
+          (once ||
+            (before.contextWindow?.used === session.contextWindow?.used &&
+              before.contextWindow?.size === session.contextWindow?.size))
+        )
+          continue;
+        if (once) close();
+        yield { type: "status", session };
+        if (once) return;
+      }
+    }
+  } finally {
+    close();
+  }
+}

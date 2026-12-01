@@ -1,12 +1,12 @@
 {
   "name": "taube",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Dispatch coding agents from the terminal with Taube.",
   "license": "MIT",
   "skills": "./skills/",
   "interface": {
     "displayName": "Taube",
-    "shortDescription": "Dispatch Codex, Claude Code, Cursor, or Grok",
+    "shortDescription": "Dispatch Codex, Claude Code, or Grok",
     "category": "Productivity"
   }
 }

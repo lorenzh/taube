@@ -1,0 +1,599 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const cli = resolve(import.meta.dir, "../src/cli.ts");
+const peer = resolve(import.meta.dir, "../fixtures/agent.ts");
+const node = Bun.which("node") ?? "node";
+const dispatch = ["dispatch", "codex"];
+const jsonDispatch = [...dispatch, "--output", "json"];
+const defaults = {
+  requested: { model: null, effort: null },
+  confirmed: { model: "standard", effort: "low" },
+};
+const holdStdin = `
+const { spawn } = require("node:child_process");
+const [input, command, ...args] = process.argv.slice(1);
+const child = spawn(command, args, { stdio: ["pipe", "inherit", "inherit"] });
+child.stdin.on("error", () => {});
+child.stdin.write(input);
+child.on("exit", (status) => { process.exitCode = status ?? 1; });
+setTimeout(() => child.kill("SIGKILL"), 6000).unref();
+`;
+const children: ReturnType<typeof Bun.spawn>[] = [];
+let home: string;
+let workspace: string;
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), "taube-dispatch-io-"));
+  workspace = join(home, "workspace");
+  await mkdir(workspace);
+  await writeFile(
+    join(workspace, ".acpxrc.json"),
+    JSON.stringify({
+      agents: { codex: { argv: [process.execPath, peer, "codex"] } },
+    }),
+  );
+});
+
+afterEach(async () => {
+  for (const child of children) {
+    if (child.exitCode === null && child.signalCode === null)
+      child.kill("SIGTERM");
+  }
+  await Promise.all(children.splice(0).map((child) => child.exited));
+  await rm(home, { recursive: true, force: true });
+});
+
+async function startCli(
+  args: string[],
+  { input = "", holdInput = false, signedOut = false } = {},
+) {
+  const files = await mkdtemp(join(home, "cli-"));
+  const stdin = Bun.file(join(files, "stdin"));
+  const stdout = Bun.file(join(files, "stdout"));
+  const stderr = Bun.file(join(files, "stderr"));
+  await Bun.write(stdin, holdInput ? "" : input);
+  const command = [
+    node,
+    "--disable-warning=ExperimentalWarning",
+    "--experimental-strip-types",
+    cli,
+    ...args,
+  ];
+  const child = Bun.spawn(
+    holdInput ? [node, "-e", holdStdin, "--", input, ...command] : command,
+    {
+      cwd: workspace,
+      env: {
+        ...process.env,
+        HOME: home,
+        LOSOFT_TABE_HOME: join(home, "state"),
+        TAUBE_FIXTURE_SIGNED_OUT: signedOut ? "1" : undefined,
+      },
+      timeout: 8_000,
+      killSignal: "SIGKILL",
+      stdin,
+      stdout,
+      stderr,
+    },
+  );
+  children.push(child);
+  return { child, stdout, stderr };
+}
+
+async function result({
+  child,
+  stdout,
+  stderr,
+}: Awaited<ReturnType<typeof startCli>>) {
+  const status = await child.exited;
+  const [out, err] = await Promise.all([stdout.text(), stderr.text()]);
+  return { status, out, err };
+}
+
+test("dispatch takes --prompt verbatim without waiting for stdin", async () => {
+  const prompt = '  explicit "prompt" <&>\n\n';
+  const run = await startCli([...dispatch, "--prompt", prompt], {
+    input: "different stdin instruction",
+    holdInput: true,
+  });
+  const { status, out, err } = await result(run);
+  expect({ status, err }).toEqual({ status: 0, err: "" });
+  const reply = JSON.parse(out);
+  expect(reply.instruction).toBe(prompt);
+  expect(out).toBe(JSON.stringify(reply));
+}, 12_000);
+
+test("dispatch --output text streams raw assistant text before the turn ends", async () => {
+  const run = await startCli([...dispatch, "--output", "text"], {
+    input: "wait",
+  });
+  const deadline = Date.now() + 5_000;
+  let out = "";
+  do {
+    out = await run.stdout.text();
+    if (out || run.child.exitCode !== null || run.child.signalCode !== null)
+      break;
+    await Bun.sleep(20);
+  } while (Date.now() < deadline);
+  expect(out).toBe("ready");
+  expect(run.child.exitCode).toBeNull();
+  run.child.kill("SIGTERM");
+  expect((await result(run)).out).toBe("ready");
+}, 12_000);
+
+test("dispatch --output json preserves stdin and returns the raw text and both session IDs", async () => {
+  const input = "  instruction from stdin\n\n";
+  const { status, out, err } = await result(
+    await startCli(jsonDispatch, { input }),
+  );
+  expect({ status, err }).toEqual({ status: 0, err: "" });
+  const envelope = JSON.parse(out);
+  const assistant = JSON.parse(envelope.text);
+  expect(assistant.instruction).toBe(input);
+  expect(assistant.dispatcher).toEqual(expect.any(String));
+  expect(assistant.sessionId).toEqual(expect.any(String));
+  expect(envelope).toEqual({
+    target: "codex",
+    sessionId: assistant.dispatcher,
+    acpSessionId: assistant.sessionId,
+    selection: defaults,
+    status: "completed",
+    exitCode: 0,
+    text: JSON.stringify(assistant),
+    error: null,
+  });
+}, 12_000);
+
+test("dispatch --output json reports runtime failures and preserves partial assistant text", async () => {
+  const [cancelled, signedOut, setup, empty, blankPrompt] = await Promise.all([
+    startCli([...jsonDispatch, "--prompt", "cancelled"]).then(result),
+    startCli([...jsonDispatch, "--prompt", "hello"], { signedOut: true }).then(
+      result,
+    ),
+    startCli([...jsonDispatch, "--cwd", join(workspace, "missing")], {
+      input: "setup failure",
+    }).then(result),
+    startCli(jsonDispatch).then(result),
+    startCli([...jsonDispatch, "--model", "fast", "--prompt", "   "], {
+      input: "must not fall back to this",
+    }).then(result),
+  ]);
+  expect(cancelled.status).toBe(130);
+  expect(JSON.parse(cancelled.out)).toEqual({
+    target: "codex",
+    sessionId: expect.any(String),
+    acpSessionId: expect.any(String),
+    selection: defaults,
+    status: "interrupted",
+    exitCode: 130,
+    text: "partial",
+    error: expect.stringMatching(/cancel/i),
+  });
+  for (const [run, sessionId, message] of [
+    [signedOut, expect.any(String), /auth|sign in/i],
+    [setup, expect.any(String), /ENOENT|cwd|directory|start|adapter|launch/i],
+    [empty, null, /instruction|prompt/i],
+    [blankPrompt, null, /instruction|prompt/i],
+  ] as const) {
+    expect(run.status).toBe(1);
+    expect(JSON.parse(run.out)).toEqual({
+      target: "codex",
+      sessionId,
+      acpSessionId: null,
+      selection: {
+        requested: { model: run === blankPrompt ? "fast" : null, effort: null },
+        confirmed: { model: null, effort: null },
+      },
+      status: "failed",
+      exitCode: 1,
+      text: "",
+      error: expect.stringMatching(message),
+    });
+  }
+}, 12_000);
+
+test("dispatch rejects an invalid output format and malformed flags before registering a session", async () => {
+  const [invalid, malformed] = await Promise.all([
+    startCli([...dispatch, "--output", "invalid"], { input: "hello" }).then(
+      result,
+    ),
+    startCli([...jsonDispatch, "--prompt"], { input: "hello" }).then(result),
+  ]);
+  for (const [run, option] of [
+    [invalid, "--output"],
+    [malformed, "--prompt"],
+  ] as const) {
+    expect(run.status).toBe(1);
+    expect(run.out).toBe("");
+    expect(run.err).toContain(option);
+  }
+  const sessions = await result(await startCli(["sessions", "--all"]));
+  expect(sessions.status).toBe(0);
+  expect(JSON.parse(sessions.out)).toEqual({ sessions: [] });
+}, 12_000);
+
+function configOptions(model: string | null, effort: string | null) {
+  // Category-based selectors with distinct IDs and display names.
+  return [
+    {
+      id: "engine",
+      category: "model",
+      values: ["standard", "fast"],
+      currentValue: model,
+    },
+    {
+      id: "thinking",
+      category: "thought_level",
+      values: ["low", "high"],
+      currentValue: effort,
+    },
+  ].map(({ values, currentValue, ...selector }) => ({
+    ...selector,
+    type: "select",
+    name: selector.id,
+    ...(currentValue === null ? {} : { currentValue }),
+    options: values.map((value) => ({ value, name: value.toUpperCase() })),
+  }));
+}
+
+const modern = {
+  sessionId: "acp",
+  configOptions: configOptions("standard", "low"),
+};
+const legacy = {
+  sessionId: "acp",
+  models: {
+    currentModelId: "standard",
+    availableModels: [{ modelId: "fast" }],
+  },
+};
+test.each([
+  {
+    name: "an unknown legacy model reports the advertised IDs",
+    flags: ["--model", "unknown"],
+    replies: [legacy],
+    methods: [],
+    requested: { model: "unknown", effort: null },
+    confirmed: { model: "standard", effort: null },
+    error: /--model "unknown".*Advertised models: "fast"/,
+  },
+  {
+    name: "missing model options point to targeted discovery",
+    flags: ["--model", "unknown"],
+    replies: [{ sessionId: "acp" }],
+    methods: [],
+    requested: { model: "unknown", effort: null },
+    confirmed: { model: null, effort: null },
+    error: /taube surfaces codex --models/,
+  },
+  {
+    name: "model and effort are both confirmed after the model enables an effort selector",
+    flags: ["--model", "fast", "--effort", "high"],
+    replies: [
+      { sessionId: "acp", configOptions: modern.configOptions.slice(0, 1) },
+      { configOptions: configOptions("fast", "low") },
+      { configOptions: configOptions("fast", "high") },
+    ],
+    methods: [
+      "session/set_config_option",
+      "session/set_config_option",
+      "session/prompt",
+    ],
+    requested: { model: "fast", effort: "high" },
+    confirmed: { model: "fast", effort: "high" },
+  },
+  {
+    name: "a model ID with an effort suffix supplies no effort confirmation",
+    flags: [],
+    replies: [
+      {
+        sessionId: "acp",
+        configOptions: configOptions("fast[effort=high]", null),
+      },
+    ],
+    methods: ["session/prompt"],
+    requested: { model: null, effort: null },
+    confirmed: { model: "fast[effort=high]", effort: null },
+  },
+  {
+    name: "effort changes the default model",
+    flags: ["--effort", "high"],
+    replies: [modern, { configOptions: configOptions("fast", "high") }],
+    methods: ["session/set_config_option", "session/prompt"],
+    requested: { model: null, effort: "high" },
+    confirmed: { model: "fast", effort: "high" },
+  },
+  {
+    name: "a model mismatch stops before the effort setter and prompt",
+    flags: ["--model", "fast", "--effort", "high"],
+    replies: [modern, modern],
+    methods: ["session/set_config_option"],
+    requested: { model: "fast", effort: "high" },
+    confirmed: { model: "standard", effort: "low" },
+    error: /--model fast.*standard/,
+  },
+  {
+    name: "an effort mismatch stops before the prompt",
+    flags: ["--effort", "high"],
+    replies: [modern, modern],
+    methods: ["session/set_config_option"],
+    requested: { model: null, effort: "high" },
+    confirmed: { model: "standard", effort: "low" },
+    error: /--effort high.*low/,
+  },
+  {
+    name: "the effort reply changes a previously confirmed explicit model",
+    flags: ["--model", "fast", "--effort", "high"],
+    replies: [
+      modern,
+      { configOptions: configOptions("fast", "low") },
+      { configOptions: configOptions("standard", "high") },
+    ],
+    methods: ["session/set_config_option", "session/set_config_option"],
+    requested: { model: "fast", effort: "high" },
+    confirmed: { model: "standard", effort: "high" },
+    error: /--model fast.*standard/,
+  },
+  {
+    name: "missing current values stay unknown despite advertised choices",
+    flags: ["--model", "fast"],
+    replies: [modern, { configOptions: configOptions(null, null) }],
+    methods: ["session/set_config_option", "session/prompt"],
+    requested: { model: "fast", effort: null },
+    confirmed: { model: null, effort: null },
+  },
+  {
+    name: "legacy session reports its default",
+    flags: [],
+    replies: [legacy],
+    methods: ["session/prompt"],
+    requested: { model: null, effort: null },
+    confirmed: { model: "standard", effort: null },
+  },
+  {
+    name: "legacy setter acknowledgement leaves the new model unknown",
+    flags: ["--model", "fast"],
+    replies: [legacy, {}],
+    methods: ["session/set_model", "session/prompt"],
+    requested: { model: "fast", effort: null },
+    confirmed: { model: null, effort: null },
+  },
+  {
+    name: "legacy setter confirms via a config update preceding its acknowledgement",
+    flags: ["--model", "fast"],
+    replies: [
+      legacy,
+      {
+        notify: {
+          sessionId: "acp",
+          update: {
+            sessionUpdate: "config_option_update",
+            configOptions: configOptions("fast", "high"),
+          },
+        },
+      },
+    ],
+    methods: ["session/set_model", "session/prompt"],
+    requested: { model: "fast", effort: null },
+    confirmed: { model: "fast", effort: "high" },
+  },
+  {
+    name: "legacy setter reports its new model",
+    flags: ["--model", "fast"],
+    replies: [legacy, { models: { currentModelId: "fast" } }],
+    methods: ["session/set_model", "session/prompt"],
+    requested: { model: "fast", effort: null },
+    confirmed: { model: "fast", effort: null },
+  },
+  {
+    name: "legacy setter reports a different model",
+    flags: ["--model", "fast"],
+    replies: [legacy, { currentModelId: "standard" }],
+    methods: ["session/set_model"],
+    requested: { model: "fast", effort: null },
+    confirmed: { model: "standard", effort: null },
+    error: /--model fast.*standard/,
+  },
+])(
+  "dispatch selection: $name",
+  async ({ flags, replies, methods, requested, confirmed, error }) => {
+    const adapter = resolve(import.meta.dir, "../fixtures/selection-agent.ts");
+    await writeFile(
+      join(workspace, ".acpxrc.json"),
+      JSON.stringify({
+        agents: {
+          codex: { argv: [process.execPath, adapter, JSON.stringify(replies)] },
+        },
+      }),
+    );
+    const { out, status } = await result(
+      await startCli([...jsonDispatch, ...flags, "--prompt", "test"]),
+    );
+    expect(status).toBe(error ? 1 : 0);
+    const envelope = JSON.parse(out);
+    expect(envelope.selection).toEqual({ requested, confirmed });
+    if (error) expect(envelope.error).toMatch(error);
+    const stored = await Bun.file(
+      join(home, "state", "sessions", `${envelope.sessionId}.json`),
+    ).json();
+    expect(stored.session.selection).toEqual(envelope.selection);
+    const trace = await Bun.file(join(workspace, "methods")).text();
+    expect(trace.trimEnd().split("\n")).toEqual([
+      "initialize",
+      "session/new",
+      ...methods,
+    ]);
+  },
+);
+
+test("Claude usage identifies the concrete model separately from the adapter alias", async () => {
+  await writeFile(
+    join(workspace, ".acpxrc.json"),
+    JSON.stringify({
+      agents: {
+        claude: { argv: [process.execPath, peer, "claude"] },
+        codex: { argv: [process.execPath, peer, "codex"] },
+      },
+    }),
+  );
+  for (const [target, prompt, expected] of [
+    ["claude", "observed model", "concrete-1"],
+    ["claude", "mixed models", undefined],
+    ["codex", "observed model", undefined],
+  ] as const) {
+    const run = await result(
+      await startCli([
+        "dispatch",
+        target,
+        "--output",
+        "json",
+        "--prompt",
+        prompt,
+      ]),
+    );
+    expect(run.status).toBe(0);
+    const reply = JSON.parse(run.out);
+    expect(reply.selection.confirmed.model).toBe("standard");
+    expect(reply.reportedModel).toBe(expected);
+    const history = await result(
+      await startCli(["sessions", "turns", reply.sessionId, "--all"]),
+    );
+    expect(JSON.parse(history.out).turns[0].reportedModel).toBe(expected);
+    const waited = await result(
+      await startCli(["sessions", "wait", reply.sessionId, "--all"]),
+    );
+    expect(JSON.parse(waited.out).sessions[0].reportedModel).toBe(expected);
+  }
+});
+const modes = (value: string, offered = "acceptEdits") => ({
+  configOptions: [
+    {
+      id: "mode",
+      type: "select",
+      category: "mode",
+      name: "Mode",
+      currentValue: value,
+      options: [{ name: "Accept edits", value: offered }],
+    },
+  ],
+});
+const nativeModes = {
+  modes: {
+    currentModeId: "default",
+    availableModes: [{ name: "Accept edits", id: "acceptEdits" }],
+  },
+};
+const changed = (sessionId: string, currentModeId = "acceptEdits") => ({
+  notify: {
+    sessionId,
+    update: {
+      sessionUpdate: "current_mode_update",
+      currentModeId,
+    },
+  },
+});
+test.each([
+  {
+    name: "config reply",
+    initial: modes("default"),
+    reply: modes("acceptEdits"),
+  },
+  {
+    name: "setter rejection",
+    initial: modes("default"),
+    reply: { rpcError: { code: -32602, message: "PRIVATE_ERROR" } },
+    code: "mode_unconfirmed",
+  },
+  {
+    name: "conflicting effective mode reports",
+    initial: modes("default"),
+    reply: { ...changed("acp", "bypassPermissions"), ...modes("acceptEdits") },
+    code: "mode_unconfirmed",
+  },
+  {
+    name: "bare reply despite matching initial mode",
+    initial: modes("acceptEdits"),
+    reply: {},
+    code: "mode_unconfirmed",
+  },
+  {
+    name: "effective mode differs",
+    initial: modes("default"),
+    reply: modes("bypassPermissions"),
+    code: "mode_unconfirmed",
+  },
+  {
+    name: "similar display label and wrong value",
+    initial: modes("default", "accept-edits"),
+    code: "mode_unavailable",
+  },
+  {
+    name: "adapter without mode support",
+    initial: {},
+    code: "mode_unavailable",
+  },
+  { name: "native mode update", initial: nativeModes, reply: changed("acp") },
+  {
+    name: "another session's mode update",
+    initial: nativeModes,
+    reply: changed("foreign"),
+    code: "mode_unconfirmed",
+  },
+])(
+  "Claude --accept-edits requires exact advertisement and confirmation: $name",
+  async ({ initial, reply, code }) => {
+    const adapter = resolve(import.meta.dir, "../fixtures/selection-agent.ts");
+    const replies = [{ sessionId: "acp", ...initial }, reply];
+    await writeFile(
+      join(workspace, ".acpxrc.json"),
+      JSON.stringify({
+        agents: {
+          claude: {
+            argv: [process.execPath, adapter, JSON.stringify(replies)],
+          },
+        },
+      }),
+    );
+    const run = await result(
+      await startCli([
+        "dispatch",
+        "claude",
+        "--accept-edits",
+        "--output",
+        "json",
+        "--prompt",
+        "test",
+      ]),
+    );
+    expect(run.status).toBe(code ? 1 : 0);
+    const envelope = JSON.parse(run.out);
+    expect(envelope.failure?.code).toBe(code);
+    if (reply && "rpcError" in reply) {
+      expect(envelope.failure.acpErrorCode).toBe(-32602);
+      expect(run.out + run.err).not.toContain("PRIVATE_ERROR");
+    }
+    const trace = (await Bun.file(join(workspace, "methods")).text())
+      .trimEnd()
+      .split("\n");
+    const config = "configOptions" in initial;
+    expect(trace).toEqual([
+      "initialize",
+      "session/new",
+      ...(reply
+        ? [config ? "session/set_config_option" : "session/set_mode"]
+        : []),
+      ...(code ? [] : ["session/prompt"]),
+    ]);
+    if (reply) {
+      expect(await Bun.file(join(workspace, "mode-requests")).json()).toEqual({
+        sessionId: "acp",
+        ...(config
+          ? { configId: "mode", value: "acceptEdits" }
+          : { modeId: "acceptEdits" }),
+      });
+    }
+  },
+);
