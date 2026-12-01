@@ -4,17 +4,6 @@ Taube lets Codex CLI, Claude Code, and Grok Build hand tasks to each other from 
 
 Taube connects directly to target adapters through the Agent Client Protocol (ACP). Each task starts a fresh session. The `taube-dispatch` skill calls the same CLI from each host.
 
-[![Poster for the silent Taube dispatch demo video. Select it to open the video.](docs/media/dispatch-demo.jpg)](docs/media/dispatch-demo.mp4)
-
-<details>
-<summary>Play the demo in this README</summary>
-
-![Animated demo of the Taube dispatch workflow](docs/media/dispatch-demo.gif)
-
-</details>
-
-In the silent demo, Claude reviews a missing `await` through `taube dispatch`. Taube Monitor then shows the same completed session with its prompt and answer.
-
 ## Try it
 
 You need Node.js 22.13 or later and npm. Sign in to each target agent you plan to use. In scripts, `npx --yes` skips the npm install prompt.

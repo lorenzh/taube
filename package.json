@@ -1,6 +1,6 @@
 {
   "name": "@losoft/taube",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "Delegate a coding task to Codex, Claude Code, or Grok Build over the Agent Client Protocol.",
   "type": "module",
   "license": "MIT",
