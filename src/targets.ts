@@ -1,5 +1,6 @@
 import { accessSync, constants as fsConstants, statSync } from "node:fs";
 import { delimiter, resolve } from "node:path";
+import { readAuth } from "./auth-state.ts";
 
 export const targets = [
   {
@@ -48,9 +49,9 @@ export function executableOnPath(command: string) {
   }
 }
 
-export function surfaces() {
-  return {
-    targets: targets.map(({ id, profile, effortOption, launcher }) => ({
+export async function surfaces() {
+  const entries = await Promise.all(
+    targets.map(async ({ id, profile, effortOption, launcher }) => ({
       id,
       profile,
       effortOption,
@@ -58,7 +59,8 @@ export function surfaces() {
         command: launcher,
         onPath: Boolean(executableOnPath(launcher)),
       },
-      account: "unverified",
+      ...(await readAuth(id)),
     })),
-  };
+  );
+  return { targets: entries };
 }

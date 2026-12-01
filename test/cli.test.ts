@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import manifest from "../package.json" with { type: "json" };
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const node = Bun.which("node") ?? "node";
@@ -38,6 +39,7 @@ function startCli(args: string[], input = "", env?: Record<string, string>) {
         ...process.env,
         ...env,
         HOME: temporary,
+        LOSOFT_TABE_HOME: join(temporary, "state"),
       },
       timeout: 10_000,
       killSignal: "SIGKILL",
@@ -75,14 +77,20 @@ test("discovery checks local launchers without executing or authenticating them"
       (entry: {
         id: string;
         launcher: { onPath: boolean };
-        account: string;
-      }) => [entry.id, entry.launcher.onPath, entry.account],
+        authenticated: boolean;
+        checkedAt: string | null;
+      }) => [
+        entry.id,
+        entry.launcher.onPath,
+        entry.authenticated,
+        entry.checkedAt,
+      ],
     ),
   ).toEqual([
-    ["codex", false, "unverified"],
-    ["claude", false, "unverified"],
-    ["grok", true, "unverified"],
-    ["cursor", false, "unverified"],
+    ["codex", false, false, null],
+    ["claude", false, false, null],
+    ["grok", true, false, null],
+    ["cursor", false, false, null],
   ]);
 });
 test("help and invalid invocations", async () => {
@@ -96,6 +104,16 @@ test("help and invalid invocations", async () => {
     expect((await runCli(args)).status).not.toBe(0);
   }
 });
+test("the version flags print the package version", async () => {
+  for (const flag of ["--version", "-V"]) {
+    expect(await runCli([flag])).toEqual({
+      status: 0,
+      out: `${manifest.version}\n`,
+      err: "",
+    });
+  }
+});
+
 describe("dispatch", () => {
   test("Cursor uses cursor-agent acp and selects advertised model variants", async () => {
     const bin = await mkdtemp(join(temporary, "cursor-bin-"));
@@ -115,7 +133,8 @@ describe("dispatch", () => {
       id: "cursor",
       profile: "cursor",
       launcher: { command: "cursor-agent", onPath: true },
-      account: "unverified",
+      authenticated: false,
+      checkedAt: null,
       effortOption: null,
     });
     const model = "alternate[effort=high]";

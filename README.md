@@ -105,8 +105,11 @@ grok plugin install 'lorenzh/taube#plugins/taube' --trust
 
 | Command | What it does |
 | --- | --- |
-| `npx @losoft/taube surfaces` | Lists targets and their built-in ACP launchers as JSON. |
-| `npx @losoft/taube dispatch <target> [--cwd DIR] [--model ID] [--effort LEVEL]` | Reads one instruction from stdin and sends it to a fresh target session. |
+| `npx @losoft/taube surfaces` | Lists targets, launchers, and the last authentication check as JSON. |
+| `npx @losoft/taube dispatch <target> [--cwd DIR] [--model ID] [--effort LEVEL] [--dispatcher ID]` | Reads one instruction from stdin and sends it to a fresh target session. |
+| `npx @losoft/taube sessions [options]` | Lists the current dispatcher’s sessions as JSON, newest first. |
+| `npx @losoft/taube auth check <target>` | Checks the target CLI’s login status and saves the result. |
+| `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
 | `npx @losoft/taube --help` | Shows usage. You can also use `-h`, `dispatch --help`, or `dispatch <target> --help`. |
 
 If `taube` is on `PATH`, you can use it in place of `npx @losoft/taube`.
@@ -124,6 +127,33 @@ BRIEF
 | `--cwd DIR` | Current directory | Working directory for the adapter and the new session. Relative paths start from the current directory. |
 | `--model ID` | Target session default | A model ID advertised by the target adapter. |
 | `--effort LEVEL` | Target session default | An effort value advertised by the target adapter. For Cursor, use a model variant with `--model`. |
+| `--dispatcher ID` | Calling session identity, when available | Associate this dispatch with a caller so it can find its own work later. |
+
+### List sessions
+
+By default, `taube sessions` lists the work started by the calling conversation, across working directories. `--mine` makes that default explicit. Use `--dispatcher ID` to look up another dispatcher, or `--all` for all dispatches in the same Taube home. Each view accepts a status filter.
+
+```sh
+npx @losoft/taube sessions --status running
+npx @losoft/taube sessions --dispatcher review-42 --status finished
+npx @losoft/taube sessions --all
+```
+
+A session is `running` until the dispatch ends. The `finished` filter matches `completed`, `failed`, and `interrupted`. You can filter by each of those outcomes separately. Each record includes a Taube `id`, the target and dispatcher, working directory, timestamps, exit code, and the adapter's `acpSessionId` once available. After a hard process kill, the exit code and finish time can be unknown.
+
+For a shell or host without a conversation ID, choose a dispatcher ID once and reuse it across calls. For example:
+
+```sh
+export TAUBE_DISPATCHER="review-$(node -p 'crypto.randomUUID()')"
+printf '%s\n' 'Summarize the project.' | npx @losoft/taube dispatch grok
+npx @losoft/taube sessions
+```
+
+Taube records the dispatcher when the dispatch starts. It uses, in order, an explicit `--dispatcher ID`, `TAUBE_DISPATCHER`, or a single host conversation ID from `CODEX_THREAD_ID` or `CLAUDE_CODE_SESSION_ID`. A dispatched agent receives its own Taube session ID as `TAUBE_DISPATCHER`. Its default list therefore shows its direct children. A process ID helps Taube detect interrupted work. It cannot reliably identify a conversation across shells or restarts.
+
+If the caller has no identifiable conversation, a dispatch records a null dispatcher. It remains visible with `--all`. In that situation, the default list asks for a dispatcher ID or `--all`.
+
+Taube stores session metadata and authentication results under `~/.taube`. Set `LOSOFT_TABE_HOME` to use another directory. Session records contain metadata only. Dispatcher filters share the file permissions of the local OS account.
 
 ### Targets and launchers
 
@@ -136,11 +166,19 @@ BRIEF
 
 If the Codex or Claude launcher is unavailable, Taube runs a pinned npm adapter through `npx`. Cursor needs `cursor-agent` on `PATH`. Grok Build needs `grok` on `PATH`. An explicit local launcher takes precedence over both.
 
-Each `surfaces` entry has `id`, `profile`, `effortOption`, `launcher.command`, `launcher.onPath`, and `account`. The `launcher.onPath` field checks the built-in launcher on `PATH`. The `account` field is always `unverified`. The field `effortOption` names the adapter setting or is `null` for Cursor. Taube checks model IDs and effort values against the options the adapter advertises for the session.
+Each `surfaces` entry includes the target ID, launcher profile, and built-in launcher command. `launcher.onPath` reports whether that executable is on `PATH`. `effortOption` names the adapter setting or is `null` for Cursor. Taube checks model IDs and effort values against the options the adapter advertises for the session.
 
 ### Authentication and permissions
 
-Taube uses the local login for each target. If Taube reports an authentication error, sign in through the target CLI. For Cursor, run `cursor-agent login`.
+`taube surfaces` reads the last known `authenticated` value and its UTC timestamp, `checkedAt`. A new target starts with `authenticated: false` and `checkedAt: null`, meaning it still needs a check. To refresh one target explicitly, run:
+
+```sh
+npx @losoft/taube auth check codex
+```
+
+The check queries the local target CLI and prints `target`, `authenticated`, and `checkedAt` as JSON. It exits with 0 for a confirmed login and 1 for a confirmed logout. An inconclusive check, such as a missing executable or unavailable service, exits with 1 and reports the reason on stderr. Some Grok Build versions cannot confirm login through their usage command. A successful Grok dispatch then supplies the first confirmation. The previous result remains available in `surfaces`.
+
+A successful dispatch also records `authenticated: true` and refreshes the timestamp. If the adapter explicitly requests authentication, Taube records `false`. Other dispatch failures preserve the previous result. To sign in, use the target CLI. For Cursor, run `cursor-agent login`.
 
 For Codex, `CODEX_PATH` selects the `codex` executable. If `CODEX_PATH` is unset, Taube looks for `codex` on `PATH`.
 
