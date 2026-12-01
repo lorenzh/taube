@@ -12,7 +12,10 @@ import {
   type StopReason,
 } from "@agentclientprotocol/sdk";
 import { resolveAdapter } from "./adapter.ts";
+import { recordAuth } from "./auth-state.ts";
 import { configureSession, type DirectOptions } from "./direct-session.ts";
+import { taubeHome } from "./home.ts";
+import { startSession } from "./sessions.ts";
 import type { Target } from "./targets.ts";
 
 const shutdownGrace = 300;
@@ -57,6 +60,28 @@ async function stopAdapter(child: ChildProcess, exited: Promise<unknown>) {
   }
 }
 
+type SessionHandle = Awaited<ReturnType<typeof startSession>>;
+type Outcome = {
+  status: "completed" | "failed" | "interrupted";
+  exitCode: number;
+};
+
+function signalOutcome(signal: NodeJS.Signals): Outcome {
+  console.error(`taube: interrupted (${signal})`);
+  return { status: "interrupted", exitCode: 128 + constants.signals[signal] };
+}
+
+async function rememberAuth(target: Target, authenticated: boolean) {
+  try {
+    await recordAuth(target.id, authenticated);
+  } catch (error) {
+    console.error(
+      "taube: could not update auth cache:",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+}
+
 export async function runDirectAcp(
   target: Target,
   options: DirectOptions,
@@ -70,10 +95,61 @@ export async function runDirectAcp(
   if (!instruction.trim())
     throw new Error("Supply a non-empty instruction on stdin.");
 
+  const controller = new AbortController();
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  const onSignal = (signal: NodeJS.Signals) => controller.abort(signal);
+  for (const signal of signals) process.on(signal, onSignal);
+  let record: SessionHandle | undefined;
+  let outcome: Outcome = { status: "failed", exitCode: 1 };
+  try {
+    record = await startSession(target.id, cwd, options.dispatcher ?? null);
+    outcome = await runAdapter(
+      target,
+      options,
+      instruction,
+      cwd,
+      record,
+      controller.signal,
+    );
+  } catch (error) {
+    if (!controller.signal.aborted) throw error;
+  } finally {
+    if (controller.signal.aborted)
+      outcome = signalOutcome(controller.signal.reason);
+    try {
+      await record?.finish(outcome.status, outcome.exitCode);
+    } catch (error) {
+      if (outcome.exitCode === 0) outcome = { status: "failed", exitCode: 1 };
+      console.error(
+        "taube: could not finish session record:",
+        error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      for (const signal of signals) process.off(signal, onSignal);
+    }
+  }
+  if (outcome.status === "completed") await rememberAuth(target, true);
+  return outcome.exitCode;
+}
+
+async function runAdapter(
+  target: Target,
+  options: DirectOptions,
+  instruction: string,
+  cwd: string,
+  record: SessionHandle,
+  signal: AbortSignal,
+): Promise<Outcome> {
+  signal.throwIfAborted();
   const adapter = await resolveAdapter(target, cwd);
+  signal.throwIfAborted();
   const child = spawn(adapter.command, adapter.args, {
     cwd,
-    env: adapter.env,
+    env: {
+      ...adapter.env,
+      LOSOFT_TABE_HOME: taubeHome(),
+      TAUBE_DISPATCHER: record.id,
+    },
     detached: process.platform !== "win32",
     stdio: ["pipe", "pipe", "inherit"],
   });
@@ -87,7 +163,7 @@ export async function runDirectAcp(
   });
   let sessionId: string | undefined;
   let prompting = false;
-  let interrupted: NodeJS.Signals | undefined;
+  let attaching: Promise<void> | undefined;
   let permissionDenied = false;
   let graceTimer: NodeJS.Timeout | undefined;
   const failAfterGrace = (reason: Error) => {
@@ -138,14 +214,12 @@ export async function runDirectAcp(
     })
     .connect(ndJsonStream(Writable.toWeb(child.stdin), input));
   const { agent } = connection;
-  const onSignal = (signal: NodeJS.Signals) => {
-    interrupted ??= signal;
+  const cancel = () => {
     if (sessionId)
       void agent.notify("session/cancel", { sessionId }).catch(fail);
-    failAfterGrace(new Error(`Interrupted (${signal})`));
+    failAfterGrace(new Error(`Interrupted (${signal.reason})`));
   };
-  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-  for (const signal of signals) process.on(signal, onSignal);
+  signal.addEventListener("abort", cancel, { once: true });
   process.stdout.on("error", fail);
   child.stdin.on("error", fail);
   child.stdout.on("error", fail);
@@ -177,9 +251,13 @@ export async function runDirectAcp(
     const session = await agent.request("session/new", { cwd, mcpServers: [] });
     if (typeof session?.sessionId !== "string" || !session.sessionId)
       throw new Error("The adapter did not return an ACP session ID.");
+    if (finished) return;
     sessionId = session.sessionId;
+    attaching = record.attach(sessionId);
+    await attaching;
+    if (finished || signal.aborted) return;
     await configureSession(agent, session, target, options);
-    if (interrupted || permissionDenied) return;
+    if (finished || signal.aborted || permissionDenied) return;
     prompting = true;
     try {
       const result = await agent.request("session/prompt", {
@@ -221,36 +299,39 @@ export async function runDirectAcp(
       child.stdin.destroy();
       child.stdout.destroy();
       clearTimeout(graceTimer);
-      if (interrupted && process.stdout.writableLength)
+      if (signal.aborted && process.stdout.writableLength)
         process.stdout.destroy();
       process.stdout.off("error", fail);
-      for (const signal of signals) process.off(signal, onSignal);
+      signal.removeEventListener("abort", cancel);
+      await attaching;
     }
   }
 
-  const signal = interrupted ?? exitSignal;
-  if (signal) {
-    console.error(`taube: interrupted (${signal})`);
-    return 128 + constants.signals[signal];
-  }
+  signal.throwIfAborted();
+  if (exitSignal) return signalOutcome(exitSignal);
   if (permissionDenied)
     throw new Error(
       "The adapter requested permission during a non-interactive dispatch.",
     );
-  if (failure instanceof RequestError && failure.code === -32000)
+  if (failure instanceof RequestError && failure.code === -32000) {
+    await rememberAuth(target, false);
     throw new Error(
       `Authentication required. Sign in to ${target.id} before dispatching.`,
     );
-  if (status) {
+  }
+  // Node also uses negative errno values when the child could not start.
+  if (status !== null && status > 0) {
     console.error(`taube: adapter exited with status ${status}`);
-    return status;
+    return { status: "failed", exitCode: status };
   }
   if (failure) throw failure;
   if (!stopReason)
     throw new Error("The adapter returned an incomplete prompt response.");
   if (stopReason !== "end_turn") {
     console.error(`taube: target stopped with ${stopReason}`);
-    return stopReason === "cancelled" ? 130 : 1;
+    return stopReason === "cancelled"
+      ? { status: "interrupted", exitCode: 130 }
+      : { status: "failed", exitCode: 1 };
   }
-  return 0;
+  return { status: "completed", exitCode: 0 };
 }

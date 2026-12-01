@@ -110,6 +110,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           instruction,
           sessionId,
           codexPath: process.env.CODEX_PATH,
+          dispatcher: process.env.TAUBE_DISPATCHER,
         });
         chunk(reply.slice(0, 1));
         chunk(reply.slice(1));

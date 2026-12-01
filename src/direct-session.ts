@@ -5,7 +5,12 @@ import type {
 } from "@agentclientprotocol/sdk";
 import type { Target } from "./targets.ts";
 
-export type DirectOptions = { cwd?: string; model?: string; effort?: string };
+export type DirectOptions = {
+  cwd?: string;
+  model?: string;
+  effort?: string;
+  dispatcher?: string | null;
+};
 
 // Older adapters advertise this extension in session/new.
 type LegacyModels = {
