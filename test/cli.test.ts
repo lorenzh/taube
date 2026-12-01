@@ -24,12 +24,7 @@ beforeAll(async () => {
 });
 afterAll(() => rm(temporary, { recursive: true, force: true }));
 
-function startCli(
-  args: string[],
-  input = "",
-  env?: Record<string, string>,
-  backend?: "direct",
-) {
+function startCli(args: string[], input = "", env?: Record<string, string>) {
   return Bun.spawn(
     [
       node,
@@ -43,7 +38,6 @@ function startCli(
         ...process.env,
         ...env,
         HOME: temporary,
-        TAUBE_ACP_BACKEND: backend,
       },
       timeout: 10_000,
       killSignal: "SIGKILL",
@@ -57,9 +51,8 @@ async function runCli(
   args: string[],
   input?: string,
   env?: Record<string, string>,
-  backend?: "direct",
 ) {
-  const child = startCli(args, input, env, backend);
+  const child = startCli(args, input, env);
   const [status, out, err] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),
@@ -103,11 +96,7 @@ test("help and invalid invocations", async () => {
     expect((await runCli(args)).status).not.toBe(0);
   }
 });
-describe.each(["acpx", "direct"] as const)("%s backend", (name) => {
-  const backend = name === "direct" ? name : undefined;
-  const run = (args: string[], input?: string, env?: Record<string, string>) =>
-    runCli(args, input, env, backend);
-
+describe("dispatch", () => {
   test("Cursor uses cursor-agent acp and selects advertised model variants", async () => {
     const bin = await mkdtemp(join(temporary, "cursor-bin-"));
     const launcher = join(bin, "cursor-agent");
@@ -121,7 +110,7 @@ describe.each(["acpx", "direct"] as const)("%s backend", (name) => {
       TEST_BUN: process.execPath,
       TEST_PEER: peer,
     };
-    const { out } = await run(["surfaces"], "", env);
+    const { out } = await runCli(["surfaces"], "", env);
     expect(JSON.parse(out).targets).toContainEqual({
       id: "cursor",
       profile: "cursor",
@@ -132,7 +121,7 @@ describe.each(["acpx", "direct"] as const)("%s backend", (name) => {
     const model = "alternate[effort=high]";
     for (const args of [[], ["--model", model]]) {
       const instruction = "  review\n\n";
-      const result = await run(
+      const result = await runCli(
         [...dispatch("cursor"), ...args],
         instruction,
         env,
@@ -145,7 +134,7 @@ describe.each(["acpx", "direct"] as const)("%s backend", (name) => {
         selections: { model: args.length ? model : "standard" },
       });
     }
-    const missing = await run(
+    const missing = await runCli(
       [...dispatch("cursor"), "--model", "missing"],
       "request",
       env,
@@ -155,7 +144,7 @@ describe.each(["acpx", "direct"] as const)("%s backend", (name) => {
     expect(missing.out).toBe("");
   });
   test("Cursor declines separate effort before reading a prompt", async () => {
-    const { status, out, err } = await run([
+    const { status, out, err } = await runCli([
       ...dispatch("cursor"),
       "--effort",
       "high",
@@ -173,7 +162,7 @@ describe.each(["acpx", "direct"] as const)("%s backend", (name) => {
           index % 2
             ? `\n  second line\n$HOME '\`' ${index}\n`
             : '["literal JSON"]';
-        const { status, out, err } = await run(
+        const { status, out, err } = await runCli(
           [...dispatch(id), "--model", "alternate", "--effort", "high"],
           instruction,
           { CODEX_PATH: "custom-codex" },
@@ -195,7 +184,7 @@ describe.each(["acpx", "direct"] as const)("%s backend", (name) => {
   });
   test("unsupported model and effort fail before a prompt", async () => {
     for (const option of ["--model", "--effort"]) {
-      const { status, err, out } = await run(
+      const { status, err, out } = await runCli(
         [...dispatch("codex"), option, "missing"],
         "request",
       );
@@ -205,20 +194,20 @@ describe.each(["acpx", "direct"] as const)("%s backend", (name) => {
     }
   });
   test("permission denied through a pipe fails visibly", async () => {
-    const { status, err } = await run(dispatch("grok"), "permission");
+    const { status, err } = await runCli(dispatch("grok"), "permission");
     expect(status).not.toBe(0);
     expect(err).toMatch(/permission/i);
   });
   test("partial output survives cancelled and truncated turns", async () => {
     for (const reason of ["cancelled", "max_tokens"]) {
-      const { status, err, out } = await run(dispatch("claude"), reason);
+      const { status, err, out } = await runCli(dispatch("claude"), reason);
       expect(status).toBe(reason === "cancelled" ? 130 : 1);
       expect(out).toBe("partial");
       expect(err).toContain(reason);
     }
   });
   test("a signal to taube interrupts its own prompt", async () => {
-    const child = startCli(dispatch("grok"), "wait", undefined, backend);
+    const child = startCli(dispatch("grok"), "wait");
     const reader = child.stdout.getReader();
     try {
       expect(new TextDecoder().decode((await reader.read()).value)).toBe(
@@ -237,14 +226,9 @@ test.each([
   ["exit before completion", ""],
   ["close stdout during a turn", "partial"],
 ])(
-  "direct backend handles adapter failure: %s",
+  "dispatch handles adapter failure: %s",
   async (input, partial) => {
-    const { status, out, err } = await runCli(
-      dispatch("claude"),
-      input,
-      undefined,
-      "direct",
-    );
+    const { status, out, err } = await runCli(dispatch("claude"), input);
     expect(status).toBe(1);
     expect(out).toBe(partial);
     expect(err).not.toBe("");
@@ -252,13 +236,10 @@ test.each([
   15_000,
 );
 
-test("direct backend identifies the target that needs a new login", async () => {
-  const { status, out, err } = await runCli(
-    dispatch("grok"),
-    "request",
-    { TAUBE_FIXTURE_SIGNED_OUT: "1" },
-    "direct",
-  );
+test("dispatch identifies the target that needs a new login", async () => {
+  const { status, out, err } = await runCli(dispatch("grok"), "request", {
+    TAUBE_FIXTURE_SIGNED_OUT: "1",
+  });
   expect(status).toBe(1);
   expect(out).toBe("");
   expect(err).toContain("Sign in to grok");

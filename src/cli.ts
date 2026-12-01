@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { runAcpx } from "./acpx.ts";
 import { surfaces, targets } from "./targets.ts";
 
 const targetIds = targets.map(({ id }) => id);
@@ -8,12 +7,18 @@ const help = `Usage:
   taube surfaces
   taube dispatch <${targetIds.join("|")}> [--model ID] [--effort LEVEL] [--cwd DIR]
 
-surfaces lists supported targets and checks each built-in ACP launcher on PATH.
-dispatch reads one instruction from stdin, starts a fresh session, and streams
-assistant text to stdout. Diagnostics go to stderr. A partial turn exits nonzero.
-Omit model and effort to use the target defaults.
-For Cursor, select an advertised model variant with --model. Cursor through
-acpx does not expose a separate --effort setting.`;
+surfaces prints JSON listing the targets and whether each launcher is on PATH.
+dispatch reads one instruction from stdin and starts a fresh ACP session.
+Assistant text streams to stdout. Diagnostics go to stderr. Partial turns and
+permission requests exit nonzero.
+
+  --cwd DIR       Run the adapter in DIR (default: current directory).
+  --model ID      Select a model advertised by the adapter.
+  --effort LEVEL  Select an advertised reasoning effort for Codex, Claude or Grok.
+  -h, --help      Show this help.
+
+Omit --model and --effort to use the target defaults. For Cursor, use --model
+to select a model variant with the desired effort.`;
 
 async function main([command, targetId, ...args]: string[]) {
   if (
@@ -50,17 +55,8 @@ async function main([command, targetId, ...args]: string[]) {
     if (typeof value === "string" && !value.trim())
       throw new Error(`--${name} needs a non-empty value`);
   }
-  switch (process.env.TAUBE_ACP_BACKEND) {
-    case undefined:
-    case "acpx":
-      return runAcpx(target, values);
-    case "direct": {
-      const { runDirectAcp } = await import("./direct-acp.ts");
-      return runDirectAcp(target, values);
-    }
-    default:
-      throw new Error("TAUBE_ACP_BACKEND must be acpx or direct.");
-  }
+  const { runDirectAcp } = await import("./direct-acp.ts");
+  return runDirectAcp(target, values);
 }
 
 try {
