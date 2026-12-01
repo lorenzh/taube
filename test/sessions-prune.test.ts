@@ -293,7 +293,7 @@ test("symlinked session and home directories are refused and a missing store sta
   expect(JSON.parse((await run([...age, "--apply"])).out).selectedCount).toBe(
     0,
   );
-  expect(await readdir(root)).toEqual(["original", "project"]);
+  expect((await readdir(root)).sort()).toEqual(["original", "project"]);
 });
 
 test.skipIf(process.platform === "win32")(
