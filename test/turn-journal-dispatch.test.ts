@@ -21,8 +21,8 @@ let child: ReturnType<typeof Bun.spawn> | undefined;
 let outputRead: Promise<readonly [number, string, string]> | undefined;
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "taube-journal-dispatch-"));
-  previousHome = process.env.LOSOFT_TABE_HOME;
-  process.env.LOSOFT_TABE_HOME = home;
+  previousHome = process.env.LOSOFT_TAUBE_HOME;
+  process.env.LOSOFT_TAUBE_HOME = home;
 });
 afterEach(async () => {
   if (child && child.exitCode === null && !child.signalCode)
@@ -30,8 +30,8 @@ afterEach(async () => {
   await outputRead;
   outputRead = undefined;
   child = undefined;
-  if (previousHome === undefined) delete process.env.LOSOFT_TABE_HOME;
-  else process.env.LOSOFT_TABE_HOME = previousHome;
+  if (previousHome === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+  else process.env.LOSOFT_TAUBE_HOME = previousHome;
   await rm(home, { recursive: true, force: true });
 });
 
@@ -64,7 +64,7 @@ async function dispatch(
     ],
     {
       cwd: home,
-      env: { ...process.env, LOSOFT_TABE_HOME: home },
+      env: { ...process.env, LOSOFT_TAUBE_HOME: home },
       stdin: "ignore",
       stdout,
       stderr,

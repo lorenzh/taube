@@ -64,7 +64,9 @@ Taube records the dispatcher when the dispatch starts. It uses, in order, an exp
 
 If the caller has no identifiable conversation, a dispatch records a null dispatcher. It remains visible with `--all`. In that situation, the default list asks for a dispatcher ID or `--all`.
 
-Taube stores session metadata, authentication results, and turn history under `~/.taube`. Set `LOSOFT_TABE_HOME` to use another directory. New dispatches save their full prompts and visible assistant replies locally by default in `turns/<session-id>.ndjson` under that directory. These can contain source code or other private material. Session listings and status watches expose metadata. Turn history is read separately, for one session at a time. Dispatcher filters share the file permissions of the local OS account.
+Set `LOSOFT_TAUBE_HOME` to choose where Taube stores session metadata, authentication results, and turn history. Taube uses the first nonblank value of `LOSOFT_TAUBE_HOME` and the legacy alias `LOSOFT_TABE_HOME`, in that order. If both are unset or blank, it uses `~/.taube`. Relative paths resolve from the directory where you invoke Taube. To switch from the legacy spelling and keep using your existing history, set the new variable to the same directory.
+
+New dispatches save their full prompts and visible assistant replies locally by default in `turns/<session-id>.ndjson` under that directory. These can contain source code or other private material. Session listings and status watches expose metadata. Turn history is read separately, for one session at a time. Dispatcher filters share the file permissions of the local OS account.
 
 A session record uses `id` for the Taube ID accepted by the CLI. `acpSessionId` is the adapter’s own session ID once attached. A caller can supply `--request-id` as a dispatcher-scoped alias. For newer records, `dispatcherCwd` identifies where the caller ran Taube and `dispatcherProject` identifies its Git worktree root (or caller directory outside a Git worktree). `cwd` is the target workspace selected by `--cwd`. Older records can omit the caller fields.
 

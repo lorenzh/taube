@@ -41,7 +41,7 @@ function spawn(args: string[], dispatcher = "mine") {
     env: {
       ...process.env,
       HOME: root,
-      LOSOFT_TABE_HOME: home,
+      LOSOFT_TAUBE_HOME: home,
       TAUBE_DISPATCHER: dispatcher,
       CODEX_THREAD_ID: "",
       CLAUDE_CODE_SESSION_ID: "",
@@ -315,7 +315,7 @@ test.skipIf(process.platform === "win32")(
     fs.unlinkSync = path => {
       if (path.endsWith(".ndjson")) {
         for (const dir of ["sessions", "turns"]) {
-          const original = join(process.env.LOSOFT_TABE_HOME, dir);
+          const original = join(process.env.LOSOFT_TAUBE_HOME, dir);
           fs.renameSync(original, original + ".moved");
           fs.symlinkSync(join(process.env.HOME, "project", dir), original);
         }

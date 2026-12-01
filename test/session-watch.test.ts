@@ -11,14 +11,14 @@ let previousHome: string | undefined;
 let abort: AbortController;
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "taube-watch-"));
-  previousHome = process.env.LOSOFT_TABE_HOME;
-  process.env.LOSOFT_TABE_HOME = home;
+  previousHome = process.env.LOSOFT_TAUBE_HOME;
+  process.env.LOSOFT_TAUBE_HOME = home;
   abort = new AbortController();
 });
 afterEach(async () => {
   abort.abort();
-  if (previousHome === undefined) delete process.env.LOSOFT_TABE_HOME;
-  else process.env.LOSOFT_TABE_HOME = previousHome;
+  if (previousHome === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+  else process.env.LOSOFT_TAUBE_HOME = previousHome;
   await rm(home, { recursive: true, force: true });
 });
 
@@ -134,7 +134,7 @@ test("a watcher detects a killed owner without a filesystem notification", async
     ],
     {
       cwd: join(import.meta.dir, ".."),
-      env: { ...process.env, LOSOFT_TABE_HOME: home },
+      env: { ...process.env, LOSOFT_TAUBE_HOME: home },
       stdout: "pipe",
     },
   );

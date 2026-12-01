@@ -92,7 +92,7 @@ async function startCli(
       env: {
         ...process.env,
         HOME: home,
-        LOSOFT_TABE_HOME: state,
+        LOSOFT_TAUBE_HOME: state,
         TAUBE_DISPATCHER: dispatcher,
         CODEX_THREAD_ID: undefined,
         CLAUDE_CODE_SESSION_ID: undefined,

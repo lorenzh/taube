@@ -1,6 +1,7 @@
 import { accessSync, constants as fsConstants, statSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import { delimiter, dirname, join, resolve } from "node:path";
+import { taubeHome } from "./home.ts";
 import type { Target } from "./targets.ts";
 
 // Pinned fallback releases for adapters missing from PATH.
@@ -112,9 +113,13 @@ export async function resolveAdapter(
     target.id === "codex" && process.env.CODEX_PATH === undefined
       ? executableOnPath("codex")
       : undefined;
-  const env = codexPath
-    ? { ...process.env, CODEX_PATH: codexPath }
-    : process.env;
+  const home = taubeHome();
+  const env = {
+    ...process.env,
+    LOSOFT_TAUBE_HOME: home,
+    LOSOFT_TABE_HOME: home,
+    ...(codexPath && { CODEX_PATH: codexPath }),
+  };
 
   const override = await configuredArgv(cwd, target.profile);
   if (override) {

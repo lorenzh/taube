@@ -10,13 +10,13 @@ let previousHome: string | undefined;
 
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "taube-wait-"));
-  previousHome = process.env.LOSOFT_TABE_HOME;
-  process.env.LOSOFT_TABE_HOME = home;
+  previousHome = process.env.LOSOFT_TAUBE_HOME;
+  process.env.LOSOFT_TAUBE_HOME = home;
 });
 
 afterEach(async () => {
-  if (previousHome === undefined) delete process.env.LOSOFT_TABE_HOME;
-  else process.env.LOSOFT_TABE_HOME = previousHome;
+  if (previousHome === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+  else process.env.LOSOFT_TAUBE_HOME = previousHome;
   await rm(home, { recursive: true, force: true });
 });
 

@@ -19,7 +19,6 @@ import {
   verifySelection,
 } from "./direct-session.ts";
 import { FinalResponseCapture } from "./final-response.ts";
-import { taubeHome } from "./home.ts";
 import {
   type DispatchFailure,
   ModeError,
@@ -266,7 +265,6 @@ async function runAdapter(
     cwd,
     env: {
       ...adapter.env,
-      LOSOFT_TABE_HOME: taubeHome(),
       TAUBE_DISPATCHER: record.id,
     },
     detached: process.platform !== "win32",

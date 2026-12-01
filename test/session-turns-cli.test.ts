@@ -14,15 +14,15 @@ const children: ReturnType<typeof launch>[] = [];
 
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "taube-turns-cli-"));
-  previousHome = process.env.LOSOFT_TABE_HOME;
-  process.env.LOSOFT_TABE_HOME = home;
+  previousHome = process.env.LOSOFT_TAUBE_HOME;
+  process.env.LOSOFT_TAUBE_HOME = home;
 });
 
 afterEach(async () => {
   for (const { child } of children) child.kill();
   await Promise.all(children.splice(0).map((run) => run.done));
-  if (previousHome === undefined) delete process.env.LOSOFT_TABE_HOME;
-  else process.env.LOSOFT_TABE_HOME = previousHome;
+  if (previousHome === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+  else process.env.LOSOFT_TAUBE_HOME = previousHome;
   await rm(home, { force: true, recursive: true });
 });
 
@@ -30,7 +30,7 @@ function launch(args: string[], dispatcher = "owner") {
   const child = spawn(Bun.which("node") ?? "node", [cli, "sessions", ...args], {
     env: {
       ...process.env,
-      LOSOFT_TABE_HOME: home,
+      LOSOFT_TAUBE_HOME: home,
       TAUBE_DISPATCHER: dispatcher,
       CODEX_THREAD_ID: "",
       CLAUDE_CODE_SESSION_ID: "",
@@ -347,7 +347,7 @@ test("watch notices owner death with no journal or status write", async () => {
     ],
     {
       cwd: resolve(import.meta.dir, ".."),
-      env: { ...process.env, LOSOFT_TABE_HOME: home },
+      env: { ...process.env, LOSOFT_TAUBE_HOME: home },
       stdout: "pipe",
     },
   );

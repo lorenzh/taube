@@ -37,6 +37,8 @@ For parallel jobs, use `dispatch --detach` to get the registered session ID whil
 
 ## Check your sessions
 
+If the caller sets `LOSOFT_TAUBE_HOME`, use the same state directory for dispatch and follow-up commands. Taube falls back to the legacy `LOSOFT_TABE_HOME` and then to `~/.taube`, skipping blank values.
+
 Run `taube sessions` or `npx --yes @losoft/taube sessions` to see the current caller’s direct dispatches. Add `--status running` for active work or `--status finished` for all terminal outcomes. Read each record’s `status` and `exitCode` before reporting success. Use `--all` when the user asks for an overview across dispatchers.
 
 To add instructions to a running dispatch, use `taube sessions send ID --prompt TEXT`, `--prompt-file FILE`, or stdin. A `queued` receipt means Taube accepted the message for the next turn in that ACP session. Read the original dispatch output for the reply.

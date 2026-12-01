@@ -64,6 +64,9 @@ permission requests exit nonzero.
   -V, --version    Print the installed Taube version.
   -h, --help       Show this help.
 
+LOSOFT_TAUBE_HOME sets the directory for local session and authentication data.
+If it is unset or blank, Taube uses LOSOFT_TABE_HOME (legacy), then ~/.taube.
+
 Omit --model and --effort to use the target defaults.`;
 
 async function showSurfaces(args: string[]) {

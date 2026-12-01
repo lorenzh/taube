@@ -51,7 +51,7 @@ async function startCli(args: string[], dispatcher?: string, input = "") {
       env: {
         ...process.env,
         HOME: home,
-        LOSOFT_TABE_HOME: join(home, "state"),
+        LOSOFT_TAUBE_HOME: join(home, "state"),
         TAUBE_DISPATCHER: dispatcher,
         CODEX_THREAD_ID: undefined,
         CLAUDE_CODE_SESSION_ID: undefined,

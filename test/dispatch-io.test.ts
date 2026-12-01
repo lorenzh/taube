@@ -69,7 +69,7 @@ async function startCli(
       env: {
         ...process.env,
         HOME: home,
-        LOSOFT_TABE_HOME: join(home, "state"),
+        LOSOFT_TAUBE_HOME: join(home, "state"),
         TAUBE_FIXTURE_SIGNED_OUT: signedOut ? "1" : undefined,
       },
       timeout: 8_000,
