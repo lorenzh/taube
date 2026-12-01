@@ -1,7 +1,7 @@
 {
   "name": "@losoft/taube",
-  "version": "0.1.6",
-  "description": "Delegate a coding task to Codex, Claude Code, Grok Build, or Cursor through acpx.",
+  "version": "0.1.7",
+  "description": "Delegate a coding task to Codex, Claude Code, Grok Build, or Cursor over the Agent Client Protocol.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -32,8 +32,7 @@
     "prepare": "bun run build"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "1.9.0",
-    "acpx": "0.23.0"
+    "@agentclientprotocol/sdk": "1.9.0"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

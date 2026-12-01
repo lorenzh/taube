@@ -4,30 +4,42 @@ Taube lets Codex CLI, Claude Code, Cursor, and Grok Build hand tasks to each oth
 
 > Ask Codex to review my current diff. Report any bugs with file names and line numbers.
 
-Each host plugin adds the `taube-dispatch` skill. It calls the same local CLI in all four hosts. Taube starts a fresh target session through the Agent Client Protocol (ACP), without an MCP server. [acpx documentation](https://acpx.sh/)
+Taube connects directly to target adapters through the Agent Client Protocol (ACP). Each task starts a fresh session. The `taube-dispatch` skill calls the same CLI from each host.
 
-```text
-Claude Code → taube → acpx → Codex
+## Run Taube
+
+You need Node.js 22.13 or later and npm. Sign in to each target agent you plan to use.
+
+Run Taube from a shell or script without a global install.
+
+```sh
+npx @losoft/taube surfaces
 ```
 
-You can also use the Taube command directly from a shell or script.
+In scripts, use `npx --yes @losoft/taube` to skip the npm install prompt. See the [CLI reference](#cli-reference) for dispatch examples and options.
 
-## Install Taube
+### Install the skill on its own
 
-You need Node.js 22.13 or later and npm. Install the CLI for the host where you start tasks. Sign in to each target agent you plan to use.
+```sh
+npx skills add lorenzh/taube --skill taube-dispatch
+```
 
-Install Taube globally from [npm](https://www.npmjs.com/package/@losoft/taube).
+Choose the host where you want to use the skill. For a project install in Codex without prompts, run the following command.
+
+```sh
+npx --yes skills add lorenzh/taube --skill taube-dispatch --agent codex --yes
+```
+
+### Install the CLI globally
 
 ```sh
 npm install -g @losoft/taube
 taube surfaces
 ```
 
-The `taube surfaces` command lists supported targets and their effort options in JSON. The `launcher.onPath` field shows whether Taube found the ACP launcher for that target on `PATH`. Taube reports the sign-in status as `unverified`. On the first dispatch to a target, `acpx` can install its adapter through npm.
+### Install the CLI from GitHub
 
-### Install from GitHub
-
-To install from GitHub, you also need Git and Bun 1.4.2 or later. Keep `bun` on your `PATH` during installation. If you use npm 12, add `--allow-git=root` to the install command.
+You also need Git and Bun 1.4.2 or later. Keep `bun` on your `PATH` during installation. If you use npm 12, add `--allow-git=root` to the install command.
 
 ```sh
 npm install --prefix "$HOME/.local/share/taube" github:lorenzh/taube
@@ -39,7 +51,7 @@ Add the `export PATH` line to your shell startup file to use Taube in future ses
 
 ### Install your host plugin
 
-Choose the host you use to start the task. Start the host from a shell with `taube` on its `PATH`.
+Choose the host where you want to use `taube-dispatch`.
 
 #### Codex
 
@@ -61,7 +73,7 @@ Start a new Claude Code session and run `/taube:taube-dispatch`.
 
 #### Cursor
 
-Add the GitHub marketplace from a terminal signed in to Cursor:
+Add the GitHub marketplace from a terminal signed in to Cursor.
 
 ```sh
 cursor-agent plugin marketplace add https://github.com/lorenzh/taube.git
@@ -89,39 +101,79 @@ grok plugin install 'lorenzh/taube#plugins/taube' --trust
 
 `--trust` confirms that you trust the plugin from this repository. Start a new Grok Build session and run `/taube-dispatch`.
 
-## Dispatch a task
+## CLI reference
 
-Ask Taube in your host to delegate a task to `codex`, `claude`, `cursor`, or `grok`. Include the working directory, the scope, and the result you want. An orchestration workflow can call `taube surfaces` to list targets before handing off a brief through `taube-dispatch`.
+| Command | What it does |
+| --- | --- |
+| `npx @losoft/taube surfaces` | Lists targets and their built-in ACP launchers as JSON. |
+| `npx @losoft/taube dispatch <target> [--cwd DIR] [--model ID] [--effort LEVEL]` | Reads one instruction from stdin and sends it to a fresh target session. |
+| `npx @losoft/taube --help` | Shows usage. You can also use `-h`, `dispatch --help`, or `dispatch <target> --help`. |
 
-From a shell or script, send the brief on standard input.
+If `taube` is on `PATH`, you can use it in place of `npx @losoft/taube`.
 
 ```sh
-taube dispatch codex --cwd "$PWD" <<'BRIEF'
+npx --yes @losoft/taube dispatch codex --cwd "$PWD" <<'BRIEF'
 Review the recent changes for bugs. Return findings with file names and line numbers. Leave the files unchanged.
 BRIEF
 ```
 
-The working directory defaults to the current directory. Use `--model ID` and `--effort LEVEL` to set individual options. If you omit either option, Taube uses the target's default for that option. Use model IDs and effort values supported by the target adapter. To dispatch to Cursor, put `cursor-agent` on your `PATH` and sign in with `cursor-agent login`. Choose a model variant offered by Cursor with `--model`. The Cursor adapter in this setup does not expose a separate `--effort` setting.
+### Dispatch options
 
-Taube streams the agent's answer to stdout and writes diagnostics to stderr. If the process fails or the turn is incomplete, Taube exits with a nonzero status. Some adapters return provider errors as answer text and mark the turn complete.
+| Option | Default | What it sets |
+| --- | --- | --- |
+| `--cwd DIR` | Current directory | Working directory for the adapter and the new session. Relative paths start from the current directory. |
+| `--model ID` | Target session default | A model ID advertised by the target adapter. |
+| `--effort LEVEL` | Target session default | An effort value advertised by the target adapter. For Cursor, use a model variant with `--model`. |
+
+### Targets and launchers
+
+| Target ID | Agent | ACP launcher | Launcher profile | Effort option |
+| --- | --- | --- | --- | --- |
+| `codex` | Codex | `codex-acp` | `codex` | `reasoning_effort` |
+| `claude` | Claude Code | `claude-agent-acp` | `claude` | `effort` |
+| `cursor` | Cursor | `cursor-agent acp` | `cursor` | None |
+| `grok` | Grok Build | `grok agent stdio` | `grok-build` | `reasoning_effort` |
+
+If the Codex or Claude launcher is unavailable, Taube runs a pinned npm adapter through `npx`. Cursor needs `cursor-agent` on `PATH`. Grok Build needs `grok` on `PATH`. An explicit local launcher takes precedence over both.
+
+Each `surfaces` entry has `id`, `profile`, `effortOption`, `launcher.command`, `launcher.onPath`, and `account`. The `launcher.onPath` field checks the built-in launcher on `PATH`. The `account` field is always `unverified`. The field `effortOption` names the adapter setting or is `null` for Cursor. Taube checks model IDs and effort values against the options the adapter advertises for the session.
 
 ### Authentication and permissions
 
-The target uses its own login and permission settings. Taube does not inherit the calling host's Auto mode. Taube runs without interactive permission prompts. The calling host must allow the child process to reach its provider and access its session files.
+Taube uses the local login for each target. If Taube reports an authentication error, sign in through the target CLI. For Cursor, run `cursor-agent login`.
 
-Run Taube in workspaces you trust. The `acpx` CLI reads local project configuration. That configuration can set a custom launcher.
+For Codex, `CODEX_PATH` selects the `codex` executable. If `CODEX_PATH` is unset, Taube looks for `codex` on `PATH`.
 
-### Try the direct ACP client
+Taube declines interactive permission requests and fails the dispatch. The target controls permissions for its built-in tools. The calling host's Auto mode does not apply to the target. The calling host still controls access to the provider and local session files. Taube supplies no ACP file or terminal operations.
 
-The default backend is `acpx`. To test Taube's own client on one dispatch, set `TAUBE_ACP_BACKEND=direct` for that command.
+### Local launcher override
 
-```sh
-printf '%s\n' 'Summarize this project.' | TAUBE_ACP_BACKEND=direct taube dispatch claude --cwd "$PWD"
+Taube reads `.acpxrc.json` directly in the working directory set by `--cwd`. It uses `agents[profile].argv` to set the launcher for the selected target. The first array item is the executable. The remaining items are arguments. Taube starts the executable directly, with no shell expansion.
+
+```json
+{
+  "agents": {
+    "grok-build": {
+      "argv": ["/path/to/grok", "agent", "stdio"]
+    }
+  }
+}
 ```
 
-The direct client starts `codex-acp`, `claude-agent-acp`, `cursor-agent acp`, or `grok agent stdio`. For Codex and Claude it can use a pinned npm adapter when the launcher is missing from `PATH`. Each dispatch opens a fresh session using the target's local login.
+Taube accepts only the `argv` key in the selected launcher profile. Taube uses this file only for local launcher configuration. Global acpx configuration and acpx permission policies have no effect. On Windows, use a native executable or an interpreter as the override command. Run Taube in a directory you trust because its local configuration can run an executable.
 
-The direct client declines permission prompts and reports them as dispatch failures. It does not offer client-side file or terminal operations. The target may still use its own built-in tools under its own permissions. The preview supports an explicit launcher argument array in `agents[profile].argv` in the working directory's `.acpxrc.json`. Use the default backend for other acpx configuration or permission policies.
+### Output and exit status
+
+Taube streams the answer from the target to stdout and sends diagnostics to stderr. A failed dispatch can leave partial answer text on stdout. Some adapters put provider errors in the answer and report a complete turn.
+
+| Status | Meaning |
+| --- | --- |
+| `0` | The command succeeded. For `dispatch`, the adapter reported `end_turn`. |
+| `1` | Taube rejected the request or the adapter stopped early, for example at the token limit. |
+| `130` | The adapter cancelled the turn or the process received `SIGINT`. |
+| Other nonzero status | An adapter exited with an error or the process received another signal. Taube reports signal exits as `128` plus the signal number. |
+
+If Taube reports an empty instruction, send a non-empty brief on stdin. If the adapter rejects a model or effort value, select a value it advertises. If a launcher fails to start, check `PATH` and the local launcher override. For a missing Codex or Claude adapter, also check that `npx` is available.
 
 ## Development
 

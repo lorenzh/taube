@@ -2,7 +2,7 @@ import { access, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { executableOnPath, type Target } from "./targets.ts";
 
-// Exact releases within the built-in adapter ranges of acpx 0.23.0.
+// Pinned fallback releases for adapters missing from PATH.
 const packages = {
   codex: "@agentclientprotocol/codex-acp@1.13.1",
   claude: "@agentclientprotocol/claude-agent-acp@0.95.0",
@@ -35,7 +35,6 @@ async function configuredArgv(cwd: string, profile: Target["profile"]) {
     throw new Error(`Expected an agents object in ${path}`);
   if (!Object.hasOwn(agents, profile)) return;
 
-  // The direct client recognizes this workspace launcher override during migration.
   const agent = agents[profile];
   if (!isRecord(agent) || Object.keys(agent).some((key) => key !== "argv")) {
     throw new Error(

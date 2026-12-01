@@ -31,7 +31,7 @@ test("normalizes version churn and dev metadata while preserving consumer files"
         packageManager: "bun",
         scripts: { check: "lint", install: "install-assets" },
         devDependencies: { lint: "1" },
-        dependencies: { acpx: "0.23.0" },
+        dependencies: { "@agentclientprotocol/sdk": "1.9.0" },
       }),
     );
     put(
@@ -46,7 +46,7 @@ test("normalizes version churn and dev metadata while preserving consumer files"
     expect(JSON.parse(get("package.json"))).toEqual({
       name: "@losoft/taube",
       scripts: { install: "install-assets" },
-      dependencies: { acpx: "0.23.0" },
+      dependencies: { "@agentclientprotocol/sdk": "1.9.0" },
     });
     expect(JSON.parse(get(manifest))).toEqual({
       name: "taube",
