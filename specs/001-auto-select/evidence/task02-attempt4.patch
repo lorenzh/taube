@@ -1,0 +1,1564 @@
+diff --git a/docs/cli.md b/docs/cli.md
+index 5bf35ef..26ed0b2 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -42,6 +42,34 @@ BRIEF
+ | `--effort LEVEL` | Target session default | An effort value advertised by the target adapter. |
+ | `--dispatcher ID` | Calling session identity, when available | Associate this dispatch with a caller so it can find its own work later. |
+ 
++## Experimental automatic selection configuration
++
++Automatic selection reads `config.json` in the Taube home. Its configuration and records can change incompatibly or be removed in any release without migration.
++
++```json
++{
++  "auto": {
++    "ladder": [
++      { "id": "quick", "target": "codex", "model": "example-model", "effort": "low" },
++      { "id": "deep", "target": "claude", "model": "another-model", "effort": null }
++    ],
++    "start": { "easy": "quick", "medium": "quick", "hard": "deep" },
++    "adapters": {
++      "profile": {
++        "type": "openai-compatible",
++        "baseUrl": "https://provider.example/v1",
++        "model": "profile-model",
++        "keyEnv": "PROFILE_API_KEY"
++      }
++    }
++  }
++}
++```
++
++List rungs from cheapest to most expensive. Give each a unique ID and use model and effort IDs advertised by its target. Use `null` for a model with no effort option. Each difficulty names its starting rung.
++
++The profile adapter sends the complete brief from the command line, file or stdin, a profiling instruction, and the required answer schema to the provider’s `/chat/completions` endpoint. Set the bearer key in the environment variable named by `keyEnv`. Only the variable name belongs in the file.
++
+ ## List sessions
+ 
+ By default, `taube sessions` lists the work started by the calling conversation, across working directories. `--mine` makes that default explicit. Use `--dispatcher ID` to look up another dispatcher, or `--all` for all dispatches in the same Taube home. Each view accepts a status filter.
+diff --git a/src/auto/config.ts b/src/auto/config.ts
+new file mode 100644
+index 0000000..ead29ca
+--- /dev/null
++++ b/src/auto/config.ts
+@@ -0,0 +1,100 @@
++import { readFile } from "node:fs/promises";
++import { join } from "node:path";
++import { taubeHome } from "../home.ts";
++import { type Target, targets } from "../targets.ts";
++
++export type Rung = {
++  id: string;
++  target: Target["id"];
++  model: string;
++  effort: string | null;
++};
++export type Difficulty = "easy" | "medium" | "hard";
++export type ProfileAdapter = {
++  type: "openai-compatible";
++  baseUrl: string;
++  model: string;
++  keyEnv: string;
++};
++export type AutoConfig = {
++  ladder: Rung[];
++  start: Record<Difficulty, string>;
++  adapters: { profile: ProfileAdapter };
++};
++
++export async function readAutoConfig(
++  home = taubeHome(),
++  env = process.env,
++): Promise<AutoConfig> {
++  const file = join(home, "config.json");
++  function invalid(key: string): never {
++    throw new Error(`Invalid or missing setting in ${file} at ${key}.`);
++  }
++  function record(value: unknown, key: string) {
++    if (typeof value !== "object" || value === null || Array.isArray(value))
++      invalid(key);
++    return value as Record<string, unknown>;
++  }
++  function string(value: unknown, key: string) {
++    if (typeof value !== "string" || !value.trim()) invalid(key);
++    return value;
++  }
++  let data: unknown;
++  try {
++    data = JSON.parse(await readFile(file, "utf8"));
++  } catch {
++    invalid("auto");
++  }
++  const auto = record(record(data, "auto").auto, "auto");
++  if (!Array.isArray(auto.ladder) || !auto.ladder.length)
++    invalid("auto.ladder");
++  const ids = new Set<string>();
++  const ladder = auto.ladder.map((value, index): Rung => {
++    const key = `auto.ladder[${index}]`;
++    const rung = record(value, key);
++    const id = string(rung.id, `${key}.id`);
++    if (ids.has(id)) invalid(`${key}.id`);
++    ids.add(id);
++    const target = targets.find((t) => t.id === rung.target);
++    if (!target) invalid(`${key}.target`);
++    return {
++      id,
++      target: target.id,
++      model: string(rung.model, `${key}.model`),
++      effort:
++        rung.effort === null ? null : string(rung.effort, `${key}.effort`),
++    };
++  });
++  const starts = record(auto.start, "auto.start");
++  function startId(level: Difficulty) {
++    const key = `auto.start.${level}`;
++    const id = string(starts[level], key);
++    if (!ids.has(id)) invalid(key);
++    return id;
++  }
++  const prefix = "auto.adapters.profile";
++  const profile = record(
++    record(auto.adapters, "auto.adapters").profile,
++    prefix,
++  );
++  if (profile.type !== "openai-compatible") invalid(`${prefix}.type`);
++  const keyEnv = string(profile.keyEnv, `${prefix}.keyEnv`);
++  if (!Object.hasOwn(env, keyEnv)) invalid(`${prefix}.keyEnv`);
++  string(env[keyEnv], `${prefix}.keyEnv`);
++  return {
++    ladder,
++    start: {
++      easy: startId("easy"),
++      medium: startId("medium"),
++      hard: startId("hard"),
++    },
++    adapters: {
++      profile: {
++        type: profile.type,
++        keyEnv,
++        baseUrl: string(profile.baseUrl, `${prefix}.baseUrl`),
++        model: string(profile.model, `${prefix}.model`),
++      },
++    },
++  };
++}
+diff --git a/src/auto/decision.ts b/src/auto/decision.ts
+new file mode 100644
+index 0000000..8964bb6
+--- /dev/null
++++ b/src/auto/decision.ts
+@@ -0,0 +1,90 @@
++import type { ProfileAdapter } from "./config.ts";
++
++type Decision<T> = {
++  instruction: string;
++  input: string;
++  schema: object;
++  deadlineMs: number;
++  validate: (value: unknown) => value is T;
++  freeText: (answer: T) => string[];
++};
++
++export async function decide<T>(
++  adapter: ProfileAdapter,
++  task: Decision<T>,
++  env = process.env,
++) {
++  const key = Object.hasOwn(env, adapter.keyEnv)
++    ? env[adapter.keyEnv]
++    : undefined;
++  if (!key?.trim()) throw new Error("Missing profile adapter keyEnv.");
++  const started = performance.now();
++  const body = JSON.stringify({
++    model: adapter.model,
++    messages: [
++      { role: "system", content: task.instruction },
++      { role: "user", content: task.input },
++    ],
++    response_format: {
++      type: "json_schema",
++      json_schema: { name: "profile", strict: true, schema: task.schema },
++    },
++  });
++  for (let attempt = 0; attempt < 2; attempt++) {
++    const signal = AbortSignal.timeout(task.deadlineMs);
++    let raw: string;
++    let response: Response;
++    try {
++      response = await fetch(
++        `${adapter.baseUrl.replace(/\/+$/, "")}/chat/completions`,
++        {
++          method: "POST",
++          headers: {
++            authorization: `Bearer ${key}`,
++            "content-type": "application/json",
++          },
++          body,
++          signal,
++          redirect: "manual",
++        },
++      );
++      raw = response.ok ? await response.text() : "";
++    } catch (error) {
++      throw new Error(
++        signal.aborted
++          ? "TimeoutError"
++          : error instanceof TypeError
++            ? "TypeError"
++            : "TransportError",
++      );
++    }
++    if (!response.ok) {
++      void response.body?.cancel().catch(() => {});
++      throw new Error(`HTTP ${response.status}`);
++    }
++    try {
++      const reply = JSON.parse(raw);
++      const message = Array.isArray(reply?.choices)
++        ? reply.choices[0]?.message
++        : undefined;
++      if (message?.refusal || typeof message?.content !== "string") continue;
++      const answer: unknown = JSON.parse(message.content);
++      const provider = reply.model;
++      if (provider != null && typeof provider !== "string") continue;
++      const model = provider?.trim() ? provider : adapter.model;
++      if (
++        task.validate(answer) &&
++        !model.includes(key) &&
++        !task.freeText(answer).some((text) => text.includes(key))
++      )
++        return {
++          answer,
++          model: model as string,
++          durationMs: performance.now() - started,
++        };
++    } catch (error) {
++      if (!(error instanceof SyntaxError)) throw error;
++    }
++  }
++  throw new Error("InvalidAnswerError");
++}
+diff --git a/src/auto/inventory.ts b/src/auto/inventory.ts
+index 25f514a..f09fde4 100644
+--- a/src/auto/inventory.ts
++++ b/src/auto/inventory.ts
+@@ -22,7 +22,7 @@ type EffortDiscovery = ModelDiscovery & {
+   efforts: Record<string, string[] | null>;
+   effortError?: string;
+ };
+-type Inventory = {
++export type Inventory = {
+   discovery: EffortDiscovery;
+   reason?: "inventory_unavailable";
+ };
+@@ -107,8 +107,8 @@ async function evictTarget(directory: string) {
+ 
+ function modelSelector(options: SessionConfigOption[]) {
+   return (
+-    options.find((option) => option.id === "model") ??
+-    options.find((option) => option.category === "model")
++    options.find((option) => option?.id === "model") ??
++    options.find((option) => option?.category === "model")
+   );
+ }
+ 
+@@ -129,10 +129,70 @@ function effortIds(options: SessionConfigOption[], target: Target) {
+       ? entry.options.map((choice) => choice.value)
+       : [entry.value],
+   );
+-  if (!validIds(ids)) throw new Error("Invalid effort IDs.");
++  if (!validIds(ids) || !validIds([selector.currentValue]))
++    throw new Error("Invalid effort IDs.");
+   return [...new Set(ids)];
+ }
+ 
++// Keep the last confirmed snapshot available to address the next switch.
++function switchedOptions(
++  model: string,
++  previous: SessionConfigOption[],
++  modern: boolean,
++  response: ModelSwitchResponse,
++  update: SessionConfigOption[] | undefined,
++  target: Target,
++): SessionConfigOption[] {
++  if (!response || typeof response !== "object" || Array.isArray(response))
++    throw new Error("Invalid model switch reply.");
++  const snapshot = Object.hasOwn(response, "configOptions")
++    ? response.configOptions
++    : update;
++  if (!modern) {
++    if (
++      (Object.hasOwn(response, "models") &&
++        response.models?.currentModelId !== model) ||
++      (Object.hasOwn(response, "currentModelId") &&
++        response.currentModelId !== model)
++    )
++      throw new Error("Model switch was not confirmed.");
++    if (snapshot === undefined && !effortIds(previous, target).length)
++      return previous;
++  }
++  if (!Array.isArray(snapshot))
++    throw new Error("Invalid configuration snapshot.");
++  const current = modelSelector(snapshot);
++  if (
++    (modern || current) &&
++    (current?.type !== "select" ||
++      !validIds([current.id]) ||
++      current.currentValue !== model)
++  )
++    throw new Error("Model switch was not confirmed.");
++  return snapshot;
++}
++
++function confirmedEffortIds(
++  snapshot: SessionConfigOption[],
++  model: string,
++  target: Target,
++) {
++  if (
++    !snapshot.every(
++      (o) =>
++        o &&
++        typeof o.id === "string" &&
++        o.id.trim() &&
++        (o.type === "select" || o.type === "boolean"),
++    )
++  )
++    throw new Error("Invalid configuration snapshot.");
++  const advertised = advertisedModelIds({ configOptions: snapshot });
++  if (advertised && !advertised.includes(model))
++    throw new Error("Model switch was not confirmed.");
++  return effortIds(snapshot, target);
++}
++
+ async function probeEfforts(
+   adapter: Adapter,
+   cwd: string,
+@@ -142,7 +202,7 @@ async function probeEfforts(
+   signal: AbortSignal,
+ ) {
+   let sessionId: string;
+-  let options: SessionConfigOption[] = [];
++  let update: SessionConfigOption[] | undefined;
+   await probeSession(
+     adapter,
+     cwd,
+@@ -150,7 +210,14 @@ async function probeEfforts(
+     async (agent) => {
+       const session = await openSession(agent, cwd);
+       sessionId = session.sessionId;
+-      options = session.configOptions ?? [];
++      let options = session.configOptions ?? [];
++      let selector = modelSelector(options);
++      if (
++        selector &&
++        (selector.type !== "select" ||
++          !validIds([selector.id, selector.currentValue]))
++      )
++        throw new Error("Invalid initial model selector.");
+       result.modeIds = advertisedModeIds(session);
+       result.modelIds = advertisedModelIds(session);
+       if (!result.modelIds) {
+@@ -163,10 +230,10 @@ async function probeEfforts(
+       );
+       for (const model of result.modelIds) {
+         signal.throwIfAborted();
++        update = undefined;
++        let response: ModelSwitchResponse;
+         try {
+-          const before = options;
+-          const selector = modelSelector(options);
+-          const response: ModelSwitchResponse | null = selector
++          response = selector
+             ? await agent.request("session/set_config_option", {
+                 sessionId,
+                 configId: selector.id,
+@@ -176,22 +243,27 @@ async function probeEfforts(
+                 sessionId,
+                 modelId: model,
+               });
+-          // A bare acknowledgement may follow a session/update containing the snapshot.
+-          options = response?.configOptions ?? options;
+-          const current = modelSelector(options);
+-          const confirmed =
+-            current?.type === "select"
+-              ? current.currentValue
+-              : (response?.models?.currentModelId ?? response?.currentModelId);
+-          if (confirmed && confirmed !== model)
+-            throw new Error("Model switch was not confirmed.");
+-          if (
+-            !response?.configOptions &&
+-            before === options &&
+-            (selector || effortIds(options, target).length)
+-          )
+-            throw new Error("Missing model configuration snapshot.");
+-          result.efforts[model] = effortIds(options, target);
++        } catch (error) {
++          // A JSON-RPC error reply belongs to this model. A broken connection
++          // invalidates the probe, including observations already collected.
++          if (!(error instanceof RequestError)) throw error;
++          result.effortError =
++            "Could not query the effort IDs for every model.";
++          continue;
++        }
++        try {
++          const snapshot = switchedOptions(
++            model,
++            options,
++            Boolean(selector),
++            response,
++            update,
++            target,
++          );
++          // A confirmed switch can rename the selector even if its effort list is malformed.
++          selector = modelSelector(snapshot);
++          result.efforts[model] = confirmedEffortIds(snapshot, model, target);
++          options = snapshot;
+         } catch {
+           result.effortError =
+             "Could not query the effort IDs for every model.";
+@@ -199,7 +271,7 @@ async function probeEfforts(
+       }
+     },
+     (id, snapshot) => {
+-      if (id === sessionId) options = snapshot;
++      if (id === sessionId) update = snapshot;
+     },
+   );
+ }
+@@ -225,6 +297,7 @@ export async function getInventory(
+     efforts: {},
+   };
+   let path: string | undefined;
++  let unavailable = false;
+   try {
+     signal.throwIfAborted();
+     const adapter = await Promise.race([
+@@ -251,7 +324,9 @@ export async function getInventory(
+       }
+     }
+     await probeEfforts(adapter, worktree, target, discovery, failure, signal);
++    signal.throwIfAborted();
+   } catch (error) {
++    unavailable = true;
+     let message = "Could not open an ACP session to discover effort IDs.";
+     if (signal.aborted)
+       message = deadline.aborted
+@@ -269,7 +344,9 @@ export async function getInventory(
+   }
+   if (discovery.effortError) {
+     await evictTarget(directory);
+-    return { discovery, reason: "inventory_unavailable" };
++    return unavailable || discovery.modelIds === null
++      ? { discovery, reason: "inventory_unavailable" }
++      : { discovery };
+   }
+   if (path) await writeCache(directory, path, discovery);
+   return { discovery };
+diff --git a/src/auto/profile.ts b/src/auto/profile.ts
+new file mode 100644
+index 0000000..2a31ced
+--- /dev/null
++++ b/src/auto/profile.ts
+@@ -0,0 +1,141 @@
++import type { Difficulty, ProfileAdapter } from "./config.ts";
++import { decide } from "./decision.ts";
++
++const enumeration = <const T extends string[]>(...values: T) => ({
++  type: "string" as const,
++  enum: values,
++});
++const object = <T extends Record<string, Schema>>(properties: T) => ({
++  type: "object" as const,
++  properties,
++  required: Object.keys(properties),
++  additionalProperties: false,
++});
++type Schema =
++  | { type: "string"; enum?: readonly string[] }
++  | { type: "boolean" | "number" }
++  | { type: "object"; properties: Record<string, Schema> }
++  | { type: "array"; items: Schema };
++type Value<S> = S extends { enum: readonly (infer E)[] }
++  ? E
++  : S extends { type: "number" }
++    ? number
++    : S extends { type: "boolean" }
++      ? boolean
++      : S extends { type: "string" }
++        ? string
++        : S extends { items: infer I }
++          ? Value<I>[]
++          : S extends { properties: infer P }
++            ? { [K in keyof P]: Value<P[K]> }
++            : never;
++
++const bool = { type: "boolean" } as const;
++const schema = object({
++  kind: enumeration("change", "investigate", "review", "prose", "ops", "other"),
++  difficulty: enumeration("easy", "medium", "hard"),
++  confidence: { type: "number" } as const,
++  failure_cost: enumeration("low", "medium", "high"),
++  failure_reason: enumeration(
++    "none",
++    "security",
++    "data_integrity",
++    "business_logic",
++  ),
++  needs: object({ write: bool, shell: bool, web: bool }),
++  acceptance_criteria: {
++    type: "array",
++    items: object({
++      text: { type: "string" },
++      required: bool,
++      checkable_by: enumeration("diff", "response", "runtime"),
++    }),
++  } as const,
++  task_type: enumeration(
++    "code.bugfix",
++    "code.feature",
++    "code.refactor",
++    "code.test",
++    "code.explain",
++    "investigation",
++    "review",
++    "spec",
++    "planning",
++    "ops",
++    "design.ui",
++    "design.visual",
++    "design.3d",
++    "writing",
++    "research",
++    "data",
++    "other",
++  ),
++});
++export type Profile = Value<typeof schema>;
++
++function matches(value: unknown, node: Schema): boolean {
++  switch (node.type) {
++    case "array":
++      return (
++        Array.isArray(value) && value.every((item) => matches(item, node.items))
++      );
++    case "object": {
++      if (typeof value !== "object" || value === null || Array.isArray(value))
++        return false;
++      const record = value as Record<string, unknown>;
++      return (
++        Object.keys(record).length === Object.keys(node.properties).length &&
++        Object.entries(node.properties).every(
++          ([key, field]) =>
++            Object.hasOwn(record, key) && matches(record[key], field),
++        )
++      );
++    }
++    case "string":
++      return (
++        typeof value === "string" && (!node.enum || node.enum.includes(value))
++      );
++    default:
++      return typeof value === node.type;
++  }
++}
++function valid(value: unknown): value is Profile {
++  if (!matches(value, schema)) return false;
++  const profile = value as Profile;
++  return (
++    profile.confidence >= 0 &&
++    profile.confidence <= 1 &&
++    profile.acceptance_criteria.length <= 8 &&
++    profile.acceptance_criteria.every(({ text }) => {
++      const length = Array.from(text).length;
++      return length >= 1 && length <= 200;
++    })
++  );
++}
++export function effectiveDifficulty({
++  difficulty,
++  confidence,
++}: Pick<Profile, "difficulty" | "confidence">): Difficulty {
++  if (confidence >= 0.5) return difficulty;
++  return difficulty === "easy" ? "medium" : "hard";
++}
++export function profileBrief(
++  adapter: ProfileAdapter,
++  brief: string,
++  env = process.env,
++) {
++  return decide(
++    adapter,
++    {
++      instruction:
++        "Classify the user's brief for a coding agent. Estimate its difficulty, the cost and reason for failure, required capabilities and acceptance criteria. Report confidence from 0 to 1 and up to eight criteria of 1 to 200 characters each.",
++      input: brief,
++      schema,
++      deadlineMs: 20_000,
++      validate: valid,
++      freeText: (profile) =>
++        profile.acceptance_criteria.map(({ text }) => text),
++    },
++    env,
++  );
++}
+diff --git a/src/auto/select.ts b/src/auto/select.ts
+new file mode 100644
+index 0000000..b14ee39
+--- /dev/null
++++ b/src/auto/select.ts
+@@ -0,0 +1,112 @@
++import type { readAuth } from "../auth-state.ts";
++import type { AutoConfig, Rung } from "./config.ts";
++import type { Inventory } from "./inventory.ts";
++import { effectiveDifficulty, type Profile } from "./profile.ts";
++
++export const SELECTION_RULE_VERSION = 1;
++type Flags = {
++  target?: Rung["target"] | "auto";
++  model?: string;
++  effort?: string;
++  acceptEdits?: boolean;
++};
++type ByTarget<T> = Partial<Record<Rung["target"], T>>;
++type Reason =
++  | "excluded_by_flag"
++  | "not_authenticated"
++  | "inventory_unavailable"
++  | "effort_unknown"
++  | "not_advertised"
++  | "write_unavailable";
++type Row = { rung: Rung; reasons: Reason[] };
++
++function requireEligible(rows: Row[]) {
++  if (!rows.some((row) => !row.reasons.length))
++    throw new Error(
++      "No eligible rung. " +
++        rows
++          .map(({ rung, reasons }) => `${rung.id}: ${reasons.join(", ")}`)
++          .join("\n"),
++    );
++  return rows;
++}
++function inventoryReason(
++  rung: Rung,
++  inventory?: Inventory,
++): Reason | undefined {
++  if (!inventory || inventory.reason || !inventory.discovery.modelIds)
++    return "inventory_unavailable";
++  const { modelIds, efforts } = inventory.discovery;
++  if (!modelIds.includes(rung.model)) return "not_advertised";
++  const levels = Object.hasOwn(efforts, rung.model)
++    ? efforts[rung.model]
++    : null;
++  if (!levels) return "effort_unknown";
++  if (
++    rung.effort === null ? levels.length !== 0 : !levels.includes(rung.effort)
++  )
++    return "not_advertised";
++}
++function excludes(fixed: string | undefined, value: string | null) {
++  return fixed !== undefined && fixed !== "auto" && fixed !== value;
++}
++export function filterRungs(
++  ladder: Rung[],
++  flags: Flags,
++  auth: ByTarget<Awaited<ReturnType<typeof readAuth>>>,
++  inventories: ByTarget<Inventory>,
++) {
++  return requireEligible(
++    ladder.map((rung) => {
++      const reasons: Reason[] = [];
++      if (
++        excludes(flags.target, rung.target) ||
++        excludes(flags.model, rung.model) ||
++        excludes(flags.effort, rung.effort) ||
++        (flags.acceptEdits && rung.target !== "claude")
++      )
++        reasons.push("excluded_by_flag");
++      const state = auth[rung.target];
++      if (state?.authenticated === false && state.checkedAt !== null)
++        reasons.push("not_authenticated");
++      const reason = inventoryReason(rung, inventories[rung.target]);
++      if (reason) reasons.push(reason);
++      return { rung, reasons };
++    }),
++  );
++}
++export function selectRung(
++  rows: Row[],
++  start: AutoConfig["start"],
++  profile: Profile,
++  flags: Flags,
++) {
++  const candidates = requireEligible(
++    rows.map(({ rung, reasons }) => {
++      const canWrite =
++        rung.target === "codex" ||
++        (rung.target === "claude" && flags.acceptEdits);
++      return {
++        rung,
++        reasons:
++          profile.needs.write && !canWrite
++            ? [...reasons, "write_unavailable" as const]
++            : reasons,
++      };
++    }),
++  );
++  const eligible = candidates.filter((row) => !row.reasons.length);
++  const highest = eligible[eligible.length - 1].rung;
++  if (profile.failure_cost === "high")
++    return { rung: highest, strategy: "critical" as const };
++  const id = start[effectiveDifficulty(profile)];
++  const index = candidates.findIndex((row) => row.rung.id === id);
++  if (index < 0) throw new Error("Invalid start rung.");
++  const chosen =
++    candidates.slice(index).find((row) => !row.reasons.length)?.rung ?? highest;
++  return {
++    rung: chosen,
++    strategy:
++      chosen.id === id ? ("start" as const) : ("start_substituted" as const),
++  };
++}
+diff --git a/test/auto-config.test.ts b/test/auto-config.test.ts
+new file mode 100644
+index 0000000..2fb1ebe
+--- /dev/null
++++ b/test/auto-config.test.ts
+@@ -0,0 +1,111 @@
++import { afterEach, beforeEach, expect, test } from "bun:test";
++import { mkdtemp, rm, writeFile } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { type Rung, readAutoConfig } from "../src/auto/config.ts";
++
++let home: string;
++const env = { TEST_KEY: "fake-key" };
++const rung: Rung = {
++  id: "__proto__",
++  model: "m",
++  target: "codex",
++  effort: null,
++};
++const adapter = {
++  type: "openai-compatible" as const,
++  baseUrl: "http://localhost",
++  model: "m",
++  keyEnv: "TEST_KEY",
++};
++const start = { easy: rung.id, medium: rung.id, hard: rung.id };
++const auto = { ladder: [rung], start, adapters: { profile: adapter } };
++beforeEach(async () => {
++  home = await mkdtemp(join(tmpdir(), "auto-config-"));
++});
++afterEach(() => rm(home, { recursive: true, force: true }));
++test("read configuration preserves order and ignores unknown keys", async () => {
++  const ladder: Rung[] = [
++    rung,
++    { ...rung, id: "1", target: "grok", effort: "high" },
++  ];
++  await writeFile(
++    join(home, "config.json"),
++    JSON.stringify({
++      auto: {
++        ...auto,
++        ladder: ladder.map((x) => ({ ...x, other: true })),
++        unknown: true,
++      },
++    }),
++  );
++  expect(await readAutoConfig(home, env)).toEqual({ ...auto, ladder });
++});
++const cases: [string, unknown][] = [
++  ["auto", undefined],
++  ["auto", "{"],
++  ["auto", {}],
++  ["auto", []],
++  ["auto", { auto: null }],
++  ["auto.ladder", { ladder: [] }],
++  ["auto.ladder", { ladder: null }],
++  ["auto.ladder[0]", { ladder: [false] }],
++  ...["id", "model", "target", "effort"].flatMap((key) =>
++    [undefined, " ", 42].map(
++      (value) =>
++        [`auto.ladder[0].${key}`, { ladder: [{ ...rung, [key]: value }] }] as [
++          string,
++          unknown,
++        ],
++    ),
++  ),
++  ["auto.ladder[0].target", { ladder: [{ ...rung, target: "unknown" }] }],
++  ["auto.ladder[1].id", { ladder: [rung, rung] }],
++  ["auto.start", { start: [] }],
++  ["auto.start.hard", { start: { ...start, hard: "absent" } }],
++  ["auto.start.easy", { start: { ...start, easy: undefined } }],
++  ["auto.adapters", { adapters: null }],
++  ["auto.adapters.profile", { adapters: {} }],
++  ...Object.keys(adapter).map(
++    (key) =>
++      [
++        `auto.adapters.profile.${key}`,
++        {
++          adapters: {
++            profile: { ...adapter, [key]: key === "type" ? "other" : " " },
++          },
++        },
++      ] as [string, unknown],
++  ),
++];
++test.each(cases)(
++  "invalid configuration names file and %s",
++  async (key, patch) => {
++    const file = join(home, "config.json");
++    if (patch !== undefined)
++      await writeFile(
++        file,
++        typeof patch === "string"
++          ? patch
++          : JSON.stringify(
++              key === "auto"
++                ? patch
++                : { auto: { ...auto, ...(patch as object) } },
++            ),
++      );
++    const error = await readAutoConfig(home, env).catch(
++      (e: Error) => e.message,
++    );
++    expect(error).toContain(file);
++    expect(error).toContain(key);
++  },
++);
++test.each([{}, { TEST_KEY: "" }, { TEST_KEY: "  " }])(
++  "missing or empty credential",
++  async (env) => {
++    await writeFile(join(home, "config.json"), JSON.stringify({ auto }));
++    await expect(readAutoConfig(home, env)).rejects.toThrow(
++      /config\.json.*auto\.adapters\.profile\.keyEnv/,
++    );
++  },
++);
+diff --git a/test/auto-inventory.test.ts b/test/auto-inventory.test.ts
+index 9275c56..392bcec 100644
+--- a/test/auto-inventory.test.ts
++++ b/test/auto-inventory.test.ts
+@@ -12,6 +12,7 @@ import { delimiter, join, resolve } from "node:path";
+ import { setTimeout as delay } from "node:timers/promises";
+ import * as adapters from "../src/adapter.ts";
+ import { getInventory } from "../src/auto/inventory.ts";
++import { filterRungs } from "../src/auto/select.ts";
+ import { discoverModels } from "../src/model-discovery.ts";
+ import { targets } from "../src/targets.ts";
+ 
+@@ -71,6 +72,7 @@ describe.skipIf(process.platform === "win32")(
+         launcher(bin, claude.launcher, "claude"),
+       ]);
+       const env = {
++        HOME: cwd,
+         PATH: bin,
+         CODEX_PATH: "codex-one",
+         LOSOFT_TAUBE_HOME: home,
+@@ -217,7 +219,9 @@ describe.skipIf(process.platform === "win32")(
+         const failed = await getInventory(codex, cwd, {
+           refresh: failure === "failed refresh",
+         });
+-        expect(failed.reason).toBe("inventory_unavailable");
++        expect(failed.reason).toBe(
++          failure === "missing launcher" ? "inventory_unavailable" : undefined,
++        );
+         if (failure !== "missing launcher")
+           expect(failed.discovery.efforts["fast[effort=high]"]).toBeNull();
+ 
+@@ -238,6 +242,228 @@ describe.skipIf(process.platform === "win32")(
+       },
+     );
+ 
++    const models = ["standard-id", "fast[effort=high]", "basic"];
++    const ladder = models.map((model, i) => ({
++      target: codex.id,
++      id: model,
++      model,
++      effort: ["low", "high", null][i],
++    }));
++    // Keep the existing peer's changing selector IDs and asynchronous updates.
++    async function failSwitch(model: string, action: string) {
++      const fixture = await readFile(peer, "utf8");
++      const source = fixture
++        .replace(
++          'scenario === "effort-failure" && params.value === fast.value',
++          `params.value === ${JSON.stringify(model)}`,
++        )
++        .replace(
++          'send(id, { error: { code: -32602, message: "Failed model switch" } });',
++          action,
++        );
++      process.env.TAUBE_TEST_PEER = join(cwd, "peer.ts");
++      await writeFile(process.env.TAUBE_TEST_PEER, source);
++    }
++
++    for (const [label, action] of [
++      ["error", 'send(id, {error:{code:-32602,message:"failed"}})'],
++      ["non-array snapshot", "send(id, {result:{configOptions:{}}})"],
++      ["missing selector", "send(id, {result:{configOptions:[]}})"],
++      [
++        "missing current value",
++        "send(id, {result:{configOptions:[{...effortSnapshot(params.value)[0],currentValue:null}]}})",
++      ],
++      [
++        "invalid effort current value",
++        "send(id,{result:{configOptions:[effortSnapshot(params.value)[0],{...modern.configOptions[2],currentValue:42}]}})",
++      ],
++      [
++        "wrong model confirmation",
++        "send(id,{result:{configOptions:effortSnapshot('a-different-model')}})",
++      ],
++      [
++        "malformed asynchronous snapshot",
++        `writeSync(1, JSON.stringify({jsonrpc:"2.0",method:"session/update",params:{sessionId,update:{sessionUpdate:"config_option_update",configOptions:{}}}})+"\\n"); send(id,{result:{}})`,
++      ],
++      [
++        "invalid selector choices",
++        "send(id, {result:{configOptions:[{...effortSnapshot(params.value)[0],options:false}]}})",
++      ],
++      [
++        "invalid effort ID",
++        "send(id, {result:{configOptions:[effortSnapshot(params.value)[0],{...modern.configOptions[2], options:[{value:3}]}]}})",
++      ],
++    ]) {
++      test.each(models)(
++        `${label} for %s keeps the other models eligible`,
++        async (model) => {
++          await failSwitch(model, action);
++          const result = await getInventory(codex, cwd);
++          expect(result.reason).toBeUndefined();
++          expect(
++            filterRungs(ladder, {}, {}, { codex: result }).map(
++              (r) => r.reasons,
++            ),
++          ).toEqual(
++            models.map((id) => (id === model ? ["effort_unknown"] : [])),
++          );
++          expect(result.discovery.efforts).toEqual({
++            "standard-id": ["low"],
++            "fast[effort=high]": ["high"],
++            basic: [],
++            [model]: null,
++          });
++          expect(
++            (await readFile(join(trace, "codex"), "utf8")).match(
++              /session\/set_config_option/g,
++            ),
++          ).toHaveLength(3);
++        },
++      );
++    }
++
++    test.each([
++      ["malformed effort selector", 'configOptions[1].type = "unsupported"'],
++      [
++        "unlisted current model",
++        "configOptions[0].options = [standard, effortModels[2]]",
++      ],
++    ])("renamed selector survives %s", async (_, mutation) => {
++      const fixture = await readFile(peer, "utf8");
++      const source = fixture.replace(
++        "const configOptions = effortSnapshot(params.value);",
++        `$&\nif (params.value === fast.value) { ${mutation} }`,
++      );
++      process.env.TAUBE_TEST_PEER = join(cwd, "peer.ts");
++      await writeFile(process.env.TAUBE_TEST_PEER, source);
++      const result = await getInventory(codex, cwd);
++      expect(result.discovery.efforts).toEqual({
++        "standard-id": ["low"],
++        "fast[effort=high]": null,
++        basic: [],
++      });
++      expect(
++        filterRungs(ladder, {}, {}, { codex: result }).map((r) => r.reasons),
++      ).toEqual([[], ["effort_unknown"], []]);
++    });
++
++    test.each([
++      { models: [] },
++      { currentModelId: null },
++      { models: { currentModelId: 9 } },
++      false,
++    ])(
++      "malformed legacy model confirmation leaves its sibling eligible",
++      async (reply) => {
++        const source = (await readFile(peer, "utf8")).replace(
++          "send(id, { result: { currentModelId: params.modelId } });",
++          `send(id, {result: params.modelId==="legacy-id" ? ${JSON.stringify(reply)} : {currentModelId:params.modelId}});`,
++        );
++        process.env.TAUBE_TEST_PEER = join(cwd, "legacy.ts");
++        await writeFile(process.env.TAUBE_TEST_PEER, source);
++        await launcher(bin, codex.launcher, "codex", "legacy");
++        const result = await getInventory(codex, cwd);
++        expect(result.reason).toBeUndefined();
++        expect(result.discovery.efforts).toEqual({
++          "legacy-id": null,
++          "other-id": [],
++        });
++      },
++    );
++    test("invalid legacy effort metadata does not poison the next acknowledgement", async () => {
++      const source = (await readFile(peer, "utf8")).replace(
++        "send(id, { result: { currentModelId: params.modelId } });",
++        'send(id,{result:params.modelId==="legacy-id"?{configOptions:[{...modern.configOptions[2],options:null}]}:{currentModelId:params.modelId}});',
++      );
++      process.env.TAUBE_TEST_PEER = join(cwd, "legacy.ts");
++      await writeFile(process.env.TAUBE_TEST_PEER, source);
++      await launcher(bin, codex.launcher, "codex", "legacy");
++      const result = await getInventory(codex, cwd);
++      expect(result.discovery.efforts).toEqual({
++        "legacy-id": null,
++        "other-id": [],
++      });
++    });
++    test("unusable model selector in session metadata invalidates the probe", async () => {
++      const source = (await readFile(peer, "utf8")).replace(
++        "id: selectorId,",
++        "id: null,",
++      );
++      process.env.TAUBE_TEST_PEER = join(cwd, "session.ts");
++      await writeFile(process.env.TAUBE_TEST_PEER, source);
++      expect((await getInventory(codex, cwd)).reason).toBe(
++        "inventory_unavailable",
++      );
++      expect(await readdir(home)).toEqual([]);
++    });
++    test.each([
++      "deadline",
++      "interrupt",
++      "exit",
++      "disconnect",
++      "session",
++      "launch",
++    ])(
++      "%s invalidates the target and evicts its cached success",
++      async (failure) => {
++        await getInventory(codex, cwd);
++        const controller = new AbortController();
++        const timer = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
++          expect(ms).toBe(60_000);
++          return failure === "deadline"
++            ? controller.signal
++            : new AbortController().signal;
++        });
++        try {
++          if (failure === "session")
++            await launcher(bin, codex.launcher, "codex", "auth-required");
++          else if (failure === "launch")
++            await writeFile(
++              join(bin, codex.launcher),
++              "#!/missing-interpreter\n",
++            );
++          else
++            await failSwitch(
++              models[1],
++              failure === "exit"
++                ? "process.exit(1)"
++                : failure === "disconnect"
++                  ? 'require("node:fs").closeSync(1)'
++                  : 'log("blocked")',
++            );
++          const pending = getInventory(codex, cwd, {
++            refresh: true,
++            signal: failure === "interrupt" ? controller.signal : undefined,
++          });
++          if (failure === "deadline" || failure === "interrupt") {
++            try {
++              for (let i = 0; i < 200; i++) {
++                if (
++                  (await readFile(join(trace, "codex"), "utf8")).includes(
++                    "blocked",
++                  )
++                )
++                  break;
++                await delay(10);
++              }
++            } finally {
++              controller.abort();
++            }
++          }
++          const result = await pending;
++          if (!["session", "launch"].includes(failure))
++            expect(result.discovery.efforts[models[0]]).toEqual(["low"]);
++          expect(result.reason).toBe("inventory_unavailable");
++          expect(() => filterRungs(ladder, {}, {}, { codex: result })).toThrow(
++            /standard-id: inventory_unavailable[\s\S]*fast\[effort=high\]: inventory_unavailable[\s\S]*basic: inventory_unavailable/,
++          );
++          expect(await readdir(join(home, "inventory"))).not.toContain("codex");
++        } finally {
++          timer.mockRestore();
++        }
++      },
++    );
++
+     test("aborting a probe reaps the adapter and omits the named environment variable", async () => {
+       await override("stall");
+       const controller = new AbortController();
+diff --git a/test/auto-profile.test.ts b/test/auto-profile.test.ts
+new file mode 100644
+index 0000000..2635f25
+--- /dev/null
++++ b/test/auto-profile.test.ts
+@@ -0,0 +1,288 @@
++import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
++import {
++  effectiveDifficulty,
++  type Profile,
++  profileBrief,
++} from "../src/auto/profile.ts";
++
++const secret = 'fictional-"credential';
++const brief = "  Inspect\nthis.\n";
++const answer: Profile = {
++  kind: "review",
++  difficulty: "medium",
++  confidence: 0.5,
++  failure_cost: "low",
++  failure_reason: "none",
++  needs: { write: false, shell: true, web: false },
++  acceptance_criteria: [{ text: "ok", required: true, checkable_by: "diff" }],
++  task_type: "review",
++};
++function envelope(profile: unknown = answer) {
++  return {
++    model: "actual",
++    choices: [{ message: { content: JSON.stringify(profile) } }],
++  };
++}
++let count: number;
++let server: ReturnType<typeof Bun.serve>;
++let respond: (request: Request) => Promise<Response> | Response;
++beforeEach(() => {
++  count = 0;
++  server = Bun.serve({
++    hostname: "127.0.0.1",
++    port: 0,
++    fetch(req) {
++      count++;
++      return respond(req);
++    },
++  });
++});
++afterEach(() => server.stop(true));
++function profile(key = secret) {
++  return profileBrief(
++    {
++      type: "openai-compatible",
++      baseUrl: new URL("/v1/", server.url).href,
++      model: "configured",
++      keyEnv: "TEST_KEY",
++    },
++    brief,
++    { TEST_KEY: key },
++  );
++}
++test("profile request carries unchanged brief, bearer key and strict schema", async () => {
++  let received: Request | undefined;
++  type SchemaNode = {
++    properties?: Record<string, SchemaNode>;
++    required: string[];
++    additionalProperties?: boolean;
++    items?: SchemaNode;
++  };
++  let body!: {
++    messages: unknown;
++    model: string;
++    response_format: {
++      type: string;
++      json_schema: { strict: boolean; schema: SchemaNode };
++    };
++  };
++  respond = async (req) => {
++    received = req;
++    body = await req.json();
++    return Response.json(envelope());
++  };
++  const result = await profile();
++  expect(count).toBe(1);
++  expect(received?.method).toBe("POST");
++  expect(new URL(received?.url ?? "").pathname).toBe("/v1/chat/completions");
++  expect(received?.headers.get("authorization")).toBe(`Bearer ${secret}`);
++  expect(body.messages).toEqual([
++    { role: "system", content: expect.any(String) },
++    { role: "user", content: brief },
++  ]);
++  expect(body.model).toBe("configured");
++  expect(body.response_format.type).toBe("json_schema");
++  expect(body.response_format.json_schema.strict).toBe(true);
++  const schema = body.response_format.json_schema.schema;
++  expect(schema.required.sort()).toEqual(Object.keys(answer).sort());
++  function check(node: SchemaNode) {
++    for (const key of Object.keys(node))
++      expect([
++        "type",
++        "properties",
++        "enum",
++        "required",
++        "additionalProperties",
++        "items",
++      ]).toContain(key);
++    if (node.properties) {
++      expect(node.additionalProperties).toBe(false);
++      expect(node.required.slice().sort()).toEqual(
++        Object.keys(node.properties).sort(),
++      );
++      for (const field of Object.values(node.properties)) check(field);
++    }
++    if (node.items) check(node.items);
++  }
++  check(schema);
++  expect(result.answer).toEqual(answer);
++  expect(result.model).toBe("actual");
++  expect(result.durationMs).toBeGreaterThanOrEqual(0);
++  expect(JSON.stringify(result)).not.toContain(secret);
++});
++test.each([undefined, null, "", "   "])(
++  "valid answer uses configured model when provider ID is absent or blank",
++  async (model) => {
++    respond = () => Response.json({ ...envelope(), model });
++    expect((await profile()).model).toBe("configured");
++    expect(count).toBe(1);
++  },
++);
++test.each(["failure_cost", "review", "true", "0.5", "{}"])(
++  "fixed protocol text matching credential %s accepts the first valid answer",
++  async (key) => {
++    respond = () => Response.json({ choices: envelope().choices });
++    const result = await profile(key);
++    expect(result.answer).toEqual(answer);
++    expect(result.model).toBe("configured");
++    expect(count).toBe(1);
++  },
++);
++test("field name credential echoed inside criterion text is rejected", async () => {
++  const key = "failure_cost";
++  respond = () =>
++    Response.json(
++      envelope({
++        ...answer,
++        acceptance_criteria: [
++          { ...answer.acceptance_criteria[0], text: `check ${key} here` },
++        ],
++      }),
++    );
++  await expect(profile(key)).rejects.toThrow(/^InvalidAnswerError$/);
++  expect(count).toBe(2);
++});
++const invalid: [string, unknown][] = [
++  ["invalid envelope JSON", "raw"],
++  ["missing", {}],
++  ["empty", { choices: [{ message: { content: "" } }] }],
++  [
++    "refusal",
++    {
++      choices: [
++        { message: { refusal: "no", content: JSON.stringify(answer) } },
++      ],
++    },
++  ],
++  ["non-text", { choices: [{ message: { content: answer } }] }],
++  ["invalid JSON", { choices: [{ message: { content: "{" } }] }],
++  ["missing field", envelope({ ...answer, kind: undefined })],
++  ["extra field", envelope({ ...answer, x: true })],
++  [
++    "nested extra",
++    envelope({ ...answer, needs: { ...answer.needs, x: true } }),
++  ],
++  [
++    "type mismatch",
++    envelope({ ...answer, needs: { ...answer.needs, write: 1 } }),
++  ],
++  ...[
++    "kind",
++    "difficulty",
++    "failure_cost",
++    "failure_reason",
++    "task_type",
++    "confidence",
++  ].map(
++    (key) => [key, envelope({ ...answer, [key]: "bad" })] as [string, unknown],
++  ),
++  ["confidence bound", envelope({ ...answer, confidence: 1.1 })],
++  [
++    "criterion bound",
++    envelope({
++      ...answer,
++      acceptance_criteria: Array(9).fill(answer.acceptance_criteria[0]),
++    }),
++  ],
++  ...[
++    { text: "" },
++    { text: "😀".repeat(201) },
++    { required: "true" },
++    { checkable_by: "peer" },
++    { extra: true },
++  ].map(
++    (change) =>
++      [
++        "criterion",
++        envelope({
++          ...answer,
++          acceptance_criteria: [
++            { ...answer.acceptance_criteria[0], ...change },
++          ],
++        }),
++      ] as [string, unknown],
++  ),
++  ["echoed credential", { ...envelope(), model: secret }],
++  [
++    "credential in answer",
++    envelope({
++      ...answer,
++      acceptance_criteria: [{ ...answer.acceptance_criteria[0], text: secret }],
++    }),
++  ],
++];
++test.each(invalid)("one fresh request after %s", async (_, bad) => {
++  const timeout = spyOn(AbortSignal, "timeout");
++  try {
++    respond = () =>
++      count === 1
++        ? bad === "raw"
++          ? new Response(secret)
++          : Response.json(bad)
++        : Response.json(envelope());
++    expect((await profile()).answer).toEqual(answer);
++    expect(count).toBe(2);
++    expect(timeout.mock.calls).toEqual([[20000], [20000]]);
++    expect(timeout.mock.results[0].value).not.toBe(
++      timeout.mock.results[1].value,
++    );
++  } finally {
++    timeout.mockRestore();
++  }
++});
++test("second invalid answer fails with sanitized error class", async () => {
++  respond = () => new Response(secret);
++  await expect(profile()).rejects.toThrow(/^InvalidAnswerError$/);
++  expect(count).toBe(2);
++});
++test("status failure is terminal and omits body", async () => {
++  respond = () => new Response(secret, { status: 429 });
++  await expect(profile()).rejects.toThrow(/^HTTP 429$/);
++  expect(count).toBe(1);
++});
++test("transport failure is terminal", async () => {
++  const fetch = spyOn(globalThis, "fetch").mockRejectedValue(
++    new TypeError(secret),
++  );
++  try {
++    await expect(profile()).rejects.toThrow(/^TypeError$/);
++    expect(fetch).toHaveBeenCalledTimes(1);
++  } finally {
++    fetch.mockRestore();
++  }
++});
++test("deadline includes stalled response body", async () => {
++  const controller = new AbortController();
++  const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(
++    controller.signal,
++  );
++  respond = () =>
++    new Response(
++      new ReadableStream({
++        start(stream) {
++          stream.enqueue(new TextEncoder().encode("{"));
++          setTimeout(() => controller.abort(), 30);
++        },
++      }),
++    );
++  try {
++    await expect(profile()).rejects.toThrow(/^TimeoutError$/);
++    expect(count).toBe(1);
++  } finally {
++    timeout.mockRestore();
++  }
++});
++test("difficulty changes strictly below 0.5 and saturates at hard", () => {
++  expect(effectiveDifficulty({ difficulty: "easy", confidence: 0.49 })).toBe(
++    "medium",
++  );
++  expect(effectiveDifficulty({ difficulty: "medium", confidence: 0.49 })).toBe(
++    "hard",
++  );
++  expect(effectiveDifficulty({ difficulty: "hard", confidence: 0 })).toBe(
++    "hard",
++  );
++  expect(effectiveDifficulty({ difficulty: "easy", confidence: 0.5 })).toBe(
++    "easy",
++  );
++});
+diff --git a/test/auto-select.test.ts b/test/auto-select.test.ts
+new file mode 100644
+index 0000000..6319131
+--- /dev/null
++++ b/test/auto-select.test.ts
+@@ -0,0 +1,164 @@
++import { expect, test } from "bun:test";
++import type { Rung } from "../src/auto/config.ts";
++import type { Profile } from "../src/auto/profile.ts";
++import {
++  filterRungs,
++  SELECTION_RULE_VERSION,
++  selectRung,
++} from "../src/auto/select.ts";
++
++const ladder: Rung[] = ["grok", "claude", "codex"].map((target, i) => ({
++  target: target as Rung["target"],
++  id: String(i),
++  model: "m",
++  effort: null,
++}));
++const start = { easy: "0", medium: "1", hard: "2" };
++const profile: Profile = {
++  kind: "change",
++  difficulty: "medium",
++  confidence: 1,
++  failure_cost: "low",
++  failure_reason: "none",
++  task_type: "code.feature",
++  needs: { write: false, shell: false, web: false },
++  acceptance_criteria: [],
++};
++const ok = {
++  discovery: {
++    source: "path" as const,
++    modelIds: ["m", "unknown", "high"],
++    efforts: { m: [], unknown: null, high: ["high"] },
++  },
++};
++const inventory = { codex: ok, claude: ok, grok: ok };
++const unchecked = { authenticated: false, checkedAt: null };
++const auth = { codex: unchecked, grok: unchecked, claude: unchecked };
++test("pre-profile reasons follow flag, authentication, inventory order and list every rung", () => {
++  const failed = { ...ok, reason: "inventory_unavailable" as const };
++  expect(() =>
++    filterRungs(
++      ladder,
++      { target: "claude", model: "other", effort: "high" },
++      { ...auth, codex: { authenticated: false, checkedAt: "yesterday" } },
++      { codex: failed, claude: failed, grok: failed },
++    ),
++  ).toThrow(
++    /0.*excluded_by_flag.*inventory_unavailable[\s\S]*1.*excluded_by_flag.*inventory_unavailable[\s\S]*2.*excluded_by_flag.*not_authenticated.*inventory_unavailable/,
++  );
++});
++test("partial efforts keep siblings eligible and failed targets drop previously read efforts", () => {
++  const rows = filterRungs(
++    [
++      ...ladder,
++      { ...ladder[2], id: "unknown", model: "unknown" },
++      { ...ladder[2], id: "absent", model: "absent" },
++      { ...ladder[2], id: "null", model: "high" },
++      { ...ladder[2], id: "low", model: "high", effort: "low" },
++    ],
++    {},
++    auth,
++    { ...inventory, grok: { ...ok, reason: "inventory_unavailable" } },
++  );
++  expect(rows.map((row) => row.reasons)).toEqual([
++    ["inventory_unavailable"],
++    [],
++    [],
++    ["effort_unknown"],
++    ["not_advertised"],
++    ["not_advertised"],
++    ["not_advertised"],
++  ]);
++});
++test("each fixed flag and accept-edits restrict eligibility independently", () => {
++  for (const flags of [
++    { target: "codex" as const },
++    { model: "m" },
++    { effort: "high" },
++    { acceptEdits: true },
++  ]) {
++    const rows = filterRungs(
++      [
++        { ...ladder[0], model: "high", effort: "high" },
++        ladder[1],
++        { ...ladder[2], model: "high", effort: "high" },
++      ],
++      flags,
++      auth,
++      inventory,
++    );
++    expect(rows.filter((x) => !x.reasons.length).map((x) => x.rung.id)).toEqual(
++      flags.target ? ["2"] : flags.effort ? ["0", "2"] : ["1"],
++    );
++  }
++});
++test("post-profile write failures list every rung and keep earlier reasons", () => {
++  const flags = { target: "grok" as const };
++  const rows = filterRungs(ladder, flags, auth, inventory);
++  expect(() =>
++    selectRung(
++      rows,
++      start,
++      { ...profile, needs: { ...profile.needs, write: true } },
++      flags,
++    ),
++  ).toThrow(
++    /0.*write_unavailable[\s\S]*1.*excluded_by_flag.*write_unavailable[\s\S]*2.*excluded_by_flag/,
++  );
++  const edit = { acceptEdits: true };
++  expect(
++    selectRung(
++      filterRungs(ladder, edit, auth, inventory),
++      start,
++      { ...profile, needs: { ...profile.needs, write: true } },
++      edit,
++    ).rung.id,
++  ).toBe("1");
++});
++test("selection applies critical, start, upward and downward substitution deterministically", () => {
++  const rows = filterRungs(ladder, {}, auth, inventory);
++  const run = (input: typeof rows, p: Profile) =>
++    selectRung(input, start, p, {});
++  expect(SELECTION_RULE_VERSION).toBeTruthy();
++  expect(run(rows, profile)).toMatchObject({
++    rung: ladder[1],
++    strategy: "start",
++  });
++  expect(run(rows, { ...profile, confidence: 0.1 })).toMatchObject({
++    rung: ladder[2],
++    strategy: "start",
++  });
++  expect(run(rows, { ...profile, failure_cost: "high" })).toMatchObject({
++    rung: ladder[2],
++    strategy: "critical",
++  });
++  const higher = filterRungs(ladder, { target: "codex" }, auth, inventory);
++  const lower = filterRungs(ladder, { target: "grok" }, auth, inventory);
++  expect(run(higher, profile)).toMatchObject({
++    rung: ladder[2],
++    strategy: "start_substituted",
++  });
++  expect(run(lower, profile)).toMatchObject({
++    rung: ladder[0],
++    strategy: "start_substituted",
++  });
++  expect(
++    run(rows, {
++      ...profile,
++      failure_reason: "security",
++      task_type: "ops",
++      needs: { ...profile.needs, shell: true, web: true },
++    }),
++  ).toEqual(run(rows, profile));
++});
++
++test("auto values leave that axis free", () => {
++  expect(
++    filterRungs(
++      ladder,
++      { target: "auto", model: "auto", effort: "auto" },
++      auth,
++      inventory,
++    ),
++  ).toEqual(filterRungs(ladder, {}, auth, inventory));
++});
