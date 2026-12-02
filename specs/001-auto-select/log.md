@@ -1,0 +1,9 @@
+# SDD log
+
+| When | Step | Outcome | Artifact | By | Next |
+|---|---|---|---|---|---|
+| 2026-12-02 | Specify research | Done: read at e619c61, request still absent; worktree created on branch feature/auto-select | spec.md | spec author | Interview |
+| 2026-12-02 | Concept research | Done: two researchers (claude-opus-5-5 high as native subagent; gpt-6.2-sol high through Taube), disagreements checked by the author | concept.md | spec author | Interview |
+| 2026-12-02 | Specify agreement | Done: publication as draft PR confirmed by the user; other policy proposed, run-only, confirmed by Spec approval | spec.md | spec author | Cold challenge |
+| 2026-12-02 | Cold challenge | Done: not-ready; requested and effective gpt-6.2-sol / high (Taube session 8e53def4); 12 blocking findings resolved in the spec | spec.md | spec author | Focused recheck |
+| 2026-12-02 | Focused recheck | Done: not-ready; effective gpt-6.2-sol / high (Taube session fccd29d6); 4 blocking items resolved by the author afterwards, unverified | spec.md | spec author | Spec publication |
