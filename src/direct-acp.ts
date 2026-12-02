@@ -107,7 +107,13 @@ export async function runDirectAcp(
   let outcome: Outcome;
   try {
     const cwd = resolve(options.cwd ?? ".");
-    const instruction = await readPrompt(options, controller.signal);
+    const instruction = await readPrompt(
+      options,
+      controller.signal,
+      options.resume?.sourceStatus === "failed"
+        ? "Check the previous attempt for partial work and verify what is already complete. Continue the original task from the current state without repeating completed actions."
+        : undefined,
+    );
     controller.signal.throwIfAborted();
     if (options.resume) {
       const { acquireResume } = await import("./session-resume.ts");

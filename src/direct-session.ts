@@ -19,7 +19,11 @@ export type DirectOptions = DispatcherLocation & {
   acceptEdits?: boolean;
   dispatcher?: string | null;
   requestId?: string;
-  resume?: { sourceId: string; acpSessionId: string };
+  resume?: {
+    sourceId: string;
+    acpSessionId: string;
+    sourceStatus: "completed" | "failed";
+  };
 };
 
 // Older adapters advertise this extension in session/new.

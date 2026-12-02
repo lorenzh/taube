@@ -91,7 +91,11 @@ async function resolveSession(
   return session;
 }
 
-async function resumeSession(args: string[], help: string) {
+async function resumeSession(
+  command: "resume" | "continue",
+  args: string[],
+  help: string,
+) {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
@@ -115,19 +119,22 @@ async function resumeSession(args: string[], help: string) {
   try {
     const ids = values["request-id"] ?? [];
     if (positionals.length + ids.length !== 1 || positionals[0]?.trim() === "")
-      throw new Error("Usage: taube sessions resume (ID | --request-id NAME)");
+      throw new Error(
+        `Usage: taube sessions ${command} (ID | --request-id NAME)`,
+      );
     const prompt = promptSource(values.prompt, values["prompt-file"]);
     if (values.mine && values.dispatcher !== undefined)
       throw new Error("Choose one of --mine or --dispatcher ID.");
     const dispatcher = currentDispatcher(values.dispatcher);
     if (dispatcher === null)
       throw new Error(
-        "Could not identify the current dispatcher. Use --dispatcher ID to resume a session.",
+        `Could not identify the current dispatcher. Use --dispatcher ID to ${command} a session.`,
       );
     const source = await resolveSession(dispatcher, positionals[0], ids[0]);
-    if (source.status !== "completed")
+    const sourceStatus = command === "continue" ? "failed" : "completed";
+    if (source.status !== sourceStatus)
       throw new Error(
-        `Session ${source.id} is ${source.status}. Resume requires a completed session.`,
+        `Session ${source.id} is ${source.status}. Use sessions ${command} with a ${sourceStatus} session.`,
       );
     if (typeof source.acpSessionId !== "string" || !source.acpSessionId.trim())
       throw new Error("The source has no ACP session ID.");
@@ -144,7 +151,11 @@ async function resumeSession(args: string[], help: string) {
       dispatcher,
       dispatcherCwd,
       dispatcherProject: await findDispatcherProject(dispatcherCwd),
-      resume: { sourceId: source.id, acpSessionId: source.acpSessionId },
+      resume: {
+        sourceId: source.id,
+        acpSessionId: source.acpSessionId,
+        sourceStatus,
+      },
     });
   } catch (error) {
     if (output === "json")
@@ -345,7 +356,8 @@ async function prune(args: string[], help: string) {
 }
 
 export async function showSessions(args: string[], help: string) {
-  if (args[0] === "resume") return resumeSession(args.slice(1), help);
+  if (args[0] === "resume" || args[0] === "continue")
+    return resumeSession(args[0], args.slice(1), help);
   if (args[0] === "prune") return prune(args.slice(1), help);
   if (args[0] === "turns") return showTurns(args.slice(1), help);
   if (args[0] === "send" || args[0] === "compact")
@@ -394,7 +406,7 @@ export async function showSessions(args: string[], help: string) {
   }
   if (requestId !== undefined)
     throw new Error(
-      "Use --request-id with taube sessions send, compact, turns, watch or wait.",
+      "Use --request-id with taube sessions send, compact, resume, continue, turns, watch or wait.",
     );
   if (values.id !== undefined || values.once)
     throw new Error("Use --id and --once with taube sessions watch.");

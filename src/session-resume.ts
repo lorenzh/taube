@@ -11,7 +11,11 @@ export async function acquireResume(
   target: string,
   cwd: string,
   dispatcher: string | null,
-  { sourceId, acpSessionId }: NonNullable<DirectOptions["resume"]>,
+  {
+    sourceId,
+    acpSessionId,
+    sourceStatus,
+  }: NonNullable<DirectOptions["resume"]>,
 ) {
   const directory = join(taubeHome(), "resume-locks");
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -34,12 +38,12 @@ export async function acquireResume(
     );
     const source = native.find((entry) => entry.id === sourceId);
     if (
-      source?.status !== "completed" ||
+      source?.status !== sourceStatus ||
       source.cwd !== cwd ||
       source.dispatcher !== dispatcher
     )
       throw new Error(
-        "The completed source is no longer available in the selected scope.",
+        `The ${sourceStatus} source is no longer available in the selected scope.`,
       );
     if (native.some((entry) => entry.status === "running"))
       throw new Error("The native session is already running.");
@@ -55,7 +59,7 @@ export async function acquireResume(
     if (newer)
       throw new Error(
         newer.dispatcher === dispatcher
-          ? `A newer continuation exists: ${newer.id} (${newer.status}). Resume requires the latest completed continuation.`
+          ? `A newer continuation exists: ${newer.id} (${newer.status}).`
           : "A newer continuation exists outside the selected scope.",
       );
     return lock;

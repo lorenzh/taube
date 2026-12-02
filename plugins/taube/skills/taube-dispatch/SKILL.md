@@ -45,6 +45,8 @@ To add instructions to a running dispatch, use `taube sessions send ID --prompt 
 
 For a follow-up to a completed run, use `taube sessions resume ID --prompt TEXT --output json` in the same dispatcher scope. Save the new Taube ID for further continuations. The ACP ID is shared with the source run.
 
+For a failed run with an ACP ID, use `taube sessions continue ID --output json` in the same dispatcher scope. You can also select the source with `--request-id NAME`. At a terminal or with blank stdin, the agent checks partial work before continuing the original task. Supply a different instruction with `--prompt TEXT`, `--prompt-file FILE`, or piped text. Save the new Taube ID from the result. If the adapter cannot load the session, report the error.
+
 When a running session needs context space, use `taube sessions compact ID`. Check the queued turn and the next reported `contextWindow` for its outcome. To clean up old local history, preview `taube sessions prune --older-than 30d` in the requested dispatcher scope. Add `--apply` when the user has authorized removal.
 
 To handle the first completion in a known batch, use `taube sessions wait --any` with its session IDs or request names. Check every returned terminal record, then wait using only `pendingSessionIds` and `pendingRequestIds`.

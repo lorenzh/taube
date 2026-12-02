@@ -18,15 +18,21 @@ export function promptSource(
 export async function readPrompt(
   { prompt, promptFile }: PromptSource,
   signal?: AbortSignal,
+  defaultPrompt?: string,
 ): Promise<string> {
   let instruction: string;
   if (prompt !== undefined) instruction = prompt;
   else if (promptFile !== undefined)
     instruction = await readFile(promptFile, { encoding: "utf8", signal });
-  else
+  else {
+    if (defaultPrompt !== undefined && process.stdin.isTTY)
+      return defaultPrompt;
     instruction = await text(
       signal ? addAbortSignal(signal, process.stdin) : process.stdin,
     );
+    if (defaultPrompt !== undefined && !instruction.trim())
+      return defaultPrompt;
+  }
   if (!instruction.trim())
     throw new Error(
       "Supply a non-empty instruction with --prompt, --prompt-file or stdin.",

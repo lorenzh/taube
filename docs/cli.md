@@ -9,6 +9,7 @@
 | `npx @losoft/taube sessions compact [ID] [options]` | Queues the harness’s advertised context compaction command on a live session. |
 | `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible local session records and transcripts. Add `--apply` to remove them. |
 | `npx @losoft/taube sessions resume ID --prompt TEXT` | Starts a new Taube run in the completed run’s native ACP conversation. See [Resume a native session](resume.md). |
+| `npx @losoft/taube sessions continue ID` | Continues a failed run in its native ACP conversation. Accepts a Taube ID or `--request-id NAME`. See [Continue a failed run](resume.md#continue-a-failed-run). |
 | `npx @losoft/taube sessions send [ID] [options]` | Queues a follow-up for a running dispatch selected by session ID or `--request-id NAME`. |
 | `npx @losoft/taube sessions wait [IDs...] [options]` | Returns terminal session records. By default it waits for all selected dispatches. Use `--any` to return as soon as one finishes. |
 | `npx @losoft/taube sessions turns [ID] [--watch] [options]` | Reads the ordered conversation by session ID or `--request-id NAME`. |
