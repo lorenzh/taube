@@ -1,6 +1,13 @@
 import { execFile } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { parseArgs } from "node:util";
+import {
+  CallerError,
+  callerOptions,
+  type ResolvedCaller,
+  resolveCaller,
+} from "./caller.ts";
+import { taubeChildEnv } from "./home.ts";
 import { promptSource, readPrompt } from "./prompt.ts";
 import { compactSession, sendSessionMessage } from "./session-channel.ts";
 import { watchSessions } from "./session-watch.ts";
@@ -11,8 +18,8 @@ import {
 } from "./sessions.ts";
 import { targets } from "./targets.ts";
 
-export function findDispatcherProject(cwd: string): Promise<string> {
-  const env = { ...process.env };
+function findDispatcherProject(cwd: string): Promise<string> {
+  const env = taubeChildEnv();
   // Discover the repository from the invocation directory.
   delete env.GIT_DIR;
   delete env.GIT_WORK_TREE;
@@ -30,7 +37,19 @@ export function findDispatcherProject(cwd: string): Promise<string> {
   });
 }
 
-export function currentDispatcher(explicit?: string): string | null {
+export async function dispatchProvenance(caller: ResolvedCaller) {
+  const dispatcherCwd = process.cwd();
+  return {
+    caller,
+    dispatcherCwd,
+    dispatcherProject: await findDispatcherProject(dispatcherCwd),
+  };
+}
+
+export function currentDispatcher(
+  explicit?: string,
+  caller?: ResolvedCaller,
+): string | null {
   if (explicit !== undefined) {
     if (!explicit.trim())
       throw new Error("--dispatcher needs a non-empty value");
@@ -41,7 +60,22 @@ export function currentDispatcher(explicit?: string): string | null {
   const claude = process.env.CLAUDE_CODE_SESSION_ID?.trim();
   if (codex && !claude) return `codex:${codex}`;
   if (claude && !codex) return `claude:${claude}`;
+  if (caller?.source === "provided")
+    return `${caller.host}:${caller.conversationId}`;
   return null;
+}
+
+export function printPreflightFailure(error: unknown) {
+  console.log(
+    JSON.stringify({
+      sessionId: null,
+      status: "failed",
+      exitCode: 1,
+      error: error instanceof Error ? error.message : String(error),
+      ...(error instanceof CallerError ? { errorCode: error.code } : {}),
+      text: "",
+    }),
+  );
 }
 
 const scopeOptions = {
@@ -100,6 +134,7 @@ async function resumeSession(
     args,
     allowPositionals: true,
     options: {
+      ...callerOptions,
       dispatcher: scopeOptions.dispatcher,
       mine: scopeOptions.mine,
       "request-id": { type: "string", multiple: true },
@@ -123,9 +158,10 @@ async function resumeSession(
         `Usage: taube sessions ${command} (ID | --request-id NAME)`,
       );
     const prompt = promptSource(values.prompt, values["prompt-file"]);
+    const caller = resolveCaller(process.env, values);
     if (values.mine && values.dispatcher !== undefined)
       throw new Error("Choose one of --mine or --dispatcher ID.");
-    const dispatcher = currentDispatcher(values.dispatcher);
+    const dispatcher = currentDispatcher(values.dispatcher, caller);
     if (dispatcher === null)
       throw new Error(
         `Could not identify the current dispatcher. Use --dispatcher ID to ${command} a session.`,
@@ -142,15 +178,13 @@ async function resumeSession(
       throw new Error("The source has no absolute working directory.");
     const target = targets.find(({ id }) => id === source.target);
     if (!target) throw new Error(`Unknown source target: ${source.target}.`);
-    const dispatcherCwd = process.cwd();
     const { runDirectAcp } = await import("./direct-acp.ts");
     return runDirectAcp(target, {
       ...prompt,
       output,
       cwd: source.cwd,
       dispatcher,
-      dispatcherCwd,
-      dispatcherProject: await findDispatcherProject(dispatcherCwd),
+      ...(await dispatchProvenance(caller)),
       resume: {
         sourceId: source.id,
         acpSessionId: source.acpSessionId,
@@ -158,16 +192,7 @@ async function resumeSession(
       },
     });
   } catch (error) {
-    if (output === "json")
-      console.log(
-        JSON.stringify({
-          sessionId: null,
-          status: "failed",
-          exitCode: 1,
-          error: error instanceof Error ? error.message : String(error),
-          text: "",
-        }),
-      );
+    if (output === "json") printPreflightFailure(error);
     throw error;
   }
 }

@@ -10,6 +10,7 @@ import {
   readLatestResponse,
   turnHistory,
 } from "../src/turn-history.ts";
+import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 
 const node = Bun.which("node") ?? "node";
 const cli = resolve(import.meta.dir, "../src/cli.ts");
@@ -64,7 +65,12 @@ async function dispatch(
     ],
     {
       cwd: home,
-      env: { ...process.env, LOSOFT_TAUBE_HOME: home },
+      env: {
+        ...process.env,
+        ...detectedCallerEnv,
+        TAUBE_DISPATCHER: undefined,
+        LOSOFT_TAUBE_HOME: home,
+      },
       stdin: "ignore",
       stdout,
       stderr,

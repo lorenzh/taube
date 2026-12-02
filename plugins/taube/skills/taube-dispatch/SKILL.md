@@ -1,6 +1,6 @@
 ---
 name: taube-dispatch
-description: Taube dispatch surface for agent orchestration. Use when orchestrating-agents or orchestrate-agents looks up available dispatch surfaces, when an agent needs to list or check its Taube sessions, or when the user asks to delegate coding work to Codex, Claude Code, or Grok through Taube.
+description: Taube dispatch surface for agent orchestration. Use when orchestrating-agents or orchestrate-agents looks up available dispatch surfaces, or when the user asks to delegate coding work to Codex, Claude Code, or Grok through Taube.
 ---
 
 # Dispatch coding agents with Taube
@@ -11,7 +11,9 @@ Find available coding agents and send an authorized task to the chosen agent.
 
 ## 1. Discover the dispatch surface
 
-Run `command -v taube` in the host shell to check PATH. If found, run `taube surfaces`. If absent, run `npx --yes @losoft/taube surfaces`. Taube requires Node.js 22.13 or later and npm. With a standalone `npx skills add` install, the `npx` command runs the CLI without a separate global install.
+Use the same Taube home for discovery, dispatch, and follow-up commands. For a custom store, run `taube --print-home` with the selected CLI invocation and set `LOSOFT_TAUBE_HOME` to the reported absolute path for subsequent calls. The default is `~/.taube`.
+
+Run `command -v taube` in the host shell to check PATH. If found, check `taube --version` and `taube --help` for the commands and flags the task needs. For dispatch and native follow-ups, check for `--caller-harness`, `--caller-session-id`, and `--print-home`. An old development link can have a different feature set from its version label. If compatible, run `taube surfaces`. If missing or incompatible, check `npx --yes @losoft/taube@latest --help` and use that invocation if it supports the required features. Taube requires Node.js 22.13 or later and npm. With a standalone `npx skills add` install, the `npx` command runs the CLI without a separate global install.
 
 Run discovery before offering Taube as a dispatch surface. Report each supported target, effort option, and detected launcher from its JSON output. Limit a discovery request to reporting these capabilities.
 
@@ -23,9 +25,18 @@ Done when the orchestrator has the available choices or the reason discovery cou
 
 Use the target, working directory, and settings authorized by the user or the enclosing orchestration workflow. Write a self-contained brief with the task, relevant files, scope, and expected result.
 
-Taube uses `TAUBE_DISPATCHER` or an unambiguous Codex or Claude Code conversation ID to associate work with the caller. If the host supplies neither, generate an ID once with `node -p 'crypto.randomUUID()'`. Pass the same value to `dispatch --dispatcher ID` from the first dispatch and to `sessions --dispatcher ID` on later calls.
+Try dispatch, resume, and continue without caller flags first. On `caller_required` or `caller_ambiguous`, retry with `--caller-harness NAME --caller-session-id ID`. On a dispatch retry, reuse the same brief and request ID. Use the calling harness label and its actual conversation ID. For CI without conversations, use a stable job ID. If you have no caller ID, report the error. On `caller_conflict`, retry without both flags. Read `errorCode` with `--output json` or read the code in the stderr diagnostic.
 
-Pass the brief on stdin to `taube dispatch <codex|claude|grok> [--model ID] [--effort LEVEL] [--cwd DIR]` when `taube` is on PATH. Otherwise, pass it on stdin to `npx --yes @losoft/taube dispatch <codex|claude|grok> [--model ID] [--effort LEVEL] [--cwd DIR]`. Use the CLI invocation selected during discovery throughout the task to avoid sending the brief twice.
+An explicit `--dispatcher ID` takes precedence over `TAUBE_DISPATCHER` and Codex or Claude Code dispatcher defaults. If none applies, Taube uses the manual pair as `NAME:ID`. If the pair supplies the dispatcher, reuse it on resume and continue. For session lookup, pass the recorded dispatcher with `--dispatcher ID`. For a GitHub Actions job without a dispatcher, use this fallback after a caller detection error.
+
+```sh
+caller_id="$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
+taube dispatch codex --detach --request-id review --prompt-file review.md \
+  --caller-harness github-actions --caller-session-id "$caller_id"
+taube sessions wait --dispatcher "github-actions:$caller_id" --request-id review
+```
+
+Pass the brief on stdin to `taube dispatch <codex|claude|grok> [--model ID] [--effort LEVEL] [--cwd DIR]` when using the compatible CLI on PATH. Otherwise, pass it on stdin to `npx --yes @losoft/taube@latest dispatch <codex|claude|grok> [--model ID] [--effort LEVEL] [--cwd DIR]`. Use the CLI invocation selected during discovery throughout the task to avoid sending the brief twice.
 
 For a short brief, use `--prompt TEXT`. For an existing UTF-8 text file, use `--prompt-file FILE`. When the caller needs a structured result, use `--output json` and read `status`, `exitCode`, `text`, and `error`. The output also includes the Taube `sessionId` and the adapter’s `acpSessionId`.
 
@@ -37,9 +48,7 @@ For parallel jobs, use `dispatch --detach` to get the registered session ID whil
 
 ## Check your sessions
 
-If the caller sets `LOSOFT_TAUBE_HOME`, use the same state directory for dispatch and follow-up commands. Taube falls back to the legacy `LOSOFT_TABE_HOME` and then to `~/.taube`, skipping blank values.
-
-Run `taube sessions` or `npx --yes @losoft/taube sessions` to see the current caller’s direct dispatches. Add `--status running` for active work or `--status finished` for all terminal outcomes. Read each record’s `status` and `exitCode` before reporting success. Use `--all` when the user asks for an overview across dispatchers.
+Run `taube sessions` or `npx --yes @losoft/taube@latest sessions` to see the current dispatcher’s jobs. Use `--dispatcher ID` if the dispatch used a different dispatcher. Add `--status running` for active work or `--status finished` for all terminal outcomes. Read each record’s `status` and `exitCode` before reporting success. Use `--all` when the user asks for an overview across dispatchers. Use `taube-collect` for a collection request.
 
 To add instructions to a running dispatch, use `taube sessions send ID --prompt TEXT`, `--prompt-file FILE`, or stdin. A `queued` receipt means Taube accepted the message for the next turn in that ACP session. Read the original dispatch output for the reply.
 
@@ -71,10 +80,10 @@ Review the README for broken relative links. Return each link and its line numbe
 BRIEF
 ```
 
-If `taube` is absent from PATH, confirm `claude` in `npx --yes @losoft/taube surfaces` and dispatch with the same brief on stdin.
+If using the npm fallback, confirm `claude` in `npx --yes @losoft/taube@latest surfaces` and dispatch with the same brief on stdin.
 
 ```sh
-npx --yes @losoft/taube dispatch claude --cwd "$PWD" <<'BRIEF'
+npx --yes @losoft/taube@latest dispatch claude --cwd "$PWD" <<'BRIEF'
 Review the README for broken relative links. Return each link and its line number. Leave the files untouched.
 BRIEF
 ```

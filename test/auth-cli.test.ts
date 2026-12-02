@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const peer = resolve(import.meta.dir, "../fixtures/agent.ts");
@@ -37,6 +38,8 @@ beforeEach(async () => {
     writeFile(
       fakeCodex,
       `#!/bin/sh
+[ -z "\${LOSOFT_TABE_HOME+x}" ] || exit 96
+[ "$LOSOFT_TAUBE_HOME" = "$TAUBE_TEST_AUTH_HOME" ] || exit 96
 printf '%s\\n' "$*" >> "$TAUBE_TEST_AUTH_TRACE"
 [ "$#" -eq 2 ] && [ "$1" = login ] && [ "$2" = status ] || exit 98
 case "$TAUBE_TEST_AUTH_MODE" in
@@ -75,9 +78,11 @@ async function runCli(
       cwd: workspace,
       env: {
         ...process.env,
+        ...detectedCallerEnv,
         HOME: temporary,
         XDG_STATE_HOME: join(temporary, "xdg"),
         LOSOFT_TAUBE_HOME: join(temporary, "taube-home"),
+        TAUBE_TEST_AUTH_HOME: join(temporary, "taube-home"),
         PATH: bin,
         CODEX_PATH: fakeCodex,
         TAUBE_FIXTURE_SIGNED_OUT: undefined,
@@ -125,6 +130,7 @@ test("auth check caches definitive results and surfaces only reads the cache", a
 
   const signedIn = await runCli(authCheck, "", {
     TAUBE_TEST_AUTH_MODE: "signed-in",
+    LOSOFT_TABE_HOME: join(temporary, "another-home"),
   });
   expect({ status: signedIn.status, err: signedIn.err }).toEqual({
     status: 0,

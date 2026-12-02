@@ -10,6 +10,12 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import {
+  type Caller,
+  type CallerIdentity,
+  type ResolvedCaller,
+  unknownCaller,
+} from "./caller.ts";
 import { taubeHome } from "./home.ts";
 import type { DispatchFailure } from "./permission.ts";
 
@@ -33,12 +39,17 @@ export function initialSelection({
   };
 }
 
-export type DispatcherLocation = {
-  dispatcherCwd?: string;
-  dispatcherProject?: string;
+type DispatcherLocation = {
+  dispatcherCwd: string;
+  dispatcherProject: string;
 };
 
-export interface SessionRecord extends DispatcherLocation {
+export type DispatchProvenance = DispatcherLocation & {
+  caller: ResolvedCaller;
+};
+
+export interface SessionRecord extends Partial<DispatcherLocation> {
+  caller?: Caller | (CallerIdentity & { source?: undefined }) | null;
   id: string;
   requestId?: string;
   resumedFromSessionId?: string;
@@ -218,9 +229,11 @@ export async function startSession(
     requestId,
     resumedFromSessionId,
     selection = initialSelection(),
+    caller = unknownCaller,
     dispatcherCwd,
     dispatcherProject,
-  }: DispatcherLocation & {
+  }: Partial<DispatcherLocation> & {
+    caller?: Caller;
     requestId?: string;
     resumedFromSessionId?: string;
     selection?: Selection;
@@ -241,6 +254,7 @@ export async function startSession(
     target,
     cwd,
     dispatcher,
+    caller,
     dispatcherCwd,
     dispatcherProject,
     status: "running",

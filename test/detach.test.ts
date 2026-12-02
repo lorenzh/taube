@@ -12,6 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { noCaller } from "./fixtures/caller-env.ts";
 
 const root = resolve(import.meta.dir, "..");
 const cli = join(root, "src/cli.ts");
@@ -48,7 +49,7 @@ const pipeCli = '{ cat | "$@" 2>&1 >&3 | cat >&2; } 3>&1 | cat';
 async function run(
   args: string[],
   input = "",
-  { pipeline = pipeCli, cwd = home } = {},
+  { pipeline = pipeCli, cwd = home, env = {} } = {},
 ) {
   const files = await mkdtemp(join(home, "pipes-"));
   const stdin = Bun.file(join(files, "stdin"));
@@ -61,9 +62,12 @@ async function run(
       cwd,
       env: {
         ...process.env,
+        ...noCaller,
+        CLAUDE_CODE_SESSION_ID: "launch-conversation",
         HOME: home,
         LOSOFT_TAUBE_HOME: home,
         TAUBE_DISPATCHER: "caller",
+        ...env,
       },
       stdin,
       stdout,
@@ -130,6 +134,11 @@ test.each(["foreground", "detached"])(
       sessions: [session],
     } = await json(["sessions", "list", ...scope]);
     expect(session).toMatchObject({
+      caller: {
+        host: "claude",
+        conversationId: "launch-conversation",
+        source: "detected",
+      },
       cwd: project,
       dispatcherCwd,
       dispatcherProject,
@@ -146,14 +155,45 @@ test.each(["foreground", "detached"])(
 
 test("source CLI closes its pipes while the worker owns a held turn", async () => {
   await adapter(heldPeer);
+  const preload = join(home, "worker-env.cjs");
+  await writeFile(
+    preload,
+    `
+    if (process.argv[2] === "_dispatch-worker") {
+      process.env.CLAUDE_CODE_SESSION_ID = "worker-only";
+      require("node:fs").writeFileSync("worker-started", JSON.stringify({
+        caller: process.env.CLAUDE_CODE_SESSION_ID,
+        taubeHome: process.env.LOSOFT_TAUBE_HOME,
+        hasLegacyHome: Object.hasOwn(process.env, "LOSOFT_TABE_HOME"),
+      }));
+    }
+  `,
+  );
   const prompt = "  detached private prompt\r\n\n雪\n";
   const args = [...dispatch, "--request-id", "held"];
   const release = () => writeFile(join(project, "release"), "");
   // Bound failures even if a regressed worker keeps the parent's pipes open.
   const safetyRelease = setTimeout(release, 7000);
   try {
-    const { code, err, out } = await run(args, prompt);
+    const env = {
+      NODE_OPTIONS: `--require "${preload}"`,
+      LOSOFT_TAUBE_HOME: undefined,
+      LOSOFT_TABE_HOME: ".",
+    };
+    const rejected = await run(args, prompt, { env: { ...env, ...noCaller } });
+    expect(rejected.code).toBe(1);
+    expect(rejected.out).toBe("");
+    expect(rejected.err).toContain("taube: caller_required:");
+    await expect(readFile(join(home, "worker-started"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    const { code, err, out } = await run(args, prompt, { env });
     expect({ code, err }).toEqual({ code: 0, err: "" });
+    expect(await Bun.file(join(home, "worker-started")).json()).toEqual({
+      caller: "worker-only",
+      taubeHome: home,
+      hasLegacyHome: false,
+    });
     const receipt = JSON.parse(out);
     expect(receipt).toEqual({
       target: "codex",
@@ -179,6 +219,11 @@ test("source CLI closes its pipes while the worker owns a held turn", async () =
     ).json();
     expect(session).toMatchObject({
       status: "running",
+      caller: {
+        host: "claude",
+        conversationId: "launch-conversation",
+        source: "detected",
+      },
       id: receipt.sessionId,
       cwd: project,
       dispatcherCwd: home,
@@ -204,7 +249,12 @@ test("source CLI closes its pipes while the worker owns a held turn", async () =
       "5000",
     ]);
     expect(sessions).toMatchObject([
-      { id: receipt.sessionId, status: "completed", exitCode: 0 },
+      {
+        id: receipt.sessionId,
+        caller: session.caller,
+        status: "completed",
+        exitCode: 0,
+      },
     ]);
     const { turns } = await json(history);
     expect(turns).toMatchObject([
@@ -265,6 +315,8 @@ test("installed single-file CLI resolves the prompt file against the invocation 
   expect(JSON.parse(turns[0].response)).toMatchObject({
     cwd: project,
     instruction: prompt,
+    taubeHome: home,
+    hasLegacyHome: false,
   });
 });
 

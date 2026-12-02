@@ -1,8 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import manifest from "../package.json" with { type: "json" };
+import { detectedCallerEnv, noCaller } from "./fixtures/caller-env.ts";
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const node = Bun.which("node") ?? "node";
@@ -38,6 +46,7 @@ function startCli(args: string[], input = "", env?: NodeJS.ProcessEnv) {
       cwd: temporary,
       env: {
         ...process.env,
+        ...detectedCallerEnv,
         TAUBE_DISPATCHER: "cli-fixture",
         HOME: temporary,
         USERPROFILE: temporary,
@@ -92,7 +101,11 @@ test("discovery checks local launchers without executing or authenticating them"
   ]);
 });
 test("help and invalid invocations", async () => {
-  expect((await runCli(["--help"])).out).toContain("taube dispatch");
+  const { out } = await runCli(["--help"]);
+  expect(out).toContain("taube dispatch");
+  expect(out).toContain("taube --print-home");
+  expect(out).toContain("LOSOFT_TAUBE_HOME");
+  expect(out).not.toContain("LOSOFT_TABE_HOME");
   for (const args of [
     ["surfaces", "missing", "--models"],
     ["surfaces", "codex", "claude", "--models"],
@@ -117,9 +130,48 @@ test("the version flags print the package version", async () => {
   }
 });
 
+test("--print-home prints one resolved path without creating state", async () => {
+  const entries = await readdir(temporary);
+  for (const [canonical, legacy, expected] of [
+    [join(temporary, "absolute home"), undefined, "absolute home"],
+    ["relative home", "ignored legacy home", "relative home"],
+    [undefined, "legacy home", "legacy home"],
+    [" \t", "legacy home", "legacy home"],
+    [undefined, undefined, ".taube"],
+  ] as const) {
+    expect(
+      await runCli(["--print-home"], "", {
+        ...noCaller,
+        TAUBE_DISPATCHER: undefined,
+        LOSOFT_TAUBE_HOME: canonical,
+        LOSOFT_TABE_HOME: legacy,
+      }),
+    ).toEqual({ status: 0, out: `${join(temporary, expected)}\n`, err: "" });
+  }
+  expect(await readdir(temporary)).toEqual(entries);
+});
+
+test("--print-home rejects extra arguments and multiline output", async () => {
+  const extra = await runCli(["--print-home", "--help"]);
+  expect(extra).toEqual({
+    status: 1,
+    out: "",
+    err: "taube: Usage: taube --print-home\n",
+  });
+  const multiline = await runCli(["--print-home"], "", {
+    LOSOFT_TAUBE_HOME: "home\nsecond line",
+  });
+  expect(multiline).toMatchObject({
+    status: 1,
+    out: "",
+    err: expect.stringContaining("without line breaks"),
+  });
+});
+
 describe("dispatch", () => {
   test.each([
     ["both set", " canonical home ", "old", " canonical home "],
+    ["canonical alone", "canonical-only", undefined, "canonical-only"],
     ["legacy alone", undefined, " legacy home ", " legacy home "],
     ["blank canonical", " \t", "legacy", "legacy"],
     ["both blank", "", " \t", ".taube"],
@@ -138,14 +190,69 @@ describe("dispatch", () => {
       expect({ status, err }).toEqual({ status: 0, err: "" });
       const home = join(temporary, expected);
       const reply = JSON.parse(out);
-      expect(reply).toMatchObject({ taubeHome: home, legacyHome: home });
+      expect(reply).toMatchObject({ taubeHome: home, hasLegacyHome: false });
       expect(
         await Bun.file(
           join(home, "sessions", `${reply.dispatcher}.json`),
         ).exists(),
       ).toBe(true);
+      if (legacy?.trim() && legacy !== expected)
+        await expect(readdir(join(temporary, legacy))).rejects.toHaveProperty(
+          "code",
+          "ENOENT",
+        );
     },
   );
+
+  test("two isolated homes keep records and turns for the same request ID", async () => {
+    const homes = [
+      join(temporary, "canonical isolated"),
+      join(temporary, "legacy isolated"),
+    ];
+    const args = [...dispatch("codex"), "--request-id", "shared"];
+    const results = await Promise.all([
+      runCli(args, "canonical prompt", {
+        LOSOFT_TAUBE_HOME: homes[0],
+        LOSOFT_TABE_HOME: homes[1],
+      }),
+      runCli(args, "legacy prompt", {
+        LOSOFT_TAUBE_HOME: undefined,
+        LOSOFT_TABE_HOME: homes[1],
+      }),
+    ]);
+    expect(results.map(({ status, err }) => ({ status, err }))).toEqual([
+      { status: 0, err: "" },
+      { status: 0, err: "" },
+    ]);
+    const replies = results.map(({ out }) => JSON.parse(out));
+    for (const [index, home] of homes.entries()) {
+      const { dispatcher: id } = replies[index];
+      expect(replies[index]).toMatchObject({
+        taubeHome: home,
+        hasLegacyHome: false,
+      });
+      const env = {
+        LOSOFT_TAUBE_HOME: home,
+        LOSOFT_TABE_HOME: undefined,
+      };
+      const list = await runCli(["sessions", "--all"], "", env);
+      expect(list.status, list.err).toBe(0);
+      expect(
+        JSON.parse(list.out).sessions.map(
+          (session: { id: string }) => session.id,
+        ),
+      ).toEqual([id]);
+      const history = await runCli(
+        ["sessions", "turns", "--request-id", "shared"],
+        "",
+        env,
+      );
+      expect(history.status, history.err).toBe(0);
+      expect(JSON.parse(history.out).turns).toMatchObject([
+        { prompt: index === 0 ? "canonical prompt" : "legacy prompt" },
+      ]);
+    }
+  });
 
   test("targets with effort options work with fresh sessions, including concurrent calls", async () => {
     const requests = ["codex", "claude", "grok", "codex"];

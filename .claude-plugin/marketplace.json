@@ -8,7 +8,7 @@
     {
       "name": "taube",
       "source": "./plugins/taube",
-      "description": "Dispatch coding agents from the terminal with Taube."
+      "description": "Dispatch coding agents, collect their results, and look up Taube commands offline."
     }
   ]
 }

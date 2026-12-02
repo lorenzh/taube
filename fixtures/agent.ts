@@ -196,7 +196,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           codexPath: process.env.CODEX_PATH,
           dispatcher: process.env.TAUBE_DISPATCHER,
           taubeHome: process.env.LOSOFT_TAUBE_HOME,
-          legacyHome: process.env.LOSOFT_TABE_HOME,
+          hasLegacyHome: Object.hasOwn(process.env, "LOSOFT_TABE_HOME"),
         });
         chunk(reply.slice(0, 1));
         chunk(reply.slice(1));

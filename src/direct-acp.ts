@@ -12,6 +12,7 @@ import {
 import { adapterOutput, shutdownGrace, stopAdapter } from "./acp-process.ts";
 import { resolveAdapter } from "./adapter.ts";
 import { recordAuth } from "./auth-state.ts";
+import { adapterCallerBaseline } from "./caller.ts";
 import {
   type DirectOptions,
   openSession,
@@ -150,6 +151,7 @@ export async function runDirectAcp(
         requestId: options.requestId,
         resumedFromSessionId: options.resume?.sourceId,
         selection,
+        caller: options.caller,
         dispatcherCwd: options.dispatcherCwd,
         dispatcherProject: options.dispatcherProject,
       },
@@ -272,6 +274,7 @@ async function runAdapter(
     env: {
       ...adapter.env,
       TAUBE_DISPATCHER: record.id,
+      TAUBE_INHERITED_CALLER_SIGNALS: adapterCallerBaseline(adapter.env),
     },
     detached: process.platform !== "win32",
     stdio: ["pipe", "pipe", "inherit"],

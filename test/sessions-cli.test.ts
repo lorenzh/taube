@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SessionRecord as Session } from "../src/sessions.ts";
+import { noCaller } from "./fixtures/caller-env.ts";
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const peer = resolve(import.meta.dir, "../fixtures/agent.ts");
@@ -51,8 +52,7 @@ function startCli(
         HOME: home,
         LOSOFT_TAUBE_HOME: stateHome,
         TAUBE_DISPATCHER: undefined,
-        CODEX_THREAD_ID: undefined,
-        CLAUDE_CODE_SESSION_ID: undefined,
+        ...noCaller,
         ...env,
       },
       timeout: 15_000,
@@ -143,6 +143,7 @@ test("concurrent dispatchers see their own running sessions by default", async (
         },
         target: "codex",
         dispatcher: "left",
+        caller: { host: "codex", conversationId: "unused", source: "detected" },
         status: "running",
         startedAt: expect.any(String),
         finishedAt: null,
@@ -156,6 +157,7 @@ test("concurrent dispatchers see their own running sessions by default", async (
       {
         ...leftSessions[0],
         dispatcher: rightDispatcher,
+        caller: { host: "codex", conversationId: "right", source: "detected" },
         id: expect.any(String),
         acpSessionId: expect.any(String),
         startedAt: expect.any(String),
@@ -222,7 +224,10 @@ test("dispatches persist completion, failure and cancellation without prompt or 
     runCli(dispatch(), "exit before completion", {
       CLAUDE_CODE_SESSION_ID: "failed",
     }),
-    runCli(dispatch(), "cancelled", { TAUBE_DISPATCHER: "cancelled" }),
+    runCli(dispatch(), "cancelled", {
+      TAUBE_DISPATCHER: "cancelled",
+      GROK_SESSION_ID: "caller",
+    }),
   ]);
   expect([success.status, failure.status, cancellation.status]).toEqual([
     0, 1, 130,
@@ -270,7 +275,7 @@ test("dispatches persist completion, failure and cancellation without prompt or 
 }, 25_000);
 
 test("a dispatch whose owner is killed no longer appears as running", async () => {
-  const env = { TAUBE_DISPATCHER: "abrupt-exit" };
+  const env = { TAUBE_DISPATCHER: "abrupt-exit", GROK_SESSION_ID: "caller" };
   const child = startCli(dispatch(), "wait", env);
   let running: Session[] = [];
   try {
@@ -291,16 +296,229 @@ test("a dispatch whose owner is killed no longer appears as running", async () =
   ]);
 }, 25_000);
 
+test("caller discovery reads only the launcher environment and rejects model probes", async () => {
+  const args = ["surfaces", "--caller"];
+  const env = {
+    TAUBE_DISPATCHER: "grok:group",
+    CODEX_THREAD_ID: "actual-thread",
+  };
+  const known = await runCli(args, "", env);
+  expect(known.status, known.err).toBe(0);
+  expect(JSON.parse(known.out)).toEqual({
+    caller: {
+      host: "codex",
+      conversationId: "actual-thread",
+      source: "detected",
+    },
+  });
+  for (const vars of [{}, { ...env, CLAUDE_CODE_SESSION_ID: "ambiguous" }]) {
+    const probe = await runCli(args, "", vars);
+    expect(probe.status, probe.err).toBe(0);
+    expect(JSON.parse(probe.out)).toEqual({
+      caller: { source: "unknown", host: null, conversationId: null },
+    });
+  }
+  for (const extra of [
+    ["--models"],
+    ["--cwd", workspace],
+    ["codex"],
+    ["--caller-harness", "claude"],
+  ]) {
+    expect((await runCli([...args, ...extra])).status).toBe(1);
+  }
+  await expect(readdir(stateHome)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test.each(["foreground", "detached"])(
+  "%s dispatch validates the fallback before registration and persists its source",
+  async (mode) => {
+    const flags = [
+      "--caller-harness",
+      "github-actions",
+      "--caller-session-id",
+      "actual",
+    ];
+    const args = [
+      ...dispatch(),
+      "--request-id",
+      "job",
+      "--output",
+      "json",
+      ...(mode === "detached" ? ["--detach"] : []),
+    ];
+    const group = { TAUBE_DISPATCHER: "shared" };
+    const known = { ...group, CODEX_THREAD_ID: "different" };
+    const ambiguous = { ...known, CLAUDE_CODE_SESSION_ID: "another" };
+    for (const [invalid, env, code] of [
+      [[], group, "caller_required"],
+      [[], ambiguous, "caller_ambiguous"],
+      [flags, known, "caller_conflict"],
+      [flags.slice(0, 2), known, "caller_invalid"],
+      [[...flags.slice(0, 3), " "], known, "caller_invalid"],
+    ] as const) {
+      const failed = await runCli([...args, ...invalid], "hello", env);
+      expect(failed.status).toBe(1);
+      expect(failed.err).toContain(`taube: ${code}:`);
+      expect(JSON.parse(failed.out)).toMatchObject({
+        sessionId: null,
+        status: "failed",
+        exitCode: 1,
+        errorCode: code,
+        error: expect.stringContaining("--caller-harness"),
+      });
+      if (code !== "caller_conflict")
+        expect(failed.err).toContain("--caller-session-id");
+    }
+    await expect(readdir(stateHome)).rejects.toMatchObject({ code: "ENOENT" });
+    const launcher = mode === "detached" ? ambiguous : group;
+    const result = await runCli([...args, ...flags], "hello", launcher);
+    expect(result.status, result.err).toBe(0);
+    const duplicate = await runCli([...args, ...flags], "again", launcher);
+    expect(duplicate.status).toBe(1);
+    expect(duplicate.err).toContain("already exists for this dispatcher");
+    const waited = await runCli(
+      ["sessions", "wait", "--request-id", "job", "--timeout-ms", "5000"],
+      "",
+      known,
+    );
+    expect(waited.status, waited.err).toBe(0);
+    const [record] = await list([], known);
+    expect(record).toMatchObject({
+      status: "completed",
+      dispatcher: "shared",
+      target: "codex",
+      caller: {
+        host: "github-actions",
+        conversationId: "actual",
+        source: "provided",
+      },
+    });
+    expect(JSON.parse(waited.out).sessions).toEqual([record]);
+    const saved = await readdir(join(stateHome, "sessions"));
+    expect(saved).toHaveLength(1);
+    expect(
+      JSON.parse(await readFile(join(stateHome, "sessions", saved[0]), "utf8"))
+        .session,
+    ).toEqual(record);
+  },
+);
+
+test("two conversations share a dispatcher and its request namespace", async () => {
+  const group = " codex:operator-chosen ";
+  const alpha = { TAUBE_DISPATCHER: group, CLAUDE_CODE_SESSION_ID: "alpha" };
+  const beta = { TAUBE_DISPATCHER: "other", CLAUDE_CODE_SESSION_ID: "beta" };
+  const named = (name: string) => [...dispatch(), "--request-id", name];
+  const [first, second] = await Promise.all([
+    runCli(
+      [
+        ...named("a"),
+        "--caller-harness",
+        "claude",
+        "--caller-session-id",
+        "alpha",
+      ],
+      "hello",
+      alpha,
+    ),
+    runCli([...named("b"), "--dispatcher", group, "--detach"], "world", beta),
+  ]);
+  expect([first.status, second.status]).toEqual([0, 0]);
+  const reader = { TAUBE_DISPATCHER: group, CODEX_THREAD_ID: "observer" };
+  const waited = await runCli(
+    ["sessions", "wait", "--request-id", "b", "--timeout-ms", "5000"],
+    "",
+    reader,
+  );
+  expect(waited.status, waited.err).toBe(0);
+  const sessions = await list(["--mine"], reader);
+  expect(sessions).toHaveLength(2);
+  for (const [requestId, conversationId] of [
+    ["a", "alpha"],
+    ["b", "beta"],
+  ]) {
+    expect(sessions.find((s) => s.requestId === requestId)).toMatchObject({
+      target: "codex",
+      dispatcher: group,
+      status: "completed",
+      caller: { host: "claude", conversationId, source: "detected" },
+    });
+  }
+  const duplicate = await runCli(
+    [...named("a"), "--dispatcher", group],
+    "again",
+    beta,
+  );
+  expect(duplicate.status).toBe(1);
+  expect(duplicate.err).toContain("already exists for this dispatcher");
+});
+
+test("a nested dispatch ignores the outer host signals and keeps the parent scope", async () => {
+  const wrapper = join(import.meta.dir, "fixtures/nested-caller.ts");
+  await writeFile(
+    join(workspace, ".acpxrc.json"),
+    JSON.stringify({
+      agents: {
+        codex: { argv: [process.execPath, wrapper, "codex"] },
+        "grok-build": { argv: [process.execPath, peer, "grok"] },
+      },
+    }),
+  );
+  const outer = await runCli(dispatch(), "hello", {
+    CODEX_THREAD_ID: "outer",
+    CODEX_TOOL_CALL_ID: "outer-call",
+  });
+  expect(outer.status, outer.err).toBe(0);
+  const parentId = JSON.parse(outer.out).dispatcher;
+  const children = await list(["--dispatcher", parentId]);
+  expect(children).toHaveLength(1);
+  expect(children.find((s) => s.requestId === "inner")?.caller).toEqual({
+    host: "claude",
+    conversationId: "inner-conversation",
+    source: "detected",
+  });
+});
+
+test.each([
+  {},
+  { caller: null },
+  { caller: { host: "claude", conversationId: "previous" } },
+])("historic reads preserve the saved caller fields %j", async (saved) => {
+  const group = "claude:looks-like-a-conversation";
+  const env = { TAUBE_DISPATCHER: group };
+  const directory = join(stateHome, "sessions");
+  const path = join(directory, "old.json");
+  await mkdir(directory, { recursive: true });
+  const legacy = {
+    ...saved,
+    id: "old",
+    target: "codex",
+    cwd: workspace,
+    dispatcher: group,
+    acpSessionId: "target-session",
+    status: "completed",
+    exitCode: 0,
+  };
+  const bytes = JSON.stringify({ session: legacy });
+  await writeFile(path, bytes);
+  const [record] = await list([], env);
+  expect(record).toMatchObject(legacy);
+  if ("caller" in saved) expect(record.caller).toEqual(saved.caller);
+  else expect(record).not.toHaveProperty("caller");
+  expect(await readFile(path, "utf8")).toBe(bytes);
+});
+
 test("a launcher failure before ACP startup remains visible to --all", async () => {
   const result = await runCli(
     ["dispatch", "codex", "--cwd", join(workspace, "missing")],
     "brief",
+    { GROK_SESSION_ID: "fixture" },
   );
   expect(result.status).toBe(1);
   const records = await list(["--all", "--status", "failed"]);
   expect(records).toEqual([
     expect.objectContaining({
       dispatcher: null,
+      caller: { host: "grok", conversationId: "fixture", source: "detected" },
       acpSessionId: null,
       status: "failed",
       exitCode: 1,

@@ -6,10 +6,10 @@ import {
   type SessionConfigOption,
 } from "@agentclientprotocol/sdk";
 import { ModeError } from "./permission.ts";
-import type { DispatcherLocation, Selection } from "./sessions.ts";
+import type { DispatchProvenance, Selection } from "./sessions.ts";
 import type { Target } from "./targets.ts";
 
-export type DirectOptions = DispatcherLocation & {
+export type DirectOptions = DispatchProvenance & {
   prompt?: string;
   promptFile?: string;
   output?: "text" | "json";

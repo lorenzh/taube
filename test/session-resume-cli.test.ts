@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -10,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type SessionRecord, sessionRecordName } from "../src/sessions.ts";
+import { noCaller } from "./fixtures/caller-env.ts";
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const peer = resolve(import.meta.dir, "../fixtures/resume-agent.ts");
@@ -42,21 +44,24 @@ function configure(mode = "normal") {
     }),
   );
 }
-function cliEnv() {
+function cliEnv(initialDispatch = false) {
   return {
     ...process.env,
+    ...noCaller,
+    CODEX_THREAD_ID: initialDispatch ? "original" : undefined,
+    CLAUDE_CODE_SESSION_ID: initialDispatch ? undefined : "follow-up",
     LOSOFT_TAUBE_HOME: state,
     GIT_CEILING_DIRECTORIES: home,
     TAUBE_DISPATCHER: "owner",
     NODE_NO_WARNINGS: "1",
   };
 }
-function start(args: string[], input = "") {
+function start(args: string[], input = "", env: NodeJS.ProcessEnv = {}) {
   const stdout = Bun.file(join(home, `stdout-${children.length}`));
   const stderr = Bun.file(join(home, `stderr-${children.length}`));
   const child = Bun.spawn([node, "--experimental-strip-types", cli, ...args], {
     cwd: args[0] === "dispatch" ? workspace : caller,
-    env: cliEnv(),
+    env: { ...cliEnv(args[0] === "dispatch"), ...env },
     stdin: new Blob([input]),
     stdout,
     stderr,
@@ -70,8 +75,8 @@ function start(args: string[], input = "") {
   }));
   return { child, result };
 }
-async function json(args: string[], input?: string) {
-  const { code, out, err } = await start(args, input).result;
+async function json(args: string[], input?: string, env?: NodeJS.ProcessEnv) {
+  const { code, out, err } = await start(args, input, env).result;
   if (!out) throw new Error(err || `Empty result for ${args}`);
   const result = JSON.parse(out);
   expect(result.exitCode).toBe(code);
@@ -125,6 +130,170 @@ const journal = (id: string) =>
   readFile(join(state, "turns", `${id}.ndjson`), "utf8");
 const record = (id: string) =>
   readFile(join(state, "sessions", `${id}.json`), "utf8");
+const recordByRequest = (dispatcher: string, requestId: string) =>
+  readFile(
+    join(
+      state,
+      "sessions",
+      sessionRecordName({ id: "", dispatcher, requestId }),
+    ),
+    "utf8",
+  );
+
+test.each(["resume", "continue"])(
+  "%s validates the invoking caller and accepts a fallback without changing the source",
+  async (command) => {
+    const source = await (command === "resume" ? dispatch() : failedDispatch());
+    const original = await record(source.sessionId);
+    const args = [
+      "sessions",
+      command,
+      source.sessionId,
+      "--prompt",
+      "next",
+      "--output",
+      "json",
+    ];
+    const flags = [
+      "--caller-harness",
+      "grok",
+      "--caller-session-id",
+      "verified-by-host",
+    ];
+    const events = await trace();
+    for (const [invalid, env, code] of [
+      [[], noCaller, "caller_required"],
+      [[], { CODEX_THREAD_ID: "another" }, "caller_ambiguous"],
+      [flags, {}, "caller_conflict"],
+      [flags.slice(2), {}, "caller_invalid"],
+      [[...flags.slice(0, 3), ""], {}, "caller_invalid"],
+    ] as const) {
+      const failed = await json([...args, ...invalid], "", env);
+      expect(failed).toMatchObject({
+        status: "failed",
+        sessionId: null,
+        errorCode: code,
+        error: expect.stringContaining("--caller-harness"),
+      });
+    }
+    const unscoped = await json([...args, ...flags], "", {
+      ...noCaller,
+      TAUBE_DISPATCHER: undefined,
+    });
+    expect(unscoped.error).toContain("not found in the selected scope");
+    expect(await trace()).toEqual(events);
+    expect(await readdir(join(state, "sessions"))).toEqual([
+      `${source.sessionId}.json`,
+    ]);
+    const child = await json([...args, ...flags], "", {
+      CLAUDE_CODE_SESSION_ID: "",
+    });
+    expect(child.status).toBe("completed");
+    expect(JSON.parse(await record(child.sessionId)).session).toMatchObject({
+      caller: {
+        host: "grok",
+        conversationId: "verified-by-host",
+        source: "provided",
+      },
+      dispatcher: "owner",
+      cwd: workspace,
+      dispatcherCwd: caller,
+      resumedFromSessionId: source.sessionId,
+    });
+    expect(await record(source.sessionId)).toBe(original);
+  },
+  15000,
+);
+
+test.each(["resume", "continue"])(
+  "%s works for an opaque caller without an ambient dispatcher",
+  async (command) => {
+    const env = { ...noCaller, TAUBE_DISPATCHER: undefined };
+    const identity = [
+      "--caller-harness",
+      "opencode",
+      "--caller-session-id",
+      "opaque:thread/42",
+    ];
+    const dispatcher = "opencode:opaque:thread/42";
+    const dispatchArgs = [
+      "dispatch",
+      "claude",
+      "--prompt",
+      "first",
+      "--request-id",
+      "job",
+      "--output",
+      "json",
+    ];
+    if (command === "continue") await configure("fail-turn");
+    expect((await json(dispatchArgs, "", env)).errorCode).toBe(
+      "caller_required",
+    );
+    const source = await json([...dispatchArgs, ...identity], "", env);
+    expect(source.status).toBe(command === "resume" ? "completed" : "failed");
+    expect(
+      JSON.parse(await recordByRequest(dispatcher, "job")).session,
+    ).toMatchObject({
+      id: source.sessionId,
+      dispatcher,
+      caller: {
+        host: "opencode",
+        conversationId: "opaque:thread/42",
+        source: "provided",
+      },
+    });
+    const lookup = await start(
+      ["sessions", "list", "--dispatcher", dispatcher],
+      "",
+      env,
+    ).result;
+    expect(lookup.code).toBe(0);
+    expect(
+      JSON.parse(lookup.out).sessions.map(
+        (session: SessionRecord) => session.id,
+      ),
+    ).toEqual([source.sessionId]);
+    await configure();
+    const args = [
+      "sessions",
+      command,
+      "--request-id",
+      "job",
+      "--prompt",
+      "next",
+      "--output",
+      "json",
+    ];
+    expect((await json(args, "", env)).errorCode).toBe("caller_required");
+    const events = await trace();
+    for (const extra of [
+      ["--caller-harness", "opencode", "--caller-session-id", "foreign"],
+      [...identity, "--dispatcher", ` ${dispatcher} `],
+    ]) {
+      expect((await json([...args, ...extra], "", env)).error).toContain(
+        "not found in the selected scope",
+      );
+    }
+    expect(await trace()).toEqual(events);
+    const child = await json([...args, ...identity], "", env);
+    expect(child).toMatchObject({
+      status: "completed",
+      resumedFromSessionId: source.sessionId,
+      acpSessionId: source.acpSessionId,
+    });
+    expect(JSON.parse(await record(child.sessionId)).session).toMatchObject({
+      dispatcher,
+      caller: {
+        host: "opencode",
+        conversationId: "opaque:thread/42",
+        source: "provided",
+      },
+    });
+    expect(await readdir(join(state, "sessions"))).toHaveLength(2);
+  },
+  15000,
+);
 
 test.each(["resume", "continue"])(
   "%s loads in a fresh adapter, links the child and journals only its prompt",
@@ -147,6 +316,11 @@ test.each(["resume", "continue"])(
       readFile(path, "utf8"),
       journal(source.sessionId),
     ]);
+    expect(JSON.parse(before[0]).session.caller).toEqual({
+      host: "codex",
+      conversationId: "original",
+      source: "detected",
+    });
     const prompt = "  next\nturn 🌿\n";
     await writeFile(join(caller, "prompt.txt"), prompt);
     const call = [
@@ -173,6 +347,11 @@ test.each(["resume", "continue"])(
     );
     expect(session).toMatchObject({
       dispatcher: "owner",
+      caller: {
+        host: "claude",
+        conversationId: "follow-up",
+        source: "detected",
+      },
       dispatcherCwd: caller,
       dispatcherProject: caller,
       cwd: workspace,

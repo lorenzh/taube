@@ -2,7 +2,13 @@
 
 Taube lets Codex CLI, Claude Code, and Grok Build hand tasks to each other from the terminal. You stay in the original conversation and get the other agent's answer there.
 
-Taube connects directly to target adapters through the Agent Client Protocol (ACP). Each task starts a fresh session. The `taube-dispatch` skill calls the same CLI from each host.
+Taube connects directly to target adapters through the Agent Client Protocol (ACP). Each task starts a fresh session. Codex, Claude Code, and Grok Build share three skills. You can also install them individually with `npx skills add lorenzh/taube --skill NAME`.
+
+| Skill | When to use it |
+| --- | --- |
+| `taube-dispatch` | Discover targets and send a task to an agent. |
+| `taube-collect` | Get finished results from this dispatcher or wait for the next job to finish. |
+| `taube-docs` | Look up commands, flags, and follow-ups offline. |
 
 ## Try it
 
@@ -15,17 +21,17 @@ Review the recent changes for bugs. Return findings with file names and line num
 BRIEF
 ```
 
-`surfaces` lists the available targets. A foreground dispatch streams the assistant’s answer to standard output.
+`surfaces` lists the available targets. A foreground dispatch streams the assistant’s answer to standard output. If Taube cannot detect your caller, see [how to supply a caller identity](plugins/taube/skills/taube-docs/references/cli.md#identify-the-calling-conversation).
 
 ## Coordinate agents
 
-Use the same dispatcher ID for jobs that belong together. With the CLI installed, start two sessions and wait for their results:
+Use the same dispatcher ID for jobs that belong together. Run these commands from a conversation Taube can detect. With the CLI installed, start two sessions and wait for their results:
 
 ```sh
 export TAUBE_DISPATCHER="review-$(node -p 'crypto.randomUUID()')"
 taube dispatch codex --detach --request-id implementation --prompt 'Summarize the changes.'
 taube dispatch claude --detach --request-id review --prompt 'Review the changes for regressions.'
-taube sessions wait --request-id implementation --request-id review --include-response
+taube sessions wait --request-id implementation --request-id review --include-result
 ```
 
 Open [Taube Monitor](https://github.com/lorenzh/taube-monitor) to follow sessions and inspect their conversations in a terminal.
@@ -34,9 +40,9 @@ Open [Taube Monitor](https://github.com/lorenzh/taube-monitor) to follow session
 
 | Guide | What it covers |
 | --- | --- |
-| [Installation](docs/installation.md) | npm, GitHub, native host plugins and the standalone dispatch skill |
-| [CLI reference](docs/cli.md) | Commands and flags, streams and structured output, authentication, permissions, and exit codes |
-| [Session coordination](docs/cli.md#coordinate-parallel-dispatches) | Detached jobs, dispatcher scopes, follow-ups, and waiting for results |
+| [Installation](plugins/taube/skills/taube-docs/references/installation.md) | npm, GitHub, native host plugins and standalone skills |
+| [CLI reference](plugins/taube/skills/taube-docs/references/cli.md) | Commands and flags, streams and structured output, authentication, permissions, and exit codes |
+| [Session coordination](plugins/taube/skills/taube-docs/references/cli.md#coordinate-parallel-dispatches) | Detached jobs, dispatcher scopes, follow-ups, and waiting for results |
 | [Development](docs/development.md) | Local checks, plugin integration tests, and releases |
 
 [MIT license](LICENSE)
