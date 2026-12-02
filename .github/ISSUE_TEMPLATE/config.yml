@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability privately
+    url: https://github.com/lorenzh/taube/security/advisories/new
+    about: Send vulnerability details to the maintainer through GitHub's private reporting form.

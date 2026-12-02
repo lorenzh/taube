@@ -1,0 +1,26 @@
+name: Feature request
+description: Suggest an improvement to Taube.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Use sample data to describe your workflow.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe what you are trying to do and where Taube gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe what Taube could do. Name the CLI command or agent host if it matters.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Share any workarounds you tried or other approaches you considered.
