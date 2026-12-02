@@ -3,7 +3,7 @@
 **Change request:** "dispatch --model auto --harness auto --effort auto oder short dispatch --auto automatisch ein model für einen gewissen prompt zu starten und das ergebniss im hintergrund zu evaluieren"
 **Lane:** full — public CLI contract, a first provider client with key configuration, a local database, and task text that leaves the machine.
 
-**Status: DRAFT. Cold challenge: not-ready after the focused recheck; the remaining items were resolved by the author and are not re-verified. Not approved.**
+**Status: APPROVED on 2026-12-02 (version `6d5ecf8`, with the execution agreement amended to variant A). Cold challenge: not-ready after the focused recheck; the remaining items were resolved by the author and are not re-verified.**
 
 The overall concept is in [concept.md](concept.md). It has four delivery slices. This spec covers the first one.
 
@@ -229,9 +229,9 @@ The user has not decided these points. They are part of what the approval covers
 
 | Rule | Agreed value | Source |
 |---|---|---|
-| Role bindings and ceiling | Implementer: native subagent Opus high. Verifier and reviewers: Taube `codex` `gpt-6.2-sol` high, so that another family judges. Spec challenger and plan reviewer: Taube `codex` `gpt-6.2-sol` high. Ceiling: no Fable or `max`/`ultra` effort without a new answer. | Proposed, confirmed by Spec approval |
+| Role bindings and ceiling | Every worker is dispatched through Taube. Implementer: `codex` `gpt-6.2-sol` medium or high; hard tasks `gpt-6.2-astra` high. Task verifier: `codex` `gpt-6.2-sol` high, fresh session, same family as the implementer. Plan reviewer: `claude` `opus` high, read-only. Branch review: comprehension `claude` `opus` high, read-only; correctness and head gates `codex` `gpt-6.2-astra` high. Spec challenger (completed): `codex` `gpt-6.2-sol` high. Ceiling: effort `high`; no Fable. | User, 2026-12-02: "sonnet/opus und gpt-6.2-sol/gpt-6.2-astra, Effort medium bis high nutze taube zum dispatchen", "Variante A" |
 | Requested/effective evidence | Taube `selection.confirmed` and `reportedModel`; for native subagents the model in the agent transcript. A self-reported `Model:` line is not evidence. | Proposed, confirmed by Spec approval |
-| Ordered fallbacks | A worker that fails to start, authenticate or return gets one unchanged retry. After that: Taube `codex` is replaced by native subagent Sonnet high for the same role, recorded as same-family; native Opus is replaced by native Sonnet high. No other substitution. The replacement also gets one unchanged retry, so a role is launched at most four times. If the last launch fails, the terminal failure disposition applies. No launch failure consumes a task attempt. | Proposed, confirmed by Spec approval |
+| Ordered fallbacks | A worker that fails to start, authenticate or return gets one unchanged retry. After that a `codex` role moves to the other of `gpt-6.2-sol` and `gpt-6.2-astra` at high; a read-only `claude` role moves to `claude` `sonnet` high. The replacement also gets one unchanged retry, so a role is launched at most four times. `claude` replaces no role that runs commands. If the last launch fails, the terminal failure disposition applies. No launch failure consumes a task attempt. | User, 2026-12-02, "Variante A" |
 | Unexpected decisions | Decide and document within the scope of this spec, recorded under "Execution decisions". | Proposed, confirmed by Spec approval; run-only |
 | Task attempts / branch cycles | 3 / 3; counters persist. An implementation that the verifier rejects consumes one task attempt. A branch review that returns findings consumes one cycle. | Proposed, confirmed by Spec approval |
 | Packet/dispatch recovery bound | A defective task packet gets one repair and consumes no attempt. A second defect in the same packet consumes one attempt. | Proposed, confirmed by Spec approval |
@@ -283,11 +283,11 @@ Items left after the focused recheck and the author's resolution:
 
 ## Approval
 
-- Gate state: awaiting approval
+- Gate state: approved
 - Presented version: commit `6d5ecf8d5f78978a0995c91173c1e4e5d00735e6`
 - Publication evidence: draft https://github.com/lorenzh/taube/pull/14, verified head `3e02718` contains the presented commit, target `main`, draft; attempts 1/3; details in log.md
-- Approved by: pending
-- Approved version: pending
+- Approved by: lorenzh on 2026-12-02: "Spec 6d5ecf8 freigegeben, Variante A, push ok"
+- Approved version: `6d5ecf8d5f78978a0995c91173c1e4e5d00735e6`, with the role bindings and fallbacks of variant A chosen in the same answer
 - Scope: behaviour, resolved decisions, the points under "Proposed by the author", and the execution agreement. No constitution change.
 - Rework rounds: 0
 
