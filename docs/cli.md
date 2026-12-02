@@ -6,9 +6,10 @@
 | `npx @losoft/taube surfaces [TARGET] --models [--cwd DIR]` | Queries the selected adapter, or every adapter when TARGET is omitted, for model IDs you can pass to `dispatch --model`. |
 | `npx @losoft/taube surfaces [TARGET] --models --efforts [--cwd DIR]` | Queries each model for its advertised effort IDs (experimental). |
 | `npx @losoft/taube dispatch <target> [options]` | Sends an instruction from stdin, `--prompt`, or `--prompt-file` to a fresh target session. |
+| `npx @losoft/taube records [--dispatcher ID \| --mine \| --all]` | Lists automatic selection records as JSON (experimental). |
 | `npx @losoft/taube sessions [options]` | Lists the current dispatcher’s sessions as JSON, newest first. |
 | `npx @losoft/taube sessions compact [ID] [options]` | Queues the harness’s advertised context compaction command on a live session. |
-| `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible local session records and transcripts. Add `--apply` to remove them. |
+| `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible local sessions. Add `--apply` to remove their selection records, transcripts, and session metadata. |
 | `npx @losoft/taube sessions resume ID --prompt TEXT` | Starts a new Taube run in the completed run’s native ACP conversation. See [Resume a native session](resume.md). |
 | `npx @losoft/taube sessions continue ID` | Continues a failed run in its native ACP conversation. Accepts a Taube ID or `--request-id NAME`. See [Continue a failed run](resume.md#continue-a-failed-run). |
 | `npx @losoft/taube sessions send [ID] [options]` | Queues a follow-up for a running dispatch selected by session ID or `--request-id NAME`. |
@@ -69,6 +70,16 @@ Automatic selection reads `config.json` in the Taube home. Its configuration and
 List rungs from cheapest to most expensive. Give each a unique ID and use model and effort IDs advertised by its target. Use `null` for a model with no effort option. Each difficulty names its starting rung.
 
 The profile adapter sends the complete brief from the command line, file or stdin, a profiling instruction, and the required answer schema to the provider’s `/chat/completions` endpoint. Set the bearer key in the environment variable named by `keyEnv`. Only the variable name belongs in the file.
+
+## List automatic selection records
+
+The experimental `taube records` command returns `{"records": [...]}` in order of creation, newest first. It includes every outcome in the selected scope. The default scope is the current dispatcher. Use `--mine` for the same scope. Use `--dispatcher ID` to select a dispatcher or `--all` to include all dispatchers.
+
+The experimental `records.sqlite` database lives in the Taube home. The command and database can change incompatibly or be removed in any release without migration.
+
+A record stores the session ID and dispatcher. It includes the profile and effective difficulty. It shows which rungs were eligible and why. It also stores the chosen rung, strategy and selection rule version. It includes the profile adapter type and model, plus the total duration and number of profile requests. The record also includes the outcome and measures.
+
+Profile acceptance criteria can repeat parts of the brief. The database omits the original brief and response. If the database is missing, the command returns an empty list. When a session has ended, its unfinalized record shows `unknown`.
 
 ## List sessions
 
@@ -142,7 +153,7 @@ taube sessions prune --dispatcher review --older-than 30d
 taube sessions prune --dispatcher review --older-than 30d --apply
 ```
 
-The first command previews the finished sessions eligible for removal. The second removes the selected local session records and their recorded conversations. The default scope is the caller’s dispatcher. Use `--all` to include other dispatchers. Age is measured from the recorded finish time. Sessions still running or without a reliable finish time are skipped. The working directories shown in Flugbuch are outside the scope of pruning.
+The first command previews the finished sessions eligible for removal. With `--apply`, Taube deletes each automatic selection record before removing that session’s transcript and metadata. If the record delete fails, Taube reports the session and leaves both files in place. If a file delete fails, run prune again to remove the remaining files. Preview leaves the database alone. The default scope is the caller’s dispatcher. Use `--all` to include other dispatchers. Age is measured from the recorded finish time. Sessions still running or without a reliable finish time are skipped. The working directories shown in Flugbuch are outside the scope of pruning.
 
 ## Watch sessions
 

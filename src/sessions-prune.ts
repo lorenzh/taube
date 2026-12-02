@@ -246,16 +246,17 @@ export async function pruneSessions(options: {
     deletedCount: 0,
     failedIds: [] as string[],
   };
-  function run(directory: Directory) {
+  function run(directory: Directory, deleteRecord?: (id: string) => void) {
     const candidates = inDirectory(directory, () =>
       select(options.dispatcher, cutoff),
     );
     result.selectedIds = [...candidates.keys()].sort();
     result.selectedCount = result.selectedIds.length;
-    if (options.apply) {
+    if (deleteRecord) {
       for (const [id, name] of candidates) {
         try {
-          // The record holds the request name until its journal is gone. A
+          deleteRecord(id);
+          // The session record holds the request name until its journal is gone. A
           // missing journal (legacy record or interrupted prune) is harmless.
           const journals = storeDirectory(turns);
           if (journals) inDirectory(journals, () => removeJournal(id));
@@ -273,7 +274,7 @@ export async function pruneSessions(options: {
   }
   const directory = storeDirectory(sessionsDirectory());
   if (!directory) return result;
-  return options.apply
-    ? withPruneLock(directory, () => run(directory))
-    : run(directory);
+  if (!options.apply) return run(directory);
+  const { deleteRecord } = await import("./auto/records.ts");
+  return withPruneLock(directory, () => run(directory, deleteRecord));
 }

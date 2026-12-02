@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import {
@@ -24,6 +25,7 @@ let home: string;
 let sessions: string;
 let turns: string;
 let project: string;
+let database: string;
 
 beforeEach(async () => {
   root = await mkdtemp(join(await realpath(tmpdir()), "taube-prune-"));
@@ -31,6 +33,7 @@ beforeEach(async () => {
   sessions = join(home, "sessions");
   turns = join(home, "turns");
   project = join(root, "project");
+  database = join(home, "records.sqlite");
   for (const dir of [sessions, turns, project])
     await mkdir(dir, { recursive: true, mode: 0o700 });
 });
@@ -39,8 +42,8 @@ afterEach(() => rm(root, { recursive: true, force: true }));
 function spawn(args: string[], dispatcher = "mine") {
   return Bun.spawn([node, ...args], {
     env: {
-      ...process.env,
       HOME: root,
+      PATH: root,
       LOSOFT_TAUBE_HOME: home,
       TAUBE_DISPATCHER: dispatcher,
       CODEX_THREAD_ID: "",
@@ -142,6 +145,7 @@ test("preview and apply use recorded finish time and dispatcher scope, including
   );
   const applied = await run([...age, "--apply"]);
   expect(applied.code).toBe(0);
+  expect(await Bun.file(database).exists()).toBe(false);
   expect(JSON.parse(applied.out)).toEqual({
     ...report,
     mode: "applied",
@@ -390,3 +394,137 @@ test("a killed pruner releases its lock and concurrent retries preserve a reused
     sessionRecordName({ id, dispatcher: "mine", requestId: "reuse" }),
   ]);
 }, 15_000);
+
+test("failed SQL delete preserves both files and other sessions are still pruned", async () => {
+  const blocked = await seed();
+  const allowed = await seed();
+  using db = new Database(database);
+  db.exec("CREATE TABLE records (session_id TEXT PRIMARY KEY)");
+  const insert = db.query("INSERT INTO records VALUES (?)");
+  insert.run(blocked.id);
+  insert.run(allowed.id);
+  db.exec(`
+    CREATE TRIGGER reject_delete BEFORE DELETE ON records
+    WHEN OLD.session_id = '${blocked.id}'
+    BEGIN SELECT RAISE(ABORT, 'delete failed'); END
+  `);
+  const result = await run([...age, "--apply"]);
+  expect(result.code).toBe(1);
+  expect(result.err).toContain("delete failed");
+  expect(JSON.parse(result.out)).toMatchObject({
+    failedIds: [blocked.id],
+    deletedCount: 1,
+  });
+  expect(await Bun.file(blocked.path).exists()).toBe(true);
+  expect(await Bun.file(blocked.journal).exists()).toBe(true);
+  expect(await Bun.file(allowed.path).exists()).toBe(false);
+  expect(await Bun.file(allowed.journal).exists()).toBe(false);
+  expect(db.query("SELECT session_id FROM records").values()).toEqual([
+    [blocked.id],
+  ]);
+});
+
+test("record delete happens before file deletion and the next prune retries remaining files", async () => {
+  const old = await seed({ requestId: "retry-delete" });
+  using db = new Database(database);
+  db.exec("CREATE TABLE records (session_id TEXT PRIMARY KEY)");
+  db.query("INSERT INTO records VALUES (?)").run(old.id);
+  await rm(old.journal);
+  await mkdir(old.journal);
+  const result = await run([...age, "--apply"]);
+  expect(result.code).toBe(1);
+  expect(JSON.parse(result.out).failedIds).toEqual([old.id]);
+  expect(db.query("SELECT session_id FROM records").all()).toEqual([]);
+  expect(await Bun.file(old.path).exists()).toBe(true);
+  await rm(old.journal, { recursive: true });
+  const retry = await run([...age, "--apply"]);
+  expect(retry.code).toBe(0);
+  expect(JSON.parse(retry.out).deletedCount).toBe(1);
+  expect(await Bun.file(old.path).exists()).toBe(false);
+});
+
+test("preview never opens SQLite, and corrupt databases block apply without removing files", async () => {
+  const old = await seed();
+  await writeFile(database, "not a SQLite database");
+  const preview = await run(
+    age,
+    "mine",
+    `
+      import sqlite from "node:sqlite";
+      import { syncBuiltinESMExports } from "node:module";
+      sqlite.DatabaseSync = class {
+        constructor() { process.exit(23); }
+      };
+      syncBuiltinESMExports();
+    `,
+  );
+  expect(preview.code).toBe(0);
+  expect(JSON.parse(preview.out).selectedIds).toEqual([old.id]);
+  const apply = await run([...age, "--apply"]);
+  expect(apply.code).toBe(1);
+  expect(JSON.parse(apply.out).failedIds).toEqual([old.id]);
+  expect(await Bun.file(old.path).exists()).toBe(true);
+  expect(await Bun.file(old.journal).exists()).toBe(true);
+  expect(await Bun.file(database).text()).toBe("not a SQLite database");
+});
+
+test("prune opens the absolute database path from the invoking directory and preserves files on a locked database", async () => {
+  const old = await seed();
+  using db = new Database(database);
+  db.exec("CREATE TABLE records (session_id TEXT PRIMARY KEY)");
+  db.query("INSERT INTO records VALUES (?)").run(old.id);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = await run(
+      [...age, "--apply"],
+      "mine",
+      `
+        import sqlite from "node:sqlite";
+        import { syncBuiltinESMExports } from "node:module";
+        import { join } from "node:path";
+        import { fileURLToPath } from "node:url";
+        process.chdir(process.env.HOME);
+        process.env.LOSOFT_TAUBE_HOME = "store";
+        sqlite.DatabaseSync = class extends sqlite.DatabaseSync {
+          constructor(path, ...args) {
+            const absolute = String(path).startsWith("file:") ? fileURLToPath(path) : path;
+            if (absolute !== join(process.env.HOME, "store", "records.sqlite") ||
+                process.cwd() !== process.env.HOME) process.exit(23);
+            super(path, ...args);
+          }
+        };
+        syncBuiltinESMExports();
+      `,
+    );
+    expect(result.code).toBe(1);
+    expect(result.err).toContain("locked");
+    expect(JSON.parse(result.out).failedIds).toEqual([old.id]);
+    expect(await Bun.file(old.path).exists()).toBe(true);
+    expect(await Bun.file(old.journal).exists()).toBe(true);
+  } finally {
+    db.exec("ROLLBACK");
+  }
+  const retry = await run([...age, "--apply"]);
+  expect(retry.code).toBe(0);
+  expect(JSON.parse(retry.out).deletedCount).toBe(1);
+  expect(db.query("SELECT session_id FROM records").all()).toEqual([]);
+});
+
+test("malformed session JSON leaves its record and does not block pruning a valid session", async () => {
+  const old = await seed();
+  const malformed = await seed();
+  await writeFile(malformed.path, "null");
+  using db = new Database(database);
+  db.exec("CREATE TABLE records (session_id TEXT PRIMARY KEY)");
+  db.query("INSERT INTO records VALUES (?)").run(malformed.id);
+  const result = await run([...age, "--apply"]);
+  expect(result.code).toBe(0);
+  expect(JSON.parse(result.out)).toMatchObject({
+    selectedIds: [old.id],
+    deletedCount: 1,
+  });
+  expect(db.query("SELECT session_id FROM records").values()).toEqual([
+    [malformed.id],
+  ]);
+  expect(await Bun.file(malformed.journal).exists()).toBe(true);
+});

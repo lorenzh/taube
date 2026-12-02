@@ -68,6 +68,21 @@ function sessionScope(values: {
   return dispatcher;
 }
 
+export async function showRecords(args: string[], help: string) {
+  const { values } = parseArgs({
+    args,
+    options: { ...scopeOptions, help: { type: "boolean", short: "h" } },
+  });
+  if (values.help) {
+    console.log(help);
+    return 0;
+  }
+  const dispatcher = sessionScope(values);
+  const { listRecords } = await import("./auto/records.ts");
+  console.log(JSON.stringify({ records: await listRecords(dispatcher) }));
+  return 0;
+}
+
 async function resolveSession(
   dispatcher: string | null,
   id: string | undefined,

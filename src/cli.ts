@@ -7,6 +7,7 @@ import { promptSource } from "./prompt.ts";
 import {
   currentDispatcher,
   findDispatcherProject,
+  showRecords,
   showSessions,
 } from "./session-cli.ts";
 import { surfaces, targets } from "./targets.ts";
@@ -17,6 +18,7 @@ const help = `Usage:
   taube surfaces [--models [--efforts] [--cwd DIR]]
   taube surfaces <${targetIds.join("|")}> --models [--efforts] [--cwd DIR]
   taube auth check <${targetIds.join("|")}>
+  taube records [--dispatcher ID | --mine | --all]
   taube sessions [list] [--dispatcher ID | --mine | --all] [--status STATUS]
   taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]
   taube sessions turns (ID | --request-id NAME) [--watch] [--dispatcher ID | --mine | --all]
@@ -30,8 +32,11 @@ const help = `Usage:
 
 surfaces lists the target launchers and their last known authentication status.
 auth check queries one target CLI and records its login status.
+records lists experimental automatic selection records as JSON, newest first.
+The experimental records.sqlite database in the Taube home and the records command
+can change incompatibly or be removed in any release without migration.
 sessions prints JSON listing dispatches started by the current dispatcher.
-sessions prune previews terminal sessions by recorded finish time. With --apply, it deletes their local records and transcripts.
+sessions prune previews terminal sessions by recorded finish time. With --apply, it deletes automatic selection records, transcripts and session metadata.
 sessions turns prints one session's prompts and responses. With --watch, it streams snapshots until the session finishes.
 sessions wait prints a single JSON result after all selected sessions finish by default.
 sessions resume loads a completed run for a follow-up prompt.
@@ -158,6 +163,8 @@ async function main([command, targetId, ...args]: string[]) {
     console.log(JSON.stringify(result, null, 2));
     return result.authenticated ? 0 : 1;
   }
+  if (command === "records")
+    return showRecords(targetId === undefined ? [] : [targetId, ...args], help);
   if (command === "sessions")
     return showSessions(
       targetId === undefined ? [] : [targetId, ...args],
@@ -165,7 +172,7 @@ async function main([command, targetId, ...args]: string[]) {
     );
   if (command !== "dispatch")
     throw new Error(
-      "Expected surfaces, auth, sessions or dispatch. See taube --help.",
+      "Expected surfaces, auth, records, sessions or dispatch. See taube --help.",
     );
   const target = targets.find(({ id }) => id === targetId);
   if (!target) throw new Error(`Choose one target: ${targetIds.join(", ")}.`);

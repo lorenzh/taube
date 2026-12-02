@@ -2,8 +2,8 @@
 
 **Origin:** plan
 **Path:** normal
-**Status:** open
-**Verify attempts:** 0 / 3
+**Status:** done
+**Verify attempts:** 1 / 3
 **Compiled against constitution ratified:** no constitution exists
 **Complexity:** medium — persistence and prune order
 **Implement tier:** sol · **Verify and task review tier:** sol
@@ -65,11 +65,11 @@ A finding blocks a criterion only if it can occur with a real provider, a real h
 
 ## Acceptance criteria
 
-- [ ] C1: `records.sqlite` in the Taube home stores, keyed by session ID, every field of B28 and no brief or response; there are functions to insert with outcome `selected`, to finalise with outcome and measures (an open JSON field filled by task 05), concurrent writers are safe through a busy timeout — verified by a new test under `bun test`.
-- [ ] C2: `taube records` prints `{"records": [...]}`, newest first, all outcomes, with `--dispatcher`, `--mine`, `--all` as for `sessions`; a missing database gives an empty list and is not created; a record whose session is terminal and was never finalised shows `unknown` — verified by a new test under `bun test`.
-- [ ] C3: `sessions prune --apply` deletes the record before the session files; on a failed record delete the session is skipped, reported and its files stay; a session without a record counts as deleted; a later prune removes files left behind — verified by a new test under `bun test`.
-- [ ] C4: Preview never touches the database; prune never creates it; it is opened by absolute path outside the changed-cwd callbacks — verified by a new test under `bun test`.
-- [ ] C5: `taube --help` and `docs/cli.md` describe `records` and mark it and the database experimental; `bun run check`, `bun run build`, `bun test` pass.
+- [x] C1: `records.sqlite` in the Taube home stores, keyed by session ID, every field of B28 and no brief or response; there are functions to insert with outcome `selected`, to finalise with outcome and measures (an open JSON field filled by task 05), concurrent writers are safe through a busy timeout — verified by a new test under `bun test`.
+- [x] C2: `taube records` prints `{"records": [...]}`, newest first, all outcomes, with `--dispatcher`, `--mine`, `--all` as for `sessions`; a missing database gives an empty list and is not created; a record whose session is terminal and was never finalised shows `unknown` — verified by a new test under `bun test`.
+- [x] C3: `sessions prune --apply` deletes the record before the session files; on a failed record delete the session is skipped, reported and its files stay; a session without a record counts as deleted; a later prune removes files left behind — verified by a new test under `bun test`.
+- [x] C4: Preview never touches the database; prune never creates it; it is opened by absolute path outside the changed-cwd callbacks — verified by a new test under `bun test`.
+- [x] C5: `taube --help` and `docs/cli.md` describe `records` and mark it and the database experimental; `bun run check`, `bun run build`, `bun test` pass.
 
 ## Baseline commands for this surface
 
@@ -94,20 +94,30 @@ The verifier writes both verdicts, appends one row to `specs/001-auto-select/log
 
 | Attempt | Criteria met | Baseline held | Notes |
 |---|---|---|---|
+| 1 · 2026-12-02 | C1–C5 | Yes | HEAD `ad704e91a17938ab101315cf73c261f10aa64ae3`. Implementation diff SHA-256 `d995baba36d232db82f28d96e4dcfc1bdaccc5dd2296cd699beef2d6670d7b89` covers the binary diff against HEAD followed by the two untracked files as additions in Git listing order. `git diff --check HEAD` passed. In an exact temporary copy with a temporary home and fixture adapters, `bun run check` passed (74 files), `bun run build` passed, and `bun test` passed (334 pass, 3 skip, 0 fail) on Bun 1.4.2 and Node 24.16.0. The first sandboxed suite run lost child-process output and restricted loopback. The rerun allowed local fixtures and used offline npm. Four temporary mutations failed their corresponding tests. |
 
-**Verifier:** pending
-**Verdict:** pending
+**Verifier:** requested Codex `gpt-6.2-sol` high. Effective model and effort unverified.
+
+**Verdict:** met.
+
+- C1 passed. `test/auto-records.test.ts:105` checks the stored fields, session ID uniqueness, final outcome, open measures, and absence of the supplied brief and response in the database. Disabling the busy timeout broke the lock-contention test at line 151. An independent probe started 12 writers against an absent database and verified all rows, mode 0600, SQLite integrity, and Unicode round-trip through the bundled CLI.
+- C2 passed. `test/auto-records.test.ts:188` and line 249 cover scope, all outcomes and an absent database. Removing terminal outcome reconciliation broke the scope test. The bundled CLI returned the exact envelope, sorted by timestamp when row insertion order disagreed, and displayed `unknown` for named and unnamed unfinalized records whose owners had exited.
+- C3 passed. `test/sessions-prune.test.ts:398` shows that a failed SQL delete preserves both files and reports the affected session. Skipping the SQL delete broke that test. The test at line 427 verifies record deletion before a failed journal removal and success on retry. An independent metadata unlink fault verified that both the record and journal were already gone and that a second apply removed the remaining metadata. A legacy session with no record was pruned from a populated database.
+- C4 passed. `test/sessions-prune.test.ts:148` checks that apply leaves an absent database absent. The preview guard at line 446 caught a deliberate database access. The constructor guard at line 471 checks the absolute path and the unchanged working directory during opening. Independent traps also confirmed that preview neither loads the module nor stats or opens the database when one is present.
+- C5 passed. The bundled top-level help and `docs/cli.md:74` identify both records and the database as experimental and describe the compatibility policy. The three required commands passed.
 
 ## Task review
 
 | # | Question | Answer | Evidence |
 |---|---|---|---|
-| 1 | Rules in force obeyed? | | |
-| 2 | Stayed inside the surface? | | |
-| 3 | Work finished? | | |
-| 4 | Diff legible without author reasoning? | | |
+| 1 | Rules in force obeyed? | Yes | TypeScript and existing dependencies. The record module is loaded only by the new command and prune apply. An ordinary fixture dispatch matched HEAD after normalizing generated session and dispatcher IDs. Its stderr matched byte for byte, and module and filesystem traps confirmed it did not access the record store. |
+| 2 | Stayed inside the surface? | Yes | All seven implementation paths are allowed by the packet. Dependencies and plugin manifests match HEAD. Legacy prune apply without a database matched HEAD stdout and stderr byte for byte. |
+| 3 | Work finished? | Yes | C1–C5 passed and the full local suite was green. The startup interruption below falls under the packet's blocking bar. |
+| 4 | Diff legible without author reasoning? | Yes | The schema and persisted fields are explicit. Scope reuses `sessionScope`, and the prune loop makes the order and per-session error handling visible. |
 
-**Verdict:** pending
+**Verdict:** clean.
 
 | Note | Mark | Why |
 |---|---|---|
+| Interrupted first database initialization | carry | At `src/auto/records.ts:86` the first insert creates the file before the table at line 93. Injecting SIGKILL on the first SQLite lookup, after file creation, left a zero-byte database. The bundled `records --all` failed with `no such table: records` at line 212, and the delete at line 155 failed for a legacy session. A successful insert restored both commands. This requires interrupting initialization mid-operation. |
+| Verification scope | recorded | The three native-plugin smoke tests were skipped. Live providers and adapters, other platforms and Node versions, remote CI, and later auto-dispatch integration were outside the local verification. |
