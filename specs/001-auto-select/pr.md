@@ -1,5 +1,6 @@
 ## In one minute
 
+- **Stand: unvollständig.** Nur Aufgabe 1 (Inventar der Efforts) ist gebaut. Aufgabe 2 hat das Versuchslimit erreicht; `dispatch auto` gibt es noch nicht.
 - **Was sich ändert:** `taube dispatch auto` wählt Harness, Modell und Effort selbst. Es geht auch teilweise: `dispatch codex --model auto` oder ein festes Modell mit `--effort auto`.
 - **Dein Brief verlässt dafür den Rechner:** Ein Modell bei einem von dir konfigurierten Anbieter stuft ihn ein, mit einem Aufruf und bei ungültiger Antwort einem zweiten (Art, Schwierigkeit, Fehlerkosten, Bedarf, Abnahmekriterien). Wer das ist, legst du in der Config fest: ein Harness mit einem Modell deiner Wahl (Adapter `acp`, etwa Codex mit `gpt-6-luna` oder Claude mit `haiku`, ohne eigenen Key) oder ein Anbieter über API-Key (Adapter `openai-compatible`).
 - **Danach entscheidet eine feste Regel ohne Modell:** Du legst eine Leiter aus Stufen von billig nach teuer fest und je Schwierigkeit eine Startstufe. Taube nimmt die Startstufe, bei unsicherer Einstufung eine Schwierigkeit höher, bei hohen Fehlerkosten die teuerste. Stufen, die gerade nicht laufen können, fallen vorher weg; dann rückt die nächste teurere nach, und wenn es keine teurere gibt, die teuerste verbliebene.
@@ -15,24 +16,38 @@ Full behaviour contract: [spec.md, "Behaviour after the change"](https://github.
 
 ## Status
 
-Pending Spec approval. Presented version: `6d5ecf8d5f78978a0995c91173c1e4e5d00735e6`. Nothing is implemented; this pull request holds only the specification and the concept.
+**Incomplete. Draft, not ready for review or merge.** Spec approved on 2026-12-02 (`6d5ecf8`, execution agreement variant A) and amended by A1 (`acp` decision adapter, confirmed by the owner, not cold-challenged).
 
 ## What changes
 
-Proposed, not approved: an experimental `taube dispatch auto` that selects target, model and effort. One model call at a configured provider profiles the brief; a deterministic rule over a user-defined ladder picks the rung; every such run gets a record with the decision and measures. A dispatch without `auto` stays as it is.
+On this branch: `taube surfaces --models --efforts` and a cached effort inventory (experimental). The rest of the feature is not built.
 
 ## Tasks
 
-Not started.
+| Task | State |
+|---|---|
+| 01 effort inventory | done, verified on attempt 3 (`f36a9d6`) |
+| 02 configuration, profile, selection | **incomplete**, 3 of 3 attempts rejected; code not committed, saved as `evidence/task02-attempt3.patch` |
+| 03 record store and `taube records` | not started |
+| 04 `dispatch auto` | not started |
+| 05 measures | not started |
+| 06 `acp` decision adapter | not started |
+
+## Unmet checks (task 02, attempt 3)
+
+- C3, C7: the check for an echoed API key matches the key against field names of the answer. With a key equal to such a name (`failure_cost` in the probe) a valid answer is treated as invalid.
+- C4: after a model switch that renames the selector and returns an invalid effort option type, the next model is queried with the old selector ID and a healthy rung gets `effort_unknown`. A model just removed from the selectable list can still be confirmed.
+
+`bun run check`, `bun run build` and `bun test` (316 pass, 3 skip, 0 fail) passed on the uncommitted attempt 3 tree. Not checked: live providers and adapters, Windows.
 
 ## Execution decisions
 
-None.
+- D1: outcomes of aborts before the prompt that B22 does not name ([spec.md](https://github.com/lorenzh/taube/blob/feature/auto-select/specs/001-auto-select/spec.md#execution-decisions)).
 
 ## Review
 
-Cold spec challenge by `gpt-6.2-sol` (effort high) through Taube: not-ready on the first pass with twelve blocking findings, not-ready on the one focused recheck with four blocking items left. The author resolved those four and seven non-blocking items afterwards; these last resolutions are not verified by the challenger. Details: [spec.md, "Cold spec challenge"](https://github.com/lorenzh/taube/blob/6d5ecf8d5f78978a0995c91173c1e4e5d00735e6/specs/001-auto-select/spec.md#cold-spec-challenge).
+Cold spec challenge and one plan review as recorded in spec.md and plan.md. No branch review: the build is incomplete. Records: [log.md](https://github.com/lorenzh/taube/blob/feature/auto-select/specs/001-auto-select/log.md), [task 02](https://github.com/lorenzh/taube/blob/feature/auto-select/specs/001-auto-select/tasks/02-selection.md).
 
 ## Run it
 
-Pending technical work.
+`bun install && bun run build && node dist/cli.js surfaces --models --efforts`
