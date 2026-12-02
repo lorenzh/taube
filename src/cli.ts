@@ -20,7 +20,9 @@ import {
 import { surfaces, targets } from "./targets.ts";
 
 const targetIds = targets.map(({ id }) => id);
-const fallbackUsage = "[--caller-harness NAME --caller-session-id ID]";
+const callerPair = "--caller-harness NAME --caller-session-id ID";
+const fallbackUsage = `[${callerPair}]`;
+const readScopeUsage = `[--dispatcher ID | --mine | --all | ${callerPair}]`;
 const help = `Usage:
   taube --version
   taube --print-home
@@ -28,9 +30,9 @@ const help = `Usage:
   taube surfaces --caller
   taube surfaces <${targetIds.join("|")}> --models [--cwd DIR]
   taube auth check <${targetIds.join("|")}>
-  taube sessions [list] [--dispatcher ID | --mine | --all] [--status STATUS]
+  taube sessions [list] ${readScopeUsage} [--status STATUS]
   taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]
-  taube sessions turns (ID | --request-id NAME) [--watch] [--dispatcher ID | --mine | --all]
+  taube sessions turns (ID | --request-id NAME) [--watch] ${readScopeUsage}
   taube sessions wait [ID ...] [--request-id NAME ...] [--dispatcher ID | --mine | --all] [--any] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result]
   taube sessions watch [--id ID | --request-id NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS]
   taube sessions send (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--dispatcher ID | --mine | --all]
@@ -64,6 +66,7 @@ permission requests exit nonzero.
   --accept-edits  Request Claude's advertised acceptEdits mode before sending the prompt.
   --dispatcher ID  Group dispatches and scope request IDs and session lookups.
   --caller-harness NAME --caller-session-id ID
+                   Read-only scope for sessions list and sessions turns. Selects the recorded caller across dispatchers.
                    Caller fallback for dispatch, sessions resume and sessions continue.
                    Try without these flags first. If detection fails, supply the calling harness and conversation ID.
   --mine           Select sessions started by the current dispatcher (default).

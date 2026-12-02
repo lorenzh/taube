@@ -23,6 +23,8 @@ Answer usage questions from the guides bundled with this skill. Open them relati
 
 Try dispatch, resume, and continue without caller flags. If Taube returns `caller_required` or `caller_ambiguous`, supply the calling harness and its actual conversation ID with `--caller-harness NAME --caller-session-id ID`. Use a stable job ID in automation without conversations. See [caller and dispatcher rules](references/cli.md#identify-the-calling-conversation).
 
+Use the same pair with `sessions list` or `sessions turns` to query saved work for a specific conversation across dispatchers. See [read sessions by caller](references/cli.md#read-sessions-by-caller).
+
 ## Which follow-up command applies?
 
 | Source status | Command | What happens |

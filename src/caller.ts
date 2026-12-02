@@ -51,6 +51,8 @@ export const callerOptions = {
   "caller-session-id": { type: "string", multiple: true },
 } as const;
 
+export type CallerFlags = Partial<Record<keyof typeof callerOptions, string[]>>;
+
 export function adapterCallerBaseline(env: NodeJS.ProcessEnv) {
   return JSON.stringify(signals(env));
 }
@@ -97,22 +99,12 @@ export function probeCaller(env: NodeJS.ProcessEnv): Caller {
     : { ...detected, source: "detected" };
 }
 
-export function resolveCaller(
-  env: NodeJS.ProcessEnv,
-  flags: Partial<Record<keyof typeof callerOptions, string[]>> = {},
-): ResolvedCaller {
-  const detected = detectCaller(env);
+export function parseCallerFlags(
+  flags: CallerFlags,
+): CallerIdentity | undefined {
   const harnesses = flags["caller-harness"];
   const ids = flags["caller-session-id"];
-  if (!harnesses && !ids) {
-    if (typeof detected !== "string")
-      return { ...detected, source: "detected" };
-    const reason =
-      detected === "caller_ambiguous"
-        ? "Caller detection is ambiguous."
-        : "Taube could not detect a caller conversation ID.";
-    throw new CallerError(detected, `${reason} ${fallback}`);
-  }
+  if (!harnesses && !ids) return undefined;
   if (harnesses?.length !== 1 || ids?.length !== 1)
     throw new CallerError(
       "caller_invalid",
@@ -130,9 +122,29 @@ export function resolveCaller(
       "caller_invalid",
       "Start --caller-harness with a letter or digit. Use only ASCII letters, digits, dots, underscores or hyphens.",
     );
-  if (typeof detected === "string")
-    return { host, conversationId, source: "provided" };
-  if (host !== detected.host || conversationId !== detected.conversationId)
+  return { host, conversationId };
+}
+
+export function resolveCaller(
+  env: NodeJS.ProcessEnv,
+  flags: CallerFlags = {},
+): ResolvedCaller {
+  const detected = detectCaller(env);
+  const provided = parseCallerFlags(flags);
+  if (!provided) {
+    if (typeof detected !== "string")
+      return { ...detected, source: "detected" };
+    const reason =
+      detected === "caller_ambiguous"
+        ? "Caller detection is ambiguous."
+        : "Taube could not detect a caller conversation ID.";
+    throw new CallerError(detected, `${reason} ${fallback}`);
+  }
+  if (typeof detected === "string") return { ...provided, source: "provided" };
+  if (
+    provided.host !== detected.host ||
+    provided.conversationId !== detected.conversationId
+  )
     throw new CallerError(
       "caller_conflict",
       "The supplied caller conflicts with the detected caller. Omit --caller-harness and --caller-session-id and retry. Run taube surfaces --caller to see the detected identity.",

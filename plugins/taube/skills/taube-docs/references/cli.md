@@ -6,7 +6,7 @@
 | `npx @losoft/taube surfaces --caller` | Prints the caller detected in the current environment. Reads no session or authentication data and starts no adapter. |
 | `npx @losoft/taube surfaces [TARGET] --models [--cwd DIR]` | Queries the selected adapter, or every adapter when TARGET is omitted, for model IDs you can pass to `dispatch --model`. |
 | `npx @losoft/taube dispatch <target> [options]` | Sends an instruction from stdin, `--prompt`, or `--prompt-file` to a fresh target session. |
-| `npx @losoft/taube sessions [options]` | Lists the current dispatcher’s sessions as JSON, newest first. |
+| `npx @losoft/taube sessions [list] [options]` | Lists sessions as JSON, newest first. Defaults to the current dispatcher and supports [caller scope](#read-sessions-by-caller). |
 | `npx @losoft/taube sessions compact [ID] [options]` | Queues the harness’s advertised context compaction command on a live session. |
 | `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible local session records and transcripts. Add `--apply` to remove them. |
 | `npx @losoft/taube sessions resume ID --prompt TEXT` | Starts a new Taube run in the completed run’s native ACP conversation. See [Resume a native session](resume.md). |
@@ -55,6 +55,21 @@ npx @losoft/taube sessions --all
 ```
 
 A session is `running` until the dispatch ends. The `finished` filter matches `completed`, `failed`, and `interrupted`. You can filter by each of those outcomes separately. Each record includes a Taube `id`, the target and dispatcher, working directory, timestamps, exit code, and the adapter's `acpSessionId` once available. After a hard process kill, the exit code and finish time can be unknown.
+
+### Read sessions by caller
+
+Use the caller pair with `sessions list` and `sessions turns` to read work for one conversation across dispatchers in the selected Taube home. Taube Monitor uses this scope for its list and transcript reads.
+
+```sh
+taube sessions list --caller-harness claude --caller-session-id "$conversation_id"
+taube sessions turns "$session_id" --caller-harness claude --caller-session-id "$conversation_id"
+```
+
+Taube matches the exact stored host and conversation ID from a `detected` or `provided` caller. For an older record with no `caller` field, Taube matches only the exact dispatcher `NAME:ID`, such as `claude:CONVERSATION_ID`. A null, unknown, incomplete, or different caller cannot match through the dispatcher. The query uses the supplied pair regardless of the invoking shell's caller or dispatcher.
+
+Supply both flags exactly once and omit `--mine`, `--dispatcher`, and `--all`. Combine the caller scope with `--status` for lists or `--watch` for turn history. If a request ID is shared by several matching sessions, use the Taube session ID. Caller filtering uses the same local file permissions as dispatcher filtering.
+
+### Choose the dispatcher
 
 Taube chooses the dispatcher for dispatch, resume, and continue in this order.
 

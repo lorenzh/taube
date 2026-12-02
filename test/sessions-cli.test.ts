@@ -443,6 +443,24 @@ test("two conversations share a dispatcher and its request namespace", async () 
       caller: { host: "claude", conversationId, source: "detected" },
     });
   }
+  for (const conversationId of ["alpha", "beta"]) {
+    const flags = [
+      "--caller-harness",
+      "claude",
+      "--caller-session-id",
+      conversationId,
+    ];
+    expect(
+      await list(["list", ...flags, "--status", "completed"], reader),
+    ).toEqual(
+      sessions.filter(
+        (session) => session.caller?.conversationId === conversationId,
+      ),
+    );
+    expect(
+      await list(flags, { ...reader, LOSOFT_TAUBE_HOME: join(home, "empty") }),
+    ).toEqual([]);
+  }
   const duplicate = await runCli(
     [...named("a"), "--dispatcher", group],
     "again",
@@ -451,6 +469,40 @@ test("two conversations share a dispatcher and its request namespace", async () 
   expect(duplicate.status).toBe(1);
   expect(duplicate.err).toContain("already exists for this dispatcher");
 });
+
+test("caller filter flags are paired and exclusive on list and turns", async () => {
+  const pair = ["--caller-harness", "claude", "--caller-session-id", "alpha"];
+  for (const command of [["list"], ["turns", "session"]]) {
+    for (const [flags, error] of [
+      [["--caller-harness", "claude"], "together"],
+      [["--caller-session-id", "alpha"], "together"],
+      [[...pair, "--caller-session-id", "alpha"], "exactly once"],
+      [[...pair.slice(0, -1), " "], "nonblank"],
+      [[...pair, "--mine"], "Choose one scope"],
+      [[...pair, "--all"], "Choose one scope"],
+      [[...pair, "--dispatcher", "claude:alpha"], "Choose one scope"],
+    ] as const) {
+      const { status, out, err } = await runCli([
+        "sessions",
+        ...command,
+        ...flags,
+      ]);
+      expect(status).toBe(1);
+      expect(out).toBe("");
+      expect(err).toContain(error);
+    }
+  }
+  for (const command of [
+    ["watch", "--once"],
+    ["wait", "session"],
+    ["send", "session", "--prompt", "text"],
+    ["prune", "--older-than", "30d"],
+  ]) {
+    const { status, err } = await runCli(["sessions", ...command, ...pair]);
+    expect(status).toBe(1);
+    expect(err).toContain("Unknown option '--caller-harness'");
+  }
+}, 15_000);
 
 test("a nested dispatch ignores the outer host signals and keeps the parent scope", async () => {
   const wrapper = join(import.meta.dir, "fixtures/nested-caller.ts");
