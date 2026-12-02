@@ -90,6 +90,8 @@ jobs:
           overwrite: true
 
   publish:
+    outputs:
+      version: ${{ steps.registry.outputs.version }}
     needs: pack
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.pack.outputs.changed == 'true'
     runs-on: ubuntu-latest
@@ -112,7 +114,32 @@ jobs:
           name: taube-npm-${{ github.sha }}
           path: ${{ runner.temp }}/publish
       - name: Verify and publish the prepared tarball
+        id: registry
         working-directory: ${{ runner.temp }}/publish
         env:
           INTEGRITY: ${{ needs.pack.outputs.integrity }}
         run: node "$GITHUB_WORKSPACE/.github/scripts/publish-npm.ts"
+
+  release:
+    needs: publish
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-taube-github
+      queue: max
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.16.0
+      - name: Release the verified npm version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.publish.outputs.version }}
+        run: node .github/scripts/github-release.ts

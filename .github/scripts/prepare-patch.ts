@@ -122,6 +122,10 @@ function preparePatch() {
     ref: "main",
     inputs: { pull_request: number, head_sha: head },
   });
+  api(`${repository}/actions/workflows/pr-title-status.yml/dispatches`, {
+    ref: "main",
+    inputs: { head_sha: head },
+  });
   console.log(`Dispatched CI for PR #${number} at ${head}.`);
 }
 

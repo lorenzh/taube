@@ -1,0 +1,48 @@
+name: Report PR title
+on:
+  workflow_run:
+    workflows: [PR title event]
+    types: [requested, completed]
+  workflow_dispatch:
+    inputs:
+      head_sha:
+        required: true
+        type: string
+        description: Prepared pull request commit
+permissions: {}
+jobs:
+  report:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.event == 'pull_request_target' &&
+       github.event.workflow_run.path == '.github/workflows/pr-title.yml')
+    concurrency:
+      group: pr-title-status-${{ inputs.head_sha || github.event.workflow_run.display_title }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    env:
+      HEAD_SHA: ${{ inputs.head_sha || github.event.workflow_run.display_title }}
+    steps:
+      - name: Mark the head pending before reading titles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f context="Conventional PR title" -f state=pending --silent
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.16.0
+      - name: Validate current titles on this head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/pr-title.ts
