@@ -1,0 +1,14 @@
+name: PR title event
+# A target run belongs to the base commit. Pass only the head SHA to the
+# trusted status reporter. Never use a contributor-controlled run title.
+run-name: ${{ github.event.pull_request.head.sha }}
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+permissions: {}
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Requested title validation for the pull request head."

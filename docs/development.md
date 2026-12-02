@@ -16,6 +16,10 @@ TAUBE_TEST_NATIVE_PLUGINS=1 bun test test/plugins.test.ts
 
 Contributions go through pull requests. CI checks the build, types, formatting, tests, and synchronized patch versions.
 
+Use a Conventional Commits title such as `fix(cli): handle empty input`. The scope is optional. Add `!` before the colon for a breaking change. Squash-merge each pull request with its title as the commit subject.
+
+After CI verifies the npm version, it generates GitHub release notes from squash commit subjects since the previous release. It groups changes by type and marks breaking changes.
+
 When a merge changes the npm package, CI publishes a new npm version. For this check, CI ignores the root README, version numbers, and development metadata. [Contributor instructions](../AGENTS.md)
 
 [Taube README](../README.md) · [Installation](installation.md) · [CLI reference](cli.md)

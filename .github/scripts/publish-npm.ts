@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 
 const name = "@losoft/taube";
 const registry = "https://registry.npmjs.org";
@@ -63,7 +63,7 @@ async function publish() {
   const tag = publishTag(manifest.version, integrity, await registryPackage());
   if (!tag) {
     console.log(`Verified existing ${name}@${manifest.version}`);
-    return;
+    return manifest.version;
   }
   execFileSync(
     "npm",
@@ -86,6 +86,11 @@ async function publish() {
       "Published tarball integrity has not been confirmed. Rerun this job.",
     );
   }
+  return manifest.version;
 }
 
-if (import.meta.main) await publish();
+if (import.meta.main) {
+  const version = await publish();
+  if (process.env.GITHUB_OUTPUT)
+    appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
+}
