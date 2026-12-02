@@ -131,6 +131,7 @@ fixtures. A value without such evidence stores `null`.
 | 03 | medium | Persistence and prune order | Taube codex `gpt-6.2-sol` high | Taube codex `gpt-6.2-sol` high |
 | 04 | high | Failure ordering, detach, public contract | Taube codex `gpt-6.2-astra` high | Taube codex `gpt-6.2-sol` high |
 | 05 | high | Event semantics across three adapters | Taube codex `gpt-6.2-astra` high | Taube codex `gpt-6.2-sol` high |
+| 06 | medium | Amendment A1: second decision adapter over the existing ACP session code; runs after task 05 | Taube codex `gpt-6.2-sol` high | Taube codex `gpt-6.2-sol` high |
 
 **Branch review:** comprehension Taube claude `opus` high · correctness Taube codex `gpt-6.2-astra` high
 **Allowed fallback:** as in the spec's execution agreement, "Ordered fallbacks"

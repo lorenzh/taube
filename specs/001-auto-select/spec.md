@@ -5,12 +5,14 @@
 
 **Status: APPROVED on 2026-12-02 (version `6d5ecf8`, with the execution agreement amended to variant A). Cold challenge: not-ready after the focused recheck; the remaining items were resolved by the author and are not re-verified.**
 
+**Amended by the user on 2026-12-02 after approval: A1 adds the `acp` decision adapter (B37 to B42, see "Amendments after approval"). The amendment has had no cold challenge.**
+
 The overall concept is in [concept.md](concept.md). It has four delivery slices. This spec covers the first one.
 
 ## In one minute
 
 - **Was sich ändert:** `taube dispatch auto` wählt Harness, Modell und Effort selbst. Es geht auch teilweise: `dispatch codex --model auto` oder ein festes Modell mit `--effort auto`.
-- **Dein Brief verlässt dafür den Rechner:** Ein Modell bei einem von dir konfigurierten Anbieter stuft ihn ein, mit einem Aufruf und bei ungültiger Antwort einem zweiten (Art, Schwierigkeit, Fehlerkosten, Bedarf, Abnahmekriterien). Dafür brauchst du einen API-Key in einer Umgebungsvariable.
+- **Dein Brief verlässt dafür den Rechner:** Ein Modell bei einem von dir konfigurierten Anbieter stuft ihn ein, mit einem Aufruf und bei ungültiger Antwort einem zweiten (Art, Schwierigkeit, Fehlerkosten, Bedarf, Abnahmekriterien). Wer das ist, legst du in der Config fest: ein Harness mit einem Modell deiner Wahl (Adapter `acp`, etwa Codex mit `gpt-6-luna` oder Claude mit `haiku`, ohne eigenen Key) oder ein Anbieter über API-Key (Adapter `openai-compatible`).
 - **Danach entscheidet eine feste Regel ohne Modell:** Du legst eine Leiter aus Stufen von billig nach teuer fest und je Schwierigkeit eine Startstufe. Taube nimmt die Startstufe, bei unsicherer Einstufung eine Schwierigkeit höher, bei hohen Fehlerkosten die teuerste. Stufen, die gerade nicht laufen können, fallen vorher weg; dann rückt die nächste teurere nach, und wenn es keine teurere gibt, die teuerste verbliebene.
 - **Fehler brechen ab:** Fehlt Config oder Key, scheitert die Einstufung oder bleibt keine Stufe übrig, startet keine Session. Es gibt keinen stillen Rückfall.
 - **Record:** Jeder Lauf, für den eine Stufe gewählt wurde, bekommt einen Record mit Entscheidung und Messwerten: Dauer, Turns, Tool-Aufrufe, Tokens und Kosten, soweit das Harness sie meldet. Bei Codex sind die Tokens nur die der letzten Anfrage. Der Änderungsumfang zählt nur Edits über Tool-Aufrufe, keine Änderungen durch Shell-Befehle.
@@ -18,7 +20,7 @@ The overall concept is in [concept.md](concept.md). It has four delivery slices.
 - **Experimentell:** Das Feature ist in Hilfe und Doku als experimentell gekennzeichnet. Es kann sich inkompatibel ändern oder ganz entfallen, ohne Migration von Config oder Records.
 - **Unverändert:** Ohne `auto` verhält sich `dispatch` exakt wie heute, ohne Modellaufruf und ohne Record.
 - **Nicht in dieser Scheibe:** Bewertung der Arbeit, Einordnung von Folgenachrichten, Lernen aus Ergebnissen, Kontrollanteil. Das sind die Scheiben 2 bis 4 im Konzept.
-- **Bitte prüfen:** der Abschnitt "Proposed by the author", vor allem der Zuschnitt auf Scheibe 1, der Abbruch bei Fehlern, dass Grok für Schreibaufgaben ausscheidet, und dass Taube die Key-Variable aus der Umgebung des Harness entfernt.
+- **Bitte prüfen:** der Abschnitt "Proposed by the author", vor allem der Zuschnitt auf Scheibe 1, der Abbruch bei Fehlern, dass Grok für Schreibaufgaben ausscheidet, und dass Taube die Key-Variable aus der Umgebung des Harness entfernt. Nachträglich ergänzt: der Adapter `acp` mit 60 Sekunden Frist je Aufruf.
 
 ## Problem
 
@@ -173,7 +175,7 @@ Two kinds of ACP session appear below. A **probe session** reads models and effo
 - Evaluating the work, a judge, and labels (slice 2 of the concept).
 - Classifying follow-up messages and linking repairs (slice 3).
 - Learning from records, a control share and exploration (slice 4).
-- A `cli` adapter and a `jev` adapter.
+- A `cli` adapter, a `jev` adapter and adapters for other decision model providers. They attach to the interface of B31 later.
 - Any dependency on spatz, and any change in the spatz repository.
 - Prices and a price catalog.
 - Granting a permission because the profile says the task needs it.
@@ -290,6 +292,25 @@ Items left after the focused recheck and the author's resolution:
 - Approved version: `6d5ecf8d5f78978a0995c91173c1e4e5d00735e6`, with the role bindings and fallbacks of variant A chosen in the same answer
 - Scope: behaviour, resolved decisions, the points under "Proposed by the author", and the execution agreement. No constitution change.
 - Rework rounds: 0
+
+## Amendments after approval
+
+User decisions after approval. The approved version stays `6d5ecf8`; each amendment names what it changes.
+
+### A1 (2026-12-02): `acp` decision adapter
+
+**Source:** User, 2026-12-02: "für das desicion model sollten wir ein unified interface erstellen mit entprechenden adaptern - es gibt desicion models von mehreren anbietern - aber man könnte auch z.b. codex mit gpt luna und structured output nutzen [...] gleiche gilt für claude [...] da könnte man haiku nutzen - das sollte auf jeden fall konifurierbar sein - also ob acp oder ein anderer adapter und wenn z.b. acp genutzt wird müsste man das model noch angeben". Confirmed with "Ja, ergänzen" after the proposal below was presented.
+
+**Changes:** B9 (adapter configuration), B13 (answer and deadline per adapter), B28 (model ID), B32 (no longer the only adapter), B33 (applies to one adapter type), B34 (documentation). The interface of B31 is unchanged. The replaced "Resolved decisions" answer "Does Taube call providers directly?" now reads: directly with an API key, or through a harness, as configured.
+
+**Evidence (measured 2026-12-02, installed Taube, pinned adapters, one small profiling prompt that asks for a JSON object, two runs each through `taube dispatch`):** Codex with `gpt-6-luna` and effort `low` took 8.1 s and 8.4 s. Claude with `haiku` (reported model `claude-haiku-5-5`) took 11.5 s and 12.2 s. All four answers were one valid JSON object without a code fence. No schema enforcement over ACP was found in the pinned Claude adapter; the Codex adapter was not searched. These are observations, not fixtures.
+
+- B37. `auto.adapters.profile.type` is `openai-compatible` (B9, B32) or `acp`. An `acp` adapter has `target` (`codex`, `claude` or `grok`) and `model` as non-empty strings, and an optional `effort` that is a non-empty string or `null`. An absent or `null` effort means Taube sets none and the harness default applies. `baseUrl` and `keyEnv` are not required for `acp` and are ignored. Any other `type`, a missing or blank `target` or `model`, an unknown target or a blank effort fails per B6; the message names the file and the key. The profile target does not have to appear in the ladder.
+- B38. The `acp` adapter serves one request with one fresh ACP session on its target, started through the existing adapter resolution in a new empty temporary directory that Taube removes afterwards. Before the prompt, the adapter must confirm the configured model, and the effort when one is configured, by the rule of B20. Taube never requests an edit mode for this session. The prompt holds the instruction, the JSON schema and the input text, and tells the model to answer with one JSON object and to use no tools. The answer is the final assistant message of the turn. Taube accepts a JSON object, with or without one surrounding Markdown code fence, and validates it in code against B11.
+- B39. For `acp`, B13 holds with these replacements. An invalid answer is a missing or empty final message, text that is not one JSON object, or an object that does not match B11; it gets one second request in a new session. Each request has its own deadline of 60 seconds from adapter start to the final message; at the deadline Taube cancels the turn and closes the adapter. An adapter that cannot be started, a required authentication, a model or effort that is not confirmed, a permission request, a turn that does not end as completed, a deadline, or a second invalid answer fails per B6 without a further request. The message carries the failure code or error class and never text of the answer.
+- B40. A profile session is not a task session. Like the inventory probe it is not registered, appears in no `sessions` output, gets no record of its own and no turn journal. The record of the dispatch (B28) stores the adapter type `acp` and, as model ID, the model the adapter reported for the turn, or the confirmed model ID when it reported none. Request count and total duration are stored as for the other adapter.
+- B41. B33 applies only to an `openai-compatible` adapter. With `acp`, Taube changes no environment variable.
+- B42. `docs/cli.md` describes both adapter types and their keys. It states that with `acp` the brief is sent to the provider behind the configured harness and model, that the call uses the login of that harness, and that it starts a session of its own before the task session. B35 and B36 cover the adapter.
 
 ## Execution decisions
 
