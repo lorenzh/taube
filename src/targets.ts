@@ -28,9 +28,25 @@ export type Target = (typeof targets)[number];
 export async function surfaces(probe?: {
   cwd?: string;
   signal: AbortSignal;
+  efforts?: boolean;
   target?: Target;
 }) {
-  const discovery = probe ? await import("./model-discovery.ts") : null;
+  async function discover(target: Target, cwd: string) {
+    if (probe?.efforts) {
+      const { getInventory } = await import("./auto/inventory.ts");
+      return (
+        await getInventory(target, cwd, { refresh: true, signal: probe.signal })
+      ).discovery;
+    }
+    if (probe) {
+      const { discoverModels } = await import("./model-discovery.ts");
+      return discoverModels(target, cwd, probe.signal);
+    }
+    return resolveAdapter(target, cwd).then(
+      ({ source }) => ({ source }),
+      () => ({ source: "unavailable" as const }),
+    );
+  }
   const cwd = resolve(probe?.cwd ?? ".");
   const selected = probe?.target ? [probe.target] : targets;
   const entries = await Promise.all(
@@ -38,12 +54,7 @@ export async function surfaces(probe?: {
       const { id, profile, effortOption, launcher } = target;
       const onPath = Boolean(executableOnPath(launcher));
       const auth = await readAuth(id);
-      const { source, ...models } = discovery
-        ? await discovery.discoverModels(target, cwd, probe?.signal)
-        : await resolveAdapter(target, cwd).then(
-            ({ source }) => ({ source }),
-            () => ({ source: "unavailable" as const }),
-          );
+      const { source, ...models } = await discover(target, cwd);
       return {
         id,
         profile,

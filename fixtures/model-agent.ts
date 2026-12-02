@@ -68,7 +68,33 @@ const legacy = {
 const empty = {
   configOptions: [{ ...modern.configOptions[0], options: [] }],
 };
+const effortModels = [standard, fast, { value: "basic", name: "Basic" }];
+let selectorId = "initial-model-selector";
+const sessionId = crypto.randomUUID();
+function effortSnapshot(model: string) {
+  const selector = {
+    ...modern.configOptions[0],
+    id: selectorId,
+    currentValue: model,
+    options: effortModels,
+  };
+  if (model === "basic") return [selector];
+  const value = model === standard.value ? "low" : "high";
+  return [
+    selector,
+    {
+      ...modern.configOptions[2],
+      id: `thought-${model}`,
+      currentValue: value,
+      options: [
+        { group: "levels", name: "Levels", options: [{ value, name: value }] },
+      ],
+    },
+  ];
+}
 const advertisements: Record<string, object> = {
+  efforts: { configOptions: effortSnapshot(standard.value) },
+  "effort-failure": { configOptions: effortSnapshot(standard.value) },
   grouped: { ...legacy, ...modern },
   legacy,
   empty,
@@ -87,15 +113,49 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === "initialize") {
     send(id, { result: { protocolVersion: 1, agentCapabilities: {} } });
   } else if (method === "session/new") {
+    if (scenario === "stall") {
+      log(
+        `waiting ${process.pid} marker=${process.env.TAUBE_TEST_PROBE_MARKER ?? "absent"}`,
+      );
+      continue;
+    }
     if (scenario === "auth-required") {
       send(id, { error: { code: -32000, message: "Authentication required" } });
     } else {
       send(id, {
         result: {
-          sessionId: crypto.randomUUID(),
+          sessionId,
           ...advertisements[scenario],
         },
       });
+    }
+  } else if (method === "session/set_model" && scenario === "legacy") {
+    send(id, { result: { currentModelId: params.modelId } });
+  } else if (
+    method === "session/set_config_option" &&
+    params.configId === selectorId
+  ) {
+    if (scenario === "effort-failure" && params.value === fast.value) {
+      send(id, { error: { code: -32602, message: "Failed model switch" } });
+      continue;
+    }
+    selectorId = `model-after-${params.value}`;
+    const configOptions = effortSnapshot(params.value);
+    if (params.value === standard.value) {
+      writeSync(
+        1,
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: { sessionUpdate: "config_option_update", configOptions },
+          },
+        })}\n`,
+      );
+      send(id, { result: {} });
+    } else {
+      send(id, { result: { configOptions } });
     }
   } else if (id !== undefined) {
     send(id, {

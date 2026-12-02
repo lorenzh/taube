@@ -1,7 +1,13 @@
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { Writable } from "node:stream";
-import { client, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
+import {
+  type ClientContext,
+  client,
+  ndJsonStream,
+  RequestError,
+  type SessionConfigOption,
+} from "@agentclientprotocol/sdk";
 import { adapterOutput, stopAdapter } from "./acp-process.ts";
 import { type Adapter, resolveAdapter } from "./adapter.ts";
 import {
@@ -13,17 +19,19 @@ import type { Target } from "./targets.ts";
 
 const discoveryTimeout = 15_000;
 
-type ModelDiscovery = {
+export type ModelDiscovery = {
   source: Adapter["source"] | "unavailable";
   modelIds: string[] | null;
   modeIds?: string[];
   modelError?: string;
 };
 
-async function probeSession(
+export async function probeSession<T>(
   adapter: Adapter,
   cwd: string,
   failure: PromiseWithResolvers<never>,
+  inspect: (agent: ClientContext, directory: string) => Promise<T>,
+  onConfig?: (sessionId: string, options: SessionConfigOption[]) => void,
 ) {
   const child = spawn(adapter.command, adapter.args, {
     cwd,
@@ -42,12 +50,18 @@ async function probeSession(
   child.stdin.on("error", failure.reject);
   child.stdout.on("error", failure.reject);
   try {
-    const connection = client().connect(
+    const peer = client();
+    if (onConfig)
+      peer.onNotification("session/update", ({ params }) => {
+        if (params.update.sessionUpdate === "config_option_update")
+          onConfig(params.sessionId, params.update.configOptions);
+      });
+    const connection = peer.connect(
       ndJsonStream(Writable.toWeb(child.stdin), adapterOutput(child.stdout)),
     );
     try {
       return await Promise.race([
-        openSession(connection.agent, cwd),
+        inspect(connection.agent, cwd),
         failure.promise,
       ]);
     } finally {
@@ -90,7 +104,12 @@ export async function discoverModels(
     source = adapter.source;
     signal?.throwIfAborted();
     modelError = "Could not open an ACP session to discover model IDs.";
-    const session = await probeSession(adapter, directory, failure);
+    const session = await probeSession(
+      adapter,
+      directory,
+      failure,
+      openSession,
+    );
     modeIds = advertisedModeIds(session);
     modelError = "The adapter returned invalid model metadata.";
     const modelIds = advertisedModelIds(session);

@@ -14,8 +14,8 @@ import { surfaces, targets } from "./targets.ts";
 const targetIds = targets.map(({ id }) => id);
 const help = `Usage:
   taube --version
-  taube surfaces [--models [--cwd DIR]]
-  taube surfaces <${targetIds.join("|")}> --models [--cwd DIR]
+  taube surfaces [--models [--efforts] [--cwd DIR]]
+  taube surfaces <${targetIds.join("|")}> --models [--efforts] [--cwd DIR]
   taube auth check <${targetIds.join("|")}>
   taube sessions [list] [--dispatcher ID | --mine | --all] [--status STATUS]
   taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]
@@ -47,6 +47,8 @@ permission requests exit nonzero.
   --output FORMAT Stream text (default) or emit one JSON result when dispatch ends.
   --detach        Print a JSON registration receipt and run the dispatch in the background.
   --models        Query the selected adapters for model and mode IDs in DIR.
+  --efforts       Experimental. Query effort IDs per model with --models. This feature can
+                  change incompatibly or be removed in any release without migrating configuration or records.
   --model ID      Select a model advertised by the adapter.
   --effort LEVEL  Select an advertised reasoning effort for Codex, Claude or Grok.
   --accept-edits  Request Claude's advertised acceptEdits mode before sending the prompt.
@@ -78,6 +80,7 @@ async function showSurfaces(args: string[]) {
     allowPositionals: true,
     options: {
       models: { type: "boolean" },
+      efforts: { type: "boolean" },
       cwd: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
@@ -86,6 +89,8 @@ async function showSurfaces(args: string[]) {
     console.log(help);
     return 0;
   }
+  if (values.efforts && !values.models)
+    throw new Error("--efforts requires --models.");
   const target = targets.find(({ id }) => id === positionals[0]);
   if (
     positionals.length &&
@@ -108,6 +113,7 @@ async function showSurfaces(args: string[]) {
     const result = await surfaces({
       target,
       cwd: values.cwd,
+      efforts: values.efforts,
       signal: controller.signal,
     });
     if (controller.signal.aborted) {

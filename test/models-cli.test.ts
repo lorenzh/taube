@@ -67,7 +67,7 @@ beforeEach(async () => {
 
 afterEach(() => rm(temporary, { recursive: true, force: true }));
 
-async function runSurfaces(cwd: string, ...args: string[]) {
+async function surfacesCommand(cwd: string, ...args: string[]) {
   const stdout = Bun.file(join(temporary, "stdout"));
   const stderr = Bun.file(join(temporary, "stderr"));
   const child = Bun.spawn(
@@ -98,6 +98,11 @@ async function runSurfaces(cwd: string, ...args: string[]) {
   );
   const status = await child.exited;
   const [out, err] = await Promise.all([stdout.text(), stderr.text()]);
+  return { status, err, out };
+}
+
+async function runSurfaces(cwd: string, ...args: string[]) {
+  const { status, err, out } = await surfacesCommand(cwd, ...args);
   expect({ status, err }).toEqual({ status: 0, err: "" });
   return JSON.parse(out);
 }
@@ -239,3 +244,53 @@ test("model discovery distinguishes empty advertisements, missing metadata and u
     modelError: expect.stringMatching(/launcher/i),
   });
 }, 15_000);
+
+test("effort discovery switches with the selector from the latest configuration snapshot", async () => {
+  await configureAdapters({ codex: "efforts" });
+  const result = await runSurfaces(
+    temporary,
+    "codex",
+    "--models",
+    "--efforts",
+    "--cwd",
+    relative(temporary, workspace),
+  );
+  expect(result.targets).toEqual([
+    {
+      ...ordinaryTargets[0],
+      modelIds: ["standard-id", "fast[effort=high]", "basic"],
+      efforts: {
+        "standard-id": ["low"],
+        "fast[effort=high]": ["high"],
+        basic: [],
+      },
+    },
+  ]);
+  expect(await readdir(trace)).toEqual(["codex"]);
+  expect(await readFile(join(trace, "codex"), "utf8")).toBe(
+    `spawn ${workspace}\ninitialize\nsession/new ${workspace}\n` +
+      "session/set_config_option\n".repeat(3),
+  );
+  expect(await readdir(state)).toEqual([]);
+});
+
+test("effort discovery retains successful models after one query fails", async () => {
+  await configureAdapters({ codex: "effort-failure", claude: "legacy" });
+  const { targets } = await runSurfaces(workspace, "--models", "--efforts");
+  expect(targets[0]).toMatchObject({
+    efforts: { "standard-id": ["low"], "fast[effort=high]": null, basic: [] },
+    effortError: expect.any(String),
+  });
+  expect(targets[1].efforts).toEqual({ "legacy-id": [], "other-id": [] });
+});
+
+test("--efforts requires --models", async () => {
+  const { status, err } = await surfacesCommand(workspace, "--efforts");
+  expect(status).toBe(1);
+  expect(err).toMatch(/--efforts requires --models/);
+});
+
+test("help marks --efforts experimental", async () => {
+  const { out } = await surfacesCommand(workspace, "--help");
+  expect(out).toMatch(/--efforts\s+.*experimental/i);
+});

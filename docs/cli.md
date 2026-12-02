@@ -4,6 +4,7 @@
 | --- | --- |
 | `npx @losoft/taube surfaces` | Lists targets, launchers, and the last authentication check as JSON. |
 | `npx @losoft/taube surfaces [TARGET] --models [--cwd DIR]` | Queries the selected adapter, or every adapter when TARGET is omitted, for model IDs you can pass to `dispatch --model`. |
+| `npx @losoft/taube surfaces [TARGET] --models --efforts [--cwd DIR]` | Queries each model for its advertised effort IDs (experimental). |
 | `npx @losoft/taube dispatch <target> [options]` | Sends an instruction from stdin, `--prompt`, or `--prompt-file` to a fresh target session. |
 | `npx @losoft/taube sessions [options]` | Lists the current dispatcher’s sessions as JSON, newest first. |
 | `npx @losoft/taube sessions compact [ID] [options]` | Queues the harness’s advertised context compaction command on a live session. |
@@ -174,6 +175,10 @@ npx @losoft/taube surfaces --models --cwd "$PWD"
 ```
 
 With `--models`, Taube starts each adapter and opens an ACP session to read its model options. It sends no prompt and creates no Taube dispatch record. Each adapter has up to 15 seconds to report its models. The working directory and launcher overrides follow the same rules as `dispatch`. Copy an ID from the target’s `modelIds` array into `dispatch <target> --model ID`. An empty array means the adapter advertised an empty list. A `null` value comes with a `modelError` explaining why the list is unavailable. The other targets still return their results.
+
+**Experimental** `--efforts` requires `--models`. Each target has up to 60 seconds for the whole probe. Its `efforts` object maps each model ID to its advertised effort IDs. An empty list means the model has no effort choices. A failed query gives that model a value of `null` and adds an `effortError` to the target.
+
+The command refreshes the selected targets’ effort inventories in the Taube home. An inventory can be reused for 24 hours for the same target, launcher command, arguments and effective `CODEX_PATH`. Worktree launcher overrides always require a fresh probe and are never cached. A failed probe clears every cached inventory for that target. This experimental feature can change incompatibly or be removed in any release without migrating configuration or records.
 
 ## Authentication and permissions
 
