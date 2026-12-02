@@ -1,0 +1,34 @@
+---
+name: taube-collect
+description: Collect results from existing Taube dispatches. Use when the caller asks what its agents returned, wants already finished jobs, or wants to wait for the next job in a batch to finish.
+---
+
+# Collect Taube results
+
+**Return every selected job that has already finished. If all selected jobs are running, wait for the first completion.**
+
+## Select the jobs
+
+1. Locate the CLI with `command -v taube`. Check `taube --version` and read `taube sessions wait --help`. Look for both `--any` and `--include-result`. The 0.1.8 release added these flags. Some development links report 0.1.7 and already support both. If the CLI is missing or lacks either flag, check `npx --yes @losoft/taube@latest sessions wait --help`. Use the compatible invocation throughout. If neither works, report the CLI error or missing flags.
+2. Use the same Taube home as the original dispatch for every call. For a custom store, set `LOSOFT_TAUBE_HOME` to its absolute path. Use `taube --print-home` to confirm the path when available. Run `taube sessions --mine` with the compatible invocation. If the dispatch used a different dispatcher, use its recorded `--dispatcher ID` in place of `--mine` on every call. This includes `NAME:ID` when the strict caller fallback supplied the dispatcher. If the registration receipt shows a null dispatcher, use `--all` with the known Taube session IDs for wait and turns. If the scope is unknown, ask for the dispatcher or session IDs from the original dispatch.
+3. If you have the Taube session IDs, use those directly. Otherwise read the `sessions` array. If the caller specifies a batch or names jobs, select those jobs. Otherwise select this dispatcher’s jobs. Match request names against `requestId` and use the matching Taube `id` values. On “collect the next one”, use the previous pending jobs and exclude results already reported for that batch. If the list is empty or no jobs match, report that and stop.
+
+## Collect one batch of results
+
+Pass **all selected IDs**, including finished jobs, to a single wait. For example, with two IDs from the list:
+
+```sh
+taube sessions wait --mine --any --include-result "$first_id" "$second_id"
+```
+
+The wait reads the current state on entry. If a job finished between listing and waiting, it returns immediately. Otherwise leave the wait open until a selected job finishes. Return all records in that snapshot. Keep `pendingSessionIds` and any `pendingRequestIds` for the caller’s next collection.
+
+## Report what the agent returned
+
+For each record, give the Taube ID, request name when present, target, status and exit code. If a job failed, include any recorded `failure.code`, `failure.toolKind`, and `failure.toolTitle`. An interrupted job can have an unknown exit code.
+
+- `result.source` is `final` — report `result.text` as the final assistant message.
+- `result.source` is `transcript` — label `result.text` as a transcript of the latest completed turn. It can include progress messages.
+- `result` is `null` — report the outcome and that no completed answer is available. If the caller needs details, use `taube sessions turns ID` in the same scope.
+
+Finish the collection after reporting the returned jobs and identifying any still pending.

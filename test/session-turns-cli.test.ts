@@ -1,11 +1,18 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { startSession } from "../src/sessions.ts";
+import { sessionRecordPath, startSession } from "../src/sessions.ts";
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 let home: string;
@@ -198,6 +205,116 @@ test("request IDs select terminal transcripts within the chosen dispatcher", asy
   expect(ambiguous).toEqual({
     out: "",
     status: { code: 1, err: expect.stringContaining("is ambiguous") },
+  });
+});
+
+const callerFilter = [
+  "--caller-harness",
+  "claude",
+  "--caller-session-id=-alpha",
+];
+const savedCaller = { host: "claude", conversationId: "-alpha" };
+
+test("caller-scoped list and turns agree across dispatchers and legacy records", async () => {
+  const canonical = "claude:-alpha";
+  const records = [
+    { dispatcher: "shared", caller: { ...savedCaller, source: "detected" } },
+    { dispatcher: null, caller: { ...savedCaller, source: "provided" } },
+    { dispatcher: canonical },
+    {
+      dispatcher: "shared",
+      caller: { ...savedCaller, conversationId: "beta", source: "detected" },
+    },
+    {
+      dispatcher: canonical,
+      caller: { ...savedCaller, host: "codex", source: "provided" },
+    },
+    { dispatcher: canonical, caller: { ...savedCaller, source: "unknown" } },
+    { dispatcher: canonical, caller: savedCaller },
+    { dispatcher: canonical, caller: null },
+    { dispatcher: `${canonical}-other` },
+  ].map((record, index) => ({
+    id: randomUUID(),
+    requestId: index < 2 ? "reused" : `job-${index}`,
+    target: "grok",
+    cwd: ".",
+    status: "completed",
+    startedAt: "2026-03-01T10:00:00Z",
+    finishedAt: "2026-03-01T10:05:00Z",
+    exitCode: 0,
+    ...record,
+  }));
+  await mkdir(join(home, "sessions"));
+  await mkdir(directory());
+  for (const session of records) {
+    await writeFile(sessionRecordPath(session), JSON.stringify({ session }));
+    await writeFile(journal(session.id), ndjson(start(1, session.id), end(1)));
+  }
+  const allowed = records.slice(0, 3);
+  const listed = await once(["list", ...callerFilter], "unrelated");
+  expect(listed.status).toEqual(ok);
+  expect(
+    JSON.parse(listed.out)
+      .sessions.map((row: { id: string }) => row.id)
+      .sort(),
+  ).toEqual(allowed.map(({ id }) => id).sort());
+
+  for (const { id } of allowed) {
+    const result = await once(["turns", id, ...callerFilter], "unrelated");
+    expect(result.status).toEqual(ok);
+    expect(JSON.parse(result.out)).toMatchObject({
+      sessionId: id,
+      turns: [{ prompt: id }],
+    });
+  }
+  for (const { id, requestId } of records.slice(3)) {
+    const notFound = {
+      out: "",
+      status: { code: 1, err: expect.stringContaining("selected scope") },
+    };
+    const positional = await once(["turns", id, ...callerFilter, "--watch"]);
+    expect(positional).toEqual(notFound);
+    const named = await once([
+      "turns",
+      "--request-id",
+      requestId,
+      ...callerFilter,
+    ]);
+    expect(named).toEqual(notFound);
+  }
+  const legacy = await once([
+    "turns",
+    "--request-id",
+    "job-2",
+    ...callerFilter,
+  ]);
+  expect(legacy.status).toEqual(ok);
+  expect(JSON.parse(legacy.out).sessionId).toBe(allowed[2].id);
+  const ambiguous = await once([
+    "turns",
+    "--request-id",
+    "reused",
+    ...callerFilter,
+  ]);
+  expect(ambiguous).toEqual({
+    out: "",
+    status: { code: 1, err: expect.stringContaining("is ambiguous") },
+  });
+}, 15_000);
+
+test("caller-scoped turn watch stops if refreshed metadata no longer matches", async () => {
+  const session = await startSession("grok", ".", "shared", undefined, {
+    caller: { ...savedCaller, source: "provided" },
+  });
+  const { done, next } = run(["turns", session.id, "--watch", ...callerFilter]);
+  expect(await next()).toMatchObject({ sessionId: session.id });
+  const path = sessionRecordPath({ id: session.id, dispatcher: "shared" });
+  const stored = JSON.parse(await readFile(path, "utf8"));
+  stored.session.caller.conversationId = "beta";
+  await writeFile(path, JSON.stringify(stored));
+  expect(await done).toEqual({
+    code: 1,
+    err: expect.stringContaining("changed identity"),
   });
 });
 

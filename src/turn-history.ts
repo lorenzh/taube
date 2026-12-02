@@ -314,6 +314,7 @@ export async function* turnHistory(
   options: {
     watch: boolean;
     signal: AbortSignal;
+    matchesCaller?: (session: SessionRecord) => boolean;
   },
 ) {
   const path = journalPath(selected.id);
@@ -357,7 +358,8 @@ export async function* turnHistory(
         session = await readCurrentSession(metadata);
         if (
           session.id !== selected.id ||
-          session.dispatcher !== selected.dispatcher
+          session.dispatcher !== selected.dispatcher ||
+          options.matchesCaller?.(session) === false
         )
           throw new Error("The selected session record changed identity.");
       }

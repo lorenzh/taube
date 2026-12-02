@@ -1,6 +1,7 @@
 import { type ChildProcess, execFile } from "node:child_process";
 import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
+import { taubeChildEnv } from "./home.ts";
 
 export const shutdownGrace = 300;
 
@@ -19,6 +20,7 @@ export async function stopAdapter(
           {
             timeout: 2000,
             windowsHide: true,
+            env: taubeChildEnv(),
           },
           () => done(),
         ),

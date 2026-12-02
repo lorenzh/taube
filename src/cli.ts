@@ -2,35 +2,49 @@
 import { constants } from "node:os";
 import { parseArgs } from "node:util";
 import manifest from "../package.json" with { type: "json" };
+import {
+  CallerError,
+  callerOptions,
+  probeCaller,
+  resolveCaller,
+} from "./caller.ts";
 import type { DirectOptions } from "./direct-session.ts";
+import { taubeHome } from "./home.ts";
 import { promptSource } from "./prompt.ts";
 import {
   currentDispatcher,
-  findDispatcherProject,
+  dispatchProvenance,
+  printPreflightFailure,
   showSessions,
 } from "./session-cli.ts";
 import { surfaces, targets } from "./targets.ts";
 
 const targetIds = targets.map(({ id }) => id);
+const callerPair = "--caller-harness NAME --caller-session-id ID";
+const fallbackUsage = `[${callerPair}]`;
+const readScopeUsage = `[--dispatcher ID | --mine | --all | ${callerPair}]`;
 const help = `Usage:
   taube --version
+  taube --print-home
   taube surfaces [--models [--cwd DIR]]
+  taube surfaces --caller
   taube surfaces <${targetIds.join("|")}> --models [--cwd DIR]
   taube auth check <${targetIds.join("|")}>
-  taube sessions [list] [--dispatcher ID | --mine | --all] [--status STATUS]
+  taube sessions [list] ${readScopeUsage} [--status STATUS]
   taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]
-  taube sessions turns (ID | --request-id NAME) [--watch] [--dispatcher ID | --mine | --all]
+  taube sessions turns (ID | --request-id NAME) [--watch] ${readScopeUsage}
   taube sessions wait [ID ...] [--request-id NAME ...] [--dispatcher ID | --mine | --all] [--any] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result]
   taube sessions watch [--id ID | --request-id NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS]
   taube sessions send (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--dispatcher ID | --mine | --all]
-  taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID | --mine]
-  taube sessions continue (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID | --mine]
+  taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID | --mine] ${fallbackUsage}
+  taube sessions continue (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID | --mine] ${fallbackUsage}
   taube sessions compact (ID | --request-id NAME) [--dispatcher ID | --mine | --all]
-  taube dispatch <${targetIds.join("|")}> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] [--cwd DIR] [--dispatcher ID] [--request-id NAME]
+  taube dispatch <${targetIds.join("|")}> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] [--cwd DIR] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}
 
 surfaces lists the target launchers and their last known authentication status.
+surfaces --caller prints the caller detected in this shell, or an unknown caller.
 auth check queries one target CLI and records its login status.
-sessions prints JSON listing dispatches started by the current dispatcher.
+sessions lists the current dispatcher's sessions and their recorded callers as JSON.
 sessions prune previews terminal sessions by recorded finish time. With --apply, it deletes their local records and transcripts.
 sessions turns prints one session's prompts and responses. With --watch, it streams snapshots until the session finishes.
 sessions wait prints a single JSON result after all selected sessions finish by default.
@@ -50,7 +64,11 @@ permission requests exit nonzero.
   --model ID      Select a model advertised by the adapter.
   --effort LEVEL  Select an advertised reasoning effort for Codex, Claude or Grok.
   --accept-edits  Request Claude's advertised acceptEdits mode before sending the prompt.
-  --dispatcher ID  Identify the caller of a dispatch, or filter sessions by caller.
+  --dispatcher ID  Group dispatches and scope request IDs and session lookups.
+  --caller-harness NAME --caller-session-id ID
+                   Read-only scope for sessions list and sessions turns. Selects the recorded caller across dispatchers.
+                   Caller fallback for dispatch, sessions resume and sessions continue.
+                   Try without these flags first. If detection fails, supply the calling harness and conversation ID.
   --mine           Select sessions started by the current dispatcher (default).
   --all            Include sessions from all dispatchers.
   --id ID          Watch one Taube session within the selected dispatcher scope.
@@ -65,10 +83,11 @@ permission requests exit nonzero.
   --older-than Nd  Select sessions finished more than N whole 24-hour days ago (N > 0).
   --apply          Delete the sessions selected by prune. Omit to preview.
   -V, --version    Print the installed Taube version.
+  --print-home     Print the absolute Taube home path.
   -h, --help       Show this help.
 
-LOSOFT_TAUBE_HOME sets the directory for local session and authentication data.
-If it is unset or blank, Taube uses LOSOFT_TABE_HOME (legacy), then ~/.taube.
+LOSOFT_TAUBE_HOME sets the directory for local session and authentication data
+(default: ~/.taube).
 
 Omit --model and --effort to use the target defaults.`;
 
@@ -78,12 +97,19 @@ async function showSurfaces(args: string[]) {
     allowPositionals: true,
     options: {
       models: { type: "boolean" },
+      caller: { type: "boolean" },
       cwd: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) {
     console.log(help);
+    return 0;
+  }
+  if (values.caller) {
+    if (values.models || values.cwd !== undefined || positionals.length)
+      throw new Error("Usage: taube surfaces --caller");
+    console.log(JSON.stringify({ caller: probeCaller(process.env) }));
     return 0;
   }
   const target = targets.find(({ id }) => id === positionals[0]);
@@ -131,6 +157,16 @@ async function main([command, targetId, ...args]: string[]) {
     console.log(manifest.version);
     return 0;
   }
+  if (command === "--print-home") {
+    if (targetId !== undefined) throw new Error("Usage: taube --print-home");
+    const home = taubeHome();
+    if (/[\r\n]/.test(home))
+      throw new Error(
+        "--print-home needs a Taube home path without line breaks.",
+      );
+    console.log(home);
+    return 0;
+  }
   if (
     !command ||
     command === "--help" ||
@@ -166,6 +202,7 @@ async function main([command, targetId, ...args]: string[]) {
   const { values } = parseArgs({
     args,
     options: {
+      ...callerOptions,
       cwd: { type: "string" },
       dispatcher: { type: "string" },
       detach: { type: "boolean" },
@@ -200,20 +237,30 @@ async function main([command, targetId, ...args]: string[]) {
   const {
     "request-id": requestId,
     "accept-edits": acceptEdits,
-    ...options
+    cwd,
+    model,
+    effort,
   } = settings;
   if (acceptEdits && target.id !== "claude")
     throw new Error("--accept-edits requires the claude target.");
-  const dispatcherCwd = process.cwd();
+  let caller: ReturnType<typeof resolveCaller>;
+  try {
+    caller = resolveCaller(process.env, values);
+  } catch (error) {
+    if (output === "json" && error instanceof CallerError)
+      printPreflightFailure(error);
+    throw error;
+  }
   const dispatch: DirectOptions = {
-    ...options,
+    cwd,
+    model,
+    effort,
     acceptEdits,
     requestId,
     ...source,
     output,
-    dispatcher: currentDispatcher(settings.dispatcher),
-    dispatcherCwd,
-    dispatcherProject: await findDispatcherProject(dispatcherCwd),
+    dispatcher: currentDispatcher(settings.dispatcher, caller),
+    ...(await dispatchProvenance(caller)),
   };
   if (detach) {
     const { dispatchDetached } = await import("./detach.ts");
@@ -226,8 +273,9 @@ async function main([command, targetId, ...args]: string[]) {
 try {
   process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
+  const code = error instanceof CallerError ? `${error.code}: ` : "";
   console.error(
-    `taube: ${error instanceof Error ? error.message : String(error)}`,
+    `taube: ${code}${error instanceof Error ? error.message : String(error)}`,
   );
   process.exitCode = 1;
 }

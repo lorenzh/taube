@@ -1,0 +1,296 @@
+# CLI reference
+
+| Command | What it does |
+| --- | --- |
+| `npx @losoft/taube surfaces` | Lists targets, launchers, and the last authentication check as JSON. |
+| `npx @losoft/taube surfaces --caller` | Prints the caller detected in the current environment. Reads no session or authentication data and starts no adapter. |
+| `npx @losoft/taube surfaces [TARGET] --models [--cwd DIR]` | Queries the selected adapter, or every adapter when TARGET is omitted, for model IDs you can pass to `dispatch --model`. |
+| `npx @losoft/taube dispatch <target> [options]` | Sends an instruction from stdin, `--prompt`, or `--prompt-file` to a fresh target session. |
+| `npx @losoft/taube sessions [list] [options]` | Lists sessions as JSON, newest first. Defaults to the current dispatcher and supports [caller scope](#read-sessions-by-caller). |
+| `npx @losoft/taube sessions compact [ID] [options]` | Queues the harness’s advertised context compaction command on a live session. |
+| `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible local session records and transcripts. Add `--apply` to remove them. |
+| `npx @losoft/taube sessions resume ID --prompt TEXT` | Starts a new Taube run in the completed run’s native ACP conversation. See [Resume a native session](resume.md). |
+| `npx @losoft/taube sessions continue ID` | Continues a failed run in its native ACP conversation. Accepts a Taube ID or `--request-id NAME`. See [Continue a failed run](resume.md#continue-a-failed-run). |
+| `npx @losoft/taube sessions send [ID] [options]` | Queues a follow-up for a running dispatch selected by session ID or `--request-id NAME`. |
+| `npx @losoft/taube sessions wait [IDs...] [options]` | Returns terminal session records. By default it waits for all selected dispatches. Use `--any` to return as soon as one finishes. |
+| `npx @losoft/taube sessions turns [ID] [--watch] [options]` | Reads the ordered conversation by session ID or `--request-id NAME`. |
+| `npx @losoft/taube sessions watch [options]` | Streams status and context window changes as newline-delimited JSON. |
+| `npx @losoft/taube auth check <target>` | Checks the target CLI’s login status and saves the result. |
+| `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
+| `npx @losoft/taube --print-home` | Prints the absolute Taube home path on one line. |
+| `npx @losoft/taube --help` | Shows usage. You can also use `-h`, `dispatch --help`, or `dispatch <target> --help`. |
+
+If `taube` is on `PATH`, use `command -v taube` and `taube --version` to identify it. Check `taube --help` for the command and flags you need. A development symlink can have features from a different release. The 0.1.8 release added `sessions wait --any --include-result`. The 0.1.11 release added `sessions continue`. If your local CLI lacks a feature, check `npx --yes @losoft/taube@latest --help` before using that invocation.
+
+```sh
+npx --yes @losoft/taube dispatch codex --cwd "$PWD" <<'BRIEF'
+Review the recent changes for bugs. Return findings with file names and line numbers. Leave the files unchanged.
+BRIEF
+```
+
+## Dispatch options
+
+| Option | Default | What it sets |
+| --- | --- | --- |
+| `--prompt TEXT` | Read stdin to EOF | Send this argument as the full instruction. |
+| `--prompt-file FILE` | Read stdin to EOF | Read the entire UTF-8 file as the instruction. Relative paths start in the calling shell’s directory, including when you set `--cwd`. Choose one input flag. |
+| `--accept-edits` | Off | Ask Claude to use its advertised native `acceptEdits` mode and require confirmation before sending the prompt. Shell commands can still require approval. |
+| `--detach` | Off | Return a JSON registration receipt and continue the dispatch in a local background worker. |
+| `--request-id NAME` | Unset | Give this dispatch a caller-chosen handle in its dispatcher scope. Choose a new name for each job. |
+| `--output FORMAT` | `text` | Stream the assistant’s text, or use `json` for one structured result on completion. |
+| `--cwd DIR` | Current directory | Working directory for the adapter and the new session. Relative paths start from the current directory. |
+| `--model ID` | Target session default | A model ID advertised by the target adapter. |
+| `--effort LEVEL` | Target session default | An effort value advertised by the target adapter. |
+| `--dispatcher ID` | Dispatcher from the environment, when available | Group dispatches and scope request IDs and session lookups. |
+| `--caller-harness NAME --caller-session-id ID` | Automatic detection | Supply the calling harness and its conversation ID together after `caller_required` or `caller_ambiguous`. Also available on `sessions resume` and `sessions continue`. |
+
+## List sessions
+
+By default, `taube sessions` lists the current dispatcher’s work across working directories. Two conversations that use the same dispatcher see the same list. `--mine` makes that default explicit. Use `--dispatcher ID` to look up another dispatcher, or `--all` for all dispatches in the same Taube home. Each view accepts a status filter.
+
+```sh
+npx @losoft/taube sessions --status running
+npx @losoft/taube sessions --dispatcher review-42 --status finished
+npx @losoft/taube sessions --all
+```
+
+A session is `running` until the dispatch ends. The `finished` filter matches `completed`, `failed`, and `interrupted`. You can filter by each of those outcomes separately. Each record includes a Taube `id`, the target and dispatcher, working directory, timestamps, exit code, and the adapter's `acpSessionId` once available. After a hard process kill, the exit code and finish time can be unknown.
+
+### Read sessions by caller
+
+Use the caller pair with `sessions list` and `sessions turns` to read work for one conversation across dispatchers in the selected Taube home. Taube Monitor uses this scope for its list and transcript reads.
+
+```sh
+taube sessions list --caller-harness claude --caller-session-id "$conversation_id"
+taube sessions turns "$session_id" --caller-harness claude --caller-session-id "$conversation_id"
+```
+
+Taube matches the exact stored host and conversation ID from a `detected` or `provided` caller. For an older record with no `caller` field, Taube matches only the exact dispatcher `NAME:ID`, such as `claude:CONVERSATION_ID`. A null, unknown, incomplete, or different caller cannot match through the dispatcher. The query uses the supplied pair regardless of the invoking shell's caller or dispatcher.
+
+Supply both flags exactly once and omit `--mine`, `--dispatcher`, and `--all`. Combine the caller scope with `--status` for lists or `--watch` for turn history. If a request ID is shared by several matching sessions, use the Taube session ID. Caller filtering uses the same local file permissions as dispatcher filtering.
+
+### Choose the dispatcher
+
+Taube chooses the dispatcher for dispatch, resume, and continue in this order.
+
+1. An explicit `--dispatcher ID`.
+2. The exact value of a nonblank `TAUBE_DISPATCHER`.
+3. A single conversation ID from `CODEX_THREAD_ID` or `CLAUDE_CODE_SESSION_ID`, prefixed by `codex:` or `claude:`.
+4. The accepted manual pair as `NAME:ID`.
+
+A dispatched agent receives its own Taube session ID as `TAUBE_DISPATCHER`. Its default list shows its direct children. If dispatch finds no dispatcher, it records a null dispatcher. For example, this can happen with a detected Grok caller. Use `--all` to see these records. A process ID helps Taube detect interrupted work.
+
+Set `LOSOFT_TAUBE_HOME` to choose where Taube stores session metadata, authentication results, and turn history. The default is `~/.taube`. Taube resolves relative paths from the directory where you invoke it.
+
+Run `taube --print-home` to check the resolved path. For follow-up commands, use that absolute path in `LOSOFT_TAUBE_HOME`, especially when working from another directory. The probe creates no directories, reads no stored data, and starts no adapters. A path with a line break causes an error.
+
+If you still set `LOSOFT_TABE_HOME`, set `LOSOFT_TAUBE_HOME` to the same directory to keep your history. Taube reads the old spelling only when the canonical variable is unset or blank. Child processes receive the resolved path in `LOSOFT_TAUBE_HOME`.
+
+New dispatches save their full prompts and visible assistant replies locally by default in `turns/<session-id>.ndjson` under that directory. These can contain source code or other private material. Session listings and status watches expose metadata. Turn history is read separately, for one session at a time. Dispatcher filters share the file permissions of the local OS account.
+
+### Identify the calling conversation
+
+Try `dispatch`, `sessions resume`, or `sessions continue` without caller flags first. If Taube can detect one caller with a conversation ID, it records that caller as `detected`.
+
+| Error code | Action |
+| --- | --- |
+| `caller_required` | Retry with `--caller-harness NAME --caller-session-id ID`. Taube has no usable caller conversation ID. |
+| `caller_ambiguous` | Retry with the same pair. Taube could not resolve competing caller signals or read the inherited signal snapshot. |
+| `caller_conflict` | Omit both flags and retry. The pair differs from the detected caller. |
+| `caller_invalid` | Supply both flags exactly once with valid values. |
+
+Caller errors exit with code 1 before registration. With `--output json`, the result includes `errorCode` and `sessionId: null`. The stderr diagnostic includes the same code. Use `taube surfaces --caller` to inspect detection. If the probe cannot detect a caller, it returns `unknown`.
+
+A manual harness label starts with an ASCII letter or digit. It can also contain dots, underscores or hyphens. Use a label such as `opencode` or `github-actions` regardless of the ACP target. Supply a nonblank ID from the calling harness. For automation without conversations, use a stable identifier for the invoking job. If detection fails, Taube records the pair as `provided`. A pair that matches a detected caller keeps `detected`.
+
+If the manual pair supplies the dispatcher, reuse it on resume and continue. Both commands still look up the source in the selected dispatcher scope. For list, wait, watch, turns, send, and compact, select that scope with `--dispatcher NAME:ID` or set `TAUBE_DISPATCHER` for the lookup.
+
+This GitHub Actions example retries after a caller detection error. It uses the job identity from the workflow environment and assumes no dispatcher is set. For matrix jobs, include the matrix dimensions that identify the job. See [GitHub Actions variables](https://docs.github.com/en/actions/reference/workflows-and-actions/variables).
+
+```sh
+caller_id="$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
+taube dispatch codex --detach --request-id review --prompt-file review.md \
+  --caller-harness github-actions --caller-session-id "$caller_id"
+taube sessions wait --dispatcher "github-actions:$caller_id" --request-id review
+```
+
+`sessions list`, `watch`, and `wait` show the saved `caller`. Two records can share `"dispatcher": "review"` and have different `caller.conversationId` values. Older records can omit `caller` or its source. Reading them preserves the original attribution.
+
+| Caller host | Conversation ID in the environment that launched Taube |
+| --- | --- |
+| `claude` | `CLAUDE_CODE_SESSION_ID` in Claude Code subprocesses. [Claude Code environment variables](https://code.claude.com/docs/en/env-vars) |
+| `codex` | `CODEX_THREAD_ID` |
+| `grok` | `GROK_SESSION_ID` when supplied. Grok Build 1.0.98 documents it for hooks in its installed user guide (`10-hooks.md` and `05-configuration.md`). Ordinary tool shells can lack it. |
+
+Taube captures the caller at invocation, including for a detached dispatch. Resume and continue capture the caller of the new invocation. A send to a running session keeps its original registration.
+
+The read-only caller probe shows `unknown` for a missing ID or conflicting host signals. A tool-call or hook marker can signal a conflict even when only one host supplies an ID. Taube passes adapters a snapshot of their inherited caller signals. Nested Taube commands ignore matching values. If a host filters out the snapshot or starts outside Taube, an inherited ID can look current when the inner host supplies no competing signal.
+
+| Field | What Taube records |
+| --- | --- |
+| `dispatcherCwd` | The Taube process’s working directory at invocation. A host shell can change directories before running Taube. |
+| `dispatcherProject` | The Git worktree root found from that directory, or the invocation directory if discovery fails. |
+| `cwd` | The requested target directory, resolved to an absolute path. Resume and continue reuse the source’s target directory. |
+| `id` | The local Taube session ID. |
+| `acpSessionId` | The target adapter’s session ID after attachment. |
+
+The calling harness’s own working directory can differ from both recorded directories. Taube has no independent observation of it. Older records can omit the invocation directory fields.
+
+## Coordinate parallel dispatches
+
+Give each job a request ID before launching it. A name stays reserved while its session record exists, including after the job finishes. Named dispatches require a local session store with hard-link support. Run the following dispatches from a caller Taube can detect. Use the same dispatcher for the dispatches and wait.
+
+```sh
+export TAUBE_DISPATCHER="review-$(node -p 'crypto.randomUUID()')"
+taube dispatch codex --detach --request-id implementation --prompt-file implementation.md
+taube dispatch codex --detach --request-id tests --prompt-file tests.md
+taube sessions wait --request-id implementation --request-id tests --include-response --timeout-ms 300000
+```
+
+To process jobs as they finish, add `--any`:
+
+```sh
+taube sessions wait --any --request-id implementation --request-id tests
+```
+
+The first qualifying snapshot returns all selected terminal jobs in `sessions`, running Taube IDs in `pendingSessionIds`, and scoped request names awaiting registration in `pendingRequestIds`. For the next wait, pass only those pending selectors. A job that already finished will otherwise be returned again.
+
+In a dispatcher scope, the wait can start before a named job registers. Use `--timeout-ms` to bound the time spent waiting for registration and completion. A wait by session UUID requires an existing session. The wait also returns jobs that finished before it started. Read each record’s `status` and `exitCode` for the outcome. Add `--include-response` to receive the last turn’s answer as `response` on each record. Interrupted turns may contain partial text. An empty recorded reply is `""`. A session without a recorded turn returns `null`. Use `sessions turns` for the complete conversation. A detached dispatch prints one JSON receipt with `status: "registered"`, `sessionId`, `requestId`, `target`, and `dispatcher` after the session is registered. Inspect its outcome with `sessions wait` and its replies with `sessions turns`. A foreground dispatch writes the answer to its stdout. To send a follow-up to the running implementation job, use `taube sessions send --request-id implementation --prompt 'Include the migration check.'`.
+
+Use `--include-result` with either wait mode for a single `result` object containing `text` and `source`. A `final` source identifies the final assistant message. A `transcript` source contains the latest completed turn’s streamed response and can include progress messages. Failed or interrupted sessions, missing journals, and unfinished turns return `result: null`.
+
+Use `--include-final-response` with either wait mode to receive `finalResponse` separately. It contains the final assistant text of the latest successfully completed turn when the adapter supplies a final-answer marker or identifiable assistant messages. Older journals, incomplete turns and adapters without usable message boundaries return `null`. Combine it with `--include-response` when you need both the full streamed reply and the final message. `sessions turns` retains the full conversation.
+
+The dispatch JSON reports `selection.requested` for the caller’s model and effort and `selection.confirmed` for the values the adapter reported. A null value means the corresponding setting was omitted or unreported. This identifies the adapter’s selection, which can be a model alias.
+
+## Compact the context of a running session
+
+```sh
+taube sessions compact --dispatcher review --request-id implementation
+```
+
+Use this when a long conversation needs room for another turn. The running harness must advertise the `compact` command for this session. Taube queues it on the existing session and lets the active turn finish first. A queue receipt confirms acceptance. Read the recorded turn and the next reported `contextWindow` to see the outcome. The local turn history stays available.
+
+## Prune old local sessions
+
+```sh
+taube sessions prune --dispatcher review --older-than 30d
+taube sessions prune --dispatcher review --older-than 30d --apply
+```
+
+The first command previews the finished sessions eligible for removal. The second removes the selected local session records and their recorded conversations. The default scope is the caller’s dispatcher. Use `--all` to include other dispatchers. Age is measured from the recorded finish time. Sessions still running or without a reliable finish time are skipped. The working directories shown in Flugbuch are outside the scope of pruning.
+
+## Watch sessions
+
+`taube sessions watch` keeps a single command open. By default it watches your own dispatches. It first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. A change in status or context window triggers an update. After records are pruned, the watch sends a replacement snapshot. Listing, watching and waiting need only read access. When the observer cannot verify a worker’s process identity, it preserves the recorded state.
+
+Session records from `list`, `watch`, and `wait` include `contextWindow` once an adapter reports valid ACP context usage. The `used` and `size` fields give the current usage and total capacity in tokens. Finished records keep the last reported values.
+
+```sh
+taube sessions watch                            # Stream your dispatches
+taube sessions watch --once --status finished   # Wait for the next terminal outcome
+taube sessions watch --id "$session_id" --once  # Wait for one known Taube session
+taube sessions watch --request-id tests --once  # Select a registered job by name
+```
+
+With `--once`, the command waits silently, prints one matching status event, and exits. With `--id`, a session that already finished returns its outcome immediately. Use the Taube `id` from `sessions`. The usual `--dispatcher ID`, `--all`, and `--status` filters also apply. Read `session.status` and `session.exitCode` for the dispatch outcome. The watch command’s own exit code reports whether it delivered the event successfully.
+
+A shell tool that returns output only when a command exits can use `--once`. A tool that consumes streaming stdout can use the continuous form. The watcher reports the latest observed state, so a short dispatch may first appear as finished. Stop a continuous watch with Ctrl-C.
+
+## Inspect a conversation
+
+```sh
+taube sessions turns "$session_id" --mine
+taube sessions turns "$session_id" --watch --all
+taube sessions turns --request-id implementation --watch
+```
+
+By default, the command returns one JSON object. Named lookups use the current dispatcher. When a name is ambiguous under `--all`, select one dispatcher with `--dispatcher ID`. With `--watch`, Taube emits one JSON snapshot per line as the conversation changes and exits after the final snapshot. Each started turn has a number, status, timestamps, its original prompt and the visible assistant response. Follow-ups accepted by `sessions send` get their own turn when the adapter receives them. A session from before recording was introduced reports `available: false`.
+
+## Send a follow-up
+
+Use the Taube `id` from `taube sessions --status running`. The current dispatcher is the default scope. Use `--dispatcher ID` or `--all` for another scope.
+
+```sh
+taube sessions send "$session_id" --prompt 'Also check the migration tests.'
+taube sessions send "$session_id" --prompt-file ./review-notes.txt
+```
+
+With no input flag, `sessions send` reads stdin. It returns a JSON receipt with `sessionId`, `messageId`, and `status: "queued"` after a current runner accepts the message. Use `sessions turns --request-id NAME --watch` to follow that ID in `messages`. The status is `queued` before transmission, `delivered` with its `turnNumber` once sent to the adapter, or `discarded` if the runner ends first. If the worker dies during transmission and cannot record the outcome, the message reports `unknown`. A delivered turn carries the same `messageId`. Older running Taube receivers can accept a follow-up but omit `messageId` from the receipt. Read the turn's own status to check whether the adapter completed it. The target receives it on the **same ACP session** when the current turn finishes. Follow-ups run in the order Taube accepts them. A foreground `dispatch` streams the replies in order, separated by a newline. In JSON mode, its `text` field contains the combined replies.
+
+The queue lives in the dispatch process and accepts up to 16 waiting messages of up to 1 MiB of UTF-8 text each. Local senders connect to the dispatch over loopback using a temporary private endpoint file in the Taube home. Taube keeps message text out of that file. Environments that block local connections can still run one-shot dispatches. A failed or interrupted turn ends the dispatch and discards any waiting messages. Use `sessions watch --once --id` with the Taube ID to check the final outcome. A finished dispatch is closed to further messages.
+
+## Targets and launchers
+
+| Target ID | Agent | ACP launcher | Launcher profile | Effort option |
+| --- | --- | --- | --- | --- |
+| `codex` | Codex | `codex-acp` | `codex` | `reasoning_effort` |
+| `claude` | Claude Code | `claude-agent-acp` | `claude` | `effort` |
+| `grok` | Grok Build | `grok agent stdio` | `grok-build` | `reasoning_effort` |
+
+If the Codex or Claude launcher is unavailable, Taube runs a pinned npm adapter through `npx`. Grok Build needs `grok` on `PATH`. An explicit local launcher takes precedence over both.
+
+For the effective launch method and native mode IDs, see [Surface discovery](discovery-notes.md). Each `surfaces` entry includes the target ID, launcher profile, and built-in launcher command. `launcher.onPath` reports whether that executable is on `PATH`. `effortOption` names the adapter setting. Taube checks model IDs and effort values against the options the adapter advertises for the session. A confirmed model such as `opus` identifies the selected adapter option. When Claude supplies a single concrete model ID in the completed turn’s structured ACP usage metadata, `reportedModel` records it separately. The foreground JSON and session record expose the last completed turn’s value, and `sessions turns` retains each turn’s value. Other adapters, older records and ambiguous model attribution omit this optional field.
+
+To see which models each target advertises for a workspace, run:
+
+```sh
+npx @losoft/taube surfaces --models --cwd "$PWD"
+```
+
+With `--models`, Taube starts each adapter and opens an ACP session to read its model options. It sends no prompt and creates no Taube dispatch record. Each adapter has up to 15 seconds to report its models. The working directory and launcher overrides follow the same rules as `dispatch`. Copy an ID from the target’s `modelIds` array into `dispatch <target> --model ID`. An empty array means the adapter advertised an empty list. A `null` value comes with a `modelError` explaining why the list is unavailable. The other targets still return their results.
+
+## Authentication and permissions
+
+`taube surfaces` reads the last known `authenticated` value and its UTC timestamp, `checkedAt`. A new target starts with `authenticated: false` and `checkedAt: null`, meaning it still needs a check. To refresh one target explicitly, run:
+
+```sh
+npx @losoft/taube auth check codex
+```
+
+The check queries the local target CLI and prints `target`, `authenticated`, and `checkedAt` as JSON. It exits with 0 for a confirmed login and 1 for a confirmed logout. An inconclusive check, such as a missing executable or unavailable service, exits with 1 and reports the reason on stderr. Some Grok Build versions cannot confirm login through their usage command. A successful Grok dispatch then supplies the first confirmation. The previous result remains available in `surfaces`.
+
+A successful dispatch also records `authenticated: true` and refreshes the timestamp. If the adapter explicitly requests authentication, Taube records `false`. Other dispatch failures preserve the previous result. To sign in, use the target CLI.
+
+For Codex, `CODEX_PATH` selects the `codex` executable. If `CODEX_PATH` is unset, Taube looks for `codex` on `PATH`.
+
+Taube declines interactive permission requests and fails the dispatch. For a tool permission failure, foreground JSON and the saved record include `failure.code: "permission_required"` and the available tool action or kind. A detached worker exposes the same fields through `sessions wait`. For an authorized Claude editing task, pass `--accept-edits` to request the adapter’s native mode. A missing or unconfirmed mode stops the dispatch before the prompt. The target controls permissions for its built-in tools. The calling host's Auto mode does not apply to the target. The calling host still controls access to the provider and local session files. Taube supplies no ACP file or terminal operations.
+
+## Local launcher override
+
+Taube reads `.acpxrc.json` directly in the working directory set by `--cwd`. It uses `agents[profile].argv` to set the launcher for the selected target. The first array item is the executable. The remaining items are arguments. Taube starts the executable directly, with no shell expansion.
+
+```json
+{
+  "agents": {
+    "grok-build": {
+      "argv": ["/path/to/grok", "agent", "stdio"]
+    }
+  }
+}
+```
+
+Taube accepts only the `argv` key in the selected launcher profile. Taube uses this file only for local launcher configuration. Global acpx configuration and acpx permission policies have no effect. On Windows, use a native executable or an interpreter as the override command. Run Taube in a directory you trust because its local configuration can run an executable.
+
+## Output and exit status
+
+Taube sends the prompt as one ACP text block in `session/prompt`. For example, `taube dispatch claude --prompt-file task.md` and `taube dispatch claude < task.md` both send the full file contents. Taube preserves line breaks and sends text only. `--prompt` accepts a short instruction directly. By default, Taube streams the target’s answer to stdout and sends diagnostics to stderr. A calling agent receives stdout through its shell tool, which determines when the agent sees the output.
+
+```sh
+taube dispatch claude --prompt 'List the changed files.' --output json
+```
+
+With `--output json`, stdout contains one JSON object when the dispatch ends. It includes `target`, `sessionId` (the Taube ID), `acpSessionId`, `status`, `exitCode`, `text`, `error`, `requestId`, and `selection`. Unnamed dispatches omit `requestId`. Read `text` for the assistant’s answer in its original format. A failed or interrupted dispatch can include partial text. IDs are null until assigned, and `error` is null on success. A CLI usage error, such as an unknown target or output format, is reported on stderr before a dispatch starts.
+
+Some adapters put provider errors in the answer and report a complete turn.
+
+| Status | Meaning |
+| --- | --- |
+| `0` | The command succeeded. For `dispatch`, the adapter reported `end_turn`. |
+| `1` | Taube rejected the request or the adapter stopped early, for example at the token limit. |
+| `130` | The adapter cancelled the turn or the process received `SIGINT`. |
+| Other nonzero status | An adapter exited with an error or the process received another signal. Taube reports signal exits as `128` plus the signal number. |
+
+If Taube reports an empty instruction, send a non-empty brief on stdin. If the adapter rejects a model or effort value, select a value it advertises. If a launcher fails to start, check `PATH` and the local launcher override. For a missing Codex or Claude adapter, also check that `npx` is available.
+
+[Installation](installation.md)

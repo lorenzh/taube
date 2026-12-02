@@ -3,15 +3,17 @@ import {
   closeSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 const repo = resolve(import.meta.dir, "..");
 const plugin = join(repo, "plugins", "taube");
-const skill = "taube-dispatch";
+const skillNames = ["taube-collect", "taube-dispatch", "taube-docs"];
 const marketplace = "taube@taube-plugins";
 const codexMarketplace = join(repo, ".agents/plugins/marketplace.json");
 const claudeMarketplace = join(repo, ".claude-plugin/marketplace.json");
@@ -80,11 +82,10 @@ test("native manifests and marketplace entries share the Taube skill root", () =
 
 test("the dispatch skill is discoverable by orchestration workflows", () => {
   const instructions = readFileSync(
-    join(plugin, "skills", skill, "SKILL.md"),
+    join(plugin, "skills", "taube-dispatch", "SKILL.md"),
     "utf8",
   );
   const metadata = instructions.split("---\n")[1];
-  expect(metadata).toContain(`name: ${skill}\n`);
   expect(metadata).toMatch(
     /^description: .*orchestrating-agents.*orchestrate-agents/m,
   );
@@ -92,8 +93,67 @@ test("the dispatch skill is discoverable by orchestration workflows", () => {
   expect(instructions).toContain("`taube dispatch <codex|claude|grok>");
 });
 
+test("all three shared skills declare discoverable names and descriptions", () => {
+  const root = join(plugin, "skills");
+  expect(readdirSync(root).sort()).toEqual(skillNames);
+  for (const name of skillNames) {
+    const instructions = readFileSync(join(root, name, "SKILL.md"), "utf8");
+    const metadata = instructions.split("---\n")[1];
+    expect(metadata).toContain(`name: ${name}\n`);
+    expect(metadata).toMatch(/^description: .+Use when .+/m);
+  }
+});
+
+test("collection lists the dispatcher’s jobs and waits for results from the selected IDs", () => {
+  const skill = readFileSync(
+    join(plugin, "skills/taube-collect/SKILL.md"),
+    "utf8",
+  );
+  expect(skill).toContain("`taube sessions --mine`");
+  const example = skill.split("```sh\n")[1]?.split("\n```")[0];
+  expect(example).toMatch(/^taube sessions wait /);
+  expect(example?.split(" ")).toEqual(
+    expect.arrayContaining([
+      "--mine",
+      "--any",
+      "--include-result",
+      '"$first_id"',
+      '"$second_id"',
+    ]),
+  );
+});
+
+test("standalone docs contain the repository guides and resolve links offline", () => {
+  const root = join(plugin, "skills", "taube-docs");
+  const index = join(root, "SKILL.md");
+  const references = join(root, "references");
+  const guides = [
+    "cli.md",
+    "installation.md",
+    "discovery-notes.md",
+    "resume.md",
+  ];
+  const files = [index];
+  for (const guide of guides) {
+    const file = join(references, guide);
+    expect(readFileSync(index, "utf8")).toContain(`(references/${guide})`);
+    expect(readFileSync(file, "utf8")).toBe(
+      readFileSync(join(repo, "docs", guide), "utf8"),
+    );
+    files.push(file);
+  }
+  for (const file of files) {
+    const contents = readFileSync(file, "utf8");
+    for (const [, path] of contents.matchAll(/\]\(([^)#]+)(?:#[^)]*)?\)/g)) {
+      if (/^https?:/.test(path)) continue;
+      const target = realpathSync(resolve(dirname(file), path));
+      expect(relative(root, target).startsWith("..")).toBe(false);
+    }
+  }
+});
+
 nativeTest(
-  "Codex lists the enabled skill after installation",
+  "Codex lists the enabled skills after installation",
   () => {
     withHostConfig((home) => {
       const env = { ...process.env, HOME: home, CODEX_HOME: home };
@@ -103,20 +163,21 @@ nativeTest(
       const skills = JSON.parse(
         run(["node", "--experimental-strip-types", probe], home, env),
       );
-      expect(skills).toContainEqual(
-        expect.objectContaining({
-          name: `taube:${skill}`,
-          enabled: true,
-          pluginId: marketplace,
-        }),
-      );
+      for (const skill of skillNames)
+        expect(skills).toContainEqual(
+          expect.objectContaining({
+            name: `taube:${skill}`,
+            enabled: true,
+            pluginId: marketplace,
+          }),
+        );
     });
   },
   30_000,
 );
 
 nativeTest(
-  "Claude Code validates and loads the installed skill",
+  "Claude Code validates and loads the installed skills",
   () => {
     withHostConfig((home) => {
       const env = {
@@ -139,14 +200,15 @@ nativeTest(
         home,
         env,
       );
-      expect(details).toMatch(/Skills \(1\)\s+taube-dispatch/);
+      expect(details).toContain("Skills (3)");
+      for (const skill of skillNames) expect(details).toContain(skill);
     });
   },
   30_000,
 );
 
 nativeTest(
-  "Grok Build discovers the skill from the installed native plugin",
+  "Grok Build discovers the skills from the installed native plugin",
   () => {
     withHostConfig((home) => {
       const env = { ...process.env, HOME: home, GROK_HOME: home };
@@ -155,15 +217,16 @@ nativeTest(
       const inventory = JSON.parse(
         run(["grok", "inspect", "--json"], home, env),
       );
-      expect(inventory.skills).toContainEqual(
-        expect.objectContaining({
-          name: skill,
-          source: expect.objectContaining({
-            type: "plugin",
-            plugin_name: "taube",
+      for (const skill of skillNames)
+        expect(inventory.skills).toContainEqual(
+          expect.objectContaining({
+            name: skill,
+            source: expect.objectContaining({
+              type: "plugin",
+              plugin_name: "taube",
+            }),
           }),
-        }),
-      );
+        );
     });
   },
   30_000,

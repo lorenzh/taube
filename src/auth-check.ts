@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { stripVTControlCharacters } from "node:util";
 import { recordAuth } from "./auth-state.ts";
+import { taubeChildEnv } from "./home.ts";
 import type { Target } from "./targets.ts";
 
 function probe(target: Target["id"], command: string, args: string[]) {
@@ -15,7 +16,7 @@ function probe(target: Target["id"], command: string, args: string[]) {
           killSignal: "SIGKILL",
           maxBuffer: 128 * 1024,
           windowsHide: true,
-          env: { ...process.env, NO_COLOR: "1" },
+          env: { ...taubeChildEnv(), NO_COLOR: "1" },
         },
         (error, stdout, stderr) => {
           if (error && (error.killed || error.signal || error.code !== 1)) {

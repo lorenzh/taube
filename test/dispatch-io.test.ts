@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const peer = resolve(import.meta.dir, "../fixtures/agent.ts");
@@ -68,6 +69,7 @@ async function startCli(
       cwd: workspace,
       env: {
         ...process.env,
+        ...detectedCallerEnv,
         HOME: home,
         LOSOFT_TAUBE_HOME: join(home, "state"),
         TAUBE_FIXTURE_SIGNED_OUT: signedOut ? "1" : undefined,

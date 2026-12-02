@@ -2,6 +2,7 @@ import { type ChildProcess, fork } from "node:child_process";
 import { on } from "node:events";
 import { stat } from "node:fs/promises";
 import type { DirectOptions } from "./direct-session.ts";
+import { taubeChildEnv } from "./home.ts";
 import { readPrompt } from "./prompt.ts";
 import type { Target } from "./targets.ts";
 
@@ -41,6 +42,7 @@ export async function dispatchDetached(
 
   const worker = fork(new URL(entry), ["_dispatch-worker"], {
     detached: true,
+    env: taubeChildEnv(),
     stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
   try {

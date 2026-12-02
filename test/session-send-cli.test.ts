@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SessionRecord } from "../src/sessions.ts";
+import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const peer = resolve(import.meta.dir, "../fixtures/session-send-agent.ts");
@@ -91,11 +92,10 @@ async function startCli(
       cwd: invocation,
       env: {
         ...process.env,
+        ...detectedCallerEnv,
         HOME: home,
         LOSOFT_TAUBE_HOME: state,
         TAUBE_DISPATCHER: dispatcher,
-        CODEX_THREAD_ID: undefined,
-        CLAUDE_CODE_SESSION_ID: undefined,
         TAUBE_TEST_SEND_TRACE: trace,
         TAUBE_TEST_SEND_RELEASE: release,
       },

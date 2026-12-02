@@ -1,6 +1,15 @@
 import { execFile } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { parseArgs } from "node:util";
+import {
+  CallerError,
+  type CallerFlags,
+  callerOptions,
+  parseCallerFlags,
+  type ResolvedCaller,
+  resolveCaller,
+} from "./caller.ts";
+import { taubeChildEnv } from "./home.ts";
 import { promptSource, readPrompt } from "./prompt.ts";
 import { compactSession, sendSessionMessage } from "./session-channel.ts";
 import { watchSessions } from "./session-watch.ts";
@@ -8,11 +17,12 @@ import {
   findSessionByRequestId,
   listSessions,
   matchesStatus,
+  type SessionRecord,
 } from "./sessions.ts";
 import { targets } from "./targets.ts";
 
-export function findDispatcherProject(cwd: string): Promise<string> {
-  const env = { ...process.env };
+function findDispatcherProject(cwd: string): Promise<string> {
+  const env = taubeChildEnv();
   // Discover the repository from the invocation directory.
   delete env.GIT_DIR;
   delete env.GIT_WORK_TREE;
@@ -30,7 +40,19 @@ export function findDispatcherProject(cwd: string): Promise<string> {
   });
 }
 
-export function currentDispatcher(explicit?: string): string | null {
+export async function dispatchProvenance(caller: ResolvedCaller) {
+  const dispatcherCwd = process.cwd();
+  return {
+    caller,
+    dispatcherCwd,
+    dispatcherProject: await findDispatcherProject(dispatcherCwd),
+  };
+}
+
+export function currentDispatcher(
+  explicit?: string,
+  caller?: ResolvedCaller,
+): string | null {
   if (explicit !== undefined) {
     if (!explicit.trim())
       throw new Error("--dispatcher needs a non-empty value");
@@ -41,7 +63,22 @@ export function currentDispatcher(explicit?: string): string | null {
   const claude = process.env.CLAUDE_CODE_SESSION_ID?.trim();
   if (codex && !claude) return `codex:${codex}`;
   if (claude && !codex) return `claude:${claude}`;
+  if (caller?.source === "provided")
+    return `${caller.host}:${caller.conversationId}`;
   return null;
+}
+
+export function printPreflightFailure(error: unknown) {
+  console.log(
+    JSON.stringify({
+      sessionId: null,
+      status: "failed",
+      exitCode: 1,
+      error: error instanceof Error ? error.message : String(error),
+      ...(error instanceof CallerError ? { errorCode: error.code } : {}),
+      text: "",
+    }),
+  );
 }
 
 const scopeOptions = {
@@ -50,11 +87,13 @@ const scopeOptions = {
   all: { type: "boolean" },
 } as const;
 
-function sessionScope(values: {
+type DispatcherFlags = {
   dispatcher?: string;
   mine?: boolean;
   all?: boolean;
-}) {
+};
+
+function sessionScope(values: DispatcherFlags) {
   if (
     [values.mine, values.all, values.dispatcher !== undefined].filter(Boolean)
       .length > 1
@@ -68,14 +107,40 @@ function sessionScope(values: {
   return dispatcher;
 }
 
+function readScope(values: DispatcherFlags & CallerFlags) {
+  const identity = parseCallerFlags(values);
+  if (!identity) return { dispatcher: sessionScope(values) };
+  if (values.mine || values.all || values.dispatcher !== undefined)
+    throw new Error(
+      "Choose one scope: the caller pair, --mine, --dispatcher ID or --all.",
+    );
+  const { host, conversationId } = identity;
+  const legacyDispatcher = `${host}:${conversationId}`;
+  return {
+    dispatcher: null,
+    matchesCaller(session: SessionRecord) {
+      if (!Object.hasOwn(session, "caller"))
+        return session.dispatcher === legacyDispatcher;
+      const { caller } = session;
+      return (
+        (caller?.source === "detected" || caller?.source === "provided") &&
+        caller.host === host &&
+        caller.conversationId === conversationId
+      );
+    },
+  };
+}
+
 async function resolveSession(
   dispatcher: string | null,
   id: string | undefined,
   requestId: string | undefined,
+  matchesCaller?: (session: SessionRecord) => boolean,
 ) {
   if (requestId !== undefined && !requestId.trim())
     throw new Error("--request-id needs a non-empty value");
-  const sessions = await listSessions();
+  const stored = await listSessions();
+  const sessions = matchesCaller ? stored.filter(matchesCaller) : stored;
   const session =
     requestId === undefined
       ? sessions.find(
@@ -100,6 +165,7 @@ async function resumeSession(
     args,
     allowPositionals: true,
     options: {
+      ...callerOptions,
       dispatcher: scopeOptions.dispatcher,
       mine: scopeOptions.mine,
       "request-id": { type: "string", multiple: true },
@@ -123,9 +189,10 @@ async function resumeSession(
         `Usage: taube sessions ${command} (ID | --request-id NAME)`,
       );
     const prompt = promptSource(values.prompt, values["prompt-file"]);
+    const caller = resolveCaller(process.env, values);
     if (values.mine && values.dispatcher !== undefined)
       throw new Error("Choose one of --mine or --dispatcher ID.");
-    const dispatcher = currentDispatcher(values.dispatcher);
+    const dispatcher = currentDispatcher(values.dispatcher, caller);
     if (dispatcher === null)
       throw new Error(
         `Could not identify the current dispatcher. Use --dispatcher ID to ${command} a session.`,
@@ -142,15 +209,13 @@ async function resumeSession(
       throw new Error("The source has no absolute working directory.");
     const target = targets.find(({ id }) => id === source.target);
     if (!target) throw new Error(`Unknown source target: ${source.target}.`);
-    const dispatcherCwd = process.cwd();
     const { runDirectAcp } = await import("./direct-acp.ts");
     return runDirectAcp(target, {
       ...prompt,
       output,
       cwd: source.cwd,
       dispatcher,
-      dispatcherCwd,
-      dispatcherProject: await findDispatcherProject(dispatcherCwd),
+      ...(await dispatchProvenance(caller)),
       resume: {
         sourceId: source.id,
         acpSessionId: source.acpSessionId,
@@ -158,16 +223,7 @@ async function resumeSession(
       },
     });
   } catch (error) {
-    if (output === "json")
-      console.log(
-        JSON.stringify({
-          sessionId: null,
-          status: "failed",
-          exitCode: 1,
-          error: error instanceof Error ? error.message : String(error),
-          text: "",
-        }),
-      );
+    if (output === "json") printPreflightFailure(error);
     throw error;
   }
 }
@@ -266,6 +322,7 @@ async function showTurns(args: string[], help: string) {
     allowPositionals: true,
     options: {
       ...scopeOptions,
+      ...callerOptions,
       "request-id": { type: "string", multiple: true },
       watch: { type: "boolean" },
       help: { type: "boolean", short: "h" },
@@ -282,13 +339,18 @@ async function showTurns(args: string[], help: string) {
     (id !== undefined && !id.trim())
   )
     throw new Error(
-      "Usage: taube sessions turns (ID | --request-id NAME) [--watch] [--dispatcher ID | --mine | --all]",
+      "Usage: taube sessions turns (ID | --request-id NAME) [--watch] [--dispatcher ID | --mine | --all | --caller-harness NAME --caller-session-id ID]",
     );
-  const dispatcher = sessionScope(values);
-  const session = await resolveSession(dispatcher, id, requestIds[0]);
+  const { dispatcher, matchesCaller } = readScope(values);
+  const session = await resolveSession(
+    dispatcher,
+    id,
+    requestIds[0],
+    matchesCaller,
+  );
   const { turnHistory } = await import("./turn-history.ts");
   return streamJson((signal) =>
-    turnHistory(session, { watch: !!values.watch, signal }),
+    turnHistory(session, { watch: !!values.watch, signal, matchesCaller }),
   );
 }
 
@@ -364,22 +426,28 @@ export async function showSessions(args: string[], help: string) {
     return queueFollowUp(args[0], args.slice(1), help);
   if (args[0] === "wait") return waitSessions(args.slice(1), help);
   const watching = args[0] === "watch";
-  const { values } = parseArgs({
-    args: watching || args[0] === "list" ? args.slice(1) : args,
-    options: {
-      ...scopeOptions,
-      status: { type: "string" },
-      id: { type: "string" },
-      "request-id": { type: "string" },
-      once: { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    },
-  });
+  const sessionArgs = watching || args[0] === "list" ? args.slice(1) : args;
+  const options = {
+    ...scopeOptions,
+    status: { type: "string" },
+    id: { type: "string" },
+    "request-id": { type: "string" },
+    once: { type: "boolean" },
+    help: { type: "boolean", short: "h" },
+  } as const;
+  const { values } = watching
+    ? parseArgs({ args: sessionArgs, options })
+    : parseArgs({
+        args: sessionArgs,
+        options: { ...options, ...callerOptions },
+      });
   if (values.help) {
     console.log(help);
     return 0;
   }
-  const dispatcher = sessionScope(values);
+  const { dispatcher, matchesCaller } = watching
+    ? { dispatcher: sessionScope(values), matchesCaller: undefined }
+    : readScope(values);
   const statuses = [
     "running",
     "finished",
@@ -413,6 +481,7 @@ export async function showSessions(args: string[], help: string) {
   const sessions = (await listSessions()).filter(
     (session) =>
       (dispatcher === null || session.dispatcher === dispatcher) &&
+      (!matchesCaller || matchesCaller(session)) &&
       matchesStatus(session, status),
   );
   console.log(JSON.stringify({ sessions }, null, 2));

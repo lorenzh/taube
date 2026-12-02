@@ -8,11 +8,15 @@ bun run check
 bun test
 ```
 
+To test home resolution in a dev build, run `taube --print-home` with that build on PATH. Use the exit status to check support independently of the package version.
+
 To run installation checks for Codex, Claude Code, and Grok Build, put `codex`, `claude`, and `grok` on your `PATH`. The tests use isolated configuration directories and do not send model prompts.
 
 ```sh
 TAUBE_TEST_NATIVE_PLUGINS=1 bun test test/plugins.test.ts
 ```
+
+Edit the CLI, installation, discovery, and session follow-up guides in `plugins/taube/skills/taube-docs/references/`. The standalone installer copies that directory with the skill. The corresponding files under `docs/` link to the same guides.
 
 Contributions go through pull requests. CI checks the build, types, formatting, tests, and synchronized patch versions.
 

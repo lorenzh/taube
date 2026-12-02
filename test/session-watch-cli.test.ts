@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SessionRecord } from "../src/sessions.ts";
+import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const peer = resolve(import.meta.dir, "../fixtures/agent.ts");
@@ -50,11 +51,10 @@ async function startCli(args: string[], dispatcher?: string, input = "") {
       cwd: workspace,
       env: {
         ...process.env,
+        ...detectedCallerEnv,
         HOME: home,
         LOSOFT_TAUBE_HOME: join(home, "state"),
         TAUBE_DISPATCHER: dispatcher,
-        CODEX_THREAD_ID: undefined,
-        CLAUDE_CODE_SESSION_ID: undefined,
         TAUBE_FIXTURE_SIGNED_OUT: undefined,
       },
       timeout: 15_000,
