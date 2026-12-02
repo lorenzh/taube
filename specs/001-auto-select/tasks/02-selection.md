@@ -2,7 +2,7 @@
 
 **Origin:** plan
 **Path:** normal
-**Status:** incomplete
+**Status:** incomplete — accepted by the owner with known defects C3/C7 and C4 (spec A3); verifier verdict unchanged
 **Verify attempts:** 4 / 4 (one extra attempt granted, A2)
 **Compiled against constitution ratified:** no constitution exists
 **Complexity:** medium — new, mostly pure modules

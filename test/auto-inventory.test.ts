@@ -12,6 +12,7 @@ import { delimiter, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import * as adapters from "../src/adapter.ts";
 import { getInventory } from "../src/auto/inventory.ts";
+import { filterRungs } from "../src/auto/select.ts";
 import { discoverModels } from "../src/model-discovery.ts";
 import { targets } from "../src/targets.ts";
 
@@ -71,6 +72,7 @@ describe.skipIf(process.platform === "win32")(
         launcher(bin, claude.launcher, "claude"),
       ]);
       const env = {
+        HOME: cwd,
         PATH: bin,
         CODEX_PATH: "codex-one",
         LOSOFT_TAUBE_HOME: home,
@@ -217,7 +219,9 @@ describe.skipIf(process.platform === "win32")(
         const failed = await getInventory(codex, cwd, {
           refresh: failure === "failed refresh",
         });
-        expect(failed.reason).toBe("inventory_unavailable");
+        expect(failed.reason).toBe(
+          failure === "missing launcher" ? "inventory_unavailable" : undefined,
+        );
         if (failure !== "missing launcher")
           expect(failed.discovery.efforts["fast[effort=high]"]).toBeNull();
 
@@ -235,6 +239,228 @@ describe.skipIf(process.platform === "win32")(
         }
         expect(await launches("recovered")).toBe(4);
         expect(await launches("claude")).toBe(2);
+      },
+    );
+
+    const models = ["standard-id", "fast[effort=high]", "basic"];
+    const ladder = models.map((model, i) => ({
+      target: codex.id,
+      id: model,
+      model,
+      effort: ["low", "high", null][i],
+    }));
+    // Keep the existing peer's changing selector IDs and asynchronous updates.
+    async function failSwitch(model: string, action: string) {
+      const fixture = await readFile(peer, "utf8");
+      const source = fixture
+        .replace(
+          'scenario === "effort-failure" && params.value === fast.value',
+          `params.value === ${JSON.stringify(model)}`,
+        )
+        .replace(
+          'send(id, { error: { code: -32602, message: "Failed model switch" } });',
+          action,
+        );
+      process.env.TAUBE_TEST_PEER = join(cwd, "peer.ts");
+      await writeFile(process.env.TAUBE_TEST_PEER, source);
+    }
+
+    for (const [label, action] of [
+      ["error", 'send(id, {error:{code:-32602,message:"failed"}})'],
+      ["non-array snapshot", "send(id, {result:{configOptions:{}}})"],
+      ["missing selector", "send(id, {result:{configOptions:[]}})"],
+      [
+        "missing current value",
+        "send(id, {result:{configOptions:[{...effortSnapshot(params.value)[0],currentValue:null}]}})",
+      ],
+      [
+        "invalid effort current value",
+        "send(id,{result:{configOptions:[effortSnapshot(params.value)[0],{...modern.configOptions[2],currentValue:42}]}})",
+      ],
+      [
+        "wrong model confirmation",
+        "send(id,{result:{configOptions:effortSnapshot('a-different-model')}})",
+      ],
+      [
+        "malformed asynchronous snapshot",
+        `writeSync(1, JSON.stringify({jsonrpc:"2.0",method:"session/update",params:{sessionId,update:{sessionUpdate:"config_option_update",configOptions:{}}}})+"\\n"); send(id,{result:{}})`,
+      ],
+      [
+        "invalid selector choices",
+        "send(id, {result:{configOptions:[{...effortSnapshot(params.value)[0],options:false}]}})",
+      ],
+      [
+        "invalid effort ID",
+        "send(id, {result:{configOptions:[effortSnapshot(params.value)[0],{...modern.configOptions[2], options:[{value:3}]}]}})",
+      ],
+    ]) {
+      test.each(models)(
+        `${label} for %s keeps the other models eligible`,
+        async (model) => {
+          await failSwitch(model, action);
+          const result = await getInventory(codex, cwd);
+          expect(result.reason).toBeUndefined();
+          expect(
+            filterRungs(ladder, {}, {}, { codex: result }).map(
+              (r) => r.reasons,
+            ),
+          ).toEqual(
+            models.map((id) => (id === model ? ["effort_unknown"] : [])),
+          );
+          expect(result.discovery.efforts).toEqual({
+            "standard-id": ["low"],
+            "fast[effort=high]": ["high"],
+            basic: [],
+            [model]: null,
+          });
+          expect(
+            (await readFile(join(trace, "codex"), "utf8")).match(
+              /session\/set_config_option/g,
+            ),
+          ).toHaveLength(3);
+        },
+      );
+    }
+
+    test.each([
+      ["malformed effort selector", 'configOptions[1].type = "unsupported"'],
+      [
+        "unlisted current model",
+        "configOptions[0].options = [standard, effortModels[2]]",
+      ],
+    ])("renamed selector survives %s", async (_, mutation) => {
+      const fixture = await readFile(peer, "utf8");
+      const source = fixture.replace(
+        "const configOptions = effortSnapshot(params.value);",
+        `$&\nif (params.value === fast.value) { ${mutation} }`,
+      );
+      process.env.TAUBE_TEST_PEER = join(cwd, "peer.ts");
+      await writeFile(process.env.TAUBE_TEST_PEER, source);
+      const result = await getInventory(codex, cwd);
+      expect(result.discovery.efforts).toEqual({
+        "standard-id": ["low"],
+        "fast[effort=high]": null,
+        basic: [],
+      });
+      expect(
+        filterRungs(ladder, {}, {}, { codex: result }).map((r) => r.reasons),
+      ).toEqual([[], ["effort_unknown"], []]);
+    });
+
+    test.each([
+      { models: [] },
+      { currentModelId: null },
+      { models: { currentModelId: 9 } },
+      false,
+    ])(
+      "malformed legacy model confirmation leaves its sibling eligible",
+      async (reply) => {
+        const source = (await readFile(peer, "utf8")).replace(
+          "send(id, { result: { currentModelId: params.modelId } });",
+          `send(id, {result: params.modelId==="legacy-id" ? ${JSON.stringify(reply)} : {currentModelId:params.modelId}});`,
+        );
+        process.env.TAUBE_TEST_PEER = join(cwd, "legacy.ts");
+        await writeFile(process.env.TAUBE_TEST_PEER, source);
+        await launcher(bin, codex.launcher, "codex", "legacy");
+        const result = await getInventory(codex, cwd);
+        expect(result.reason).toBeUndefined();
+        expect(result.discovery.efforts).toEqual({
+          "legacy-id": null,
+          "other-id": [],
+        });
+      },
+    );
+    test("invalid legacy effort metadata does not poison the next acknowledgement", async () => {
+      const source = (await readFile(peer, "utf8")).replace(
+        "send(id, { result: { currentModelId: params.modelId } });",
+        'send(id,{result:params.modelId==="legacy-id"?{configOptions:[{...modern.configOptions[2],options:null}]}:{currentModelId:params.modelId}});',
+      );
+      process.env.TAUBE_TEST_PEER = join(cwd, "legacy.ts");
+      await writeFile(process.env.TAUBE_TEST_PEER, source);
+      await launcher(bin, codex.launcher, "codex", "legacy");
+      const result = await getInventory(codex, cwd);
+      expect(result.discovery.efforts).toEqual({
+        "legacy-id": null,
+        "other-id": [],
+      });
+    });
+    test("unusable model selector in session metadata invalidates the probe", async () => {
+      const source = (await readFile(peer, "utf8")).replace(
+        "id: selectorId,",
+        "id: null,",
+      );
+      process.env.TAUBE_TEST_PEER = join(cwd, "session.ts");
+      await writeFile(process.env.TAUBE_TEST_PEER, source);
+      expect((await getInventory(codex, cwd)).reason).toBe(
+        "inventory_unavailable",
+      );
+      expect(await readdir(home)).toEqual([]);
+    });
+    test.each([
+      "deadline",
+      "interrupt",
+      "exit",
+      "disconnect",
+      "session",
+      "launch",
+    ])(
+      "%s invalidates the target and evicts its cached success",
+      async (failure) => {
+        await getInventory(codex, cwd);
+        const controller = new AbortController();
+        const timer = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+          expect(ms).toBe(60_000);
+          return failure === "deadline"
+            ? controller.signal
+            : new AbortController().signal;
+        });
+        try {
+          if (failure === "session")
+            await launcher(bin, codex.launcher, "codex", "auth-required");
+          else if (failure === "launch")
+            await writeFile(
+              join(bin, codex.launcher),
+              "#!/missing-interpreter\n",
+            );
+          else
+            await failSwitch(
+              models[1],
+              failure === "exit"
+                ? "process.exit(1)"
+                : failure === "disconnect"
+                  ? 'require("node:fs").closeSync(1)'
+                  : 'log("blocked")',
+            );
+          const pending = getInventory(codex, cwd, {
+            refresh: true,
+            signal: failure === "interrupt" ? controller.signal : undefined,
+          });
+          if (failure === "deadline" || failure === "interrupt") {
+            try {
+              for (let i = 0; i < 200; i++) {
+                if (
+                  (await readFile(join(trace, "codex"), "utf8")).includes(
+                    "blocked",
+                  )
+                )
+                  break;
+                await delay(10);
+              }
+            } finally {
+              controller.abort();
+            }
+          }
+          const result = await pending;
+          if (!["session", "launch"].includes(failure))
+            expect(result.discovery.efforts[models[0]]).toEqual(["low"]);
+          expect(result.reason).toBe("inventory_unavailable");
+          expect(() => filterRungs(ladder, {}, {}, { codex: result })).toThrow(
+            /standard-id: inventory_unavailable[\s\S]*fast\[effort=high\]: inventory_unavailable[\s\S]*basic: inventory_unavailable/,
+          );
+          expect(await readdir(join(home, "inventory"))).not.toContain("codex");
+        } finally {
+          timer.mockRestore();
+        }
       },
     );
 

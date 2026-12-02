@@ -42,6 +42,34 @@ BRIEF
 | `--effort LEVEL` | Target session default | An effort value advertised by the target adapter. |
 | `--dispatcher ID` | Calling session identity, when available | Associate this dispatch with a caller so it can find its own work later. |
 
+## Experimental automatic selection configuration
+
+Automatic selection reads `config.json` in the Taube home. Its configuration and records can change incompatibly or be removed in any release without migration.
+
+```json
+{
+  "auto": {
+    "ladder": [
+      { "id": "quick", "target": "codex", "model": "example-model", "effort": "low" },
+      { "id": "deep", "target": "claude", "model": "another-model", "effort": null }
+    ],
+    "start": { "easy": "quick", "medium": "quick", "hard": "deep" },
+    "adapters": {
+      "profile": {
+        "type": "openai-compatible",
+        "baseUrl": "https://provider.example/v1",
+        "model": "profile-model",
+        "keyEnv": "PROFILE_API_KEY"
+      }
+    }
+  }
+}
+```
+
+List rungs from cheapest to most expensive. Give each a unique ID and use model and effort IDs advertised by its target. Use `null` for a model with no effort option. Each difficulty names its starting rung.
+
+The profile adapter sends the complete brief from the command line, file or stdin, a profiling instruction, and the required answer schema to the provider’s `/chat/completions` endpoint. Set the bearer key in the environment variable named by `keyEnv`. Only the variable name belongs in the file.
+
 ## List sessions
 
 By default, `taube sessions` lists the work started by the calling conversation, across working directories. `--mine` makes that default explicit. Use `--dispatcher ID` to look up another dispatcher, or `--all` for all dispatches in the same Taube home. Each view accepts a status filter.

@@ -1,6 +1,6 @@
 ## In one minute
 
-- **Stand: unvollständig.** Nur Aufgabe 1 (Inventar der Efforts) ist gebaut. Aufgabe 2 hat auch den zusätzlichen vierten Versuch nicht bestanden; `dispatch auto` gibt es noch nicht.
+- **Stand: im Bau.** Inventar sowie Konfiguration, Einstufung und Auswahl sind auf dem Branch, die zweite Aufgabe mit zwei bekannten Mängeln. `dispatch auto` gibt es noch nicht.
 - **Was sich ändert:** `taube dispatch auto` wählt Harness, Modell und Effort selbst. Es geht auch teilweise: `dispatch codex --model auto` oder ein festes Modell mit `--effort auto`.
 - **Dein Brief verlässt dafür den Rechner:** Ein Modell bei einem von dir konfigurierten Anbieter stuft ihn ein, mit einem Aufruf und bei ungültiger Antwort einem zweiten (Art, Schwierigkeit, Fehlerkosten, Bedarf, Abnahmekriterien). Wer das ist, legst du in der Config fest: ein Harness mit einem Modell deiner Wahl (Adapter `acp`, etwa Codex mit `gpt-6-luna` oder Claude mit `haiku`, ohne eigenen Key) oder ein Anbieter über API-Key (Adapter `openai-compatible`).
 - **Danach entscheidet eine feste Regel ohne Modell:** Du legst eine Leiter aus Stufen von billig nach teuer fest und je Schwierigkeit eine Startstufe. Taube nimmt die Startstufe, bei unsicherer Einstufung eine Schwierigkeit höher, bei hohen Fehlerkosten die teuerste. Stufen, die gerade nicht laufen können, fallen vorher weg; dann rückt die nächste teurere nach, und wenn es keine teurere gibt, die teuerste verbliebene.
@@ -16,7 +16,7 @@ Full behaviour contract: [spec.md, "Behaviour after the change"](https://github.
 
 ## Status
 
-**Incomplete. Draft, not ready for review or merge.** Spec approved on 2026-12-02 (`6d5ecf8`, execution agreement variant A) and amended by A1 (`acp` decision adapter, confirmed by the owner, not cold-challenged).
+**In progress. Draft, not ready for review or merge.** Spec approved on 2026-12-02 (`6d5ecf8`, execution agreement variant A) and amended by A1 (`acp` decision adapter, confirmed by the owner, not cold-challenged).
 
 ## What changes
 
@@ -27,18 +27,18 @@ On this branch: `taube surfaces --models --efforts` and a cached effort inventor
 | Task | State |
 |---|---|
 | 01 effort inventory | done, verified on attempt 3 (`f36a9d6`) |
-| 02 configuration, profile, selection | **incomplete**, 4 of 4 attempts rejected (one extra granted, A2); code not committed, saved as `evidence/task02-attempt4.patch` |
+| 02 configuration, profile, selection | committed with two known defects accepted by the owner (A3) after 4 rejected attempts |
 | 03 record store and `taube records` | not started |
 | 04 `dispatch auto` | not started |
 | 05 measures | not started |
 | 06 `acp` decision adapter | not started |
 
-## Unmet checks (task 02, attempt 4)
+## Known defects (task 02, accepted by the owner)
 
 - C3, C7: a provider answer with valid content but a non-string `model` field (`42` in the probe) is retried and rejected instead of using the configured model ID.
 - C4: a model switch reply without `currentValue` leaves a stale selector ID, so the next, healthy model gets `effort_unknown`.
 
-`bun run check`, `bun run build` and `bun test` (324 pass, 3 skip, 0 fail) passed on the uncommitted attempt 4 tree. Not checked: live providers and adapters, Windows.
+`bun run check`, `bun run build` and `bun test` (324 pass, 3 skip, 0 fail) passed on the committed tree. Not checked: live providers and adapters, Windows.
 
 ## Execution decisions
 

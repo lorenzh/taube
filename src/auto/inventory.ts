@@ -22,7 +22,7 @@ type EffortDiscovery = ModelDiscovery & {
   efforts: Record<string, string[] | null>;
   effortError?: string;
 };
-type Inventory = {
+export type Inventory = {
   discovery: EffortDiscovery;
   reason?: "inventory_unavailable";
 };
@@ -107,8 +107,8 @@ async function evictTarget(directory: string) {
 
 function modelSelector(options: SessionConfigOption[]) {
   return (
-    options.find((option) => option.id === "model") ??
-    options.find((option) => option.category === "model")
+    options.find((option) => option?.id === "model") ??
+    options.find((option) => option?.category === "model")
   );
 }
 
@@ -129,8 +129,68 @@ function effortIds(options: SessionConfigOption[], target: Target) {
       ? entry.options.map((choice) => choice.value)
       : [entry.value],
   );
-  if (!validIds(ids)) throw new Error("Invalid effort IDs.");
+  if (!validIds(ids) || !validIds([selector.currentValue]))
+    throw new Error("Invalid effort IDs.");
   return [...new Set(ids)];
+}
+
+// Keep the last confirmed snapshot available to address the next switch.
+function switchedOptions(
+  model: string,
+  previous: SessionConfigOption[],
+  modern: boolean,
+  response: ModelSwitchResponse,
+  update: SessionConfigOption[] | undefined,
+  target: Target,
+): SessionConfigOption[] {
+  if (!response || typeof response !== "object" || Array.isArray(response))
+    throw new Error("Invalid model switch reply.");
+  const snapshot = Object.hasOwn(response, "configOptions")
+    ? response.configOptions
+    : update;
+  if (!modern) {
+    if (
+      (Object.hasOwn(response, "models") &&
+        response.models?.currentModelId !== model) ||
+      (Object.hasOwn(response, "currentModelId") &&
+        response.currentModelId !== model)
+    )
+      throw new Error("Model switch was not confirmed.");
+    if (snapshot === undefined && !effortIds(previous, target).length)
+      return previous;
+  }
+  if (!Array.isArray(snapshot))
+    throw new Error("Invalid configuration snapshot.");
+  const current = modelSelector(snapshot);
+  if (
+    (modern || current) &&
+    (current?.type !== "select" ||
+      !validIds([current.id]) ||
+      current.currentValue !== model)
+  )
+    throw new Error("Model switch was not confirmed.");
+  return snapshot;
+}
+
+function confirmedEffortIds(
+  snapshot: SessionConfigOption[],
+  model: string,
+  target: Target,
+) {
+  if (
+    !snapshot.every(
+      (o) =>
+        o &&
+        typeof o.id === "string" &&
+        o.id.trim() &&
+        (o.type === "select" || o.type === "boolean"),
+    )
+  )
+    throw new Error("Invalid configuration snapshot.");
+  const advertised = advertisedModelIds({ configOptions: snapshot });
+  if (advertised && !advertised.includes(model))
+    throw new Error("Model switch was not confirmed.");
+  return effortIds(snapshot, target);
 }
 
 async function probeEfforts(
@@ -142,7 +202,7 @@ async function probeEfforts(
   signal: AbortSignal,
 ) {
   let sessionId: string;
-  let options: SessionConfigOption[] = [];
+  let update: SessionConfigOption[] | undefined;
   await probeSession(
     adapter,
     cwd,
@@ -150,7 +210,14 @@ async function probeEfforts(
     async (agent) => {
       const session = await openSession(agent, cwd);
       sessionId = session.sessionId;
-      options = session.configOptions ?? [];
+      let options = session.configOptions ?? [];
+      let selector = modelSelector(options);
+      if (
+        selector &&
+        (selector.type !== "select" ||
+          !validIds([selector.id, selector.currentValue]))
+      )
+        throw new Error("Invalid initial model selector.");
       result.modeIds = advertisedModeIds(session);
       result.modelIds = advertisedModelIds(session);
       if (!result.modelIds) {
@@ -163,10 +230,10 @@ async function probeEfforts(
       );
       for (const model of result.modelIds) {
         signal.throwIfAborted();
+        update = undefined;
+        let response: ModelSwitchResponse;
         try {
-          const before = options;
-          const selector = modelSelector(options);
-          const response: ModelSwitchResponse | null = selector
+          response = selector
             ? await agent.request("session/set_config_option", {
                 sessionId,
                 configId: selector.id,
@@ -176,22 +243,27 @@ async function probeEfforts(
                 sessionId,
                 modelId: model,
               });
-          // A bare acknowledgement may follow a session/update containing the snapshot.
-          options = response?.configOptions ?? options;
-          const current = modelSelector(options);
-          const confirmed =
-            current?.type === "select"
-              ? current.currentValue
-              : (response?.models?.currentModelId ?? response?.currentModelId);
-          if (confirmed && confirmed !== model)
-            throw new Error("Model switch was not confirmed.");
-          if (
-            !response?.configOptions &&
-            before === options &&
-            (selector || effortIds(options, target).length)
-          )
-            throw new Error("Missing model configuration snapshot.");
-          result.efforts[model] = effortIds(options, target);
+        } catch (error) {
+          // A JSON-RPC error reply belongs to this model. A broken connection
+          // invalidates the probe, including observations already collected.
+          if (!(error instanceof RequestError)) throw error;
+          result.effortError =
+            "Could not query the effort IDs for every model.";
+          continue;
+        }
+        try {
+          const snapshot = switchedOptions(
+            model,
+            options,
+            Boolean(selector),
+            response,
+            update,
+            target,
+          );
+          // A confirmed switch can rename the selector even if its effort list is malformed.
+          selector = modelSelector(snapshot);
+          result.efforts[model] = confirmedEffortIds(snapshot, model, target);
+          options = snapshot;
         } catch {
           result.effortError =
             "Could not query the effort IDs for every model.";
@@ -199,7 +271,7 @@ async function probeEfforts(
       }
     },
     (id, snapshot) => {
-      if (id === sessionId) options = snapshot;
+      if (id === sessionId) update = snapshot;
     },
   );
 }
@@ -225,6 +297,7 @@ export async function getInventory(
     efforts: {},
   };
   let path: string | undefined;
+  let unavailable = false;
   try {
     signal.throwIfAborted();
     const adapter = await Promise.race([
@@ -251,7 +324,9 @@ export async function getInventory(
       }
     }
     await probeEfforts(adapter, worktree, target, discovery, failure, signal);
+    signal.throwIfAborted();
   } catch (error) {
+    unavailable = true;
     let message = "Could not open an ACP session to discover effort IDs.";
     if (signal.aborted)
       message = deadline.aborted
@@ -269,7 +344,9 @@ export async function getInventory(
   }
   if (discovery.effortError) {
     await evictTarget(directory);
-    return { discovery, reason: "inventory_unavailable" };
+    return unavailable || discovery.modelIds === null
+      ? { discovery, reason: "inventory_unavailable" }
+      : { discovery };
   }
   if (path) await writeCache(directory, path, discovery);
   return { discovery };

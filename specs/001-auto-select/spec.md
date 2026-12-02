@@ -318,6 +318,12 @@ User decisions after approval. The approved version stays `6d5ecf8`; each amendm
 
 **Changes the execution agreement:** Task 02 gets one extra attempt (4 of 4), a targeted correction of the attempt 3 edits. Its verification resumes the attempt 3 verifier session instead of a fresh one. For tasks 02 to 06: A finding blocks a criterion only if it can occur with a real provider, a real harness adapter, or a peer with one simple fault (an error reply, a malformed reply, a missing field, a timeout, a disconnect, a failed start). A finding that needs two or more independent faults at once, a contrived value no real system sends, or state changing in the middle of an operation is recorded as a `carry` note for the branch review and does not fail the task.
 
+### A3 (2026-12-02): task 02 accepted with two known defects
+
+**Source:** User, 2026-12-02: "1", choosing "accept task 02 with the two known defects" after attempt 4 of 4 was rejected. The verifier verdict stays "not met".
+
+**Changes:** Task 02 is committed and counts as completed for the task order. Known defects, handed to the branch review: (C3/C7) a provider answer with valid content and a non-string `model` field is rejected instead of using the configured model ID (`src/auto/decision.ts` around line 72); (C4) a model switch reply without `currentValue` leaves a stale selector ID, so the next model gets `effort_unknown` (`src/auto/inventory.ts` around line 164). Tasks 03 to 06 are verified by fresh sessions at effort high with the blocking bar of A2.
+
 ## Execution decisions
 
 Agent decisions after approval; the approved version stays `6d5ecf8`.
