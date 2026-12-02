@@ -1,6 +1,6 @@
 {
   "name": "taube",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "description": "Dispatch coding agents from the terminal with Taube.",
   "license": "MIT"
 }
