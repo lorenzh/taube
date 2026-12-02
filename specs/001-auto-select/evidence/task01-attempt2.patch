@@ -1,0 +1,1363 @@
+diff --git a/docs/cli.md b/docs/cli.md
+index 3262bfc..150b206 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -3,7 +3,7 @@
+ | Command | What it does |
+ | --- | --- |
+ | `npx @losoft/taube surfaces` | Lists targets, launchers, and the last authentication check as JSON. |
+-| `npx @losoft/taube surfaces [TARGET] --models [--cwd DIR]` | Queries the selected adapter, or every adapter when TARGET is omitted, for model IDs you can pass to `dispatch --model`. |
++| `npx @losoft/taube surfaces [TARGET] --models [--efforts] [--cwd DIR]` | Queries adapters for model IDs. The experimental `--efforts` flag adds effort IDs for each model. |
+ | `npx @losoft/taube dispatch <target> [options]` | Sends an instruction from stdin, `--prompt`, or `--prompt-file` to a fresh target session. |
+ | `npx @losoft/taube sessions [options]` | Lists the current dispatcher’s sessions as JSON, newest first. |
+ | `npx @losoft/taube sessions compact [ID] [options]` | Queues the harness’s advertised context compaction command on a live session. |
+@@ -175,6 +175,12 @@ npx @losoft/taube surfaces --models --cwd "$PWD"
+ 
+ With `--models`, Taube starts each adapter and opens an ACP session to read its model options. It sends no prompt and creates no Taube dispatch record. Each adapter has up to 15 seconds to report its models. The working directory and launcher overrides follow the same rules as `dispatch`. Copy an ID from the target’s `modelIds` array into `dispatch <target> --model ID`. An empty array means the adapter advertised an empty list. A `null` value comes with a `modelError` explaining why the list is unavailable. The other targets still return their results.
+ 
++Add `--efforts` to `--models` to get an `efforts` object for each target. Each key is a model ID. Its value lists the effort IDs the adapter advertises for that model. An empty list means the model has no effort choices. If a model query fails, its value is `null` and the target includes an `effortError`.
++
++Taube has up to 60 seconds per target to discover efforts. The command refreshes successful results in the Taube home inventory. Taube skips the cache for launchers from a local `.acpxrc.json`.
++
++`--efforts` and its inventory are experimental. Taube can change them incompatibly or remove them in any release without migrating configuration or records.
++
+ ## Authentication and permissions
+ 
+ `taube surfaces` reads the last known `authenticated` value and its UTC timestamp, `checkedAt`. A new target starts with `authenticated: false` and `checkedAt: null`, meaning it still needs a check. To refresh one target explicitly, run:
+diff --git a/fixtures/model-agent.ts b/fixtures/model-agent.ts
+index cc57a00..d5a9da6 100644
+--- a/fixtures/model-agent.ts
++++ b/fixtures/model-agent.ts
+@@ -10,6 +10,7 @@ const log = (event: string) =>
+ 
+ const standard = { value: "standard-id", name: "Standard Model" };
+ const fast = { value: "fast[effort=high]", name: "Fast Model" };
++const extended = { value: "extended-id", name: "Extended Model" };
+ const modern = {
+   configOptions: [
+     {
+@@ -68,25 +69,39 @@ const legacy = {
+ const empty = {
+   configOptions: [{ ...modern.configOptions[0], options: [] }],
+ };
++const changingModel = {
++  ...modern.configOptions[0],
++  options: [standard, fast, extended],
++};
+ const advertisements: Record<string, object> = {
+   grouped: { ...legacy, ...modern },
++  efforts: modern,
++  "changing-selector": {
++    configOptions: [changingModel, ...modern.configOptions.slice(1)],
++  },
++  "effort-failure": modern,
++  "stall-efforts": modern,
+   legacy,
+   empty,
+   "no-advertisement": {},
+   "modes-only": { modes: legacy.modes },
+ };
++let modelConfigId = changingModel.id;
+ 
+ function send(id: number, reply: object) {
+   writeSync(1, `${JSON.stringify({ jsonrpc: "2.0", id, ...reply })}\n`);
+ }
+ 
+ log(`spawn ${process.cwd()}`);
++if (scenario?.startsWith("stall-"))
++  log(`pid ${process.pid} env ${process.env.TAUBE_TEST_OMIT ?? "absent"}`);
+ for await (const line of createInterface({ input: process.stdin })) {
+   const { id, method, params } = JSON.parse(line);
+   log(method === "session/new" ? `${method} ${params.cwd}` : method);
+   if (method === "initialize") {
+     send(id, { result: { protocolVersion: 1, agentCapabilities: {} } });
+   } else if (method === "session/new") {
++    if (scenario === "stall-models") continue;
+     if (scenario === "auth-required") {
+       send(id, { error: { code: -32000, message: "Authentication required" } });
+     } else {
+@@ -97,6 +112,69 @@ for await (const line of createInterface({ input: process.stdin })) {
+         },
+       });
+     }
++  } else if (method === "session/set_config_option") {
++    log(`select ${params.configId} ${params.value}`);
++    if (scenario === "stall-efforts") continue;
++    if (scenario === "effort-failure") {
++      send(id, { error: { code: -32603, message: "Private setter error" } });
++      continue;
++    }
++    if (scenario === "changing-selector") {
++      if (params.configId !== modelConfigId) {
++        send(id, { error: { code: -32602, message: "Invalid selector ID" } });
++        continue;
++      }
++      modelConfigId = "model-v2";
++      const effort = params.value === fast.value ? "high" : "max";
++      send(id, {
++        result: {
++          configOptions: [
++            { ...changingModel, id: modelConfigId, currentValue: params.value },
++            modern.configOptions[1],
++            {
++              ...modern.configOptions[2],
++              currentValue: effort,
++              options: [{ value: effort, name: effort }],
++            },
++          ],
++        },
++      });
++      continue;
++    }
++    const [model, mode, effort] = modern.configOptions;
++    const configOptions = [
++      { ...model, currentValue: params.value },
++      mode,
++      {
++        ...effort,
++        currentValue: "high",
++        options: [
++          {
++            group: "levels",
++            name: "Levels",
++            options: [
++              { value: "high", name: "High" },
++              { value: "max", name: "Max" },
++              { value: "high", name: "High alias" },
++            ],
++          },
++        ],
++      },
++    ];
++    writeSync(
++      1,
++      `${JSON.stringify({
++        jsonrpc: "2.0",
++        method: "session/update",
++        params: {
++          sessionId: params.sessionId,
++          update: { sessionUpdate: "config_option_update", configOptions },
++        },
++      })}\n`,
++    );
++    send(id, { result: {} });
++  } else if (method === "session/set_model" && scenario === "legacy") {
++    send(id, { result: { currentModelId: params.modelId } });
+   } else if (id !== undefined) {
+     send(id, {
+       error: { code: -32601, message: "Unexpected fixture request" },
+diff --git a/src/auto/inventory.ts b/src/auto/inventory.ts
+new file mode 100644
+index 0000000..fe7ba4f
+--- /dev/null
++++ b/src/auto/inventory.ts
+@@ -0,0 +1,315 @@
++import { createHash, randomUUID } from "node:crypto";
++import {
++  mkdir,
++  readdir,
++  readFile,
++  rename,
++  rm,
++  writeFile,
++} from "node:fs/promises";
++import { dirname, join, resolve } from "node:path";
++import type {
++  ClientContext,
++  NewSessionResponse,
++  SessionConfigOption,
++} from "@agentclientprotocol/sdk";
++import { type Adapter, resolveAdapter } from "../adapter.ts";
++import { advertisedModeIds, advertisedModelIds } from "../direct-session.ts";
++import { taubeHome } from "../home.ts";
++import {
++  type ModelDiscovery,
++  probeError,
++  probeSession,
++  withProbeDeadline,
++} from "../model-discovery.ts";
++import type { Target } from "../targets.ts";
++
++const freshness = 24 * 60 * 60 * 1000;
++const probeTimeout = 60_000;
++const label = "Effort discovery";
++
++type EffortDiscovery = ModelDiscovery & {
++  efforts: Record<string, string[] | null>;
++  effortError?: string;
++};
++
++type InventoryOptions = {
++  refresh?: boolean;
++  signal?: AbortSignal;
++  omitEnv?: string;
++};
++
++type CacheEntry = Pick<EffortDiscovery, "modeIds" | "efforts"> & {
++  checkedAt: number;
++  modelIds: string[];
++};
++
++function cachePath(target: Target, adapter: Adapter) {
++  const identity = [
++    target.id,
++    adapter.command,
++    adapter.args,
++    adapter.env.CODEX_PATH ?? null,
++  ];
++  const key = createHash("sha256")
++    .update(JSON.stringify(identity))
++    .digest("hex");
++  return join(taubeHome(), "inventory", `${target.id}-${key}.json`);
++}
++
++async function clearTargetCache(target: Target) {
++  const directory = join(taubeHome(), "inventory");
++  let names: string[];
++  try {
++    names = await readdir(directory);
++  } catch (error) {
++    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
++    throw error;
++  }
++  await Promise.all(
++    names
++      .filter(
++        (name) => name.startsWith(`${target.id}-`) && name.endsWith(".json"),
++      )
++      .map((name) => rm(join(directory, name), { force: true })),
++  );
++}
++
++function isIdList(value: unknown): value is string[] {
++  return (
++    Array.isArray(value) &&
++    value.every((id) => typeof id === "string" && id.trim())
++  );
++}
++
++async function readCache(path: string): Promise<CacheEntry | undefined> {
++  let contents: string;
++  try {
++    contents = await readFile(path, "utf8");
++  } catch (error) {
++    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
++    throw error;
++  }
++
++  try {
++    const { checkedAt, modelIds, modeIds, efforts } = JSON.parse(contents);
++    if (
++      Number.isFinite(checkedAt) &&
++      Date.now() - checkedAt <= freshness &&
++      isIdList(modelIds) &&
++      (modeIds === undefined || isIdList(modeIds)) &&
++      efforts &&
++      Object.keys(efforts).length === modelIds.length &&
++      modelIds.every(
++        (id) => Object.hasOwn(efforts, id) && isIdList(efforts[id]),
++      )
++    )
++      return { checkedAt, modelIds, modeIds, efforts };
++  } catch {
++    // Invalid cache entries are refreshed from the adapter.
++  }
++}
++
++async function writeCache(path: string, entry: CacheEntry) {
++  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
++  const temporary = `${path}.${randomUUID()}.tmp`;
++  try {
++    await writeFile(temporary, JSON.stringify(entry), {
++      mode: 0o600,
++      flag: "wx",
++    });
++    await rename(temporary, path);
++  } finally {
++    await rm(temporary, { force: true });
++  }
++}
++
++function modelOption(options: SessionConfigOption[]) {
++  return (
++    options.find((option) => option.id === "model") ??
++    options.find((option) => option.category === "model")
++  );
++}
++
++function effortOption(options: SessionConfigOption[], target: Target) {
++  return (
++    options.find((option) => option.id === target.effortOption) ??
++    options.find((option) => option.category === "thought_level")
++  );
++}
++
++function effortIds(options: SessionConfigOption[], target: Target) {
++  const selector = effortOption(options, target);
++  if (!selector) return [];
++  if (selector.type !== "select") throw new Error("Invalid effort selector.");
++  const ids = selector.options.flatMap((choice) =>
++    "group" in choice
++      ? choice.options.map(({ value }) => value)
++      : [choice.value],
++  );
++  if (!isIdList(ids)) throw new Error("Invalid effort IDs.");
++  return [...new Set(ids)];
++}
++
++type ProbeSession = NewSessionResponse & {
++  models?: { currentModelId?: string };
++};
++type ModelSelection = Pick<ProbeSession, "configOptions" | "models"> & {
++  currentModelId?: string;
++};
++
++function createEffortQuery(
++  target: Target,
++  session: ProbeSession,
++  agent: ClientContext,
++  takeConfigUpdate: () => SessionConfigOption[] | undefined,
++) {
++  let options = session.configOptions ?? [];
++  const initial = modelOption(options);
++  let currentModel =
++    initial?.type === "select"
++      ? initial.currentValue
++      : session.models?.currentModelId;
++
++  return async (model: string) => {
++    if (model === currentModel) return effortIds(options, target);
++
++    takeConfigUpdate();
++    const selector = modelOption(options);
++    currentModel = undefined;
++    const result: ModelSelection = selector
++      ? await agent.request("session/set_config_option", {
++          sessionId: session.sessionId,
++          configId: selector.id,
++          value: model,
++        })
++      : await agent.request<ModelSelection>("session/set_model", {
++          sessionId: session.sessionId,
++          modelId: model,
++        });
++    const snapshot = result?.configOptions ?? takeConfigUpdate();
++    if (snapshot) options = snapshot;
++    const selected = snapshot && modelOption(snapshot);
++    const confirmed =
++      selected?.type === "select"
++        ? selected.currentValue
++        : (result?.models?.currentModelId ?? result?.currentModelId);
++    if (snapshot) currentModel = confirmed;
++    if (confirmed && confirmed !== model)
++      throw new Error("The adapter selected a different model.");
++    if (snapshot) return effortIds(snapshot, target);
++    if (!selector && !effortOption(options, target)) return [];
++    throw new Error(
++      "The adapter did not report options for the selected model.",
++    );
++  };
++}
++
++export async function getInventory(
++  target: Target,
++  cwd: string,
++  { signal, refresh, omitEnv }: InventoryOptions = {},
++): Promise<{
++  discovery: EffortDiscovery;
++  reason: "inventory_unavailable" | null;
++}> {
++  const directory = resolve(cwd);
++  const discovery: EffortDiscovery = {
++    source: "unavailable",
++    modelIds: null,
++    efforts: {},
++  };
++  let path: string | undefined;
++  let fallback =
++    "Could not resolve the adapter. Check the launcher and .acpxrc.json.";
++  try {
++    const cached = await withProbeDeadline(
++      label,
++      probeTimeout,
++      signal,
++      async (failure) => {
++        const adapter = await Promise.race([
++          resolveAdapter(target, directory),
++          failure.promise,
++        ]);
++        discovery.source = adapter.source;
++        if (omitEnv !== undefined) delete adapter.env[omitEnv];
++        if (adapter.source !== "worktree-override") {
++          path = cachePath(target, adapter);
++          if (!refresh) {
++            const entry = await Promise.race([
++              readCache(path),
++              failure.promise,
++            ]);
++            if (entry) return entry;
++          }
++        }
++        signal?.throwIfAborted();
++        fallback = "Could not open an ACP session to discover model efforts.";
++        await probeSession(
++          adapter,
++          directory,
++          failure,
++          async (session, agent, takeUpdate) => {
++            discovery.modeIds = advertisedModeIds(session);
++            fallback = "The adapter returned invalid model metadata.";
++            discovery.modelIds = advertisedModelIds(session);
++            if (discovery.modelIds === null) {
++              discovery.effortError =
++                "The adapter did not advertise model IDs.";
++              return;
++            }
++
++            // Fill unanswered models up front so an interruption preserves partial results.
++            discovery.efforts = Object.fromEntries(
++              discovery.modelIds.map((model) => [model, null]),
++            );
++            fallback =
++              "Could not discover advertised efforts for one or more models.";
++            const queryEfforts = createEffortQuery(
++              target,
++              session,
++              agent,
++              takeUpdate,
++            );
++            for (const model of discovery.modelIds) {
++              const efforts = await Promise.race([
++                queryEfforts(model).catch(() => null),
++                failure.promise,
++              ]);
++              discovery.efforts[model] = efforts;
++              if (efforts === null) discovery.effortError = fallback;
++            }
++          },
++        );
++      },
++    );
++    if (cached) {
++      const { modelIds, modeIds, efforts } = cached;
++      return {
++        discovery: { source: discovery.source, modelIds, modeIds, efforts },
++        reason: null,
++      };
++    }
++  } catch (error) {
++    discovery.effortError = probeError(error, target, signal, label, fallback);
++  }
++
++  const { modelIds, modeIds, efforts, effortError } = discovery;
++  if (modelIds === null || effortError) {
++    if (modelIds === null) discovery.modelError = effortError;
++    if (path) await rm(path, { force: true });
++    // Resolution failed before a cache key could be computed.
++    else if (discovery.source === "unavailable" && !signal?.aborted)
++      await clearTargetCache(target);
++    return { discovery, reason: "inventory_unavailable" };
++  }
++  if (path)
++    await writeCache(path, {
++      checkedAt: Date.now(),
++      modelIds,
++      modeIds,
++      efforts,
++    });
++  return { discovery, reason: null };
++}
+diff --git a/src/cli.ts b/src/cli.ts
+index 5a2b18f..2a9e7f4 100755
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -14,8 +14,8 @@ import { surfaces, targets } from "./targets.ts";
+ const targetIds = targets.map(({ id }) => id);
+ const help = `Usage:
+   taube --version
+-  taube surfaces [--models [--cwd DIR]]
+-  taube surfaces <${targetIds.join("|")}> --models [--cwd DIR]
++  taube surfaces [--models [--efforts] [--cwd DIR]]
++  taube surfaces <${targetIds.join("|")}> --models [--efforts] [--cwd DIR]
+   taube auth check <${targetIds.join("|")}>
+   taube sessions [list] [--dispatcher ID | --mine | --all] [--status STATUS]
+   taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]
+@@ -47,6 +47,8 @@ permission requests exit nonzero.
+   --output FORMAT Stream text (default) or emit one JSON result when dispatch ends.
+   --detach        Print a JSON registration receipt and run the dispatch in the background.
+   --models        Query the selected adapters for model and mode IDs in DIR.
++  --efforts       With --models, query the advertised effort IDs for each model.
++                  Experimental. This option and its cache may change or be removed without migration.
+   --model ID      Select a model advertised by the adapter.
+   --effort LEVEL  Select an advertised reasoning effort for Codex, Claude or Grok.
+   --accept-edits  Request Claude's advertised acceptEdits mode before sending the prompt.
+@@ -67,7 +69,7 @@ permission requests exit nonzero.
+   -V, --version    Print the installed Taube version.
+   -h, --help       Show this help.
+ 
+-LOSOFT_TAUBE_HOME sets the directory for local session and authentication data.
++LOSOFT_TAUBE_HOME sets the directory for local session, authentication and inventory data.
+ If it is unset or blank, Taube uses LOSOFT_TABE_HOME (legacy), then ~/.taube.
+ 
+ Omit --model and --effort to use the target defaults.`;
+@@ -78,6 +80,7 @@ async function showSurfaces(args: string[]) {
+     allowPositionals: true,
+     options: {
+       models: { type: "boolean" },
++      efforts: { type: "boolean" },
+       cwd: { type: "string" },
+       help: { type: "boolean", short: "h" },
+     },
+@@ -86,6 +89,8 @@ async function showSurfaces(args: string[]) {
+     console.log(help);
+     return 0;
+   }
++  if (values.efforts && !values.models)
++    throw new Error("--efforts requires --models.");
+   const target = targets.find(({ id }) => id === positionals[0]);
+   if (
+     positionals.length &&
+@@ -108,6 +113,7 @@ async function showSurfaces(args: string[]) {
+     const result = await surfaces({
+       target,
+       cwd: values.cwd,
++      efforts: values.efforts,
+       signal: controller.signal,
+     });
+     if (controller.signal.aborted) {
+diff --git a/src/model-discovery.ts b/src/model-discovery.ts
+index e7fa790..34a2eb6 100644
+--- a/src/model-discovery.ts
++++ b/src/model-discovery.ts
+@@ -1,7 +1,14 @@
+ import { spawn } from "node:child_process";
+ import { resolve } from "node:path";
+ import { Writable } from "node:stream";
+-import { client, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
++import {
++  type ClientContext,
++  client,
++  type NewSessionResponse,
++  ndJsonStream,
++  RequestError,
++  type SessionConfigOption,
++} from "@agentclientprotocol/sdk";
+ import { adapterOutput, stopAdapter } from "./acp-process.ts";
+ import { type Adapter, resolveAdapter } from "./adapter.ts";
+ import {
+@@ -13,17 +20,22 @@ import type { Target } from "./targets.ts";
+ 
+ const discoveryTimeout = 15_000;
+ 
+-type ModelDiscovery = {
++export type ModelDiscovery = {
+   source: Adapter["source"] | "unavailable";
+   modelIds: string[] | null;
+   modeIds?: string[];
+   modelError?: string;
+ };
+ 
+-async function probeSession(
++export async function probeSession<T>(
+   adapter: Adapter,
+   cwd: string,
+   failure: PromiseWithResolvers<never>,
++  inspect: (
++    session: NewSessionResponse,
++    agent: ClientContext,
++    takeConfigUpdate: () => SessionConfigOption[] | undefined,
++  ) => T | Promise<T>,
+ ) {
+   const child = spawn(adapter.command, adapter.args, {
+     cwd,
+@@ -42,14 +54,30 @@ async function probeSession(
+   child.stdin.on("error", failure.reject);
+   child.stdout.on("error", failure.reject);
+   try {
+-    const connection = client().connect(
+-      ndJsonStream(Writable.toWeb(child.stdin), adapterOutput(child.stdout)),
+-    );
++    let sessionId: string | undefined;
++    let configUpdate: SessionConfigOption[] | undefined;
++    const connection = client()
++      .onNotification("session/update", ({ params }) => {
++        if (
++          params.sessionId === sessionId &&
++          params.update.sessionUpdate === "config_option_update"
++        )
++          configUpdate = params.update.configOptions;
++      })
++      .connect(
++        ndJsonStream(Writable.toWeb(child.stdin), adapterOutput(child.stdout)),
++      );
+     try {
+-      return await Promise.race([
++      const session = await Promise.race([
+         openSession(connection.agent, cwd),
+         failure.promise,
+       ]);
++      sessionId = session.sessionId;
++      return await inspect(session, connection.agent, () => {
++        const snapshot = configUpdate;
++        configUpdate = undefined;
++        return snapshot;
++      });
+     } finally {
+       connection.close();
+     }
+@@ -63,34 +91,75 @@ async function probeSession(
+   }
+ }
+ 
++class ProbeTimeout extends Error {}
++
++export async function withProbeDeadline<T>(
++  label: string,
++  timeout: number,
++  signal: AbortSignal | undefined,
++  run: (failure: PromiseWithResolvers<never>) => Promise<T>,
++) {
++  const failure = Promise.withResolvers<never>();
++  const onAbort = () => failure.reject(signal?.reason);
++  signal?.addEventListener("abort", onAbort, { once: true });
++  const timer = setTimeout(
++    () =>
++      failure.reject(
++        new ProbeTimeout(`${label} timed out after ${timeout / 1000} seconds.`),
++      ),
++    timeout,
++  );
++  try {
++    signal?.throwIfAborted();
++    return await run(failure);
++  } finally {
++    clearTimeout(timer);
++    signal?.removeEventListener("abort", onAbort);
++  }
++}
++
++export function probeError(
++  error: unknown,
++  target: Target,
++  signal: AbortSignal | undefined,
++  label: string,
++  fallback: string,
++) {
++  if (signal?.aborted) return `${label} was interrupted.`;
++  if (error instanceof ProbeTimeout) return error.message;
++  if (error instanceof RequestError && error.code === -32000)
++    return `Authentication required. Sign in to ${target.id}.`;
++  if ((error as NodeJS.ErrnoException)?.code === "ENOENT")
++    return "Could not start the adapter. Check the launcher and working directory.";
++  return fallback;
++}
++
+ export async function discoverModels(
+   target: Target,
+   cwd: string,
+   signal?: AbortSignal,
+ ): Promise<ModelDiscovery> {
+   const directory = resolve(cwd);
+-  const failure = Promise.withResolvers<never>();
+-  const onAbort = () => failure.reject(signal?.reason);
+-  signal?.addEventListener("abort", onAbort, { once: true });
+-  const timeoutError = new Error("Model discovery timed out after 15 seconds.");
+-  const timer = setTimeout(
+-    () => failure.reject(timeoutError),
+-    discoveryTimeout,
+-  );
+   let modelError =
+     "Could not resolve the adapter. Check the launcher and .acpxrc.json.";
+   let source: ModelDiscovery["source"] = "unavailable";
+   let modeIds: string[] | undefined;
+   try {
+-    signal?.throwIfAborted();
+-    const adapter = await Promise.race([
+-      resolveAdapter(target, directory),
+-      failure.promise,
+-    ]);
+-    source = adapter.source;
+-    signal?.throwIfAborted();
+-    modelError = "Could not open an ACP session to discover model IDs.";
+-    const session = await probeSession(adapter, directory, failure);
++    const session = await withProbeDeadline(
++      "Model discovery",
++      discoveryTimeout,
++      signal,
++      async (failure) => {
++        const adapter = await Promise.race([
++          resolveAdapter(target, directory),
++          failure.promise,
++        ]);
++        source = adapter.source;
++        signal?.throwIfAborted();
++        modelError = "Could not open an ACP session to discover model IDs.";
++        return probeSession(adapter, directory, failure, (opened) => opened);
++      },
++    );
+     modeIds = advertisedModeIds(session);
+     modelError = "The adapter returned invalid model metadata.";
+     const modelIds = advertisedModelIds(session);
+@@ -103,16 +172,17 @@ export async function discoverModels(
+         }
+       : { source, modeIds, modelIds };
+   } catch (error) {
+-    if (signal?.aborted) modelError = "Model discovery was interrupted.";
+-    else if (error === timeoutError) modelError = timeoutError.message;
+-    else if (error instanceof RequestError && error.code === -32000)
+-      modelError = `Authentication required. Sign in to ${target.id}.`;
+-    else if ((error as NodeJS.ErrnoException)?.code === "ENOENT")
+-      modelError =
+-        "Could not start the adapter. Check the launcher and working directory.";
+-    return { source, modeIds, modelIds: null, modelError };
+-  } finally {
+-    clearTimeout(timer);
+-    signal?.removeEventListener("abort", onAbort);
++    return {
++      source,
++      modeIds,
++      modelIds: null,
++      modelError: probeError(
++        error,
++        target,
++        signal,
++        "Model discovery",
++        modelError,
++      ),
++    };
+   }
+ }
+diff --git a/src/targets.ts b/src/targets.ts
+index 8bbd679..181f168 100644
+--- a/src/targets.ts
++++ b/src/targets.ts
+@@ -27,10 +27,13 @@ export type Target = (typeof targets)[number];
+ 
+ export async function surfaces(probe?: {
+   cwd?: string;
++  efforts?: boolean;
+   signal: AbortSignal;
+   target?: Target;
+ }) {
+-  const discovery = probe ? await import("./model-discovery.ts") : null;
++  const inventory = probe?.efforts ? await import("./auto/inventory.ts") : null;
++  const discovery =
++    probe && !inventory ? await import("./model-discovery.ts") : null;
+   const cwd = resolve(probe?.cwd ?? ".");
+   const selected = probe?.target ? [probe.target] : targets;
+   const entries = await Promise.all(
+@@ -38,12 +41,19 @@ export async function surfaces(probe?: {
+       const { id, profile, effortOption, launcher } = target;
+       const onPath = Boolean(executableOnPath(launcher));
+       const auth = await readAuth(id);
+-      const { source, ...models } = discovery
+-        ? await discovery.discoverModels(target, cwd, probe?.signal)
+-        : await resolveAdapter(target, cwd).then(
+-            ({ source }) => ({ source }),
+-            () => ({ source: "unavailable" as const }),
+-          );
++      const { source, ...models } = inventory
++        ? (
++            await inventory.getInventory(target, cwd, {
++              refresh: true,
++              signal: probe?.signal,
++            })
++          ).discovery
++        : discovery
++          ? await discovery.discoverModels(target, cwd, probe?.signal)
++          : await resolveAdapter(target, cwd).then(
++              ({ source }) => ({ source }),
++              () => ({ source: "unavailable" as const }),
++            );
+       return {
+         id,
+         profile,
+diff --git a/test/auto-inventory.test.ts b/test/auto-inventory.test.ts
+new file mode 100644
+index 0000000..5bdc9e8
+--- /dev/null
++++ b/test/auto-inventory.test.ts
+@@ -0,0 +1,448 @@
++import { afterEach, beforeEach, expect, test } from "bun:test";
++import {
++  mkdir,
++  mkdtemp,
++  readdir,
++  readFile,
++  rm,
++  writeFile,
++} from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { delimiter, join, resolve } from "node:path";
++import { setTimeout as delay } from "node:timers/promises";
++import { pathToFileURL } from "node:url";
++import { type Target, targets } from "../src/targets.ts";
++
++const [codex, claude] = targets;
++const cli = resolve(import.meta.dir, "../src/cli.ts");
++const peer = resolve(import.meta.dir, "../fixtures/model-agent.ts");
++const node = Bun.which("node") ?? "node";
++const launcher = process.execPath;
++const src = pathToFileURL(`${resolve(import.meta.dir, "../src")}/`).href;
++const probeScript = `
++const { src, cwd, targetId, options, now, control, trigger, adapter } = JSON.parse(process.argv[1]);
++const { targets } = await import(new URL("targets.ts", src));
++const target = targets.find(({ id }) => id === targetId);
++if (adapter) {
++  const { mock } = await import("node:test");
++  mock.module(new URL("adapter.ts", src).href, {
++    namedExports: {
++      resolveAdapter: async () => ({ ...adapter, source: "path", env: process.env }),
++    },
++  });
++}
++const controller = new AbortController();
++let poll;
++if (now !== undefined) Date.now = () => now;
++if (trigger) {
++  const { existsSync } = await import("node:fs");
++  const startTimer = globalThis.setTimeout;
++  let deadline;
++  globalThis.setTimeout = (callback, ms, ...args) => {
++    if (ms === control) deadline = () => callback(...args);
++    return startTimer(callback, ms, ...args);
++  };
++  poll = setInterval(() => {
++    if (!existsSync(trigger)) return;
++    clearInterval(poll);
++    if (control === "abort") controller.abort();
++    else if (deadline) deadline();
++    else controller.abort(new Error("Expected deadline was not set"));
++  }, 10);
++}
++try {
++  if (control === 15000) {
++    const { discoverModels } = await import(new URL("model-discovery.ts", src));
++    console.log(JSON.stringify(await discoverModels(target, cwd, controller.signal)));
++  } else {
++    const { getInventory } = await import(new URL("auto/inventory.ts", src));
++    console.log(JSON.stringify(await getInventory(target, cwd, { ...options, signal: controller.signal })));
++  }
++} finally {
++  clearInterval(poll);
++}
++`;
++let env: NodeJS.ProcessEnv;
++let command = 0;
++let temporary: string;
++let bin: string;
++let state: string;
++let trace: string;
++let workspace: string;
++
++beforeEach(async () => {
++  temporary = await mkdtemp(join(tmpdir(), "taube-inventory-"));
++  bin = join(temporary, "bin");
++  state = join(temporary, "state");
++  trace = join(temporary, "trace");
++  workspace = join(temporary, "workspace");
++  await Promise.all([bin, state, trace, workspace].map((path) => mkdir(path)));
++  env = {
++    ...process.env,
++    HOME: temporary,
++    PATH: bin,
++    CODEX_PATH: undefined,
++    LOSOFT_TAUBE_HOME: state,
++    TAUBE_TEST_MODEL_TRACE: trace,
++    TAUBE_TEST_OMIT: "present",
++  };
++});
++
++afterEach(() => rm(temporary, { recursive: true, force: true }));
++
++type Inventory = typeof import("../src/auto/inventory.ts").getInventory;
++type InventoryOptions = Parameters<Inventory>[2];
++
++async function runNode(args: string[], cwd: string) {
++  const output = ++command;
++  const stdout = Bun.file(join(temporary, `stdout-${output}`));
++  const stderr = Bun.file(join(temporary, `stderr-${output}`));
++  const child = Bun.spawn(
++    [
++      node,
++      "--disable-warning=ExperimentalWarning",
++      "--experimental-strip-types",
++      ...args,
++    ],
++    { cwd, env, stdout, stderr, timeout: 5000, killSignal: "SIGKILL" },
++  );
++  const status = await child.exited;
++  const [out, err] = await Promise.all([stdout.text(), stderr.text()]);
++  expect({ status, err }).toEqual({ status: 0, err: "" });
++  return JSON.parse(out);
++}
++
++function probe(
++  target: Target,
++  cwd: string,
++  options?: InventoryOptions,
++  now?: number,
++  control?: 15000 | 60000 | "abort",
++  trigger?: string,
++) {
++  return runNode(
++    [
++      "--input-type=module",
++      "--eval",
++      probeScript,
++      JSON.stringify({
++        src,
++        cwd,
++        targetId: target.id,
++        options,
++        now,
++        control,
++        trigger,
++      }),
++    ],
++    cwd,
++  );
++}
++
++function inventory(
++  target: Target,
++  cwd: string,
++  options?: InventoryOptions,
++  now?: number,
++): ReturnType<Inventory> {
++  return probe(target, cwd, options, now);
++}
++
++function inventoryWithArgs(
++  target: Target,
++  scenario: string,
++): ReturnType<Inventory> {
++  return runNode(
++    [
++      "--experimental-test-module-mocks",
++      "--disable-warning=DeprecationWarning",
++      "--input-type=module",
++      "--eval",
++      probeScript,
++      JSON.stringify({
++        src,
++        cwd: workspace,
++        targetId: target.id,
++        adapter: { command: launcher, args: [peer, "codex", scenario] },
++      }),
++    ],
++    workspace,
++  );
++}
++
++async function override(scenario: string) {
++  await writeFile(
++    join(workspace, ".acpxrc.json"),
++    JSON.stringify({
++      agents: { codex: { argv: [launcher, peer, "codex", scenario] } },
++    }),
++  );
++}
++
++function shellArg(value: string) {
++  return `'${value.replaceAll("'", "'\\''")}'`;
++}
++
++async function install(name: string, scenario = "efforts", directory = bin) {
++  await writeFile(
++    join(directory, name),
++    `#!/bin/sh\nexec ${[launcher, peer, "codex", scenario].map(shellArg).join(" ")}\n`,
++    { mode: 0o755 },
++  );
++}
++
++function transcript() {
++  return readFile(join(trace, "codex"), "utf8");
++}
++
++async function probeCount() {
++  return (await transcript()).split("initialize\n").length - 1;
++}
++
++test.skipIf(process.platform === "win32")(
++  "inventory reuses fresh results and refreshes on expiry, launcher changes, and effective CODEX_PATH changes",
++  async () => {
++    await install("codex-acp");
++    const now = Date.now();
++    const first = await inventory(codex, workspace, {}, now);
++    expect(first.reason).toBeNull();
++    expect(first.discovery.efforts).toEqual({
++      "standard-id": ["low"],
++      "fast[effort=high]": ["high", "max"],
++    });
++    const expiry = now + 24 * 60 * 60 * 1000;
++    expect(await inventory(codex, workspace, {}, expiry)).toEqual(first);
++    expect(await probeCount()).toBe(1);
++
++    expect(await inventory(codex, workspace, {}, expiry + 1)).toEqual(first);
++    expect(await probeCount()).toBe(2);
++
++    await install("codex");
++    await inventory(codex, workspace, {}, expiry + 1);
++    expect(await probeCount()).toBe(3);
++    env.CODEX_PATH = join(bin, "codex");
++    await inventory(codex, workspace, {}, expiry + 1);
++    expect(await probeCount()).toBe(3);
++    env.CODEX_PATH = join(temporary, "another-codex");
++    await inventory(codex, workspace, {}, expiry + 1);
++    expect(await probeCount()).toBe(4);
++
++    const otherBin = join(temporary, "other-bin");
++    await mkdir(otherBin);
++    await install("codex-acp", "efforts", otherBin);
++    env.PATH = [otherBin, bin].join(delimiter);
++    await inventory(codex, workspace, {}, expiry + 1);
++    expect(await probeCount()).toBe(5);
++  },
++);
++
++test("inventory separates targets with identical resolved launcher commands and arguments", async () => {
++  const first = await inventoryWithArgs(codex, "efforts");
++  expect(first.reason).toBeNull();
++  expect(await inventoryWithArgs(claude, "efforts")).toEqual(first);
++  expect(await probeCount()).toBe(2);
++
++  expect(await inventoryWithArgs(codex, "efforts")).toEqual(first);
++  expect(await inventoryWithArgs(claude, "efforts")).toEqual(first);
++  expect(await probeCount()).toBe(2);
++});
++
++test("inventory separates argument lists for the same target and launcher command", async () => {
++  const first = await inventoryWithArgs(codex, "efforts");
++  const second = await inventoryWithArgs(codex, "legacy");
++  expect(first.reason).toBeNull();
++  expect(second.reason).toBeNull();
++  expect(first.discovery.modelIds).toEqual([
++    "standard-id",
++    "fast[effort=high]",
++  ]);
++  expect(second.discovery.modelIds).toEqual(["legacy-id", "other-id"]);
++  expect(await probeCount()).toBe(2);
++
++  expect(await inventoryWithArgs(codex, "efforts")).toEqual(first);
++  expect(await inventoryWithArgs(codex, "legacy")).toEqual(second);
++  expect(await probeCount()).toBe(2);
++});
++
++test.skipIf(process.platform === "win32")(
++  "surfaces --models --efforts refreshes inventory shared with callers",
++  async () => {
++    await install("codex-acp");
++    await inventory(codex, workspace);
++    await install("codex-acp", "legacy");
++    const response = await runNode(
++      [cli, "surfaces", "codex", "--models", "--efforts"],
++      workspace,
++    );
++    const refreshed = await inventory(codex, workspace);
++    expect(refreshed.reason).toBeNull();
++    expect(refreshed.discovery.efforts).toEqual({
++      "legacy-id": [],
++      "other-id": [],
++    });
++    expect(response.targets[0].efforts).toEqual(refreshed.discovery.efforts);
++    expect(await probeCount()).toBe(2);
++    expect(await readdir(state)).toEqual(["inventory"]);
++  },
++);
++
++test("inventory probes local launcher overrides every time without caching them", async () => {
++  await override("efforts");
++  expect((await inventory(codex, workspace)).reason).toBeNull();
++  expect((await inventory(codex, workspace)).reason).toBeNull();
++  expect(await probeCount()).toBe(2);
++  expect(await readdir(state)).toEqual([]);
++});
++
++test.skipIf(process.platform === "win32")(
++  "a failed refresh leaves no stale entry and marks the target inventory unavailable",
++  async () => {
++    await install("codex-acp");
++    expect((await inventory(codex, workspace)).reason).toBeNull();
++
++    await install("codex-acp", "effort-failure");
++    const failed = await inventory(codex, workspace, { refresh: true });
++    expect(failed.reason).toBe("inventory_unavailable");
++    expect(failed.discovery.efforts["fast[effort=high]"]).toBeNull();
++    expect(await readdir(join(state, "inventory"))).toEqual([]);
++
++    await install("codex-acp", "auth-required");
++    expect((await inventory(codex, workspace)).reason).toBe(
++      "inventory_unavailable",
++    );
++    expect(await probeCount()).toBe(3);
++  },
++);
++
++test.skipIf(process.platform === "win32")(
++  "a failed launcher resolution evicts the target's inventory before it recovers",
++  async () => {
++    await install("codex-acp");
++    await install("claude-agent-acp");
++    const first = await inventory(codex, workspace);
++    expect(first.reason).toBeNull();
++    env.CODEX_PATH = join(bin, "other-codex");
++    expect((await inventory(codex, workspace)).reason).toBeNull();
++    delete env.CODEX_PATH;
++    const otherTarget = await inventory(claude, workspace);
++    expect(otherTarget.reason).toBeNull();
++    const paths = await readdir(join(state, "inventory"));
++    expect(paths).toHaveLength(3);
++
++    await rm(join(bin, "codex-acp"));
++    const response = await runNode(
++      [cli, "surfaces", "codex", "--models", "--efforts"],
++      workspace,
++    );
++    expect(response.targets).toEqual([
++      expect.objectContaining({
++        launcher: {
++          command: "codex-acp",
++          onPath: false,
++          source: "unavailable",
++        },
++        modelIds: null,
++        effortError: expect.stringMatching(/resolve the adapter/),
++      }),
++    ]);
++    expect(await readdir(join(state, "inventory"))).toEqual(
++      paths.filter((path) => path.startsWith("claude-")),
++    );
++    expect((await inventory(codex, workspace)).reason).toBe(
++      "inventory_unavailable",
++    );
++
++    await install("codex-acp");
++    expect(await inventory(codex, workspace)).toEqual(first);
++    expect(await inventory(claude, workspace)).toEqual(otherTarget);
++    expect(await probeCount()).toBe(4);
++  },
++);
++
++async function stalledAt(method: string) {
++  const file = join(trace, "codex");
++  let log = "";
++  for (let attempt = 0; attempt < 150; attempt++) {
++    try {
++      log = await readFile(file, "utf8");
++      if (log.includes(method)) return log;
++    } catch (error) {
++      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
++    }
++    await delay(10);
++  }
++  throw new Error(`Fixture did not reach ${method}. Trace:\n${log}`);
++}
++
++function expectStopped(log: string) {
++  const pid = Number(log.match(/\bpid (\d+)/)?.[1]);
++  expect(pid).toBeGreaterThan(0);
++  expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
++}
++
++async function controlledProbe(
++  control: 15000 | 60000 | "abort",
++  method: string,
++  options?: InventoryOptions,
++) {
++  const trigger = join(temporary, `release-${control}`);
++  const running = probe(codex, workspace, options, undefined, control, trigger);
++  let log: string;
++  try {
++    log = await Promise.race([
++      stalledAt(method),
++      running.then(() => {
++        throw new Error("Probe finished before the adapter stalled");
++      }),
++    ]);
++  } finally {
++    await writeFile(trigger, "");
++    await running.catch(() => {});
++  }
++  return { log, result: await running };
++}
++
++test.skipIf(process.platform === "win32")(
++  "model and effort discovery use 15s and 60s deadlines and stop a stalled adapter",
++  async () => {
++    await override("stall-models");
++    const models = await controlledProbe(15_000, "session/new");
++    expect(models.result.modelError).toMatch(/15 seconds/);
++    expectStopped(models.log);
++
++    await rm(join(trace, "codex"));
++    await override("stall-efforts");
++    const { result: timedOut, log } = await controlledProbe(
++      60_000,
++      "select model-choice",
++    );
++    expect(timedOut.reason).toBe("inventory_unavailable");
++    expect(timedOut.discovery.efforts).toEqual({
++      "standard-id": ["low"],
++      "fast[effort=high]": null,
++    });
++    expect(timedOut.discovery.effortError).toMatch(/60 seconds/);
++    expectStopped(log);
++    expect(await readdir(state)).toEqual([]);
++  },
++);
++
++test.skipIf(process.platform === "win32")(
++  "aborting effort discovery stops the adapter and the requested environment variable is absent",
++  async () => {
++    await override("stall-efforts");
++    const { log, result } = await controlledProbe(
++      "abort",
++      "select model-choice",
++      {
++        omitEnv: "TAUBE_TEST_OMIT",
++      },
++    );
++    expect(log).toContain("env absent");
++    expect(log).not.toContain("session/prompt");
++    expect(result.reason).toBe("inventory_unavailable");
++    expect(result.discovery.effortError).toMatch(/interrupted/);
++    expectStopped(log);
++    expect(await readdir(state)).toEqual([]);
++  },
++);
+diff --git a/test/models-cli.test.ts b/test/models-cli.test.ts
+index 34ee5bf..55e2926 100644
+--- a/test/models-cli.test.ts
++++ b/test/models-cli.test.ts
+@@ -67,7 +67,7 @@ beforeEach(async () => {
+ 
+ afterEach(() => rm(temporary, { recursive: true, force: true }));
+ 
+-async function runSurfaces(cwd: string, ...args: string[]) {
++async function surfacesCommand(cwd: string, ...args: string[]) {
+   const stdout = Bun.file(join(temporary, "stdout"));
+   const stderr = Bun.file(join(temporary, "stderr"));
+   const child = Bun.spawn(
+@@ -98,6 +98,11 @@ async function runSurfaces(cwd: string, ...args: string[]) {
+   );
+   const status = await child.exited;
+   const [out, err] = await Promise.all([stdout.text(), stderr.text()]);
++  return { status, out, err };
++}
++
++async function runSurfaces(cwd: string, ...args: string[]) {
++  const { status, out, err } = await surfacesCommand(cwd, ...args);
+   expect({ status, err }).toEqual({ status: 0, err: "" });
+   return JSON.parse(out);
+ }
+@@ -222,6 +227,109 @@ test("model discovery reports model IDs and isolates adapter failures", async ()
+   expect(await readdir(state)).toEqual([]);
+ }, 15_000);
+ 
++test("--efforts requires --models", async () => {
++  for (const args of [[], ["codex"]]) {
++    const { status, out, err } = await surfacesCommand(
++      workspace,
++      ...args,
++      "--efforts",
++    );
++    expect(status).toBe(1);
++    expect(out).toBe("");
++    expect(err).toMatch(/--efforts requires --models/);
++  }
++  expect(await readdir(trace)).toEqual([]);
++});
++
++test("targeted effort discovery uses --cwd and reads the selected model's advertised choices", async () => {
++  await configureAdapters({ codex: "efforts" });
++  expect(
++    await runSurfaces(
++      temporary,
++      "codex",
++      "--models",
++      "--efforts",
++      "--cwd",
++      relative(temporary, workspace),
++    ),
++  ).toEqual({
++    targets: [
++      {
++        ...ordinaryTargets[0],
++        modelIds: ["standard-id", "fast[effort=high]"],
++        modeIds: ["code"],
++        efforts: {
++          "standard-id": ["low"],
++          "fast[effort=high]": ["high", "max"],
++        },
++      },
++    ],
++  });
++  expect(await readdir(trace)).toEqual(["codex"]);
++  expect(await readFile(join(trace, "codex"), "utf8")).toBe(
++    `spawn ${workspace}\ninitialize\nsession/new ${workspace}\nsession/set_config_option\nselect model-choice fast[effort=high]\n`,
++  );
++  expect(await readdir(state)).toEqual([]);
++});
++
++test("effort discovery reports missing selectors and isolates failed effort queries", async () => {
++  await configureAdapters({
++    codex: "effort-failure",
++    claude: "legacy",
++    grok: "auth-required",
++  });
++  const { targets } = await runSurfaces(workspace, "--models", "--efforts");
++  expect(targets).toEqual([
++    {
++      ...ordinaryTargets[0],
++      modelIds: ["standard-id", "fast[effort=high]"],
++      modeIds: ["code"],
++      efforts: { "standard-id": ["low"], "fast[effort=high]": null },
++      effortError: expect.stringMatching(/effort/i),
++    },
++    {
++      ...ordinaryTargets[1],
++      modelIds: ["legacy-id", "other-id"],
++      modeIds: ["plan", "act"],
++      efforts: { "legacy-id": [], "other-id": [] },
++    },
++    {
++      ...ordinaryTargets[2],
++      modelIds: null,
++      modelError: expect.stringMatching(/auth|sign in/i),
++      efforts: {},
++      effortError: expect.stringMatching(/auth|sign in/i),
++    },
++  ]);
++  expect(JSON.stringify(targets)).not.toContain("Private setter error");
++  expect(await readdir(state)).toEqual([]);
++});
++
++test("effort discovery uses the model selector from the latest configuration snapshot", async () => {
++  await configureAdapters({ codex: "changing-selector" });
++  const { targets } = await runSurfaces(
++    workspace,
++    "codex",
++    "--models",
++    "--efforts",
++  );
++  expect(targets).toEqual([
++    {
++      ...ordinaryTargets[0],
++      modelIds: ["standard-id", "fast[effort=high]", "extended-id"],
++      modeIds: ["code"],
++      efforts: {
++        "standard-id": ["low"],
++        "fast[effort=high]": ["high"],
++        "extended-id": ["max"],
++      },
++    },
++  ]);
++  expect(await readFile(join(trace, "codex"), "utf8")).toContain(
++    "select model-v2 extended-id\n",
++  );
++});
++
+ test("model discovery distinguishes empty advertisements, missing metadata and unavailable launchers", async () => {
+   await configureAdapters({ codex: "empty", claude: "no-advertisement" });
+   const { targets } = await runSurfaces(workspace, "--models");

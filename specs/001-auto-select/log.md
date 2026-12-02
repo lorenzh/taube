@@ -14,3 +14,4 @@
 | 2026-12-02 | Baseline | Done: captured at f3c4234, check and build pass, 184 tests pass, 3 skip; usage captures recorded for claude, codex, grok | baseline.md, evidence/ | main session | Plan review result, then packets |
 | 2026-12-02 | Plan review | Done: needs-correction; effective claude opus high (Taube session 162ccc5d); 2 blocking and 12 other findings accepted or resolved; five tasks | plan.md | main session | Preparation |
 | 2026-12-02 | Preparation | Done: five packets compiled with coverage; execution decision D1 | tasks/, spec.md | main session | Task 01 implement |
+| 2026-12-02 | Task 01 attempts 1 and 2 | not met (C1-C3, then C3); diff of attempt 2 saved, task paths restored for the last attempt, implementer raised to gpt-6.2-astra high | tasks/01-inventory.md, evidence/task01-attempt2.patch | main session | Task 01 attempt 3 |
