@@ -1,5 +1,9 @@
 # Taube
 
+[![npm](https://img.shields.io/npm/v/@losoft/taube)](https://www.npmjs.com/package/@losoft/taube)
+[![CI](https://github.com/lorenzh/taube/actions/workflows/ci.yml/badge.svg)](https://github.com/lorenzh/taube/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/github/license/lorenzh/taube)](LICENSE)
+
 Taube lets Codex CLI, Claude Code, and Grok Build hand tasks to each other from the terminal. You stay in the original conversation and get the other agent's answer there.
 
 Taube connects directly to target adapters through the Agent Client Protocol (ACP). Each task starts a fresh session. Codex, Claude Code, and Grok Build share three skills. You can also install them individually with `npx skills add lorenzh/taube --skill NAME`.

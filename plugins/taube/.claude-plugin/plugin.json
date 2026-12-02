@@ -1,6 +1,6 @@
 {
   "name": "taube",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "Dispatch coding agents, collect their results, and look up Taube commands offline.",
   "author": {
     "name": "Taube contributors"
