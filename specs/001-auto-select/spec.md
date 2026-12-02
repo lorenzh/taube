@@ -293,4 +293,8 @@ Items left after the focused recheck and the author's resolution:
 
 ## Execution decisions
 
-None.
+Agent decisions after approval; the approved version stays `6d5ecf8`.
+
+| Decision | Reason | Impact |
+|---|---|---|
+| D1 (2026-12-02): outcomes B22 does not name, before the prompt was sent. A signal gives the task session's terminal status `interrupted`. A permission request gives that status with `permission_required`. A protocol mismatch or a non-zero adapter exit gives `not_started`. Any other failure before the prompt that is neither a B20 nor a mode failure gives `not_started`. | Plan review N3: B22 names only adapter start, authentication, B20 and mode failures. `not_started` says nothing about the chosen model, `rejected` stays reserved for the selection. | Task 04 C5. |

@@ -1,5 +1,6 @@
 {
   "target": "codex",
+  "adapter": "@agentclientprotocol/codex-acp@1.13.1 (pinned-npx)",
   "recorded": "2026-12-02",
   "prompt": "two turns: reply with the single word OK",
   "events": [

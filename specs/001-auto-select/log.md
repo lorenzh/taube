@@ -12,3 +12,5 @@
 | 2026-12-02 | Spec approval | Done: lorenzh approved 6d5ecf8 with variant A (all workers through Taube); push and updates of PR #14 allowed, no merge | spec.md | main session | Plan |
 | 2026-12-02 | Plan | Drafted: four tasks | plan.md | main session | Plan review |
 | 2026-12-02 | Baseline | Done: captured at f3c4234, check and build pass, 184 tests pass, 3 skip; usage captures recorded for claude, codex, grok | baseline.md, evidence/ | main session | Plan review result, then packets |
+| 2026-12-02 | Plan review | Done: needs-correction; effective claude opus high (Taube session 162ccc5d); 2 blocking and 12 other findings accepted or resolved; five tasks | plan.md | main session | Preparation |
+| 2026-12-02 | Preparation | Done: five packets compiled with coverage; execution decision D1 | tasks/, spec.md | main session | Task 01 implement |

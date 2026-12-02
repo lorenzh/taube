@@ -1,5 +1,6 @@
 {
   "target": "grok",
+  "adapter": "grok 1.0.98 (11c359439e88), path",
   "recorded": "2026-12-02",
   "prompt": "two turns: reply with the single word OK",
   "events": [

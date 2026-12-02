@@ -1,5 +1,6 @@
 {
   "target": "claude",
+  "adapter": "@agentclientprotocol/claude-agent-acp@0.95.0 (pinned-npx)",
   "recorded": "2026-12-02",
   "prompt": "two turns: reply with the single word OK",
   "events": [
