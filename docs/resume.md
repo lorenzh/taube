@@ -7,12 +7,28 @@ taube sessions resume "$session_id" --prompt "Run the second check."
 taube sessions resume --dispatcher review --request-id first-check --prompt-file next.txt --output json
 ```
 
-With no prompt flag, Taube reads the instruction from stdin. Resume uses the current dispatcher unless you specify `--dispatcher`.
+With no prompt flag, Taube reads the instruction from stdin.
 
-Taube starts a fresh adapter for the original target in the original working directory. The adapter must advertise `loadSession` and retain the native session. The JSON result contains the new Taube `sessionId`, the source’s Taube ID in `resumedFromSessionId`, and their shared `acpSessionId`. Its journal starts with the new prompt. Use the new Taube ID for the next resume.
+## Continue a failed run
 
-ACP loads the adapter’s latest state. An earlier Taube ID cannot restore a historical checkpoint. Taube checks its local records and rejects a superseded source. A failed load leaves the source eligible for another attempt. If a continuation fails or stops after attaching, its native state may have changed. Start a fresh dispatch in that case.
+Use `sessions continue` when the source has status `failed` and a recorded ACP session ID. Choose one Taube ID or one request ID.
 
-Resume prompts use the native session state supplied by the adapter. Model and permission settings after loading depend on that adapter.
+```sh
+taube sessions continue "$session_id"
+taube sessions continue --request-id first-check --dispatcher review --output json
+taube sessions continue "$session_id" --prompt-file recovery.txt
+```
 
-Each Taube home permits one resume at a time for a target and native session ID. The operating system releases the lock when the runner exits, including after a crash. This lock requires a filesystem that supports SQLite locking.
+At a terminal, the command immediately asks the agent to check partial work and finish the original task. Empty or whitespace-only stdin selects the same default. To supply your own instruction, use `--prompt TEXT`, `--prompt-file FILE`, or pipe text to the command. An explicit prompt or file must contain nonblank text.
+
+## How both commands load the session
+
+Both commands use the current dispatcher by default. Use `--mine` for that scope or `--dispatcher ID` to select one explicitly. Both commands reject interrupted runs.
+
+Taube starts a fresh adapter for the original target in the original working directory. Taube preserves the source record and journal. The adapter must advertise `loadSession` and retain the native session. The JSON result contains the new Taube `sessionId`, the source’s Taube ID in `resumedFromSessionId`, and their shared `acpSessionId`. Its journal starts with the new prompt. Use the new Taube ID for the next follow-up.
+
+ACP loads the adapter’s latest state. An earlier Taube ID cannot restore a historical checkpoint. Taube checks its local records and rejects a superseded source. A failed load leaves the source eligible for another attempt. If a run fails after loading the session, use `sessions continue` with that failed run’s Taube ID. A load error ends the attempt without starting a fresh conversation.
+
+Both commands use the native session state supplied by the adapter. Model and permission settings after loading depend on that adapter.
+
+Each Taube home permits one resume or continue operation at a time for a target and native session ID. The operating system releases the lock when the runner exits, including after a crash. This lock requires a filesystem that supports SQLite locking.

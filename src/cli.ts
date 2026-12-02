@@ -24,6 +24,7 @@ const help = `Usage:
   taube sessions watch [--id ID | --request-id NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS]
   taube sessions send (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--dispatcher ID | --mine | --all]
   taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID | --mine]
+  taube sessions continue (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID | --mine]
   taube sessions compact (ID | --request-id NAME) [--dispatcher ID | --mine | --all]
   taube dispatch <${targetIds.join("|")}> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] [--cwd DIR] [--dispatcher ID] [--request-id NAME]
 
@@ -33,13 +34,15 @@ sessions prints JSON listing dispatches started by the current dispatcher.
 sessions prune previews terminal sessions by recorded finish time. With --apply, it deletes their local records and transcripts.
 sessions turns prints one session's prompts and responses. With --watch, it streams snapshots until the session finishes.
 sessions wait prints a single JSON result after all selected sessions finish by default.
+sessions resume loads a completed run for a follow-up prompt.
+sessions continue loads a failed run. With no prompt or nonblank stdin, it asks the agent to check partial work and finish the task.
 sessions compact queues the adapter's advertised /compact command. Match the receipt's messageId to its turn in sessions turns output to check completion.
 dispatch sends one instruction to a fresh ACP session.
 Assistant text streams to stdout. Diagnostics go to stderr. Partial turns and
 permission requests exit nonzero.
 
   --cwd DIR       Run the adapter in DIR (default: current directory).
-  --prompt TEXT   Use TEXT as the instruction. With no input flag, read stdin to EOF.
+  --prompt TEXT   Use TEXT as the instruction. With no input flag, read stdin to EOF (sessions continue skips terminal input).
   --prompt-file FILE  Read the instruction from a UTF-8 text file.
   --output FORMAT Stream text (default) or emit one JSON result when dispatch ends.
   --detach        Print a JSON registration receipt and run the dispatch in the background.

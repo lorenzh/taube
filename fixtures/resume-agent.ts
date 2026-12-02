@@ -48,6 +48,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === "session/prompt") {
     chunk(params.prompt[0].text);
     if (params.prompt[0].text !== "hold-prompt")
-      send({ id, result: { stopReason: "end_turn" } });
+      send({
+        id,
+        result: {
+          stopReason: mode === "fail-turn" ? "max_tokens" : "end_turn",
+        },
+      });
   }
 }
