@@ -10,3 +10,4 @@
 | 2026-12-02 | Spec publication | Awaiting approval: draft https://github.com/lorenzh/taube/pull/14, observed head 3e02718, target main, draft true, presented 6d5ecf8, attempts 1/3, evidence `gh pr view 14` | spec.md, pr.md | spec author | Spec approval |
 | 2026-12-02 | Later slices filed | Done: issues #15, #16, #17 for slices 2 to 4, each depending on #14 | concept.md | spec author | Spec approval |
 | 2026-12-02 | Spec approval | Done: lorenzh approved 6d5ecf8 with variant A (all workers through Taube); push and updates of PR #14 allowed, no merge | spec.md | main session | Plan |
+| 2026-12-02 | Plan | Drafted: four tasks | plan.md | main session | Plan review |
