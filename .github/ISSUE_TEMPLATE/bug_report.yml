@@ -1,0 +1,32 @@
+name: Bug report
+description: Report a problem with the Taube CLI or a native plugin.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Remove credentials and private session data from anything you share.
+        Use [private vulnerability reporting](https://github.com/lorenzh/taube/security/advisories/new) for security issues.
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Actual and expected behavior
+      description: Explain what happened and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: List the steps or commands. Use sample data and share only relevant, redacted output.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Versions and environment
+      description: |
+        Include the Taube version or commit, operating system, and installation method.
+        If relevant, include the agent host and its version (Codex, Claude Code, or Grok Build).
+        Include the Node.js or Bun version if relevant.
+    validations:
+      required: true
