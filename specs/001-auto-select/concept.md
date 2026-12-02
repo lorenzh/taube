@@ -120,7 +120,7 @@ Eine Korrektur, die als neuer Dispatch kommt, lässt sich mit einem Verweis auf 
 
 ### Decision-Adapter
 
-Eine Schnittstelle mit drei Aufgaben: Profil, Bewertung, Einordnung. Jeder Aufruf bekommt Anweisung, Text, Schema und Frist und liefert eine schemageprüfte Antwort mit Modellkennung und Dauer. Zuerst ein Adapter für OpenAI-kompatible APIs, danach die isoliert aufgerufene Claude-CLI für Nutzer ohne Key. Jev kann später die geschlossenen Fragen übernehmen; die freie Kriterienliste braucht ein generatives Modell.
+Eine Schnittstelle mit drei Aufgaben: Profil, Bewertung, Einordnung. Jeder Aufruf bekommt Anweisung, Text, Schema und Frist und liefert eine schemageprüfte Antwort mit Modellkennung und Dauer. Zuerst zwei Adapter: OpenAI-kompatible APIs mit Key, und `acp`, der den Aufruf über ein Harness mit konfiguriertem Modell schickt und keinen Key braucht (nachträglich am 2026-12-02 ergänzt, Spec A1; gemessen 8 s mit Codex `gpt-6-luna`, 12 s mit Claude `haiku`). Die isoliert aufgerufene Claude-CLI bleibt eine spätere Option. Jev kann später die geschlossenen Fragen übernehmen; die freie Kriterienliste braucht ein generatives Modell.
 
 ### Records und Datenschutz
 

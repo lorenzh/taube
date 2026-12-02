@@ -12,6 +12,7 @@
 - **Aufgabe 3:** Record-Speicher, `taube records`, Löschen zusammen mit der Session.
 - **Aufgabe 4:** `dispatch auto` im Vorder- und Hintergrund, strenge Bestätigung, Entfernen der Key-Variable.
 - **Aufgabe 5:** Messwerte je Turn, Tokens und Kosten nur mit aufgezeichneten Beispielen je Adapter.
+- **Aufgabe 6 (nachträglich, Ergänzung A1):** Zweiter Adapter `acp` für die Einstufung über ein Harness mit konfiguriertem Modell. Läuft nach Aufgabe 5; die Aufgaben 1 bis 5 bleiben unverändert.
 - **Doku:** Jede Aufgabe dokumentiert ihren Teil und markiert ihn als experimentell.
 - **Hauptrisiko:** Ein normaler Dispatch ändert versehentlich sein Verhalten. Die bestehenden Tests laufen deshalb nach jeder Aufgabe vollständig.
 - **Zweites Risiko:** Die Beispiele für Tokens und Kosten stammen aus echten, kurzen Läufen der drei Adapter; sie sind aufgezeichnet.
@@ -119,6 +120,11 @@ fixtures. A value without such evidence stores `null`.
 | B23–B25 | 05 · C1, C2 |
 | B26 | 05 · C3 |
 | B34–B36 | 01 C5, 02 C6, 03 C5, 04 C7, 05 C4 |
+| Amendment A1: B37 | 06 · C1 |
+| Amendment A1: B38, model ID of B40 | 06 · C2 |
+| Amendment A1: B39 | 06 · C3 |
+| Amendment A1: B40, B41 | 06 · C4 |
+| Amendment A1: B42 | 06 · C5 |
 
 **Unmatched rows:** None.
 
