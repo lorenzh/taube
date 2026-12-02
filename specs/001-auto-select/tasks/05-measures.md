@@ -44,6 +44,10 @@ None for this task. New unexpected decisions: decide within the scope below and 
 - B35. The automatic selection is an experimental feature. This covers `auto` as target and as flag value, `surfaces --efforts`, `taube records`, the `auto` configuration, the `auto` object in results and session records, and the record database.
 - B36. `taube --help` and `docs/cli.md` mark each of these as experimental and state that they can change incompatibly or be removed in any release, without a migration of configuration or records.
 
+## Blocking bar (spec amendment A2, user 2026-12-02)
+
+A finding blocks a criterion only if it can occur with a real provider, a real harness adapter, or a peer with one simple fault (an error reply, a malformed reply, a missing field, a timeout, a disconnect, a failed start). A finding that needs two or more independent faults at once, a contrived value no real system sends, or state changing in the middle of an operation is recorded as a `carry` note for the branch review and does not fail the task.
+
 ## Files to read
 
 | Path | Why |

@@ -40,6 +40,10 @@ None for this task. New unexpected decisions: decide within the scope below and 
 - B29. `taube records` prints `{"records": [...]}` with every record in the selected scope in any outcome, ordered by creation time, newest first. It takes `--dispatcher ID`, `--mine` and `--all` with the meaning they have for `sessions`.
 - B30. `sessions prune --apply` deletes the record of a session before it deletes the session's files. A session without a record counts as deleted. If the record cannot be deleted, that session is skipped and reported, and its files stay. If a file deletion fails after the record is gone, a later prune removes the remaining files.
 
+## Blocking bar (spec amendment A2, user 2026-12-02)
+
+A finding blocks a criterion only if it can occur with a real provider, a real harness adapter, or a peer with one simple fault (an error reply, a malformed reply, a missing field, a timeout, a disconnect, a failed start). A finding that needs two or more independent faults at once, a contrived value no real system sends, or state changing in the middle of an operation is recorded as a `carry` note for the branch review and does not fail the task.
+
 ## Files to read
 
 | Path | Why |

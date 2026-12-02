@@ -312,6 +312,12 @@ User decisions after approval. The approved version stays `6d5ecf8`; each amendm
 - B41. B33 applies only to an `openai-compatible` adapter. With `acp`, Taube changes no environment variable.
 - B42. `docs/cli.md` describes both adapter types and their keys. It states that with `acp` the brief is sent to the provider behind the configured harness and model, that the call uses the login of that harness, and that it starts a session of its own before the task session. B35 and B36 cover the adapter.
 
+### A2 (2026-12-02): blocking bar and one extra attempt for task 02
+
+**Source:** User, 2026-12-02: "1", choosing the proposed option after task 02 reached its limit of 3 attempts.
+
+**Changes the execution agreement:** Task 02 gets one extra attempt (4 of 4), a targeted correction of the attempt 3 edits. Its verification resumes the attempt 3 verifier session instead of a fresh one. For tasks 02 to 06: A finding blocks a criterion only if it can occur with a real provider, a real harness adapter, or a peer with one simple fault (an error reply, a malformed reply, a missing field, a timeout, a disconnect, a failed start). A finding that needs two or more independent faults at once, a contrived value no real system sends, or state changing in the middle of an operation is recorded as a `carry` note for the branch review and does not fail the task.
+
 ## Execution decisions
 
 Agent decisions after approval; the approved version stays `6d5ecf8`.

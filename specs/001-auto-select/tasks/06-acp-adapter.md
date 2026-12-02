@@ -47,6 +47,10 @@ None for this task. New unexpected decisions: decide within the scope below and 
 - B6, for reference: a failure before the task session prints one message on stderr, nothing on stdout, writes no record and exits 1.
 - B20, for reference: a model or effort counts as confirmed only when it is advertised, setting it succeeds and the adapter's confirmation equals the requested value; a missing confirmation is a failure.
 
+## Blocking bar (spec amendment A2, user 2026-12-02)
+
+A finding blocks a criterion only if it can occur with a real provider, a real harness adapter, or a peer with one simple fault (an error reply, a malformed reply, a missing field, a timeout, a disconnect, a failed start). A finding that needs two or more independent faults at once, a contrived value no real system sends, or state changing in the middle of an operation is recorded as a `carry` note for the branch review and does not fail the task.
+
 ## Files to read
 
 | Path | Why |

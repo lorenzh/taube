@@ -2,8 +2,8 @@
 
 **Origin:** plan
 **Path:** normal
-**Status:** incomplete
-**Verify attempts:** 3 / 3
+**Status:** open
+**Verify attempts:** 3 / 4 (one extra attempt granted, A2)
 **Compiled against constitution ratified:** no constitution exists
 **Complexity:** medium — new, mostly pure modules
 **Implement tier:** sol · **Verify and task review tier:** sol
@@ -72,6 +72,10 @@ Packet repair 1 of 1 (2026-12-02, main session), copied from the approved spec b
 - B28, excerpt: a record stores "the model ID the provider returned (or the configured one when it returned none)".
 
 So an answer without a provider model ID is valid, and the adapter (B31) returns the configured model ID in its place.
+
+## Blocking bar (spec amendment A2, user 2026-12-02)
+
+A finding blocks a criterion only if it can occur with a real provider, a real harness adapter, or a peer with one simple fault (an error reply, a malformed reply, a missing field, a timeout, a disconnect, a failed start). A finding that needs two or more independent faults at once, a contrived value no real system sends, or state changing in the middle of an operation is recorded as a `carry` note for the branch review and does not fail the task.
 
 ## Files to read
 

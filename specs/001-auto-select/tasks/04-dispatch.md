@@ -65,6 +65,10 @@ D1 (2026-12-02): outcomes B22 does not name, before the prompt was sent: a signa
 - B27. Taube writes the record with the outcome `selected` after the task session is registered and before the adapter starts. If that write fails, Taube starts no adapter, sends no prompt, ends the task session as `failed` with `failure.code` `auto_record_failed`, and exits 1. Measures and the final outcome are written when the task session reaches a terminal status. If that write fails, the dispatch output and exit code are unchanged and the record shows `unknown` (B22); a foreground dispatch also prints one warning on stderr. No measure write makes a network request.
 - B33 (P). For an auto dispatch, Taube removes the variable named by `keyEnv` from the environment of every adapter process it starts, probe sessions included. A harness that needs the same variable for its own login cannot be used with that `keyEnv`; the documentation says to use a separate variable.
 
+## Blocking bar (spec amendment A2, user 2026-12-02)
+
+A finding blocks a criterion only if it can occur with a real provider, a real harness adapter, or a peer with one simple fault (an error reply, a malformed reply, a missing field, a timeout, a disconnect, a failed start). A finding that needs two or more independent faults at once, a contrived value no real system sends, or state changing in the middle of an operation is recorded as a `carry` note for the branch review and does not fail the task.
+
 ## Files to read
 
 | Path | Why |
