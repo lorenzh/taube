@@ -283,7 +283,12 @@ Items left after the focused recheck and the author's resolution:
 
 ## Approval
 
-- Gate state: drafting
+- Gate state: awaiting approval
+- Presented version: commit `6d5ecf8d5f78978a0995c91173c1e4e5d00735e6`
+- Publication evidence: draft https://github.com/lorenzh/taube/pull/14, verified head `3e02718` contains the presented commit, target `main`, draft; attempts 1/3; details in log.md
+- Approved by: pending
+- Approved version: pending
+- Scope: behaviour, resolved decisions, the points under "Proposed by the author", and the execution agreement. No constitution change.
 - Rework rounds: 0
 
 ## Execution decisions
