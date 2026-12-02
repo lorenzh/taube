@@ -1,0 +1,2060 @@
+diff --git a/docs/cli.md b/docs/cli.md
+index 015256e..2422b9c 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -71,6 +71,32 @@ List rungs from cheapest to most expensive. Give each a unique ID and use model
+ 
+ The profile adapter sends the complete brief from the command line, file or stdin, a profiling instruction, and the required answer schema to the provider’s `/chat/completions` endpoint. Set the bearer key in the environment variable named by `keyEnv`. Only the variable name belongs in the file.
+ 
++## Experimental automatic dispatch
++
++The target, model and effort determine which configured rungs can be selected.
++
++| Target | `--model` | `--effort` | Result |
++| --- | --- | --- | --- |
++| `auto` | omitted or `auto` | omitted or `auto` | Any rung. |
++| `auto` | fixed | omitted or `auto` | Rungs with that model. |
++| `auto` | omitted or `auto` | fixed | Rungs with that effort. |
++| `auto` | fixed | fixed | Rungs with that model and effort. |
++| fixed | `auto` | omitted or `auto` | Rungs of that target. |
++| fixed | `auto` | fixed | Rungs of that target with that effort. |
++| fixed | fixed | `auto` | Rungs of that target with that model. |
++| fixed | omitted | `auto` | Usage error (`--effort auto needs --model`). |
++| fixed | omitted or fixed | omitted or fixed | Ordinary dispatch. |
++
++The literal ID `auto` is reserved for automatic selection. With target `auto`, `--accept-edits` selects from Claude rungs. Fixed dispatch, resume and continue use their existing session settings.
++
++Taube checks the configuration, request ID, inventory and eligible rungs before sending the brief to the profile provider. Use a separate variable for the profile key if the harness also needs a login key. Taube removes the variable named by `keyEnv` from both inventory probes and the task adapter.
++
++Foreground JSON, the detach receipt and the session include an `auto` object with the record ID, rung ID, target, model, effort, strategy and profile cell (kind and effective difficulty). Selection and registration finish before a detached caller receives a receipt. Use `sessions wait` with that ID to see the terminal status and any failure reason. The task adapter must confirm the chosen model and any chosen effort before it receives the prompt. A rejection ends the dispatch with `auto_rejected`. The reason identifies an unadvertised model or effort, a failed setter, or a missing or mismatched confirmation.
++
++Records begin as `selected`. Before prompt delivery a launch or authentication failure gives `not_started`, and selection or mode rejection gives `rejected`. After delivery the outcome follows the session status. When present, `failureCode` gives the session failure code. A terminal session with an unfinished record shows `unknown`.
++
++Automatic dispatch and its configuration and records can change incompatibly or be removed in any release without migration.
++
+ ## List automatic selection records
+ 
+ The experimental `taube records` command returns `{"records": [...]}` in order of creation, newest first. It includes every outcome in the selected scope. The default scope is the current dispatcher. Use `--mine` for the same scope. Use `--dispatcher ID` to select a dispatcher or `--all` to include all dispatchers.
+diff --git a/fixtures/auto-dispatch-peer.ts b/fixtures/auto-dispatch-peer.ts
+new file mode 100644
+index 0000000..c97772a
+--- /dev/null
++++ b/fixtures/auto-dispatch-peer.ts
+@@ -0,0 +1,169 @@
++import {
++  appendFileSync,
++  closeSync,
++  existsSync,
++  readFileSync,
++  writeFileSync,
++  writeSync,
++} from "node:fs";
++import { createInterface } from "node:readline";
++
++const phase = process.env.TAUBE_DISPATCHER === "caller" ? "probe" : "task";
++const fault = existsSync("fault") ? readFileSync("fault", "utf8") : "";
++const trace = (value: string) => appendFileSync("trace", `${phase} ${value}\n`);
++trace(process.env.PROFILE_KEY === undefined ? "no-key" : "has-key");
++if (phase === "task" && fault === "exit") process.exit(3);
++const active = (value: string) => phase === "task" && value === fault;
++function reply(message: object) {
++  writeSync(1, `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
++}
++const selected: Record<string, string> = {};
++for await (const line of createInterface({ input: process.stdin })) {
++  const { id, method, params } = JSON.parse(line);
++  if (!method) continue;
++  trace(method);
++  const step = params.configId ?? method;
++  if (active(`disconnect-${step}`)) {
++    closeSync(1);
++    // Keep the peer and its input pipe alive until the dispatcher stops it.
++    setInterval(() => {}, 60_000);
++    await new Promise(() => {});
++  }
++  if (active(`exit-${step}`)) process.exit(7);
++  if (active(`signal-${step}`)) process.kill(process.pid, "SIGTERM");
++  if (phase === "probe" && fault.startsWith("probe-invalid-")) {
++    reply({
++      ...(fault.endsWith("unknown-id") ? { id: 12345 } : {}),
++      result: { protocolVersion: 1 },
++    });
++    break;
++  }
++  if (active(`bare-${step}`)) {
++    reply({ id, result: {} });
++    continue;
++  }
++  if (params.configId) selected[params.configId] = params.value;
++  if (fault === `hold-${phase}`) {
++    writeFileSync(`${phase}-pid`, String(process.pid));
++    await new Promise(() => {});
++  }
++  if (active(`permission-${method}`)) {
++    reply({
++      id: 900,
++      method: "session/request_permission",
++      params: {
++        sessionId: "peer",
++        toolCall: { toolCallId: "tool" },
++        options: [],
++      },
++    });
++    continue;
++  }
++  if (active("mode-auth") && params.configId === "mode") {
++    reply({ id, error: { code: -32000, message: "login required" } });
++    continue;
++  }
++  if (
++    active(`auth-${step}`) ||
++    active(`auth-${method}`) ||
++    (active("setter") && params.configId === "model")
++  ) {
++    reply({
++      id,
++      error: {
++        code: fault === "setter" ? -32602 : -32000,
++        message: "fixture denial",
++      },
++    });
++    continue;
++  }
++  const options = [
++    ["model", "model", fault === "reserve-model" ? "auto" : "fast"],
++    ["effort", "thought_level", fault === "reserve-effort" ? "auto" : "low"],
++    ["mode", "mode", "acceptEdits"],
++  ].map(([key, category, value]) => ({
++    id: key,
++    category,
++    name: key,
++    type: "select",
++    options: active(`no-options-${key}`)
++      ? undefined
++      : [
++          {
++            name: value,
++            value: active(`unadvertised-${key}`) ? "other" : value,
++          },
++          ...(key === "model" ? [{ name: "deep", value: "deep" }] : []),
++          ...(key === "effort" ? [{ name: "high", value: "high" }] : []),
++        ],
++    currentValue:
++      active(`missing-${key}`) && params.configId === key
++        ? undefined
++        : active(`mismatch-${key}`) && params.configId === key
++          ? "other"
++          : (selected[key] ?? value),
++  }));
++  if (
++    phase === "probe" &&
++    fault.startsWith("probe-update-") &&
++    step === "model"
++  ) {
++    const params = {
++      sessionId: String(process.pid),
++      update: { sessionUpdate: "config_option_update", configOptions: options },
++    };
++    if (fault === "probe-update-garbage") writeSync(1, "invalid JSON\n");
++    else if (fault === "probe-update-request")
++      reply({ id: 700, method: "session/request_permission", params: {} });
++    else
++      reply({
++        method: "session/update",
++        params: fault.endsWith("missing-id")
++          ? { update: params.update }
++          : params,
++      });
++    reply({ id, result: {} });
++    continue;
++  }
++  const legacyModel = phase === "task" && fault.endsWith("session/set_model");
++  const legacyMode = phase === "task" && fault.endsWith("session/set_mode");
++  const result =
++    method === "initialize"
++      ? {
++          protocolVersion: active("protocol") ? 99 : 1,
++          agentCapabilities: { loadSession: true },
++        }
++      : method === "session/prompt"
++        ? { stopReason: active("partial") ? "max_tokens" : "end_turn" }
++        : {
++            sessionId: params.sessionId ?? String(process.pid),
++            ...(legacyModel && {
++              models: {
++                currentModelId: "fast",
++                availableModels: [{ modelId: "fast" }],
++              },
++            }),
++            ...(legacyMode && {
++              modes: {
++                currentModeId: "default",
++                availableModes: [{ id: "acceptEdits" }],
++              },
++            }),
++            configOptions:
++              active("invalid-snapshot") ||
++              (active("invalid-mode-snapshot") && step === "mode")
++                ? {}
++                : options
++                    .filter(
++                      (option) =>
++                        !(
++                          (legacyModel && option.id === "model") ||
++                          (legacyMode && option.id === "mode")
++                        ),
++                    )
++                    .map((option) =>
++                      active(`null-${option.id}`) ? null : option,
++                    ),
++          };
++  reply({ id, result });
++}
+diff --git a/src/auto/decision.ts b/src/auto/decision.ts
+index 8964bb6..9d2b3c6 100644
+--- a/src/auto/decision.ts
++++ b/src/auto/decision.ts
+@@ -13,6 +13,7 @@ export async function decide<T>(
+   adapter: ProfileAdapter,
+   task: Decision<T>,
+   env = process.env,
++  abort?: AbortSignal,
+ ) {
+   const key = Object.hasOwn(env, adapter.keyEnv)
+     ? env[adapter.keyEnv]
+@@ -31,7 +32,8 @@ export async function decide<T>(
+     },
+   });
+   for (let attempt = 0; attempt < 2; attempt++) {
+-    const signal = AbortSignal.timeout(task.deadlineMs);
++    const timeout = AbortSignal.timeout(task.deadlineMs);
++    const signal = abort ? AbortSignal.any([abort, timeout]) : timeout;
+     let raw: string;
+     let response: Response;
+     try {
+@@ -50,6 +52,7 @@ export async function decide<T>(
+       );
+       raw = response.ok ? await response.text() : "";
+     } catch (error) {
++      abort?.throwIfAborted();
+       throw new Error(
+         signal.aborted
+           ? "TimeoutError"
+@@ -79,6 +82,7 @@ export async function decide<T>(
+       )
+         return {
+           answer,
++          requests: attempt + 1,
+           model: model as string,
+           durationMs: performance.now() - started,
+         };
+diff --git a/src/auto/inventory.ts b/src/auto/inventory.ts
+index f09fde4..69162fc 100644
+--- a/src/auto/inventory.ts
++++ b/src/auto/inventory.ts
+@@ -30,6 +30,7 @@ type InventoryOptions = {
+   refresh?: boolean;
+   signal?: AbortSignal;
+   removeEnv?: string;
++  autoDispatch?: boolean;
+ };
+ 
+ function validIds(value: unknown): value is string[] {
+@@ -200,6 +201,7 @@ async function probeEfforts(
+   result: EffortDiscovery,
+   failure: PromiseWithResolvers<never>,
+   signal: AbortSignal,
++  autoDispatch: boolean,
+ ) {
+   let sessionId: string;
+   let update: SessionConfigOption[] | undefined;
+@@ -273,6 +275,7 @@ async function probeEfforts(
+     (id, snapshot) => {
+       if (id === sessionId) update = snapshot;
+     },
++    autoDispatch,
+   );
+ }
+ 
+@@ -323,7 +326,15 @@ export async function getInventory(
+         if (cached) return { discovery: cached };
+       }
+     }
+-    await probeEfforts(adapter, worktree, target, discovery, failure, signal);
++    await probeEfforts(
++      adapter,
++      worktree,
++      target,
++      discovery,
++      failure,
++      signal,
++      settings.autoDispatch ?? false,
++    );
+     signal.throwIfAborted();
+   } catch (error) {
+     unavailable = true;
+diff --git a/src/auto/profile.ts b/src/auto/profile.ts
+index 2a31ced..ba344da 100644
+--- a/src/auto/profile.ts
++++ b/src/auto/profile.ts
+@@ -123,6 +123,7 @@ export function profileBrief(
+   adapter: ProfileAdapter,
+   brief: string,
+   env = process.env,
++  signal?: AbortSignal,
+ ) {
+   return decide(
+     adapter,
+@@ -137,5 +138,6 @@ export function profileBrief(
+         profile.acceptance_criteria.map(({ text }) => text),
+     },
+     env,
++    signal,
+   );
+ }
+diff --git a/src/auto/records.ts b/src/auto/records.ts
+index 453cc83..d55bf67 100644
+--- a/src/auto/records.ts
++++ b/src/auto/records.ts
+@@ -3,6 +3,7 @@ import { readdir } from "node:fs/promises";
+ import { dirname, join } from "node:path";
+ import { pathToFileURL } from "node:url";
+ import { taubeHome } from "../home.ts";
++import type { DispatchFailure } from "../permission.ts";
+ import {
+   readCurrentSession,
+   sessionRecordName,
+@@ -33,6 +34,7 @@ type AutoRecord = RecordIdentity &
+     rungs: (Eligibility & { eligible: boolean })[];
+     createdAt: string;
+     outcome: string;
++    failureCode?: DispatchFailure["code"];
+     measures: Measures | null;
+   };
+ 
+@@ -133,15 +135,17 @@ export function finalizeRecord(
+   sessionId: string,
+   outcome: string,
+   measures: Measures,
++  failureCode?: DispatchFailure["code"],
+ ) {
+   const db = openDatabase(databasePath());
+   if (!db) throw new Error("Missing records.sqlite.");
+   try {
+     const { changes } = db
+       .prepare(
+-        "UPDATE records SET outcome = ?, measures = ? WHERE session_id = ?",
++        `UPDATE records SET outcome = ?, measures = ?,
++         selection = json_patch(selection,json_object('failureCode', ?)) WHERE session_id = ?`,
+       )
+-      .run(outcome, JSON.stringify(measures), sessionId);
++      .run(outcome, JSON.stringify(measures), failureCode ?? null, sessionId);
+     if (!changes) throw new Error(`No auto-selection record for ${sessionId}.`);
+   } finally {
+     db.close();
+diff --git a/src/auto/run.ts b/src/auto/run.ts
+new file mode 100644
+index 0000000..8150d84
+--- /dev/null
++++ b/src/auto/run.ts
+@@ -0,0 +1,211 @@
++import { randomUUID } from "node:crypto";
++import { lstat } from "node:fs/promises";
++import { resolve } from "node:path";
++import { readAuth } from "../auth-state.ts";
++import { type OnRegistered, runDirectAcp } from "../direct-acp.ts";
++import type { DirectOptions } from "../direct-session.ts";
++import { AutoDispatchError, type DispatchFailure } from "../permission.ts";
++import { readPrompt } from "../prompt.ts";
++import { sessionRecordPath } from "../sessions.ts";
++import { type Target, targets } from "../targets.ts";
++import { readAutoConfig } from "./config.ts";
++import { getInventory, type Inventory } from "./inventory.ts";
++import { effectiveDifficulty, profileBrief } from "./profile.ts";
++import { finalizeRecord, insertRecord } from "./records.ts";
++import { filterRungs, SELECTION_RULE_VERSION, selectRung } from "./select.ts";
++
++async function step<T>(
++  name: string,
++  work: () => Promise<T>,
++  signal?: AbortSignal,
++) {
++  try {
++    signal?.throwIfAborted();
++    const result = await work();
++    signal?.throwIfAborted();
++    return result;
++  } catch (error) {
++    const message = error instanceof Error ? error.message : String(error);
++    throw new Error(`${name}: ${message.replace(/[\r\n]+/g, " ")}`);
++  }
++}
++
++export function readAutoPrompt(options: DirectOptions, signal?: AbortSignal) {
++  return step("Read prompt", () => readPrompt(options, signal), signal);
++}
++async function prepare(
++  target: Target | "auto",
++  options: DirectOptions,
++  instruction: string,
++  signal: AbortSignal,
++) {
++  const config = await step(
++    "Validate configuration",
++    () => readAutoConfig(),
++    signal,
++  );
++  const dispatcher = options.dispatcher ?? null;
++  const id = randomUUID();
++  const { requestId } = options;
++  if (requestId !== undefined)
++    await step(
++      "Check duplicate request ID",
++      async () => {
++        try {
++          await lstat(sessionRecordPath({ id, dispatcher, requestId }));
++        } catch (error) {
++          if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
++          throw error;
++        }
++        throw new Error(
++          `Request ID ${requestId} already exists for this dispatcher.`,
++        );
++      },
++      signal,
++    );
++  const adapter = config.adapters.profile;
++  const inventories: Partial<Record<Target["id"], Inventory>> = {};
++  const auth: Partial<
++    Record<Target["id"], Awaited<ReturnType<typeof readAuth>>>
++  > = {};
++  const candidates = targets.filter((t) =>
++    config.ladder.some((r) => r.target === t.id),
++  );
++  await step(
++    "Load inventory",
++    async () => {
++      for (const t of candidates) {
++        signal.throwIfAborted();
++        inventories[t.id] = await getInventory(t, resolve(options.cwd ?? "."), {
++          signal,
++          removeEnv: adapter.keyEnv,
++          autoDispatch: true,
++        });
++      }
++    },
++    signal,
++  );
++  const flags = {
++    ...options,
++    target: target === "auto" ? ("auto" as const) : target.id,
++  };
++  const rows = await step(
++    "Filter eligibility",
++    async () => {
++      for (const t of candidates) auth[t.id] = await readAuth(t.id);
++      return filterRungs(config.ladder, flags, auth, inventories);
++    },
++    signal,
++  );
++  const result = await step(
++    "Call profile",
++    () => profileBrief(adapter, instruction, process.env, signal),
++    signal,
++  );
++  const profile = result.answer;
++  const { rungs, rung, strategy } = await step(
++    "Apply profile eligibility and select rung",
++    async () => selectRung(rows, config.start, profile, flags),
++    signal,
++  );
++  const difficulty = effectiveDifficulty(profile);
++  const summary = {
++    recordId: id,
++    rung: rung.id,
++    target: rung.target,
++    model: rung.model,
++    effort: rung.effort,
++    strategy,
++    cell: { kind: profile.kind, difficulty },
++  };
++  return {
++    summary,
++    instruction,
++    keyEnv: adapter.keyEnv,
++    promptSent: false,
++    insert() {
++      try {
++        insertRecord({
++          sessionId: id,
++          dispatcher,
++          profile,
++          effectiveDifficulty: difficulty,
++          rungs,
++          chosenRung: rung,
++          strategy,
++          selectionRuleVersion: SELECTION_RULE_VERSION,
++          profileAdapterType: adapter.type,
++          profileModel: result.model,
++          profileRequests: result.requests,
++          profileDurationMs: result.durationMs,
++        });
++      } catch {
++        throw new AutoDispatchError(
++          "Could not write automatic selection record.",
++          { code: "auto_record_failed" },
++        );
++      }
++    },
++    finish(status: string, failure?: DispatchFailure) {
++      const code = failure?.code;
++      let outcome = status;
++      if (
++        !this.promptSent &&
++        status !== "interrupted" &&
++        code !== "permission_required"
++      )
++        outcome =
++          code === "auto_rejected" ||
++          code === "mode_unconfirmed" ||
++          code === "mode_unavailable"
++            ? "rejected"
++            : "not_started";
++      finalizeRecord(id, outcome, {}, code);
++    },
++  };
++}
++export type AutoRun = Awaited<ReturnType<typeof prepare>>;
++export type AutoSummary = AutoRun["summary"];
++
++export async function dispatchAuto(
++  target: Target | "auto",
++  options: DirectOptions,
++  onRegistered?: OnRegistered,
++) {
++  const controller = new AbortController();
++  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
++  const interrupt = (signal: NodeJS.Signals) => controller.abort(signal);
++  const disconnected = () => controller.abort("Dispatch IPC channel closed.");
++  if (onRegistered) {
++    process.once("disconnect", disconnected);
++    if (!process.connected) disconnected();
++  }
++  for (const signal of signals) process.on(signal, interrupt);
++  try {
++    const instruction =
++      onRegistered && options.prompt !== undefined
++        ? options.prompt
++        : await readAutoPrompt(options, controller.signal);
++    const auto = await prepare(target, options, instruction, controller.signal);
++    const chosen = targets.find((t) => t.id === auto.summary.target);
++    if (!chosen) throw new Error("Select rung: unknown target.");
++    return await runDirectAcp(
++      chosen,
++      {
++        ...options,
++        model: auto.summary.model,
++        effort: auto.summary.effort ?? undefined,
++      },
++      onRegistered,
++      auto,
++      () => {
++        controller.signal.throwIfAborted();
++        if (onRegistered && !process.connected)
++          throw new Error("Dispatch IPC channel closed.");
++      },
++    );
++  } finally {
++    process.off("disconnect", disconnected);
++    for (const signal of signals) process.off(signal, interrupt);
++  }
++}
+diff --git a/src/auto/select.ts b/src/auto/select.ts
+index b14ee39..91b9209 100644
+--- a/src/auto/select.ts
++++ b/src/auto/select.ts
+@@ -60,6 +60,8 @@ export function filterRungs(
+     ladder.map((rung) => {
+       const reasons: Reason[] = [];
+       if (
++        rung.model === "auto" ||
++        rung.effort === "auto" ||
+         excludes(flags.target, rung.target) ||
+         excludes(flags.model, rung.model) ||
+         excludes(flags.effort, rung.effort) ||
+@@ -98,13 +100,14 @@ export function selectRung(
+   const eligible = candidates.filter((row) => !row.reasons.length);
+   const highest = eligible[eligible.length - 1].rung;
+   if (profile.failure_cost === "high")
+-    return { rung: highest, strategy: "critical" as const };
++    return { rungs: candidates, rung: highest, strategy: "critical" as const };
+   const id = start[effectiveDifficulty(profile)];
+   const index = candidates.findIndex((row) => row.rung.id === id);
+   if (index < 0) throw new Error("Invalid start rung.");
+   const chosen =
+     candidates.slice(index).find((row) => !row.reasons.length)?.rung ?? highest;
+   return {
++    rungs: candidates,
+     rung: chosen,
+     strategy:
+       chosen.id === id ? ("start" as const) : ("start_substituted" as const),
+diff --git a/src/cli.ts b/src/cli.ts
+index 61ae034..95d4c41 100755
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -28,7 +28,7 @@ const help = `Usage:
+   taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID | --mine]
+   taube sessions continue (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID | --mine]
+   taube sessions compact (ID | --request-id NAME) [--dispatcher ID | --mine | --all]
+-  taube dispatch <${targetIds.join("|")}> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] [--cwd DIR] [--dispatcher ID] [--request-id NAME]
++  taube dispatch <${targetIds.join("|")}|auto> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] [--cwd DIR] [--dispatcher ID] [--request-id NAME]
+ 
+ surfaces lists the target launchers and their last known authentication status.
+ auth check queries one target CLI and records its login status.
+@@ -43,6 +43,10 @@ sessions resume loads a completed run for a follow-up prompt.
+ sessions continue loads a failed run. With no prompt or nonblank stdin, it asks the agent to check partial work and finish the task.
+ sessions compact queues the adapter's advertised /compact command. Match the receipt's messageId to its turn in sessions turns output to check completion.
+ dispatch sends one instruction to a fresh ACP session.
++Automatic selection (experimental): dispatch auto, --model auto or --effort auto selects a configured rung.
++The experimental auto field identifies the selection in JSON results, detach receipts and session records.
++Fixed flags constrain the choice. A fixed target with --effort auto needs --model.
++Auto can change incompatibly or be removed in any release without migrating configuration or records.
+ Assistant text streams to stdout. Diagnostics go to stderr. Partial turns and
+ permission requests exit nonzero.
+ 
+@@ -174,7 +178,8 @@ async function main([command, targetId, ...args]: string[]) {
+     throw new Error(
+       "Expected surfaces, auth, records, sessions or dispatch. See taube --help.",
+     );
+-  const target = targets.find(({ id }) => id === targetId);
++  const target =
++    targetId === "auto" ? "auto" : targets.find(({ id }) => id === targetId);
+   if (!target) throw new Error(`Choose one target: ${targetIds.join(", ")}.`);
+   const { values } = parseArgs({
+     args,
+@@ -215,7 +220,9 @@ async function main([command, targetId, ...args]: string[]) {
+     "accept-edits": acceptEdits,
+     ...options
+   } = settings;
+-  if (acceptEdits && target.id !== "claude")
++  if (target !== "auto" && options.effort === "auto" && !options.model)
++    throw new Error("--effort auto needs --model");
++  if (acceptEdits && target !== "auto" && target.id !== "claude")
+     throw new Error("--accept-edits requires the claude target.");
+   const dispatcherCwd = process.cwd();
+   const dispatch: DirectOptions = {
+@@ -232,6 +239,14 @@ async function main([command, targetId, ...args]: string[]) {
+     const { dispatchDetached } = await import("./detach.ts");
+     return dispatchDetached(import.meta.url, target, dispatch);
+   }
++  if (
++    target === "auto" ||
++    options.model === "auto" ||
++    options.effort === "auto"
++  ) {
++    const { dispatchAuto } = await import("./auto/run.ts");
++    return dispatchAuto(target, dispatch);
++  }
+   const { runDirectAcp } = await import("./direct-acp.ts");
+   return runDirectAcp(target, dispatch);
+ }
+diff --git a/src/detach.ts b/src/detach.ts
+index 72b6c6e..846f6f8 100644
+--- a/src/detach.ts
++++ b/src/detach.ts
+@@ -1,12 +1,16 @@
+ import { type ChildProcess, fork } from "node:child_process";
+ import { on } from "node:events";
+ import { stat } from "node:fs/promises";
++import type { AutoSummary } from "./auto/run.ts";
++import type { OnRegistered } from "./direct-acp.ts";
+ import type { DirectOptions } from "./direct-session.ts";
+ import { readPrompt } from "./prompt.ts";
+ import type { Target } from "./targets.ts";
+ 
+-type Job = { target: Target; options: DirectOptions };
+-type Registration = { sessionId: string } | { error: string };
++type Job = { target: Target | "auto"; options: DirectOptions };
++type Registration =
++  | { sessionId: string; auto?: AutoSummary }
++  | { error: string };
+ type Peer = ChildProcess | NodeJS.Process;
+ 
+ function send(peer: Peer, message: object | string) {
+@@ -32,18 +36,33 @@ function inbox(peer: Peer) {
+ 
+ export async function dispatchDetached(
+   entry: string,
+-  target: Target,
++  target: Target | "auto",
+   options: DirectOptions,
+ ) {
+-  const prompt = await readPrompt(options);
+-  if (options.cwd && !(await stat(options.cwd)).isDirectory())
+-    throw new Error("--cwd must be a directory.");
+-
+-  const worker = fork(new URL(entry), ["_dispatch-worker"], {
+-    detached: true,
+-    stdio: ["ignore", "ignore", "ignore", "ipc"],
+-  });
++  const auto =
++    target === "auto" || options.model === "auto" || options.effort === "auto";
++  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
++  const controller = new AbortController();
++  let worker: ChildProcess | undefined;
++  const interrupt = (signal: NodeJS.Signals) => {
++    controller.abort(signal);
++    worker?.kill(signal);
++  };
++  if (auto) for (const signal of signals) process.on(signal, interrupt);
+   try {
++    const prompt = auto
++      ? await (await import("./auto/run.ts")).readAutoPrompt(
++          options,
++          controller.signal,
++        )
++      : await readPrompt(options);
++    if (!auto && options.cwd && !(await stat(options.cwd)).isDirectory())
++      throw new Error("--cwd must be a directory.");
++
++    worker = fork(new URL(entry), ["_dispatch-worker"], {
++      detached: true,
++      stdio: ["ignore", "ignore", "ignore", "ipc"],
++    });
+     const receive = inbox(worker);
+     await send(worker, {
+       target,
+@@ -56,7 +75,9 @@ export async function dispatchDetached(
+     const receipt = {
+       sessionId: registration.sessionId,
+       requestId: options.requestId ?? null,
+-      target: target.id,
++      target:
++        registration.auto?.target ?? (target === "auto" ? target : target.id),
++      auto: registration.auto,
+       dispatcher: options.dispatcher ?? null,
+       status: "registered",
+     };
+@@ -71,8 +92,9 @@ export async function dispatchDetached(
+     await send(worker, "start");
+     return 0;
+   } finally {
+-    if (worker.connected) worker.disconnect();
+-    worker.unref();
++    if (auto) for (const signal of signals) process.off(signal, interrupt);
++    if (worker?.connected) worker.disconnect();
++    worker?.unref();
+   }
+ }
+ 
+@@ -80,13 +102,27 @@ export async function runDetachedWorker() {
+   const receive = inbox(process);
+   try {
+     const { target, options } = await receive<Job>();
+-    const { runDirectAcp } = await import("./direct-acp.ts");
+-    return await runDirectAcp(target, options, async (sessionId) => {
+-      await send(process, { sessionId } satisfies Registration);
++    const registered: OnRegistered = async (sessionId, auto) => {
++      await send(process, { sessionId, auto } satisfies Registration);
+       if ((await receive<string>()) !== "start")
+         throw new Error("Dispatch registration was not acknowledged.");
+       if (process.connected) process.disconnect?.();
+-    });
++    };
++    if (
++      target === "auto" ||
++      options.model === "auto" ||
++      options.effort === "auto"
++    )
++      return await (await import("./auto/run.ts")).dispatchAuto(
++        target,
++        options,
++        registered,
++      );
++    return await (await import("./direct-acp.ts")).runDirectAcp(
++      target,
++      options,
++      registered,
++    );
+   } catch (error) {
+     if (process.connected)
+       await send(process, {
+diff --git a/src/direct-acp.ts b/src/direct-acp.ts
+index c1fa0f2..d5b828c 100644
+--- a/src/direct-acp.ts
++++ b/src/direct-acp.ts
+@@ -12,6 +12,7 @@ import {
+ import { adapterOutput, shutdownGrace, stopAdapter } from "./acp-process.ts";
+ import { resolveAdapter } from "./adapter.ts";
+ import { recordAuth } from "./auth-state.ts";
++import type { AutoRun, AutoSummary } from "./auto/run.ts";
+ import {
+   type DirectOptions,
+   openSession,
+@@ -20,6 +21,7 @@ import {
+ } from "./direct-session.ts";
+ import { FinalResponseCapture } from "./final-response.ts";
+ import {
++  AutoDispatchError,
+   type DispatchFailure,
+   ModeError,
+   PermissionTools,
+@@ -85,10 +87,16 @@ async function rememberAuth(target: Target, authenticated: boolean) {
+   }
+ }
+ 
++export type OnRegistered = (
++  sessionId: string,
++  auto?: AutoSummary,
++) => Promise<void>;
+ export async function runDirectAcp(
+   target: Target,
+   options: DirectOptions,
+-  onRegistered?: (sessionId: string) => Promise<void>,
++  onRegistered?: OnRegistered,
++  auto?: AutoRun,
++  beforeRegister?: () => void,
+ ): Promise<number> {
+   const controller = new AbortController();
+   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+@@ -102,18 +110,24 @@ export async function runDirectAcp(
+   let journal: TurnJournal | undefined;
+   let resumeLock: { close(): void } | undefined;
+   let registered = false;
++  let inserted = false;
++  let channelUnavailable = false;
++  const channelWarning =
++    "taube: local IPC unavailable. This dispatch cannot accept follow-up messages.";
+   const chunks: string[] | undefined =
+     options.output === "json" ? [] : undefined;
+   let outcome: Outcome;
+   try {
+     const cwd = resolve(options.cwd ?? ".");
+-    const instruction = await readPrompt(
+-      options,
+-      controller.signal,
+-      options.resume?.sourceStatus === "failed"
+-        ? "Check the previous attempt for partial work and verify what is already complete. Continue the original task from the current state without repeating completed actions."
+-        : undefined,
+-    );
++    const instruction =
++      auto?.instruction ??
++      (await readPrompt(
++        options,
++        controller.signal,
++        options.resume?.sourceStatus === "failed"
++          ? "Check the previous attempt for partial work and verify what is already complete. Continue the original task from the current state without repeating completed actions."
++          : undefined,
++      ));
+     controller.signal.throwIfAborted();
+     if (options.resume) {
+       const { acquireResume } = await import("./session-resume.ts");
+@@ -124,7 +138,7 @@ export async function runDirectAcp(
+         options.resume,
+       );
+     }
+-    const id = randomUUID();
++    const id = auto?.summary.recordId ?? randomUUID();
+     try {
+       channel = await openSessionChannel(id, async (request, messageId) => {
+         const writer = await journalReady.promise;
+@@ -136,9 +150,8 @@ export async function runDirectAcp(
+       });
+     } catch {
+       // The ACP connection can still serve the initial prompt without local IPC.
+-      console.error(
+-        "taube: local IPC unavailable. This dispatch cannot accept follow-up messages.",
+-      );
++      channelUnavailable = true;
++      if (!auto) console.error(channelWarning);
+     }
+     controller.signal.throwIfAborted();
+     record = await startSession(
+@@ -147,16 +160,31 @@ export async function runDirectAcp(
+       options.dispatcher ?? null,
+       id,
+       {
++        auto: auto?.summary,
+         requestId: options.requestId,
+         resumedFromSessionId: options.resume?.sourceId,
+         selection,
+         dispatcherCwd: options.dispatcherCwd,
+         dispatcherProject: options.dispatcherProject,
+       },
++      beforeRegister,
+     );
++    if (auto) {
++      try {
++        if (onRegistered) {
++          await onRegistered(id, auto.summary);
++          registered = true;
++        }
++      } finally {
++        // Registration owns a record even when the receipt reader disappears.
++        auto.insert();
++        inserted = true;
++      }
++      if (channelUnavailable) console.error(channelWarning);
++    }
+     journal = await openTurnJournal(id);
+     journalReady.resolve(journal);
+-    if (onRegistered) {
++    if (onRegistered && !registered) {
+       controller.signal.throwIfAborted();
+       await onRegistered(id);
+       registered = true;
+@@ -171,12 +199,16 @@ export async function runDirectAcp(
+       followUps,
+       journal,
+       options,
++      auto,
+     );
+   } catch (error) {
+     outcome = {
+       status: "failed",
+       exitCode: 1,
+-      failure: error instanceof ModeError ? error.failure : undefined,
++      failure:
++        error instanceof ModeError || error instanceof AutoDispatchError
++          ? error.failure
++          : undefined,
+       error:
+         (error instanceof Error ? error.message : String(error)) ||
+         "Dispatch failed.",
+@@ -194,6 +226,14 @@ export async function runDirectAcp(
+     }
+   }
+   try {
++    if (auto && !record)
++      throw new Error(
++        "Register task session: " +
++          String(outcome.error ?? controller.signal.reason).replace(
++            /[\r\n]+/g,
++            " ",
++          ),
++      );
+     if (controller.signal.aborted)
+       outcome = signalOutcome(controller.signal.reason);
+     try {
+@@ -217,6 +257,16 @@ export async function runDirectAcp(
+         outcome = { status: "failed", exitCode: 1, error: message };
+       else console.error(`taube: ${message}`);
+     }
++    if (auto && inserted) {
++      try {
++        auto.finish(outcome.status, outcome.failure);
++      } catch {
++        if (!onRegistered)
++          console.error(
++            "taube: could not finalize automatic selection record.",
++          );
++      }
++    }
+     if (outcome.status === "completed") await rememberAuth(target, true);
+     if (onRegistered && !registered)
+       throw new Error(outcome.error ?? "Dispatch registration failed.");
+@@ -239,6 +289,7 @@ export async function runDirectAcp(
+           resumedFromSessionId: options.resume?.sourceId,
+           acpSessionId: record?.acpSessionId ?? null,
+           selection: record?.selection ?? selection,
++          auto: auto?.summary,
+           ...outcome,
+           text: chunks.join(""),
+           reportedModel,
+@@ -263,16 +314,19 @@ async function runAdapter(
+   followUps: FollowUpQueue,
+   journal: TurnJournal,
+   { acceptEdits, resume }: Pick<DirectOptions, "acceptEdits" | "resume">,
++  auto?: AutoRun,
+ ): Promise<Outcome> {
+   signal.throwIfAborted();
+   const adapter = await resolveAdapter(target, cwd);
+   signal.throwIfAborted();
++  const env = {
++    ...adapter.env,
++    TAUBE_DISPATCHER: record.id,
++  } as NodeJS.ProcessEnv;
++  if (auto) delete env[auto.keyEnv];
+   const child = spawn(adapter.command, adapter.args, {
+     cwd,
+-    env: {
+-      ...adapter.env,
+-      TAUBE_DISPATCHER: record.id,
+-    },
++    env,
+     detached: process.platform !== "win32",
+     stdio: ["pipe", "pipe", "inherit"],
+   });
+@@ -447,6 +501,7 @@ async function runAdapter(
+             tools.clear();
+             capture = prompt.capture;
+             await outbound.write(message);
++            if (auto) auto.promptSent = true;
+             persist(journal.start(prompt.text, prompt.messageId));
+             if (prompt.earlyText) persist(journal.text(prompt.earlyText));
+             pendingPrompt = undefined;
+@@ -494,7 +549,7 @@ async function runAdapter(
+     sessionId = session.sessionId;
+     followUps.compactAvailable = earlyCompact.has(sessionId);
+     earlyCompact.clear();
+-    configuration = sessionConfiguration(session, target);
++    configuration = sessionConfiguration(session, target, Boolean(auto));
+     saving = record.attach(sessionId, configuration.initial);
+     await saving;
+     if (finished || signal.aborted || permissionDenied) return;
+@@ -506,7 +561,7 @@ async function runAdapter(
+     let messageId: string | undefined;
+     try {
+       for (;;) {
+-        verifySelection(record.selection);
++        verifySelection(record.selection, Boolean(auto));
+         if (acceptEdits) configuration.verifyAcceptEdits();
+         const turnCapture = new FinalResponseCapture();
+         usageModels.clear();
+@@ -626,7 +681,7 @@ async function runAdapter(
+       },
+     };
+   }
+-  if (failure instanceof ModeError) throw failure;
++  if (!auto && failure instanceof ModeError) throw failure;
+   if (exitSignal) return signalOutcome(exitSignal);
+   if (failure instanceof RequestError && failure.code === -32000) {
+     await rememberAuth(target, false);
+diff --git a/src/direct-session.ts b/src/direct-session.ts
+index 5422b72..39ebd05 100644
+--- a/src/direct-session.ts
++++ b/src/direct-session.ts
+@@ -5,7 +5,11 @@ import {
+   RequestError,
+   type SessionConfigOption,
+ } from "@agentclientprotocol/sdk";
+-import { ModeError } from "./permission.ts";
++import {
++  AutoDispatchError,
++  ModeError,
++  type RejectionReason,
++} from "./permission.ts";
+ import type { DispatcherLocation, Selection } from "./sessions.ts";
+ import type { Target } from "./targets.ts";
+ 
+@@ -130,26 +134,72 @@ export function advertisedModeIds(session: NewSessionResponse) {
+   }
+ }
+ 
++// Only a peer reply can reject a setter. The SDK reports lost exchanges
++// as transport errors, and authentication has its own outcome and cache.
++function isSetterRejection(error: unknown) {
++  return error instanceof RequestError && error.code !== -32000;
++}
++
++function selectionError(
++  strict: boolean,
++  reason: RejectionReason,
++  message: string,
++) {
++  return strict
++    ? new AutoDispatchError(message, { code: "auto_rejected", reason })
++    : new Error(message);
++}
++// A malformed advertisement cannot establish that the requested ID is available.
++function readAdvertisement<T>(read: () => T, strict: boolean) {
++  try {
++    return read();
++  } catch (error) {
++    if (!strict) throw error;
++    return null;
++  }
++}
++
+ function verifyValue(
+   flag: "model" | "effort",
+   requested: string | null,
+   confirmed: string | null,
++  strict: boolean,
+ ) {
++  if (strict && requested !== null && confirmed === null)
++    throw selectionError(
++      strict,
++      "confirmation_missing",
++      `The adapter did not confirm --${flag} ${requested}.`,
++    );
+   if (requested !== null && confirmed !== null && confirmed !== requested)
+-    throw new Error(
++    throw selectionError(
++      strict,
++      "confirmation_mismatch",
+       `Requested --${flag} ${requested}, but the adapter confirmed ${confirmed}.`,
+     );
+ }
+ 
+-export function verifySelection({ requested, confirmed }: Selection) {
+-  verifyValue("model", requested.model, confirmed.model);
+-  verifyValue("effort", requested.effort, confirmed.effort);
++export function verifySelection(
++  { requested, confirmed }: Selection,
++  strict = false,
++) {
++  verifyValue("model", requested.model, confirmed.model, strict);
++  verifyValue("effort", requested.effort, confirmed.effort, strict);
+ }
+ 
+ export function sessionConfiguration(
+   session: NewSessionResponse & LegacyModels,
+   target: Target,
++  strict = false,
+ ) {
++  // Peers can send untyped snapshots. In auto mode only named selectors
++  // can advertise or confirm a requested value.
++  function readOptions(snapshot: SessionConfigOption[]) {
++    if (!strict) return snapshot;
++    return Array.isArray(snapshot)
++      ? snapshot.filter((option) => currentId(option?.id) !== null)
++      : [];
++  }
+   let options = session.configOptions ?? [];
+   let legacyModel: string | null = null;
+   let effectiveMode: string | null = null;
+@@ -158,7 +208,7 @@ export function sessionConfiguration(
+     snapshot: SessionConfigOption[],
+     currentModelId?: string | null,
+   ) {
+-    options = snapshot;
++    options = readOptions(snapshot);
+     const mode = modeSelector(options, modeConfigId);
+     if (mode || modeConfigId !== undefined) effectiveMode = currentValue(mode);
+     const selector = modelSelector(options);
+@@ -170,6 +220,18 @@ export function sessionConfiguration(
+       effort: currentValue(effortSelector(options, target)),
+     };
+   }
++  async function setValue<T>(request: Promise<T>) {
++    try {
++      return await request;
++    } catch (error) {
++      if (!strict || !isSetterRejection(error)) throw error;
++      throw selectionError(
++        true,
++        "set_failed",
++        "The adapter failed to set the requested selection.",
++      );
++    }
++  }
+   async function selectOption(
+     agent: ClientContext,
+     selector: SessionConfigOption,
+@@ -181,6 +243,17 @@ export function sessionConfiguration(
+       configId: selector.id,
+       value,
+     });
++    if (
++      strict &&
++      !result?.configOptions &&
++      options === before &&
++      selector === effortSelector(options, target)
++    ) {
++      return {
++        model: currentValue(modelSelector(options)) ?? legacyModel,
++        effort: null,
++      };
++    }
+     // A session/update can supply the fresh snapshot before a bare acknowledgement.
+     return applyOptions(
+       result?.configOptions ?? (options === before ? [] : options),
+@@ -219,9 +292,15 @@ export function sessionConfiguration(
+       const selector = modeSelector(options);
+       if (
+         target.id !== "claude" ||
+-        !(selector
+-          ? optionValues(selector)?.includes(modeId)
+-          : session.modes?.availableModes?.some((mode) => mode.id === modeId))
++        !readAdvertisement(
++          () =>
++            selector
++              ? optionValues(selector)?.includes(modeId)
++              : session.modes?.availableModes?.some(
++                  (mode) => mode.id === modeId,
++                ),
++          strict,
++        )
+       )
+         throw new ModeError("mode_unavailable");
+       // Only a fresh effective value from the setter or a session update
+@@ -244,13 +323,16 @@ export function sessionConfiguration(
+           });
+         }
+       } catch (error) {
++        if (strict && !isSetterRejection(error)) throw error;
+         throw new ModeError(
+           "mode_unconfirmed",
+           error instanceof RequestError ? error.code : undefined,
+         );
+       }
+       if (snapshot) {
+-        const reported = currentValue(modeSelector(snapshot, modeConfigId));
++        const reported = currentValue(
++          modeSelector(readOptions(snapshot), modeConfigId),
++        );
+         if (effectiveMode !== null && effectiveMode !== reported)
+           throw new ModeError("mode_unconfirmed");
+         await report(applyOptions(snapshot));
+@@ -263,31 +345,49 @@ export function sessionConfiguration(
+       report: (confirmed: Selection["confirmed"]) => Promise<void>,
+     ) {
+       if (model !== null) {
+-        const ids = advertisedModelIds({
+-          configOptions: options,
+-          models: session.models,
+-        });
++        const ids = readAdvertisement(
++          () =>
++            advertisedModelIds({
++              configOptions: options,
++              models: session.models,
++            }),
++          strict,
++        );
+         if (!ids?.includes(model)) {
+           const hint = ids?.length
+             ? `Advertised models: ${ids.map((id) => JSON.stringify(id)).join(", ")}.`
+             : `Run taube surfaces ${target.id} --models in the dispatch working directory.`;
+-          throw new Error(
++          throw selectionError(
++            strict,
++            "model_not_advertised",
+             `The adapter does not advertise --model ${JSON.stringify(model)}. ${hint}`,
+           );
+         }
+         const selector = modelSelector(options);
+-        const confirmed = selector
+-          ? await selectOption(agent, selector, model)
+-          : await selectLegacyModel(agent, model);
++        const confirmed = await setValue(
++          selector
++            ? selectOption(agent, selector, model)
++            : selectLegacyModel(agent, model),
++        );
+         await report(confirmed);
+-        verifyValue("model", model, confirmed.model);
++        verifyValue("model", model, confirmed.model, strict);
+       }
+       if (effort !== null) {
+         const selector = effortSelector(options, target);
+-        if (!selector || !optionValues(selector)?.includes(effort))
+-          throw new Error(`The adapter does not advertise --effort ${effort}.`);
+-        const confirmed = await selectOption(agent, selector, effort);
++        if (
++          !selector ||
++          !readAdvertisement(() => optionValues(selector), strict)?.includes(
++            effort,
++          )
++        )
++          throw selectionError(
++            strict,
++            "effort_not_advertised",
++            `The adapter does not advertise --effort ${effort}.`,
++          );
++        const confirmed = await setValue(selectOption(agent, selector, effort));
+         await report(confirmed);
++        if (strict) verifyValue("effort", effort, confirmed.effort, true);
+       }
+     },
+   };
+diff --git a/src/model-discovery.ts b/src/model-discovery.ts
+index 09ed320..9500452 100644
+--- a/src/model-discovery.ts
++++ b/src/model-discovery.ts
+@@ -4,9 +4,12 @@ import { Writable } from "node:stream";
+ import {
+   type ClientContext,
+   client,
++  type JsonRpcId,
+   ndJsonStream,
+   RequestError,
+   type SessionConfigOption,
++  type SessionNotification,
++  type Stream,
+ } from "@agentclientprotocol/sdk";
+ import { adapterOutput, stopAdapter } from "./acp-process.ts";
+ import { type Adapter, resolveAdapter } from "./adapter.ts";
+@@ -26,12 +29,56 @@ export type ModelDiscovery = {
+   modelError?: string;
+ };
+ 
++type ConfigUpdate = (sessionId: string, options: SessionConfigOption[]) => void;
++
++// Keep unsolicited notifications out of the SDK's session router during
++// auto selection. Its validation errors are printed directly to stderr.
++// Only configuration snapshots can contribute to an inventory observation.
++function autoProbeStream(stream: Stream, onConfig?: ConfigUpdate): Stream {
++  const pending = new Set<JsonRpcId>();
++  const writer = stream.writable.getWriter();
++  return {
++    writable: new WritableStream({
++      write(message) {
++        if ("method" in message && "id" in message) pending.add(message.id);
++        return writer.write(message);
++      },
++    }),
++    readable: stream.readable.pipeThrough(
++      new TransformStream({
++        transform(message, controller) {
++          if ("method" in message && !("id" in message)) {
++            if (
++              message.jsonrpc === "2.0" &&
++              message.method === "session/update"
++            ) {
++              const params =
++                message.params as Partial<SessionNotification> | null;
++              if (
++                typeof params?.sessionId === "string" &&
++                params.update?.sessionUpdate === "config_option_update" &&
++                Array.isArray(params.update.configOptions)
++              )
++                onConfig?.(params.sessionId, params.update.configOptions);
++            }
++            return;
++          }
++          if (!("method" in message) && !pending.delete(message.id))
++            throw new Error("Unmatched ACP probe reply.");
++          controller.enqueue(message);
++        },
++      }),
++    ),
++  };
++}
++
+ export async function probeSession<T>(
+   adapter: Adapter,
+   cwd: string,
+   failure: PromiseWithResolvers<never>,
+   inspect: (agent: ClientContext, directory: string) => Promise<T>,
+-  onConfig?: (sessionId: string, options: SessionConfigOption[]) => void,
++  onConfig?: ConfigUpdate,
++  autoDispatch = false,
+ ) {
+   const child = spawn(adapter.command, adapter.args, {
+     cwd,
+@@ -51,13 +98,17 @@ export async function probeSession<T>(
+   child.stdout.on("error", failure.reject);
+   try {
+     const peer = client();
+-    if (onConfig)
++    if (onConfig && !autoDispatch)
+       peer.onNotification("session/update", ({ params }) => {
+-        if (params.update.sessionUpdate === "config_option_update")
++        if (params?.update?.sessionUpdate === "config_option_update")
+           onConfig(params.sessionId, params.update.configOptions);
+       });
++    const stream = ndJsonStream(
++      Writable.toWeb(child.stdin),
++      adapterOutput(child.stdout),
++    );
+     const connection = peer.connect(
+-      ndJsonStream(Writable.toWeb(child.stdin), adapterOutput(child.stdout)),
++      autoDispatch ? autoProbeStream(stream, onConfig) : stream,
+     );
+     try {
+       return await Promise.race([
+diff --git a/src/permission.ts b/src/permission.ts
+index 3941b5e..12fb601 100644
+--- a/src/permission.ts
++++ b/src/permission.ts
+@@ -1,10 +1,26 @@
+ import type { ToolCallUpdate, ToolKind } from "@agentclientprotocol/sdk";
+ 
+ type ToolSummary = { toolKind?: ToolKind; toolTitle?: string };
++export type RejectionReason =
++  | "model_not_advertised"
++  | "effort_not_advertised"
++  | "confirmation_missing"
++  | "confirmation_mismatch"
++  | "set_failed";
+ export type DispatchFailure =
++  | { code: "auto_record_failed" }
++  | { code: "auto_rejected"; reason: RejectionReason }
+   | ({ code: "permission_required"; acpErrorCode?: number } & ToolSummary)
+   | { code: "mode_unavailable" | "mode_unconfirmed"; acpErrorCode?: number };
+ 
++export class AutoDispatchError extends Error {
++  readonly failure: DispatchFailure;
++  constructor(message: string, failure: DispatchFailure) {
++    super(message);
++    this.failure = failure;
++  }
++}
++
+ export class ModeError extends Error {
+   readonly failure: DispatchFailure;
+   constructor(
+diff --git a/src/sessions.ts b/src/sessions.ts
+index 55a80a6..3c9653d 100644
+--- a/src/sessions.ts
++++ b/src/sessions.ts
+@@ -10,6 +10,7 @@ import {
+   writeFile,
+ } from "node:fs/promises";
+ import { join } from "node:path";
++import type { AutoSummary } from "./auto/run.ts";
+ import { taubeHome } from "./home.ts";
+ import type { DispatchFailure } from "./permission.ts";
+ 
+@@ -40,6 +41,7 @@ export type DispatcherLocation = {
+ 
+ export interface SessionRecord extends DispatcherLocation {
+   id: string;
++  auto?: AutoSummary;
+   requestId?: string;
+   resumedFromSessionId?: string;
+   acpSessionId: string | null;
+@@ -196,13 +198,19 @@ export async function ownerIsDead(owner: Owner | undefined) {
+   }
+ }
+ 
+-async function save(path: string, value: StoredSession, publish = rename) {
++async function save(
++  path: string,
++  value: StoredSession,
++  publish = rename,
++  beforePublish?: () => void,
++) {
+   const temporary = `${path}.${randomUUID()}.tmp`;
+   try {
+     await writeFile(temporary, JSON.stringify(value), {
+       mode: 0o600,
+       flag: "wx",
+     });
++    beforePublish?.();
+     await publish(temporary, path);
+   } finally {
+     await rm(temporary, { force: true });
+@@ -215,16 +223,19 @@ export async function startSession(
+   dispatcher: string | null,
+   id: string = randomUUID(),
+   {
++    auto,
+     requestId,
+     resumedFromSessionId,
+     selection = initialSelection(),
+     dispatcherCwd,
+     dispatcherProject,
+   }: DispatcherLocation & {
++    auto?: AutoSummary;
+     requestId?: string;
+     resumedFromSessionId?: string;
+     selection?: Selection;
+   } = {},
++  beforePublish?: () => void,
+ ) {
+   const directory = sessionsDirectory();
+   await mkdir(directory, { mode: 0o700, recursive: true });
+@@ -234,6 +245,7 @@ export async function startSession(
+   const owner = await currentOwner();
+   let session: SessionRecord = {
+     id,
++    auto,
+     requestId,
+     resumedFromSessionId,
+     acpSessionId: null,
+@@ -253,6 +265,7 @@ export async function startSession(
+       path,
+       { session, owner },
+       requestId === undefined ? rename : link,
++      beforePublish,
+     );
+   } catch (error) {
+     if (
+diff --git a/test/auto-dispatch.test.ts b/test/auto-dispatch.test.ts
+new file mode 100644
+index 0000000..c78ec46
+--- /dev/null
++++ b/test/auto-dispatch.test.ts
+@@ -0,0 +1,589 @@
++import { Database } from "bun:sqlite";
++import { afterEach, beforeEach, expect, test } from "bun:test";
++import { fork } from "node:child_process";
++import { once } from "node:events";
++import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join, resolve } from "node:path";
++
++const cli = resolve(import.meta.dir, "../src/cli.ts");
++const peer = resolve(import.meta.dir, "../fixtures/auto-dispatch-peer.ts");
++const node = Bun.which("node") ?? "node";
++const profile = {
++  kind: "change",
++  difficulty: "easy",
++  confidence: 1,
++  failure_cost: "low",
++  failure_reason: "none",
++  needs: { write: false, shell: false, web: false },
++  acceptance_criteria: [],
++  task_type: "other",
++};
++let dir: string,
++  calls: number,
++  server: ReturnType<typeof Bun.serve>,
++  hook: () => Promise<void>;
++const key = "provider-secret-value";
++const file = (name: string) => Bun.file(join(dir, name));
++async function configure(target = "codex") {
++  const rung = { id: "cheap", target, model: "fast", effort: "low" };
++  await writeFile(
++    join(dir, "config.json"),
++    JSON.stringify({
++      auto: {
++        ladder: [rung],
++        start: { easy: "cheap", medium: "cheap", hard: "cheap" },
++        adapters: {
++          profile: {
++            type: "openai-compatible",
++            baseUrl: server.url.href,
++            model: "profiler",
++            keyEnv: "PROFILE_KEY",
++          },
++        },
++      },
++    }),
++  );
++}
++beforeEach(async () => {
++  dir = await mkdtemp(join(tmpdir(), "auto-run-"));
++  calls = 0;
++  hook = async () => {};
++  server = Bun.serve({
++    hostname: "127.0.0.1",
++    port: 0,
++    async fetch(req) {
++      calls++;
++      expect(req.headers.get("authorization")).toBe(`Bearer ${key}`);
++      await hook();
++      if (await file("provider-failure").exists())
++        return new Response(key, { status: 503 });
++      return Response.json({
++        choices: [{ message: { content: JSON.stringify(profile) } }],
++      });
++    },
++  });
++  await configure();
++  const agent = { argv: [process.execPath, peer] };
++  await writeFile(
++    join(dir, ".acpxrc.json"),
++    JSON.stringify({ agents: { codex: agent, claude: agent } }),
++  );
++});
++afterEach(async () => {
++  server?.stop(true);
++  await rm(dir, { recursive: true, force: true });
++});
++function spawn(args: string[], input = "brief") {
++  return Bun.spawn([node, cli, ...args], {
++    cwd: dir,
++    env: {
++      HOME: dir,
++      LOSOFT_TAUBE_HOME: dir,
++      PATH: dir,
++      TAUBE_DISPATCHER: "caller",
++      PROFILE_KEY: key,
++      NODE_NO_WARNINGS: "1",
++    },
++    stdin: new Blob([input]),
++    stdout: "pipe",
++    stderr: "pipe",
++    timeout: 12000,
++  });
++}
++async function run(args: string[], input = "brief") {
++  const child = spawn(args, input);
++  const [code, out, err] = await Promise.all([
++    child.exited,
++    new Response(child.stdout).text(),
++    new Response(child.stderr).text(),
++  ]);
++  expect(out + err).not.toContain(key);
++  return { code, out, err };
++}
++async function json(args: string[]) {
++  const result = await run(args);
++  expect(result.code, result.err).toBe(0);
++  return JSON.parse(result.out);
++}
++const dispatch = ["dispatch", "auto", "--output", "json"];
++const ladder = [
++  { id: "cheap", target: "codex", model: "fast", effort: "low" },
++  { id: "deep", target: "codex", model: "deep", effort: "low" },
++  { id: "high", target: "claude", model: "fast", effort: "high" },
++  { id: "both", target: "claude", model: "deep", effort: "high" },
++  { id: "last", target: "codex", model: "fast", effort: "high" },
++];
++for (const [target, flags, eligible] of [
++  ["auto", [], [0, 1, 2, 3, 4]],
++  ["auto", ["--model", "deep"], [1, 3]],
++  ["auto", ["--effort", "high"], [2, 3, 4]],
++  ["auto", ["--model", "deep", "--effort", "high"], [3]],
++  ["claude", ["--model", "auto"], [2, 3]],
++  ["codex", ["--model", "auto", "--effort", "high"], [4]],
++  ["claude", ["--model", "deep", "--effort", "auto"], [3]],
++] as const)
++  test(`auto selection ${target} ${flags.join(" ")}`, async () => {
++    const config = await file("config.json").json();
++    config.auto.ladder = ladder;
++    await writeFile(join(dir, "config.json"), JSON.stringify(config));
++    const index = eligible[0];
++    const { id, ...chosen } = ladder[index];
++    const result = await json([
++      "dispatch",
++      target,
++      ...flags,
++      "--output",
++      "json",
++    ]);
++    expect(result.auto).toEqual({
++      recordId: result.sessionId,
++      rung: id,
++      ...chosen,
++      strategy: index === 0 ? "start" : "start_substituted",
++      cell: { kind: "change", difficulty: "easy" },
++    });
++    expect(
++      (await json(["sessions", "wait", result.sessionId])).sessions[0].auto,
++    ).toEqual(result.auto);
++    const record = (await json(["records"])).records[0];
++    expect(record.outcome).toBe("completed");
++    expect(
++      record.rungs
++        .filter((row: { eligible: boolean }) => row.eligible)
++        .map((row: { rung: { id: string } }) => row.rung.id),
++    ).toEqual(eligible.map((i) => ladder[i].id));
++    const trace = await file("trace").text();
++    expect(trace).toContain("probe no-key");
++    expect(trace).toContain("task no-key");
++    expect(trace).not.toContain("has-key");
++    expect(calls).toBe(1);
++  });
++test("fixed effort auto requires model and accept-edits filters targets", async () => {
++  expect((await run(["dispatch", "codex", "--effort", "auto"])).err).toContain(
++    "--effort auto needs --model",
++  );
++  expect((await run([...dispatch, "--accept-edits"])).err).toContain(
++    "excluded_by_flag",
++  );
++  expect(calls).toBe(0);
++  await configure("claude");
++  expect((await json([...dispatch, "--accept-edits"])).target).toBe("claude");
++});
++test("ordinary dispatch, resume and continue ignore automatic selection", async () => {
++  await writeFile(join(dir, "config.json"), "invalid");
++  const args = ["--output", "json"];
++  const first = await json(["dispatch", "codex", ...args]);
++  expect(first.auto).toBeUndefined();
++  expect(
++    (await json(["sessions", "resume", first.sessionId, ...args])).auto,
++  ).toBeUndefined();
++  await writeFile(join(dir, "fault"), "partial");
++  const failed = await run(["dispatch", "codex", ...args]);
++  expect(failed.code).toBe(1);
++  await rm(join(dir, "fault"));
++  expect(
++    (
++      await json([
++        "sessions",
++        "continue",
++        JSON.parse(failed.out).sessionId,
++        ...args,
++      ])
++    ).auto,
++  ).toBeUndefined();
++  expect(await file("records.sqlite").exists()).toBe(false);
++  expect(await file("trace").text()).toContain("task has-key");
++  expect(calls).toBe(0);
++});
++test.each([[], ["--output", "json"], ["--detach"]])(
++  "pre-registration errors on stderr only %j",
++  async (...args) => {
++    const flags = args.filter((arg): arg is string => typeof arg === "string");
++    await writeFile(join(dir, "config.json"), "invalid");
++    for (const [input, stage] of [
++      ["", "prompt"],
++      ["brief", "config"],
++    ]) {
++      const result = await run(["dispatch", "auto", ...flags], input);
++      expect(result.code).toBe(1);
++      expect(result.out).toBe("");
++      expect(result.err.trim().split("\n")).toHaveLength(1);
++      expect(result.err.toLowerCase()).toContain(stage);
++    }
++    expect(calls).toBe(0);
++    expect(await file("trace").exists()).toBe(false);
++  },
++);
++test("detached receipt and duplicate check before inventory", async () => {
++  const receipt = await json([...dispatch, "--detach", "--request-id", "once"]);
++  expect(receipt.target).toBe("codex");
++  expect(receipt.auto.recordId).toBe(receipt.sessionId);
++  expect(
++    (await json(["sessions", "wait", receipt.sessionId])).sessions[0].auto,
++  ).toEqual(receipt.auto);
++  const before = await file("trace").text();
++  const duplicate = await run([...dispatch, "--request-id", "once"]);
++  expect(duplicate.code).toBe(1);
++  expect(duplicate.out).toBe("");
++  expect(duplicate.err).toMatch(/request.id/i);
++  expect(await file("trace").text()).toBe(before);
++  expect(calls).toBe(1);
++});
++for (const [fault, outcome, reason] of [
++  ["bare-effort", "rejected", "confirmation_missing"],
++  ["bare-model", "rejected", "confirmation_missing"],
++  ["null-model", "rejected", "model_not_advertised"],
++  ["null-effort", "rejected", "effort_not_advertised"],
++  ["invalid-snapshot", "rejected", "model_not_advertised"],
++  ["missing-model", "rejected", "confirmation_missing"],
++  ["missing-effort", "rejected", "confirmation_missing"],
++  ["mismatch-model", "rejected", "confirmation_mismatch"],
++  ["mismatch-effort", "rejected", "confirmation_mismatch"],
++  ["no-options-model", "rejected", "model_not_advertised"],
++  ["no-options-effort", "rejected", "effort_not_advertised"],
++  ["unadvertised-model", "rejected", "model_not_advertised"],
++  ["unadvertised-effort", "rejected", "effort_not_advertised"],
++  ["setter", "rejected", "set_failed"],
++  ["auth-initialize", "not_started"],
++  ["auth-session/new", "not_started"],
++  ["auth-effort", "not_started"],
++  ["auth-session/set_config_option", "not_started"],
++  ["auth-session/prompt", "failed"],
++  ["protocol", "not_started"],
++  ["exit", "not_started"],
++  ["permission-session/new", "failed"],
++  ["permission-session/prompt", "failed"],
++])
++  test(`task adapter fault ${fault}`, async () => {
++    await writeFile(join(dir, "fault"), fault);
++    const result = await run(dispatch);
++    expect(result.code).not.toBe(0);
++    const envelope = JSON.parse(result.out);
++    const session = (await json(["sessions", "wait", envelope.sessionId]))
++      .sessions[0];
++    if (reason) {
++      expect(session.failure).toMatchObject({ code: "auto_rejected", reason });
++      expect(envelope.failure).toEqual(session.failure);
++    }
++    if (/^(missing|bare)-/.test(fault))
++      expect(envelope.error).toBe(
++        "The adapter did not confirm --" +
++          (fault.endsWith("-model") ? "model fast" : "effort low") +
++          ".",
++      );
++    if (fault.startsWith("auth-"))
++      expect((await file("auth/codex.json").json()).authenticated).toBe(false);
++    const record = (await json(["records"])).records[0];
++    expect(record.outcome).toBe(outcome);
++    if (fault.startsWith("permission-"))
++      expect(record.failureCode).toBe("permission_required");
++    expect((await file("trace").text()).includes("task session/prompt")).toBe(
++      fault.endsWith("-session/prompt"),
++    );
++  });
++test("failed first record write prevents adapter start", async () => {
++  await mkdir(join(dir, "records.sqlite"));
++  const result = await run(dispatch);
++  expect(result.code).toBe(1);
++  expect(JSON.parse(result.out).failure.code).toBe("auto_record_failed");
++  expect(await file("trace").text()).not.toContain("task ");
++});
++test("failed final write warns once and preserves success", async () => {
++  await json(dispatch);
++  const db = new Database(join(dir, "records.sqlite"));
++  db.exec(
++    "CREATE TRIGGER reject_update BEFORE UPDATE ON records BEGIN SELECT RAISE(FAIL,'denied'); END;",
++  );
++  db.close();
++  const result = await run(dispatch);
++  expect(result.code).toBe(0);
++  expect(result.err.trim().split("\n")).toHaveLength(1);
++  expect(result.err).toMatch(/record/i);
++  expect((await json(["records"])).records[0].outcome).toBe("unknown");
++});
++
++for (const output of [[], ["--output", "json"], ["--detach"]])
++  test(`pre-registration stages report the failing step without publishing ${output.join(" ")}`, async () => {
++    for (const [stage, setup, flags, expectedCalls] of [
++      [
++        "inventory",
++        async () => writeFile(join(dir, ".acpxrc.json"), "invalid"),
++        [],
++        0,
++      ],
++      ["eligib", async () => {}, ["--model", "absent"], 0],
++      [
++        "profile",
++        async () => writeFile(join(dir, "provider-failure"), ""),
++        [],
++        1,
++      ],
++      [
++        "select",
++        async () => {
++          await configure("claude");
++          profile.needs.write = true;
++        },
++        [],
++        1,
++      ],
++      [
++        "register",
++        async () => {
++          hook = () => writeFile(join(dir, "sessions"), "occupied");
++        },
++        [],
++        1,
++      ],
++    ] as const) {
++      const original = await file(".acpxrc.json").text();
++      await setup();
++      try {
++        const result = await run(["dispatch", "auto", ...output, ...flags]);
++        expect(result.code).toBe(1);
++        expect(result.err.toLowerCase()).toContain(stage);
++        expect(result.err.trim().split("\n")).toHaveLength(1);
++        expect(result.out).toBe("");
++        expect(calls).toBe(expectedCalls);
++        if (stage === "register")
++          expect(await file("sessions").text()).toBe("occupied");
++        else expect((await json(["sessions"])).sessions).toEqual([]);
++        expect(await file("records.sqlite").exists()).toBe(false);
++      } finally {
++        calls = 0;
++        profile.needs.write = false;
++        await configure();
++        await writeFile(join(dir, ".acpxrc.json"), original);
++        await rm(join(dir, "provider-failure"), { force: true });
++      }
++    }
++  });
++test("registration loses request ID race after provider call", async () => {
++  hook = async () => {
++    await json([
++      "dispatch",
++      "codex",
++      "--request-id",
++      "race",
++      "--output",
++      "json",
++    ]);
++  };
++  const result = await run([...dispatch, "--detach", "--request-id", "race"]);
++  expect(result.code).toBe(1);
++  expect(result.out).toBe("");
++  expect(result.err).toMatch(/register.*already exists/i);
++  expect((await json(["sessions"])).sessions).toHaveLength(1);
++  expect(await file("records.sqlite").exists()).toBe(false);
++});
++test("failed adapter launch leaves selected record not_started", async () => {
++  hook = () =>
++    writeFile(
++      join(dir, ".acpxrc.json"),
++      JSON.stringify({
++        agents: { codex: { argv: [join(dir, "missing-adapter")] } },
++      }),
++    );
++  const receipt = await json([...dispatch, "--detach"]);
++  const session = (
++    await json(["sessions", "wait", receipt.sessionId, "--timeout-ms", "4000"])
++  ).sessions[0];
++  expect(session.status).toBe("failed");
++  expect(session.acpSessionId).toBeNull();
++  expect((await json(["records"])).records[0].outcome).toBe("not_started");
++});
++test.each([
++  ["no-options-mode", "rejected"],
++  ["invalid-mode-snapshot", "rejected"],
++  ["unadvertised-mode", "rejected"],
++  ["missing-mode", "rejected"],
++  ["mode-auth", "not_started"],
++])("mode fault %s", async (fault, outcome) => {
++  await configure("claude");
++  await writeFile(join(dir, "fault"), fault);
++  const result = await run([...dispatch, "--accept-edits"]);
++  expect(result.code).toBe(1);
++  expect((await json(["records"])).records[0].outcome).toBe(outcome);
++  if (fault === "mode-auth")
++    expect((await file("auth/claude.json").json()).authenticated).toBe(false);
++});
++async function until(check: () => boolean | Promise<boolean>) {
++  const deadline = Date.now() + 3500;
++  while (!(await check())) {
++    if (Date.now() > deadline) throw new Error("Timed out waiting for fixture");
++    await Bun.sleep(10);
++  }
++}
++test.each(["probe", "task"])(
++  "signal during %s stops adapter",
++  async (phase) => {
++    await writeFile(join(dir, "fault"), `hold-${phase}`);
++    const child = spawn(dispatch);
++    await until(() => file(`${phase}-pid`).exists());
++    const pid = Number(await file(`${phase}-pid`).text());
++    child.kill("SIGTERM");
++    const status = await child.exited;
++    expect(status).toBe(phase === "probe" ? 1 : 143);
++    expect(() => process.kill(pid, 0)).toThrow();
++    if (phase === "probe") {
++      expect(calls).toBe(0);
++      expect(await new Response(child.stdout).text()).toBe("");
++      expect(await new Response(child.stderr).text()).toMatch(/inventory/i);
++    } else
++      expect((await json(["records"])).records[0].outcome).toBe("interrupted");
++  },
++);
++test.each(["foreground", "detach", "parent-death"])(
++  "provider interruption before registration in %s",
++  async (mode) => {
++    const held = Promise.withResolvers<void>();
++    hook = () => held.promise;
++    const child = spawn([
++      ...dispatch,
++      ...(mode !== "foreground" ? ["--detach"] : []),
++    ]);
++    try {
++      await until(() => calls === 1);
++      child.kill(mode === "parent-death" ? "SIGKILL" : "SIGTERM");
++      const exit = await child.exited;
++      if (mode !== "parent-death") {
++        expect(exit).toBe(1);
++        expect(await new Response(child.stderr).text()).toMatch(/profile/i);
++      }
++      expect(await new Response(child.stdout).text()).toBe("");
++    } finally {
++      held.resolve();
++    }
++    // Let the worker receive the provider reply if its parent died during profiling.
++    if (mode === "parent-death") await Bun.sleep(500);
++    expect((await json(["sessions"])).sessions).toEqual([]);
++    expect(await file("records.sqlite").exists()).toBe(false);
++  },
++);
++
++test.each(["model", "effort"])(
++  "reserved %s ID cannot be dispatched from a rung",
++  async (field) => {
++    const config = await file("config.json").json();
++    config.auto.ladder[0][field] = "auto";
++    await writeFile(join(dir, "config.json"), JSON.stringify(config));
++    await writeFile(join(dir, "fault"), `reserve-${field}`);
++    const result = await run(dispatch);
++    expect(result.code).toBe(1);
++    expect(result.out).toBe("");
++    expect(calls).toBe(0);
++  },
++);
++
++test("receipt channel lost after registration finalizes the selection without launching", async () => {
++  const worker = fork(cli, ["_dispatch-worker"], {
++    execPath: node,
++    cwd: dir,
++    env: {
++      HOME: dir,
++      LOSOFT_TAUBE_HOME: dir,
++      PATH: dir,
++      TAUBE_DISPATCHER: "caller",
++      PROFILE_KEY: key,
++      NODE_NO_WARNINGS: "1",
++    },
++    stdio: ["ignore", "ignore", "ignore", "ipc"],
++  });
++  const exited = once(worker, "exit");
++  try {
++    const registration = once(worker, "message");
++    worker.send({
++      target: "auto",
++      options: { dispatcher: "caller", prompt: "brief" },
++    });
++    const [receipt] = await registration;
++    expect(receipt.auto.recordId).toBe(receipt.sessionId);
++    worker.disconnect();
++    expect((await exited)[0]).toBe(1);
++    expect((await json(["records"])).records[0]).toMatchObject({
++      sessionId: receipt.sessionId,
++      outcome: "not_started",
++    });
++    expect(await file("trace").text()).not.toContain("task ");
++  } finally {
++    if (worker.connected) worker.disconnect();
++  }
++});
++
++for (const step of [
++  "initialize",
++  "session/new",
++  "model",
++  "effort",
++  "mode",
++  "session/set_model",
++  "session/set_mode",
++]) {
++  for (const cause of ["exit", "signal", "disconnect"]) {
++    test(`adapter ${cause} at ${step} before prompt`, async () => {
++      await configure("claude");
++      await writeFile(join(dir, "fault"), `${cause}-${step}`);
++      const result = await run([...dispatch, "--accept-edits"]);
++      expect(result.code).toBe(
++        cause === "signal" ? 143 : cause === "exit" ? 7 : 1,
++      );
++      expect((await json(["records"])).records[0].outcome).toBe(
++        cause === "signal" ? "interrupted" : "not_started",
++      );
++      expect(await file("trace").text()).not.toContain("task session/prompt");
++    });
++  }
++}
++test.each(["missing-id", "unknown-id"])(
++  "one diagnostic for malformed inventory reply %s",
++  async (fault) => {
++    await writeFile(join(dir, "fault"), `probe-invalid-${fault}`);
++    for (const flags of [[], ["--output", "json"], ["--detach"]]) {
++      const result = await run(["dispatch", "auto", ...flags]);
++      expect(result.code).toBe(1);
++      expect(result.err.trimEnd().split("\n")).toHaveLength(1);
++      expect(result.err).toMatch(/eligibility.*inventory_unavailable/i);
++      expect(result.out).toBe("");
++    }
++    expect(calls).toBe(0);
++    expect((await json(["sessions"])).sessions).toEqual([]);
++    expect(await file("records.sqlite").exists()).toBe(false);
++  },
++);
++test.each(["missing-id", "request", "garbage"])(
++  "one diagnostic for an unusable probe update %s",
++  async (fault) => {
++    await writeFile(join(dir, "fault"), `probe-update-${fault}`);
++    for (const flags of [[], ["--output", "json"], ["--detach"]]) {
++      const result = await run(["dispatch", "auto", ...flags]);
++      expect(result.code).toBe(1);
++      expect(result.err.trimEnd().split("\n")).toHaveLength(1);
++      expect(result.err).toMatch(/filter eligibility/i);
++      expect(result.out).toBe("");
++    }
++    expect(calls).toBe(0);
++    expect((await json(["sessions"])).sessions).toEqual([]);
++    expect(await file("records.sqlite").exists()).toBe(false);
++  },
++);
++test("valid probe update confirms a bare setter reply", async () => {
++  await writeFile(join(dir, "fault"), "probe-update-valid");
++  expect((await json(dispatch)).auto.model).toBe("fast");
++});
++test("help labels the experimental auto field in results and sessions", async () => {
++  expect((await run(["--help"])).out).toMatch(
++    /experimental[^\n]*auto[^\n]*result[^\n]*session/i,
++  );
++});
++test("CLI reference lists all nine automatic dispatch combinations", async () => {
++  const section = (
++    await Bun.file(resolve(import.meta.dir, "../docs/cli.md")).text()
++  )
++    .split("## Experimental automatic dispatch")[1]
++    .split("\n## ")[0];
++  const rows = section
++    .split("\n")
++    .filter((line) => /^\| (?:`auto`|fixed) \|/i.test(line));
++  expect(rows).toHaveLength(9);
++});

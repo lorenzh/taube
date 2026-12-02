@@ -2,8 +2,8 @@
 
 **Origin:** plan
 **Path:** normal
-**Status:** open
-**Verify attempts:** 0 / 3
+**Status:** incomplete
+**Verify attempts:** 3 / 3
 **Compiled against constitution ratified:** no constitution exists
 **Complexity:** high — failure ordering, detach, public contract
 **Implement tier:** astra · **Verify and task review tier:** sol
@@ -91,13 +91,13 @@ A finding blocks a criterion only if it can occur with a real provider, a real h
 
 ## Acceptance criteria
 
-- [ ] C1: Every row of the B1 table behaves as stated; B2, B4 hold; a dispatch without auto reads no auto configuration, makes no provider call, writes no record, keeps its environment and output (B3), also `sessions resume` and `continue` — verified by a new test under `bun test`.
-- [ ] C2: The step order of B5 holds, including the duplicate `--request-id` check before any probe or provider call; each failure before or at registration prints one stderr line naming the step, nothing on stdout in text, JSON and detach mode, no receipt, no session, no record, exit 1 (B6) — verified by a new test under `bun test`. The prompt is read once (stdin works). A signal during probe or provider call stops the probe adapters.
-- [ ] C3: In detach mode the receipt is printed after registration with the chosen target and `auto` object; the worker registers no session once its IPC channel has closed (B7) — verified by a new test under `bun test`.
-- [ ] C4: B20: unconfirmed, differing or unadvertised model or effort and set failures fail the dispatch with `failure.code` `auto_rejected` and the stated reason and messages, checked before the first prompt; no other rung is tried; `sessions wait` returns code and reason. B21: JSON output, receipt and session record carry `auto` — verified by a new test under `bun test`.
+- [x] C1: Every row of the B1 table behaves as stated; B2, B4 hold; a dispatch without auto reads no auto configuration, makes no provider call, writes no record, keeps its environment and output (B3), also `sessions resume` and `continue` — verified by a new test under `bun test`.
+- [x] C2: The step order of B5 holds, including the duplicate `--request-id` check before any probe or provider call; each failure before or at registration prints one stderr line naming the step, nothing on stdout in text, JSON and detach mode, no receipt, no session, no record, exit 1 (B6) — verified by a new test under `bun test`. The prompt is read once (stdin works). A signal during probe or provider call stops the probe adapters.
+- [x] C3: In detach mode the receipt is printed after registration with the chosen target and `auto` object; the worker registers no session once its IPC channel has closed (B7) — verified by a new test under `bun test`.
+- [x] C4: B20: unconfirmed, differing or unadvertised model or effort and set failures fail the dispatch with `failure.code` `auto_rejected` and the stated reason and messages, checked before the first prompt; no other rung is tried; `sessions wait` returns code and reason. B21: JSON output, receipt and session record carry `auto` — verified by a new test under `bun test`.
 - [ ] C5: B27 and B22 with D1: the record is written after registration and before adapter resolution; a failed first write starts no adapter and ends the session with `auto_record_failed`; outcomes follow the stage; a failed final write leaves output and exit code unchanged and warns once in foreground. A `RequestError` -32000 still updates the auth cache — verified by a new test under `bun test`.
-- [ ] C6: B33: the `keyEnv` variable is absent from every adapter environment of an auto dispatch, probes included, and the key appears in no record, receipt, error or log — verified by a new test under `bun test`.
-- [ ] C7: `taube --help` and `docs/cli.md` document `auto` per B34 and mark it experimental; `bun run check`, `bun run build`, `bun test` pass.
+- [x] C6: B33: the `keyEnv` variable is absent from every adapter environment of an auto dispatch, probes included, and the key appears in no record, receipt, error or log — verified by a new test under `bun test`.
+- [x] C7: `taube --help` and `docs/cli.md` document `auto` per B34 and mark it experimental; `bun run check`, `bun run build`, `bun test` pass.
 
 ## Baseline commands for this surface
 
@@ -122,20 +122,37 @@ The verifier writes both verdicts, appends one row to `specs/001-auto-select/log
 
 | Attempt | Criteria met | Baseline held | Notes |
 |---|---|---|---|
+| 1 · 2026-12-02 | C3, C6 | Yes | HEAD `48471a2230942516aa2fc6844920d0ac2e60a54a`. Implementation diff SHA-256 `1003d64f9270da8dd0338c95dce2b7757df54dc288b5dacb1b9b098a422d1d8b` covers the binary diff against HEAD followed by the three untracked additions in Git listing order. `git diff --check HEAD` passed. `bun run check` passed (77 files). `bun run build` passed. `bun test` passed (378 pass, 3 skip, 0 fail) on Bun 1.4.2 and Node 24.16.0 with loopback access, a temporary home, and an isolated PATH with an inert npx fixture. The first run hit sandbox loopback restrictions. An intermediate retry without npx failed the existing invalid-directory diagnostic test. The final run covered that case without real adapters. |
+| 2 · 2026-12-02 | C1, C3, C4, C6, C7 | Yes | HEAD `48471a2230942516aa2fc6844920d0ac2e60a54a`. Implementation diff SHA-256 `97ffce60d2ae540689e3958ed5314ebef03ea8da955387ce12a99666f2d7c279` covers the binary diff against HEAD, excluding this task record, followed by three untracked additions in Git listing order. `git diff --check HEAD`, `bun run check` (77 files) and `bun run build` passed. `bun test` first hit sandbox restrictions. The first loopback-enabled run returned 401 pass, 3 skip, 7 fail and 6 errors amid test timeouts. The plain loopback-enabled retry passed with 408 pass, 3 skip and 0 fail. Used Bun 1.4.2 and Node 24.16.0 on an exact temporary source snapshot with a temporary home, fixture adapters and inert npx. Independent checks replayed the prior findings, compared ordinary dispatch with `e619c61`, observed registration and record insertion before task adapter resolution, and isolated the two remaining one-fault failures. The fixed-target test failed as expected after deleting its predicate in a disposable copy. |
+| 3 · 2026-12-02 | C1, C2, C3, C4, C6, C7 | Yes | HEAD `48471a2230942516aa2fc6844920d0ac2e60a54a`. Implementation diff SHA-256 `a711b41d8b40d8e4c7f79fccb04e4903438c37000870cea6767768116ef0a645` covers the binary diff against HEAD under `docs/`, `src/`, `fixtures/` and `test/` followed by all three untracked additions in Git listing order. `git diff --check HEAD`, `bun run check` (77 files) and `bun run build` passed. The sandboxed `bun test` hit `EPERM` on loopback. The loopback-enabled `bun test` passed with 419 pass, 3 skip, 0 fail across 29 files. Used an exact temporary source snapshot, Bun 1.4.2, Node 24.16.0, temporary homes, fixture adapters and inert npx. Two independent ACP scripts replayed the prior failures, checked record ordering, exercised the bundled CLI and compared ordinary dispatch with `e619c61`. A separate permission probe compared pre- and post-prompt status. Restoring the two prior bugs in a disposable copy made four filtered regression tests fail for the expected reasons. |
 
-**Verifier:** pending
-**Verdict:** pending
+**Verifier:** attempt 3 requested Codex `gpt-6.2-sol` high. Effective model and effort unverified.
+
+**Verdict:** not met. Status open. The 3/3 attempt limit is exhausted.
+
+- **C1 passed.** The five-rung, two-target matrix at `test/auto-dispatch.test.ts:110–198` and the reserved-ID cases at `test/auto-dispatch.test.ts:465–477` cover B1, B2 and B4. An independent comparison with `e619c61` matched ordinary fixed dispatch, failed dispatch, resume, continue and detach after normalizing the generated IDs. An invalid auto configuration was ignored, the ordinary adapter retained its environment, and those commands made no profile request and wrote no auto record. Runtime imports of the auto path are conditional.
+- **C2 passed.** The prior malformed probe notification now yields one stage-named stderr line and exit 1 in text, JSON and detach, with empty stdout and no session, record or profile call. A valid update on the same exchange completes. The filter at `src/model-discovery.ts:49–68` keeps these notifications out of the SDK router. Reverting that filter in a disposable copy made the new test fail with 23 stderr lines. The suite covers stage order, the duplicate and registration checks and interruption during probing and profiling. Independent bundled detach runs forwarded the exact stdin, flag and file briefs once each to both the provider and task peer.
+- **C3 passed.** The chosen target and summary come from the registered session at `src/detach.ts:71–92`. The worker guards publication at `src/auto/run.ts:178–204`. The receipt and disconnect tests passed. Independent bundled runs returned the same summary in the receipt and terminal session.
+- **C4 passed.** The tests at `test/auto-dispatch.test.ts:233–284` cover unadvertised, missing and different model and effort confirmations, real setter error replies and propagation through `sessions wait` before prompt delivery. The selected path dispatches a single rung at `src/auto/run.ts:189–206`. Independent valid tests also covered effective difficulty and a rung with null effort. The protocol failures below fall under D1.
+- **C5 failed (D1, A2).** For the task peer's effort setter, send an otherwise normal reply with the matching ID and `result.configOptions`, but set `jsonrpc` to `"1.0"`. The SDK synthesizes an invalid-request `RequestError`. `src/direct-session.ts:139–140,223–231` treats it as a peer setter rejection, and `src/auto/run.ts:149–163` stores `rejected` with `auto_rejected / set_failed`. The command exits 1 and sends no prompt. A response with `error: {code: -32602}` and no message has the same result. A well-formed peer error reply with that code and a message is the control and correctly yields `rejected`. D1 requires `not_started` for the protocol mismatch.
+- **C5 also failed on an unmatchable reply (D1, A2).** Omit only the ID from the otherwise normal task effort reply and leave the ACP channel open. The SDK cannot resolve the request at `src/direct-session.ts:240–245`. The setup wait at `src/direct-acp.ts:546–558,625–635` has no deadline. In independent foreground and detach runs, the session stayed `running` with a `selected` record after the reply and never sent a prompt. The detached receipt had already been printed. The verifier interrupted both stuck runs.
+- **C5 permission outcome (D1, A2).** D1 refers to `interrupted` in the clause immediately before the permission outcome. A valid `session/request_permission` received during the task effort setter gives session status and record outcome `failed` with `permission_required` at `src/direct-acp.ts:665–681` and `src/auto/run.ts:149–163`. The post-prompt control gives the same failed outcome and follows B22. The suite currently expects `failed` before prompt delivery at `test/auto-dispatch.test.ts:255–256`.
+- **C5 paths that passed.** The prior stdout disconnect now records `not_started` for both effort and mode, and reverting the classification made the regression tests fail. The suite passed launch failure, signal, adapter exit, authentication and cache updates, and final-write warning with `unknown`. Independent runs observed the registered session and `selected` row before task adapter initialization. In foreground and detach, a failed initial insert started no task adapter and `sessions wait` returned `failed`, exit 1 and `auto_record_failed`.
+- **C6 passed.** The mock provider received the dummy bearer key. Probe and task adapter traces showed it absent from both environments, while ordinary dispatch retained it. The CLI tests checked the result, receipt, records output and diagnostics for the dummy key, including a provider error response that echoed it.
+- **C7 passed.** Help and the CLI reference mark the feature and result surfaces experimental. `docs/cli.md:72–108` has the flag table, profile forwarding and record retention, and `docs/cli.md:136` describes full prompt storage. The inventory reference, static checks, build and test suite passed review.
 
 ## Task review
 
 | # | Question | Answer | Evidence |
 |---|---|---|---|
-| 1 | Rules in force obeyed? | | |
-| 2 | Stayed inside the surface? | | |
-| 3 | Work finished? | | |
-| 4 | Diff legible without author reasoning? | | |
+| 1 | Rules in force obeyed? | Yes | TypeScript and the pinned SDK are used with no dependency or version change. Auto runtime imports are conditional. The ordinary dispatch, resume, continue and detach comparison held against the stated baseline. Help and the CLI reference mark the feature experimental. |
+| 2 | Stayed inside the surface? | Yes | All 16 implementation paths are allowed. A4 and its log entry are the separately authorized main-session records. Attempt 3 edits only this task record. |
+| 3 | Work finished? | No | The attempt limit is exhausted and C5 still fails under single-fault ACP exchanges. The pre-prompt permission outcome also differs from D1's literal wording. |
+| 4 | Diff legible without author reasoning? | Yes | The preparation stages, registration guard, confirmation checks and record lifecycle are traceable in code and fixtures. The remaining gaps follow from the SDK's error and pending-request behavior. |
 
-**Verdict:** pending
+**Verdict:** not clean.
 
 | Note | Mark | Why |
 |---|---|---|
+| IPC close at publication | carry | At `src/sessions.ts:213–214` a worker can observe a connected channel and then lose it before the submitted rename or link completes. The finding depends on the state changing during registration. |
+| Verification scope | recorded | Live providers, real adapters, three native-plugin smoke tests, other platforms and Node versions, remote CI, Task 05 measures and Task 06 ACP profiling were outside verification. |

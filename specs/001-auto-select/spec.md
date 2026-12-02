@@ -324,6 +324,12 @@ User decisions after approval. The approved version stays `6d5ecf8`; each amendm
 
 **Changes:** Task 02 is committed and counts as completed for the task order. Known defects, handed to the branch review: (C3/C7) a provider answer with valid content and a non-string `model` field is rejected instead of using the configured model ID (`src/auto/decision.ts` around line 72); (C4) a model switch reply without `currentValue` leaves a stale selector ID, so the next model gets `effort_unknown` (`src/auto/inventory.ts` around line 164). Tasks 03 to 06 are verified by fresh sessions at effort high with the blocking bar of A2.
 
+### A4 (2026-12-02): targeted correction on the last attempt of task 04
+
+**Source:** User, 2026-12-02: "1", choosing a targeted correction over the clean restart the procedure plans for a last attempt.
+
+**Changes:** Attempt 3 of task 04 starts from the attempt 2 edits. Nothing else changes: it is verified by a fresh session at effort high, and an exhausted limit still stops the build for the owner.
+
 ## Execution decisions
 
 Agent decisions after approval; the approved version stays `6d5ecf8`.
