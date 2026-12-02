@@ -1,0 +1,158 @@
+{
+  "target": "claude",
+  "recorded": "2026-12-02",
+  "prompt": "two turns: reply with the single word OK",
+  "events": [
+    {
+      "turn": 1,
+      "method": "session/update",
+      "update": {
+        "used": 35239,
+        "size": 1000000,
+        "_meta": {
+          "_claude/model": "claude-sonnet-5-5"
+        },
+        "sessionUpdate": "usage_update"
+      }
+    },
+    {
+      "turn": 1,
+      "method": "session/update",
+      "update": {
+        "used": 35239,
+        "size": 1000000,
+        "cost": {
+          "amount": 0.0968947,
+          "currency": "USD"
+        },
+        "_meta": {
+          "_claude/origin": {
+            "kind": "human"
+          },
+          "_claude/model": "claude-sonnet-5-5"
+        },
+        "sessionUpdate": "usage_update"
+      }
+    },
+    {
+      "turn": 1,
+      "method": "session/prompt result",
+      "result": {
+        "stopReason": "end_turn",
+        "usage": {
+          "inputTokens": 2,
+          "outputTokens": 4,
+          "cachedReadTokens": 11335,
+          "cachedWriteTokens": 23898,
+          "totalTokens": 35239
+        },
+        "_meta": {
+          "quota": {
+            "token_count": {
+              "totalTokens": 35239,
+              "inputTokens": 2,
+              "cachedInputTokens": 11335,
+              "cachedWriteTokens": 23898,
+              "outputTokens": 4,
+              "reasoningOutputTokens": 0
+            },
+            "model_usage": [
+              {
+                "model": "claude-haiku-5-5",
+                "token_count": {
+                  "totalTokens": 1196,
+                  "inputTokens": 1182,
+                  "cachedInputTokens": 0,
+                  "cachedWriteTokens": 0,
+                  "outputTokens": 14,
+                  "reasoningOutputTokens": 0
+                }
+              },
+              {
+                "model": "claude-sonnet-5-5",
+                "token_count": {
+                  "totalTokens": 35239,
+                  "inputTokens": 2,
+                  "cachedInputTokens": 11335,
+                  "cachedWriteTokens": 23898,
+                  "outputTokens": 4,
+                  "reasoningOutputTokens": 0
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "turn": 2,
+      "method": "session/update",
+      "update": {
+        "used": 45134,
+        "size": 1000000,
+        "_meta": {
+          "_claude/model": "claude-sonnet-5-5"
+        },
+        "sessionUpdate": "usage_update"
+      }
+    },
+    {
+      "turn": 2,
+      "method": "session/update",
+      "update": {
+        "used": 45134,
+        "size": 1000000,
+        "cost": {
+          "amount": 0.21844760000000002,
+          "currency": "USD"
+        },
+        "_meta": {
+          "_claude/origin": {
+            "kind": "human"
+          },
+          "_claude/model": "claude-sonnet-5-5"
+        },
+        "sessionUpdate": "usage_update"
+      }
+    },
+    {
+      "turn": 2,
+      "method": "session/prompt result",
+      "result": {
+        "stopReason": "end_turn",
+        "usage": {
+          "inputTokens": 2,
+          "outputTokens": 4,
+          "cachedReadTokens": 15129,
+          "cachedWriteTokens": 29999,
+          "totalTokens": 45134
+        },
+        "_meta": {
+          "quota": {
+            "token_count": {
+              "totalTokens": 45134,
+              "inputTokens": 2,
+              "cachedInputTokens": 15129,
+              "cachedWriteTokens": 29999,
+              "outputTokens": 4,
+              "reasoningOutputTokens": 0
+            },
+            "model_usage": [
+              {
+                "model": "claude-sonnet-5-5",
+                "token_count": {
+                  "totalTokens": 45134,
+                  "inputTokens": 2,
+                  "cachedInputTokens": 15129,
+                  "cachedWriteTokens": 29999,
+                  "outputTokens": 4,
+                  "reasoningOutputTokens": 0
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

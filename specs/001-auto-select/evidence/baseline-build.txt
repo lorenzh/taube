@@ -1,0 +1,5 @@
+$ bun build src/cli.ts --target=node --packages=external --outdir=dist
+Bundled 24 modules in 9ms
+
+  cli.js  116.16 KB  (entry point)
+

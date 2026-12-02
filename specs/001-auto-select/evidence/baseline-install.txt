@@ -1,0 +1,15 @@
+bun install v1.4.2 (744846f84)
+
+$ bun run build
+$ bun build src/cli.ts --target=node --packages=external --outdir=dist
+Bundled 24 modules in 12ms
+
+  cli.js  116.16 KB  (entry point)
+
+
++ @biomejs/biome@2.6.9
++ @types/bun@1.4.2
++ typescript@6.0.3
++ @agentclientprotocol/sdk@1.9.0
+
+10 packages installed [142.00ms]

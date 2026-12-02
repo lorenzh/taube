@@ -1,0 +1,87 @@
+{
+  "target": "grok",
+  "recorded": "2026-12-02",
+  "prompt": "two turns: reply with the single word OK",
+  "events": [
+    {
+      "turn": 1,
+      "method": "session/prompt result",
+      "result": {
+        "stopReason": "end_turn",
+        "_meta": {
+          "totalTokens": 27304,
+          "modelId": "grok-4.7",
+          "inputTokens": 27265,
+          "outputTokens": 31,
+          "cachedReadTokens": 2176,
+          "reasoningTokens": 30,
+          "usage": {
+            "inputTokens": 27265,
+            "outputTokens": 31,
+            "totalTokens": 27296,
+            "cachedReadTokens": 2176,
+            "cacheCreationTokens": 0,
+            "reasoningTokens": 30,
+            "modelCalls": 1,
+            "apiDurationMs": 3093,
+            "costUsdTicks": 514520000,
+            "modelUsage": {
+              "grok-4.7-build": {
+                "inputTokens": 27265,
+                "outputTokens": 31,
+                "totalTokens": 27296,
+                "cachedReadTokens": 2176,
+                "cacheCreationTokens": 0,
+                "reasoningTokens": 30,
+                "modelCalls": 1,
+                "apiDurationMs": 3093,
+                "costUsdTicks": 514520000
+              }
+            },
+            "numTurns": 1
+          }
+        }
+      }
+    },
+    {
+      "turn": 2,
+      "method": "session/prompt result",
+      "result": {
+        "stopReason": "end_turn",
+        "_meta": {
+          "totalTokens": 27483,
+          "modelId": "grok-4.7",
+          "inputTokens": 27452,
+          "outputTokens": 22,
+          "cachedReadTokens": 27264,
+          "reasoningTokens": 21,
+          "usage": {
+            "inputTokens": 27452,
+            "outputTokens": 22,
+            "totalTokens": 27474,
+            "cachedReadTokens": 27264,
+            "cacheCreationTokens": 0,
+            "reasoningTokens": 21,
+            "modelCalls": 1,
+            "apiDurationMs": 1383,
+            "costUsdTicks": 141400000,
+            "modelUsage": {
+              "grok-4.7-build": {
+                "inputTokens": 27452,
+                "outputTokens": 22,
+                "totalTokens": 27474,
+                "cachedReadTokens": 27264,
+                "cacheCreationTokens": 0,
+                "reasoningTokens": 21,
+                "modelCalls": 1,
+                "apiDurationMs": 1383,
+                "costUsdTicks": 141400000
+              }
+            },
+            "numTurns": 1
+          }
+        }
+      }
+    }
+  ]
+}

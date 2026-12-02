@@ -1,0 +1,2 @@
+$ biome check . && tsc --noEmit
+Checked 63 files in 120ms. No fixes applied.
