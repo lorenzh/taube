@@ -3,7 +3,7 @@
 **Origin:** plan
 **Path:** normal
 **Status:** open
-**Verify attempts:** 0 / 3
+**Verify attempts:** 2 / 3
 **Compiled against constitution ratified:** no constitution exists
 **Complexity:** medium — new, mostly pure modules
 **Implement tier:** sol · **Verify and task review tier:** sol
@@ -67,6 +67,12 @@ None for this task. New unexpected decisions: decide within the scope below and 
 - B31. The profile call goes through a decision adapter: it receives an instruction, an input text, a JSON schema and a deadline, and returns the parsed answer, the provider's model ID and the duration.
 - B32 (P). This slice ships one adapter, `openai-compatible`. It sends `POST {baseUrl}/chat/completions` with a bearer key from the variable named by `keyEnv` and a `response_format` of type `json_schema` with `strict: true`. The key is never written to the configuration, a record, a receipt, an error message or a log.
 
+Packet repair 1 of 1 (2026-12-02, main session), copied from the approved spec because the packet omitted it:
+
+- B28, excerpt: a record stores "the model ID the provider returned (or the configured one when it returned none)".
+
+So an answer without a provider model ID is valid, and the adapter (B31) returns the configured model ID in its place.
+
 ## Files to read
 
 | Path | Why |
@@ -86,12 +92,13 @@ None for this task. New unexpected decisions: decide within the scope below and 
 
 ## Acceptance criteria
 
-- [ ] C1: Every invalid case of B9 fails with a message naming file and key; unknown keys are ignored; `keyEnv` unset or empty fails — verified by a new test under `bun test`.
-- [ ] C2: The `openai-compatible` adapter sends the request of B32 to a local test server; the key appears in no error message or returned value — verified by a new test under `bun test`. The `response_format` schema uses only types, enums, required and `additionalProperties: false`; the bounds of B11 are enforced in code.
-- [ ] C3: B13 holds: one retry only for an invalid answer (missing, empty, refusal, bad JSON, schema mismatch), none for timeout, transport or status errors; 20 second deadline per request; messages carry status or error class and never the body; B12 raises difficulty below 0.5 — verified by a new test under `bun test`.
+- [x] C1: Every invalid case of B9 fails with a message naming file and key; unknown keys are ignored; `keyEnv` unset or empty fails — verified by a new test under `bun test`.
+- [x] C2: The `openai-compatible` adapter sends the request of B32 to a local test server; the key appears in no error message or returned value — verified by a new test under `bun test`. The `response_format` schema uses only types, enums, required and `additionalProperties: false`; the bounds of B11 are enforced in code.
+- [x] C3: B13 holds: one retry only for an invalid answer (missing, empty, refusal, bad JSON, schema mismatch), none for timeout, transport or status errors; 20 second deadline per request; messages carry status or error class and never the body; B12 raises difficulty below 0.5 — verified by a new test under `bun test`.
 - [ ] C4: Eligibility drops rungs with the reasons of B15 in order, split into the profile-free and profile-dependent step; B16 lists every rung with all reasons — verified by a new test under `bun test`.
-- [ ] C5: Selection follows B17–B19 (`critical`, `start`, `start_substituted`), is a pure function without randomness, and exposes a selection rule version — verified by a new test under `bun test`.
-- [ ] C6: `docs/cli.md` has an experimental section on the configuration file and what is sent to the provider; `bun run check`, `bun run build`, `bun test` pass.
+- [x] C5: Selection follows B17–B19 (`critical`, `start`, `start_substituted`), is a pure function without randomness, and exposes a selection rule version — verified by a new test under `bun test`.
+- [x] C7: a valid answer without a provider model ID succeeds and returns the configured model ID (B28, B31) — verified by a test under `bun test` → pass.
+- [x] C6: `docs/cli.md` has an experimental section on the configuration file and what is sent to the provider; `bun run check`, `bun run build`, `bun test` pass.
 
 ## Baseline commands for this surface
 
@@ -116,20 +123,34 @@ The verifier writes both verdicts, appends one row to `specs/001-auto-select/log
 
 | Attempt | Criteria met | Baseline held | Notes |
 |---|---|---|---|
+| 1 · 2026-12-02 | C1, C2, C3, C5, C6 | Yes | HEAD `f36a9d6f3d6c04f62f77c862fe3cce04556647a8`. Implementation diff SHA-256 `c9ab5953189680c4a1e623e54a8a60cc217907afb71bc0a3dd241b3fbb4246d8` covers the binary diff against HEAD followed by seven untracked files as binary additions in status order. `bun run check` passed (72 files), `bun run build` passed, `bun test` passed (264 pass, 3 skip, 0 fail), and `git diff --check` passed. The first sandboxed suite hit socket and subprocess restrictions. The rerun used an exact temporary snapshot with an isolated home, fake adapter fixtures and loopback access. Five focused tests passed on the snapshot and each failed after its corresponding temporary mutation. Independent inventory, provider and selection results are below. |
+| 2 · 2026-12-02 | C1, C2, C3, C5, C6, C7 | Yes | HEAD `f36a9d6f3d6c04f62f77c862fe3cce04556647a8`. SHA-256 of the reviewed diff (binary diff against HEAD followed by the seven untracked paths as binary additions in lexicographic order) `fc514a6ae54e3eda45d5d75bdf04d0d08e8853e41ad58482c50ed51f9683eec2`. Implementation-only SHA-256 `7d6daece47ee6810015cbe6254f73682e31f527b5cd7090512b0199dd8c9b028`. `bun run check` passed (72 files), `bun run build` passed on the candidate and HEAD, and `git diff --check HEAD` passed. The restricted `bun test` invocation hit socket and subprocess restrictions. The full loopback-enabled `bun test` run on an exact temporary snapshot with an isolated home and fake adapters exited successfully (268 pass, 3 skip, 0 fail). Six focused tests each failed under the corresponding temporary mutation. An independent malformed effort snapshot probe failed its eligibility assertion. |
 
-**Verifier:** pending
-**Verdict:** pending
+**Verifier:** requested Codex `gpt-6.2-sol` high. Effective model and effort unverified.
+
+**Verdict:** not met. C4 failed.
+
+- C1 passed. The config tests cover the B9 rejection categories with file and key assertions and confirm that unknown keys are ignored. Removing the empty-variable check failed its test. A separate fixture preserved ladder order with prototype-like and numeric IDs and rejected a missing start ID.
+- C2 passed. Loopback tests verify POST, bearer authorization, unchanged brief, strict schema without bounds keywords, runtime validation and suppression of the fake key in results and diagnostics. Disabling strict mode failed the request test. A separate fixture accepted a 200-character Unicode criterion after rejecting a 201-character criterion.
+- C3 passed. The profile suite checks malformed answers, refusal, non-2xx statuses, transport failure, timeout, fresh deadline signals and the 0.5 confidence threshold. Removing the retry failed the missing-content test. An independent loopback server stalled after sending the start of the response body. The request timed out after 20.003 seconds on Bun, with one request and a sanitized `TimeoutError`.
+- C4 failed. The attempt 1 finding is resolved for a real probe failure. The updated tests drop the whole target after a deadline, interruption or disconnect following one successful effort query. They retain the other models after an explicit ACP error. Ignoring the target failure reason failed the disconnect test. A malformed effort snapshot still drops healthy rungs. At `src/auto/inventory.ts:182` the invalid snapshot overwrites the last usable options. The next iteration throws at `src/auto/inventory.ts:169` before sending a request, so `src/auto/inventory.ts:202` treats the error as a target failure.
+  - Reproduce with a temporary copy of `fixtures/model-agent.ts` as a local Codex override in the `effort-failure` scenario. Replace the error reply at `fixtures/model-agent.ts:139` with `send(id, { result: { configOptions: {} } });`. Call `getInventory`, then `filterRungs` with `standard-id/low`, `fast[effort=high]/high` and `basic/null`. The first effort remains `["low"]` in discovery, yet the filter throws and lists all three as `inventory_unavailable`. The failed effort query should give the fast rung `effort_unknown` and leave the known-good standard rung eligible. In control runs, the original explicit error and a well-shaped snapshot confirming the wrong model each drop only the fast rung. The same malformed reply sent for the last model drops only that model.
+- C5 passed. The selection tests cover all three strategies, rule version, informational profile fields and repeatability. Choosing the first rung for critical profiles failed its test. An independent oracle matched 2,160 cases across eligible subsets, start positions, difficulty, confidence and failure cost.
+- C6 passed. `docs/cli.md:45` marks the configuration experimental and describes the brief, profiling instruction, schema and bearer header. All three required commands passed with local fixtures.
+- C7 passed. A valid answer without a provider model ID succeeds with the configured model in one request. Forcing a wrong fallback failed the new test. An independent fixture also confirmed fallback for a blank provider model ID.
 
 ## Task review
 
 | # | Question | Answer | Evidence |
 |---|---|---|---|
-| 1 | Rules in force obeyed? | | |
-| 2 | Stayed inside the surface? | | |
-| 3 | Work finished? | | |
-| 4 | Diff legible without author reasoning? | | |
+| 1 | Rules in force obeyed? | Yes | The TypeScript modules use the pinned ACP SDK and add no dependencies. The docs mark the configuration experimental. The new selection modules have no CLI entry point in this task. |
+| 2 | Stayed inside the surface? | Yes | The eight original implementation paths plus the inventory module and its test are within the authorized surface. Fake-adapter comparisons of both builds matched for help, ordinary dispatch after normalizing two generated UUIDs, plain surfaces, and all-target and targeted effort discovery. The Task 01 tests for cache hits, expiry, refresh, eviction, overrides and abort also passed. |
+| 3 | Work finished? | No | C4 still rejects a target with a previously successful query when a later model returns a malformed effort snapshot. |
+| 4 | Diff legible without author reasoning? | Yes | The config validator, provider request and two eligibility stages can be traced directly. In the inventory loop the transport classification also catches exceptions thrown before the request. |
 
-**Verdict:** pending
+**Verdict:** not clean.
 
 | Note | Mark | Why |
 |---|---|---|
+| C4 malformed effort snapshot | blocking | Resolve within Task 02. An invalid reply for one model can cause a pre-request exception on the next iteration and invalidate the target. Cover it with a fake adapter regression test. |
+| Verification scope | recorded | The local verification excluded live providers, real adapters, the three skipped native-plugin smoke tests, Windows and remote CI. |

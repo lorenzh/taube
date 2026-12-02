@@ -16,3 +16,5 @@
 | 2026-12-02 | Preparation | Done: five packets compiled with coverage; execution decision D1 | tasks/, spec.md | main session | Task 01 implement |
 | 2026-12-02 | Task 01 attempts 1 and 2 | not met (C1-C3, then C3); diff of attempt 2 saved, task paths restored for the last attempt, implementer raised to gpt-6.2-astra high | tasks/01-inventory.md, evidence/task01-attempt2.patch | main session | Task 01 attempt 3 |
 | 2026-12-02 | Task 01 | Done: effort discovery and cache verified, met and clean on attempt 3 | tasks/01-inventory.md | verifier | Task 02 |
+| 2026-12-02 | Task 02 packet repair | Done: added the B28 fallback for the provider model ID as C7 (found in the attempt 1 implementer report) | tasks/02-selection.md | main session | Task 02 attempt 2 |
+| 2026-12-02 | Task 02 attempts 1 and 2 | not met (C4 both times); diff of attempt 2 saved, task paths restored for the last attempt, implementer raised to gpt-6.2-astra high | tasks/02-selection.md, evidence/task02-attempt2.patch | main session | Task 02 attempt 3 |
