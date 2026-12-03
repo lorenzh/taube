@@ -1,6 +1,6 @@
 {
   "name": "taube",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "description": "Dispatch coding agents, collect their results, and look up Taube commands offline.",
   "license": "MIT"
 }
