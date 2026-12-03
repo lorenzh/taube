@@ -663,7 +663,7 @@ test.each(["cancel", "deny_always", "deny"])(
             failure: {
               code: "permission_rejected",
               toolKind: "edit",
-              toolTitle: "Write file",
+              toolTitle: "Apply patch",
             },
           }
         : { status: "interrupted", exitCode: 130 },
