@@ -73,6 +73,10 @@ A running adapter returns a queue receipt. A finished run loads its ACP conversa
 
 On an older CLI, use `sessions send ID` for a running dispatch and `sessions resume ID` for a completed run. Save the new Taube ID after resume.
 
+To stop a running dispatch, use `taube sessions stop ID` or `taube sessions stop --request-id NAME` in the same dispatcher scope. An accepted stop prints `status: "stopping"`. The interrupted foreground dispatch exits 130.
+
+By default, Taube cancels ACP permission requests. If the calling harness is allowed to answer them, start the dispatch with `--permission-mode caller`. List pending requests with `taube sessions permissions ID` and answer one with `taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel`. In a Claude Code terminal with the native Taube plugin, `/taube-permissions SESSION_ID` reviews a request. See [Answer a live permission request](https://github.com/lorenzh/taube/blob/main/plugins/taube/skills/taube-docs/references/cli.md#answer-a-live-permission-request).
+
 For a failed or interrupted run with an ACP ID, use `taube sessions continue ID --output json` in the same dispatcher scope. You can also select the source with `--request-id NAME`. At a terminal or with blank stdin, the agent checks partial work before continuing the original task. Supply a different instruction with `--prompt TEXT`, `--prompt-file FILE`, or piped text. Save the new Taube ID from the result. If the adapter cannot load the session, report the error.
 
 When a running session needs context space, use `taube sessions compact ID`. Check the queued turn and the next reported `contextWindow` for its outcome. To clean up old local history, preview `taube sessions prune --older-than 30d` in the requested dispatcher scope. Add `--apply` when the user has authorized removal.
