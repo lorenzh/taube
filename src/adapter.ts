@@ -1,21 +1,24 @@
 import { accessSync, constants as fsConstants, statSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
-import { delimiter, dirname, join, resolve } from "node:path";
+import {
+  delimiter,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  resolve,
+} from "node:path";
 import { taubeChildEnv } from "./home.ts";
+import { distribution } from "./registry.ts";
 import type { Target } from "./targets.ts";
 
-// Pinned fallback releases for adapters missing from PATH.
-const packages = {
-  codex: "@agentclientprotocol/codex-acp@1.13.1",
-  claude: "@agentclientprotocol/claude-agent-acp@0.95.0",
-} as const;
-
-export function executableOnPath(command: string) {
+export function executableOnPath(command: string, configured = false) {
   const extensions =
-    process.platform === "win32"
+    process.platform === "win32" && !(configured && extname(command))
       ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";")
       : [""];
   for (const directory of (process.env.PATH ?? "").split(delimiter)) {
+    if (configured && !isAbsolute(directory) && !isAbsolute(command)) continue;
     for (const extension of extensions) {
       const candidate = resolve(directory, command + extension);
       try {
@@ -32,8 +35,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function configuredArgv(cwd: string, profile: Target["profile"]) {
-  const path = join(cwd, ".acpxrc.json");
+export async function readAgentConfig(path: string) {
   let source: string;
   try {
     source = await readFile(path, "utf8");
@@ -53,9 +55,10 @@ async function configuredArgv(cwd: string, profile: Target["profile"]) {
   if (agents === undefined) return;
   if (!isRecord(agents))
     throw new Error(`Expected an agents object in ${path}`);
-  if (!Object.hasOwn(agents, profile)) return;
+  return agents;
+}
 
-  const agent = agents[profile];
+export function parseArgv(agent: unknown, profile: string, path: string) {
   if (!isRecord(agent) || Object.keys(agent).some((key) => key !== "argv")) {
     throw new Error(
       `The direct adapter accepts only agents.${profile}.argv in ${path}`,
@@ -79,7 +82,7 @@ function requiresWindowsShell(command: string) {
 }
 
 async function packageLauncher(spec: string, launcher: string) {
-  const npx = executableOnPath("npx");
+  const npx = executableOnPath("npx", true);
   if (!npx) throw new Error(`Install ${launcher} or put npx on PATH.`);
 
   const args = ["--yes", "--package", spec, "--", launcher];
@@ -99,10 +102,16 @@ async function packageLauncher(spec: string, launcher: string) {
 }
 
 export type Adapter = {
-  source: "worktree-override" | "path" | "pinned-npx";
+  source:
+    | "user-config"
+    | "worktree-override"
+    | "path"
+    | "registry-install"
+    | "pinned-npx";
   command: string;
   args: string[];
   env: NodeJS.ProcessEnv;
+  installedVersion?: string;
 };
 
 export async function resolveAdapter(
@@ -111,39 +120,101 @@ export async function resolveAdapter(
 ): Promise<Adapter> {
   const codexPath =
     target.id === "codex" && process.env.CODEX_PATH === undefined
-      ? executableOnPath("codex")
+      ? executableOnPath("codex", true)
       : undefined;
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...taubeChildEnv(),
     ...(codexPath && { CODEX_PATH: codexPath }),
   };
 
-  const override = await configuredArgv(cwd, target.profile);
+  if (target.configError) throw new Error(target.configError);
+  const path = join(cwd, ".acpxrc.json");
+  const agents = target.argv ? undefined : await readAgentConfig(path);
+  const override =
+    target.argv ??
+    (agents && Object.hasOwn(agents, target.profile)
+      ? parseArgv(agents[target.profile], target.profile, path)
+      : undefined);
   if (override) {
-    const [command, ...args] = override;
+    const [executable, ...args] = override;
+    const command = target.argv
+      ? executableOnPath(executable, true)
+      : executable;
+    if (!command)
+      throw new Error(
+        `Cannot find an executable for configured target ${target.id}. Check agents.${target.id}.argv and PATH.`,
+      );
     if (requiresWindowsShell(command))
       throw new Error(
         "On Windows, set the adapter command to a native executable or an interpreter.",
       );
-    return { source: "worktree-override", command, args, env };
-  }
-
-  const command = executableOnPath(target.launcher);
-  if (target.id === "codex" || target.id === "claude") {
-    if (command && !requiresWindowsShell(command))
-      return { source: "path", command, args: [], env };
     return {
-      source: "pinned-npx",
-      ...(await packageLauncher(packages[target.id], target.launcher)),
+      source: target.argv ? "user-config" : "worktree-override",
+      command,
+      args,
       env,
     };
   }
-  if (!command)
-    throw new Error(`Install ${target.launcher} and put it on PATH.`);
-  if (requiresWindowsShell(command))
-    throw new Error(
-      `Install ${target.launcher} as a native Windows executable.`,
-    );
 
-  return { source: "path", command, args: ["agent", "stdio"], env };
+  const installed = target.installation;
+  if (installed) {
+    if (
+      !isAbsolute(installed.command) ||
+      !executableOnPath(installed.command, true) ||
+      requiresWindowsShell(installed.command)
+    )
+      throw new Error(
+        "Installed adapter is unavailable. Repeat the install command.",
+      );
+    return {
+      source: "registry-install",
+      command: installed.command,
+      args: installed.args,
+      env: {
+        ...env,
+        ...(installed.binDirectory && {
+          PATH: [installed.binDirectory, env.PATH]
+            .filter(Boolean)
+            .join(delimiter),
+        }),
+        ...installed.env,
+      },
+      installedVersion: installed.version,
+    };
+  }
+  if (target.detected) {
+    const { command, args, env: defaults, installedVersion } = target.detected;
+    return {
+      source: "path",
+      command,
+      args,
+      env: { ...env, ...defaults },
+      installedVersion,
+    };
+  }
+  if (!target.pathArgs)
+    throw new Error(
+      `No matching PATH installation for ${target.id}. Configure literal argv or run taube install ${target.id} <npx|binary>.`,
+    );
+  const command = executableOnPath(target.launcher, true);
+  if (!command || requiresWindowsShell(command)) {
+    if (target.legacyNpx)
+      return {
+        source: "pinned-npx",
+        ...(await packageLauncher(target.legacyNpx, target.launcher)),
+        env,
+      };
+    throw new Error(
+      `Install ${target.launcher} on PATH, configure literal argv, or run taube install ${target.registryId ?? target.id} <npx|binary>.`,
+    );
+  }
+  const local = target.manifest?.distribution.npx
+    ? distribution(target.manifest, "npx")
+    : undefined;
+  return {
+    source: "path",
+    command,
+    args: local?.args.length ? local.args : [...target.pathArgs],
+    env: { ...env, ...local?.env },
+  };
 }

@@ -1,3 +1,5 @@
+import "./offline-registry.ts";
+
 // CLI tests choose their own launch environment, even inside another host.
 export const noCaller = {
   CODEX_THREAD_ID: undefined,

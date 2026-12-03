@@ -1,3 +1,4 @@
+import "./fixtures/offline-registry.ts";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   mkdir,
@@ -236,6 +237,44 @@ test("model discovery distinguishes empty advertisements, missing metadata and u
     ...grok,
     launcher: { ...grok.launcher, source: "unavailable" },
     modelIds: null,
-    modelError: expect.stringMatching(/launcher/i),
+    modelError: expect.stringMatching(/taube install/i),
   });
 }, 15_000);
+
+test("configured probes isolate invalid, missing, unknown, empty and ACP error results", async () => {
+  const agent = (scenario: string) => ({
+    argv: [process.execPath, peer, scenario, scenario],
+  });
+  await writeFile(
+    join(state, "config.json"),
+    JSON.stringify({
+      agents: {
+        invalid: { command: "fake --acp" },
+        missing: { argv: ["missing-adapter"] },
+        unknown: agent("no-advertisement"),
+        empty: agent("empty"),
+        denied: agent("auth-required"),
+      },
+    }),
+  );
+  const { targets } = await runSurfaces(workspace, "--models");
+  expect(targets.slice(3)).toMatchObject([
+    {
+      id: "invalid",
+      modelIds: null,
+      modelError: expect.stringContaining("agents.invalid.argv"),
+    },
+    {
+      id: "missing",
+      modelIds: null,
+      modelError: expect.stringContaining("Cannot find an executable"),
+    },
+    { id: "unknown", modelIds: null, effortIds: null, commandNames: null },
+    { id: "empty", modelIds: [], effortIds: null, commandNames: [] },
+    {
+      id: "denied",
+      modelIds: null,
+      modelError: expect.stringMatching(/-32000.*Authentication required/),
+    },
+  ]);
+});

@@ -19,9 +19,9 @@ import {
   printPreflightFailure,
   showSessions,
 } from "./session-cli.ts";
-import { surfaces, targets } from "./targets.ts";
+import { builtinTargets, findTarget, surfaces } from "./targets.ts";
 
-const targetIds = targets.map(({ id }) => id);
+const builtinIds = builtinTargets.map(({ id }) => id);
 const callerPair = "--caller-harness NAME --caller-session-id ID";
 const fallbackUsage = `[${callerPair}]`;
 const readScopeUsage = `[--dispatcher ID | --mine | --all | ${callerPair}]`;
@@ -29,9 +29,12 @@ const help = `Usage:
   taube --version
   taube --print-home
   taube surfaces [--models [--cwd DIR]]
+  taube surfaces --registry
+  taube adapters add <id>
+  taube install <target> <npx|binary>
   taube surfaces --caller
-  taube surfaces <${targetIds.join("|")}> --models [--cwd DIR]
-  taube auth check <${targetIds.join("|")}>
+  taube surfaces <target> --models [--cwd DIR]
+  taube auth check <${builtinIds.join("|")}>
   taube sessions [list] ${readScopeUsage} [--status STATUS]
   taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]
   taube sessions turns (ID | --request-id NAME) [--watch] ${readScopeUsage}
@@ -46,9 +49,11 @@ const help = `Usage:
   taube sessions compact (ID | --request-id NAME) [--dispatcher ID | --mine | --all]
   taube dispatch --session ID [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID] ${fallbackUsage}
   taube dispatch [<target>] --alias NAME [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID] ${fallbackUsage}
-  taube dispatch <${targetIds.join("|")}> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] [--permission-mode deny|caller] [--cwd DIR] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}
+  taube dispatch <target> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] [--permission-mode deny|caller] [--cwd DIR] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}
 
-surfaces lists the target launchers and their last known authentication status.
+surfaces lists local targets and their last known authentication status.
+surfaces --registry browses the stable ACP catalog. adapters add saves a selected entry for local use.
+install prepares one registry distribution for future dispatches.
 surfaces --caller prints the caller detected in this shell, or an unknown caller.
 auth check queries one target CLI and records its login status.
 sessions lists the current dispatcher's sessions and their recorded callers as JSON.
@@ -70,9 +75,9 @@ unanswered permission requests exit nonzero.
   --session ID    Send a follow-up to an existing Taube conversation.
   --alias NAME    Reuse an alias in this caller conversation and project or start it with a target.
   --detach        Print a JSON registration receipt and run the dispatch in the background.
-  --models        Query the selected adapters for model and mode IDs in DIR.
+  --models        Query the selected adapters for models, efforts and other ACP session options in DIR.
   --model ID      Select a model advertised by the adapter.
-  --effort LEVEL  Select an advertised reasoning effort for Codex, Claude or Grok.
+  --effort LEVEL  Select an advertised reasoning effort for the target.
   --permission-mode MODE  Cancel ACP permission requests (deny, default) or wait up to 60s for the caller.
   --accept-edits  Request Claude's advertised acceptEdits mode before sending the prompt.
   --dispatcher ID  Group dispatches and scope request IDs and session lookups.
@@ -108,6 +113,7 @@ async function showSurfaces(args: string[]) {
     allowPositionals: true,
     options: {
       models: { type: "boolean" },
+      registry: { type: "boolean" },
       caller: { type: "boolean" },
       cwd: { type: "string" },
       help: { type: "boolean", short: "h" },
@@ -117,20 +123,35 @@ async function showSurfaces(args: string[]) {
     console.log(help);
     return 0;
   }
+  if (values.registry) {
+    if (
+      values.models ||
+      values.caller ||
+      values.cwd !== undefined ||
+      positionals.length
+    )
+      throw new Error("Usage: taube surfaces --registry");
+    const { catalog } = await import("./registry.ts");
+    const index = await catalog();
+    console.log(JSON.stringify({ version: "1.0.0", ...index }, null, 2));
+    return index.warning && !index.agents.length ? 1 : 0;
+  }
   if (values.caller) {
     if (values.models || values.cwd !== undefined || positionals.length)
       throw new Error("Usage: taube surfaces --caller");
     console.log(JSON.stringify({ caller: probeCaller(process.env) }));
     return 0;
   }
-  const target = targets.find(({ id }) => id === positionals[0]);
+  const target = await findTarget(positionals[0]);
+  if (positionals.length === 1 && values.models && !target)
+    throw new Error(
+      "Unknown local target. Browse taube surfaces --registry, then run taube adapters add <id>.",
+    );
   if (
     positionals.length &&
     (positionals.length !== 1 || !target || !values.models)
   )
-    throw new Error(
-      `Usage: taube surfaces <${targetIds.join("|")}> --models [--cwd DIR]`,
-    );
+    throw new Error("Usage: taube surfaces <target> --models [--cwd DIR]");
   if (values.cwd !== undefined && (!values.models || !values.cwd.trim()))
     throw new Error("Usage: taube surfaces --models --cwd DIR");
   if (!values.models) {
@@ -188,12 +209,43 @@ async function main([command, targetId, ...args]: string[]) {
     console.log(help);
     return 0;
   }
+  if (command === "adapters" || command === "install") {
+    const adding = command === "adapters";
+    if (adding && (targetId !== "add" || args.length !== 1))
+      throw new Error("Usage: taube adapters add <id>");
+    if (
+      !adding &&
+      (!targetId ||
+        args.length !== 1 ||
+        !["npx", "binary", "uvx"].includes(args[0]))
+    )
+      throw new Error("Usage: taube install <target> <npx|binary>");
+    const requested = adding ? args[0] : targetId;
+    if (!requested || !/^[a-z][a-z0-9-]*$/.test(requested))
+      throw new Error("Invalid registry ID.");
+    const id =
+      builtinTargets.find((t) => t.id === requested)?.registryId ?? requested;
+    const { registration, addAdapter, install } = await import("./install.ts");
+    let entry = adding ? undefined : (await registration(id))?.manifest;
+    if (!entry) {
+      const { catalog } = await import("./registry.ts");
+      const index = await catalog();
+      entry = index.agents.find((e) => e.id === id);
+      if (!entry) throw new Error(index.warning ?? "Unknown registry ID.");
+    }
+    console.log(
+      JSON.stringify(
+        adding ? await addAdapter(entry) : await install(entry, args[0]),
+      ),
+    );
+    return 0;
+  }
   if (command === "surfaces")
     return showSurfaces(targetId === undefined ? [] : [targetId, ...args]);
   if (command === "auth") {
-    const target = targets.find(({ id }) => id === args[0]);
+    const target = builtinTargets.find(({ id }) => id === args[0]);
     if (targetId !== "check" || args.length !== 1 || !target)
-      throw new Error(`Usage: taube auth check <${targetIds.join("|")}>.`);
+      throw new Error(`Usage: taube auth check <${builtinIds.join("|")}>.`);
     const { checkAuth } = await import("./auth-check.ts");
     const result = await checkAuth(target.id);
     console.log(JSON.stringify(result, null, 2));
@@ -209,9 +261,11 @@ async function main([command, targetId, ...args]: string[]) {
       "Expected surfaces, auth, sessions or dispatch. See taube --help.",
     );
   const targetArg = targetId?.startsWith("-") ? undefined : targetId;
-  const target = targets.find(({ id }) => id === targetArg);
+  const target = await findTarget(targetArg);
   if (targetArg !== undefined && !target)
-    throw new Error(`Choose one target: ${targetIds.join(", ")}.`);
+    throw new Error(
+      `Choose one target: ${builtinIds.join(", ")}, or a locally selected target. Browse taube surfaces --registry and select one with taube adapters add <id>.`,
+    );
   const { values, tokens } = parseArgs({
     args:
       targetArg === undefined && targetId !== undefined
@@ -283,7 +337,9 @@ async function main([command, targetId, ...args]: string[]) {
   if (alias !== undefined && (!alias.trim() || requestId !== undefined))
     throw new Error("Use --alias with a non-empty name and no --request-id.");
   if (!target && session === undefined && alias === undefined)
-    throw new Error(`Choose one target: ${targetIds.join(", ")}.`);
+    throw new Error(
+      `Choose one target: ${builtinIds.join(", ")}, or a locally selected target. Browse taube surfaces --registry and select one with taube adapters add <id>.`,
+    );
 
   let caller: ReturnType<typeof resolveCaller>;
   try {
@@ -325,7 +381,7 @@ async function main([command, targetId, ...args]: string[]) {
       output,
       known ? known.dispatcher : dispatcher,
       provenance,
-      target?.id,
+      target,
       known !== undefined,
     );
   }
