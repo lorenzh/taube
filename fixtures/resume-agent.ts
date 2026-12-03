@@ -3,6 +3,7 @@ import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const mode = process.argv[2];
+let permissionPromptId: number | undefined;
 let native =
   mode === "unique" ? `fixture/${randomUUID()}` : "fixture/native-session";
 const options = [
@@ -39,7 +40,7 @@ function chunk(text: string) {
   });
 }
 for await (const line of createInterface({ input: process.stdin })) {
-  const { id, method, params } = JSON.parse(line);
+  const { id, method, params, result } = JSON.parse(line);
   appendFileSync(
     "trace",
     `${JSON.stringify({ method, params, cwd: process.cwd(), dispatcher: process.env.TAUBE_DISPATCHER, pid: process.pid, argv: process.argv.slice(2) })}\n`,
@@ -90,12 +91,26 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
   } else if (method === "session/prompt") {
     chunk(params.prompt[0].text);
-    if (params.prompt[0].text !== "hold-prompt")
+    if (params.prompt[0].text === "request permission") {
+      permissionPromptId = id;
+      send({
+        id: "fixture-permission",
+        method: "session/request_permission",
+        params: {
+          sessionId: native,
+          toolCall: { toolCallId: "edit", kind: "edit", title: "Edit file" },
+          options: [{ optionId: "once", kind: "allow_once", name: "Allow" }],
+        },
+      });
+    } else if (params.prompt[0].text !== "hold-prompt")
       send({
         id,
         result: {
           stopReason: mode === "fail-turn" ? "max_tokens" : "end_turn",
         },
       });
+  } else if (id === "fixture-permission") {
+    chunk(result?.outcome?.outcome);
+    send({ id: permissionPromptId, result: { stopReason: "end_turn" } });
   }
 }

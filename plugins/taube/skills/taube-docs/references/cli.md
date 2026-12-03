@@ -68,7 +68,7 @@ lost and delivery is unknown, Taube reports the error and stops the attempt.
 | --- | --- | --- |
 | `--prompt TEXT` | Read stdin to EOF | Send this argument as the full instruction. |
 | `--prompt-file FILE` | Read stdin to EOF | Read the entire UTF-8 file as the instruction. Relative paths start in the calling shell’s directory, including when you set `--cwd`. Choose one input flag. |
-| `--permission-mode deny\|caller` | `deny` | Choose who answers ACP permission requests for this dispatch. |
+| `--permission-mode deny\|caller` | Recorded mode for follow-ups, otherwise `deny` | Choose who answers ACP permission requests for the new run. Also available on `sessions resume` and `sessions continue`. |
 | `--accept-edits` | Off | Ask Claude to use its advertised native `acceptEdits` mode and require confirmation before sending the prompt. Shell commands can still require approval. |
 | `--detach` | Off | Return a JSON registration receipt and continue the dispatch in a local background worker. |
 | `--request-id NAME` | Unset | Give this dispatch a caller-chosen handle in its dispatcher scope. Choose a new name for each job. |
@@ -300,6 +300,8 @@ By default, Taube cancels ACP permission requests and fails the dispatch. For a 
 ### Answer a live permission request
 
 If its policy permits delegation of permission decisions, the calling harness can select `--permission-mode caller`. The harness applies that policy to each request and obtains any required user consent. Taube reads no host approval setting. If the summary gives too little detail for a decision, cancel the request.
+
+Taube saves the effective mode as `permissionMode` in each run’s session record. Follow-ups with `dispatch --session`, `dispatch --alias`, `sessions resume`, and `sessions continue` inherit the source run’s mode. Older records without the field default to `deny`. To override the mode for the new run, pass `--permission-mode caller` or `--permission-mode deny`. A prompt queued to a running session uses its current mode, and a conflicting override is rejected.
 
 ```sh
 taube dispatch codex --detach --permission-mode caller --prompt "Review the sample project."

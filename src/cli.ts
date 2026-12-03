@@ -10,6 +10,7 @@ import {
 } from "./caller.ts";
 import type { DirectOptions } from "./direct-session.ts";
 import { taubeHome } from "./home.ts";
+import { parsePermissionMode, permissionModeOptions } from "./permission.ts";
 import { promptSource } from "./prompt.ts";
 import {
   currentDispatcher,
@@ -25,6 +26,7 @@ const builtinIds = builtinTargets.map(({ id }) => id);
 const callerPair = "--caller-harness NAME --caller-session-id ID";
 const fallbackUsage = `[${callerPair}]`;
 const readScopeUsage = `[--dispatcher ID | --mine | --all | ${callerPair}]`;
+const permissionModeUsage = "[--permission-mode deny|caller]";
 const help = `Usage:
   taube --version
   taube --print-home
@@ -43,13 +45,13 @@ const help = `Usage:
   taube sessions permissions ID [--wait] [--include-action] [--dispatcher ID] ${fallbackUsage}
   taube sessions permission ID REQUEST_ID (--option OPTION_ID | --cancel) [--dispatcher ID] ${fallbackUsage}
   taube sessions send (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--dispatcher ID | --mine | --all]
-  taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID | --mine] ${fallbackUsage}
-  taube sessions continue (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID | --mine] ${fallbackUsage}
+  taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}
+  taube sessions continue (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}
   taube sessions stop (ID | --request-id NAME) [--dispatcher ID | --mine | --all]
   taube sessions compact (ID | --request-id NAME) [--dispatcher ID | --mine | --all]
-  taube dispatch --session ID [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID] ${fallbackUsage}
-  taube dispatch [<target>] --alias NAME [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID] ${fallbackUsage}
-  taube dispatch <target> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] [--permission-mode deny|caller] [--cwd DIR] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}
+  taube dispatch --session ID [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}
+  taube dispatch [<target>] --alias NAME [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}
+  taube dispatch <target> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] ${permissionModeUsage} [--cwd DIR] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}
 
 surfaces lists local targets and their last known authentication status.
 surfaces --registry browses the stable ACP catalog. adapters add saves a selected entry for local use.
@@ -81,7 +83,9 @@ unanswered permission requests exit nonzero.
   --models        Query the selected adapters for models, efforts and other ACP session options in DIR.
   --model ID      Select a model advertised by the adapter.
   --effort LEVEL  Select an advertised reasoning effort for the target.
-  --permission-mode MODE  Cancel ACP permission requests (deny, default) or wait up to 60s for the caller.
+  --permission-mode MODE  Cancel ACP permission requests (deny) or wait up to 60s for the caller (caller).
+                   Follow-ups inherit the source run's recorded mode. Defaults to deny without a recorded mode.
+                   Override when starting a new run. Queued prompts use the running session's mode.
   --accept-edits  Request Claude's advertised acceptEdits mode before sending the prompt.
   --dispatcher ID  Group dispatches and scope request IDs and session lookups.
   --caller-harness NAME --caller-session-id ID
@@ -288,7 +292,7 @@ async function main([command, targetId, ...args]: string[]) {
       output: { type: "string" },
       model: { type: "string" },
       effort: { type: "string" },
-      "permission-mode": { type: "string", multiple: true },
+      ...permissionModeOptions,
       "accept-edits": { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
@@ -320,14 +324,7 @@ async function main([command, targetId, ...args]: string[]) {
     model,
     effort,
   } = settings;
-  const modes = settings["permission-mode"];
-  const permissionMode = modes?.[0];
-  if (
-    modes &&
-    (modes.length !== 1 ||
-      (permissionMode !== "caller" && permissionMode !== "deny"))
-  )
-    throw new Error("Specify --permission-mode once with caller or deny.");
+  const permissionMode = parsePermissionMode(settings["permission-mode"]);
   const selectors = tokens.filter(
     (token) =>
       token.kind === "option" &&
@@ -366,7 +363,6 @@ async function main([command, targetId, ...args]: string[]) {
       model !== undefined ||
       effort !== undefined ||
       acceptEdits ||
-      permissionMode !== undefined ||
       requestId !== undefined
     )
       throw new Error(
@@ -384,8 +380,7 @@ async function main([command, targetId, ...args]: string[]) {
       output,
       known ? known.dispatcher : dispatcher,
       provenance,
-      target,
-      known !== undefined,
+      { target, byAlias: known !== undefined, permissionMode },
     );
   }
   if (!target)
@@ -399,7 +394,7 @@ async function main([command, targetId, ...args]: string[]) {
     model,
     effort,
     acceptEdits,
-    permissionMode: permissionMode === "caller" ? "caller" : "deny",
+    permissionMode,
     requestId: alias ?? requestId,
     requestIdScope: alias === undefined ? undefined : "caller-project",
     ...source,
