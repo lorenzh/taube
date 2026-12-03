@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { sessionRecordPath, startSession } from "../src/sessions.ts";
+import { noCaller } from "./fixtures/caller-env.ts";
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 let home: string;
@@ -39,8 +40,7 @@ function launch(args: string[], dispatcher = "owner") {
       ...process.env,
       LOSOFT_TAUBE_HOME: home,
       TAUBE_DISPATCHER: dispatcher,
-      CODEX_THREAD_ID: "",
-      CLAUDE_CODE_SESSION_ID: "",
+      ...noCaller,
       NODE_NO_WARNINGS: "1",
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -541,4 +541,55 @@ test("a downstream pipe closing during watch releases the CLI", async () => {
   child.stdout.destroy();
   await appendFile(journal(session.id), ndjson(text(1, "next")));
   expect(await done).toEqual(ok);
+});
+
+test("turns resolves the latest linked run in the alias caller and project", async () => {
+  const caller = {
+    source: "provided",
+    host: "grok",
+    conversationId: "reviewer",
+  } as const;
+  const dispatcherProject = resolve(import.meta.dir, "..");
+  const aliasOptions = {
+    requestId: "review",
+    requestIdScope: "caller-project",
+    caller,
+  } as const;
+  const root = await startSession("grok", ".", "owner", undefined, {
+    ...aliasOptions,
+    dispatcherProject,
+  });
+  await root.attach("acp-review");
+  await root.finish("completed", 0);
+  const latest = await startSession("grok", ".", "owner", undefined, {
+    caller,
+    dispatcherProject,
+    resumedFromSessionId: root.id,
+  });
+  await latest.attach("acp-review");
+  await latest.finish("completed", 0);
+  const otherProject = await startSession("grok", ".", "owner", undefined, {
+    ...aliasOptions,
+    dispatcherProject: home,
+  });
+  await otherProject.finish("completed", 0);
+
+  const args = [
+    "turns",
+    "--alias",
+    "review",
+    "--caller-harness",
+    "grok",
+    "--caller-session-id",
+    "reviewer",
+  ];
+  const result = await once(args);
+  expect(result.status).toEqual(ok);
+  expect(JSON.parse(result.out).sessionId).toBe(latest.id);
+  const wrongDispatcher = await once([...args, "--dispatcher", "other"]);
+  expect(wrongDispatcher.status).toMatchObject({ code: 1 });
+  expect(wrongDispatcher.status).toHaveProperty(
+    "err",
+    expect.stringContaining("selected scope"),
+  );
 });

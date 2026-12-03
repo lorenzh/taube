@@ -1,5 +1,6 @@
 import { watchSessions } from "./session-watch.ts";
 import {
+  type DispatchProvenance,
   findSessionByRequestId,
   matchesStatus,
   type SessionRecord,
@@ -10,6 +11,8 @@ type WaitOptions = {
   dispatcher: string | null;
   ids: string[];
   requestIds: string[];
+  aliasIds?: string[];
+  aliasScope?: DispatchProvenance;
   any?: boolean;
   timeout?: string;
   includeResult?: boolean;
@@ -32,14 +35,18 @@ export async function waitForSessions({
   dispatcher,
   ids,
   requestIds,
+  aliasIds = [],
+  aliasScope,
   any,
   timeout,
   includeResult = false,
   includeResponse = false,
   includeFinalResponse = false,
 }: WaitOptions): Promise<WaitResult> {
-  if (ids.length === 0 && requestIds.length === 0)
-    throw new Error("Provide a Taube session ID or --request-id NAME.");
+  if (ids.length === 0 && requestIds.length === 0 && aliasIds.length === 0)
+    throw new Error(
+      "Provide a Taube session ID or --request-id NAME or --alias NAME.",
+    );
   if (ids.some((id) => !id.trim()))
     throw new Error("Taube session IDs must be non-empty.");
   if (requestIds.some((id) => !id.trim()))
@@ -54,7 +61,8 @@ export async function waitForSessions({
       "--timeout-ms must be a positive integer up to 2147483647.",
     );
 
-  const sessionIds = new Set(ids);
+  const sessionIds = new Set([...ids, ...aliasIds]);
+  const scopedIds = new Set(ids);
   const names = new Set(requestIds);
   const controller = new AbortController();
   const timer =
@@ -65,7 +73,7 @@ export async function waitForSessions({
   let result: WaitResult | undefined;
   try {
     for await (const event of watchSessions({
-      dispatcher,
+      dispatcher: aliasIds.length ? null : dispatcher,
       signal: controller.signal,
       snapshots: true,
     })) {
@@ -76,7 +84,12 @@ export async function waitForSessions({
       const selected = new Map<string, SessionRecord>();
       for (const id of sessionIds) {
         const session = byId.get(id);
-        if (!session)
+        if (
+          !session ||
+          (scopedIds.has(id) &&
+            dispatcher !== null &&
+            session.dispatcher !== dispatcher)
+        )
           throw new Error(`Session ${id} was not found in the selected scope.`);
         selected.set(id, session);
       }
@@ -86,6 +99,7 @@ export async function waitForSessions({
           event.sessions,
           name,
           dispatcher,
+          aliasScope,
         );
         if (session) {
           selected.set(session.id, session);

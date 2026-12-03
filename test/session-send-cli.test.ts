@@ -72,11 +72,18 @@ type CliOptions = {
   dispatcher?: string;
   readable?: string[];
   callerSessionId?: string;
+  timeout?: number;
 };
 
 async function startCli(
   args: string[],
-  { input = "", dispatcher, readable, callerSessionId }: CliOptions = {},
+  {
+    input = "",
+    dispatcher,
+    readable,
+    callerSessionId,
+    timeout = 15_000,
+  }: CliOptions = {},
 ) {
   const files = await mkdtemp(join(home, "cli-"));
   const stdin = Bun.file(join(files, "stdin"));
@@ -106,7 +113,7 @@ async function startCli(
         TAUBE_TEST_SEND_TRACE: trace,
         TAUBE_TEST_SEND_RELEASE: release,
       },
-      timeout: 15_000,
+      timeout,
       killSignal: "SIGKILL",
       stdin,
       stdout,
@@ -164,8 +171,9 @@ async function startHeldDispatch(output: "text" | "json", ...args: string[]) {
 async function waitForPrompt(
   prompt: string,
   running: Awaited<ReturnType<typeof startCli>>,
+  timeout = 6_000,
 ) {
-  const deadline = Date.now() + 6_000;
+  const deadline = Date.now() + timeout;
   while (!(await readFile(trace, "utf8")).includes(JSON.stringify(prompt))) {
     if (Date.now() >= deadline || running.child.exitCode !== null)
       throw new Error(
@@ -778,6 +786,41 @@ test("dispatch queues exactly once on a running alias in its caller conversation
     (await readFile(trace, "utf8")).split(JSON.stringify("follow-up")),
   ).toHaveLength(2);
   expect(await sessions()).toHaveLength(1);
+});
+
+test("send and stop control the running alias in the caller's scope", async () => {
+  const running = await startCli(
+    dispatch("json", "--prompt", initialPrompt, "--alias", "review"),
+    { dispatcher: owner, timeout: 45_000 },
+  );
+  await waitForPrompt(initialPrompt, running, 15_000);
+  const [session] = await sessions();
+  const send = [
+    "sessions",
+    "send",
+    "--alias",
+    "review",
+    "--prompt",
+    "follow-up",
+  ];
+  const [foreign, queued] = await Promise.all([
+    runCli(send, { dispatcher: owner, callerSessionId: "other-conversation" }),
+    runCli(send),
+  ]);
+  expect(foreign.status).toBe(1);
+  expect(foreign.err).toContain("selected scope");
+  expect(queued).toMatchObject({ status: 0, err: "" });
+  expect(JSON.parse(queued.out)).toMatchObject({
+    sessionId: session.id,
+    status: "queued",
+  });
+  const stopped = await runCli(["sessions", "stop", "--alias", "review"]);
+  expect(stopped).toMatchObject({ status: 0, err: "" });
+  expect(JSON.parse(stopped.out)).toEqual({
+    sessionId: session.id,
+    status: "stopping",
+  });
+  expect((await result(running)).status).toBe(130);
 });
 
 test.each(["json", "text"] as const)(

@@ -52,6 +52,10 @@ taube dispatch claude --detach --request-id review --prompt 'Review the changes 
 taube sessions wait --request-id implementation --request-id review --include-result
 ```
 
+Use `taube sessions turns --alias NAME` to read an alias dispatch. The
+`wait`, `watch`, `send`, and `stop` subcommands also accept `--alias NAME`
+and select the latest linked run in the calling conversation and project.
+
 Open [Taube Monitor](https://github.com/lorenzh/taube-monitor) to follow sessions and inspect their conversations in a terminal.
 
 ## Follow up or stop a session

@@ -18,10 +18,10 @@
 | `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible local session records and transcripts. Add `--apply` to remove them. |
 | `npx @losoft/taube sessions resume ID --prompt TEXT` | Starts a new Taube run in the completed run’s native ACP conversation. See [Resume a native session](resume.md). |
 | `npx @losoft/taube sessions continue ID` | Continues a failed or interrupted run in its native ACP conversation. Accepts a Taube ID or `--request-id NAME`. See [Continue a failed or interrupted run](resume.md#continue-a-failed-or-interrupted-run). |
-| `npx @losoft/taube sessions send [ID] [options]` | Queues a follow-up for a running dispatch selected by session ID or `--request-id NAME`. |
-| `npx @losoft/taube sessions stop (ID \| --request-id NAME) [options]` | Requests graceful cancellation of a running dispatch. |
+| `npx @losoft/taube sessions send [ID] [options]` | Queues a follow-up for a running dispatch selected by session ID, `--request-id NAME`, or `--alias NAME`. |
+| `npx @losoft/taube sessions stop (ID \| --request-id NAME \| --alias NAME) [options]` | Requests graceful cancellation of a running dispatch. |
 | `npx @losoft/taube sessions wait [IDs...] [options]` | Returns terminal session records. By default it waits for all selected dispatches. Use `--any` to return as soon as one finishes. |
-| `npx @losoft/taube sessions turns [ID] [--watch] [options]` | Reads the ordered conversation by session ID or `--request-id NAME`. |
+| `npx @losoft/taube sessions turns [ID] [--watch] [options]` | Reads the ordered conversation by session ID, `--request-id NAME`, or `--alias NAME`. |
 | `npx @losoft/taube sessions watch [options]` | Streams status and context window changes as newline-delimited JSON. |
 | `npx @losoft/taube auth check <target>` | Checks the target CLI’s login status and saves the result. |
 | `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
@@ -57,10 +57,17 @@ conversation rejects launch options: `--detach`, `--cwd`, `--model`,
 Use those options only when starting a new conversation.
 
 A running adapter returns a JSON queue receipt with `status: "queued"`.
-The receipt confirms queuing. Use `sessions turns` to check delivery and read
-the response. If the run has finished, Taube loads its ACP conversation and
+The receipt confirms queuing. Use `taube sessions turns --alias review` to check delivery and read
+the response for this alias. If the run has finished, Taube loads its ACP conversation and
 returns text or a JSON result in the requested format. If the queue receipt is
 lost and delivery is unknown, Taube reports the error and stops the attempt.
+
+Use `--alias NAME` with `sessions turns`, `wait`, `stop`, `send`, or
+`watch` to select the latest linked run. The same caller and project rules
+apply as for dispatch. An explicit `--dispatcher ID` must match the alias's
+dispatcher. Wait resolves existing aliases immediately and accepts repeated
+`--alias` flags. If a request ID is missing and its name matches an alias in
+scope, Taube exits with a hint to use `--alias`.
 
 ## Dispatch options
 
@@ -253,7 +260,7 @@ taube sessions send "$session_id" --prompt 'Also check the migration tests.'
 taube sessions send "$session_id" --prompt-file ./review-notes.txt
 ```
 
-With no input flag, `sessions send` reads stdin. It returns a JSON receipt with `sessionId`, `messageId`, and `status: "queued"` after a current runner accepts the message. Use `sessions turns --request-id NAME --watch` to follow that ID in `messages`. The status is `queued` before transmission, `delivered` with its `turnNumber` once sent to the adapter, or `discarded` if the runner ends first. If the worker dies during transmission and cannot record the outcome, the message reports `unknown`. A delivered turn carries the same `messageId`. Older running Taube receivers can accept a follow-up but omit `messageId` from the receipt. Read the turn's own status to check whether the adapter completed it. The target receives it on the **same ACP session** when the current turn finishes. Follow-ups run in the order Taube accepts them. A foreground `dispatch` streams the replies in order, separated by a newline. In JSON mode, its `text` field contains the combined replies.
+With no input flag, `sessions send` reads stdin. It returns a JSON receipt with `sessionId`, `messageId`, and `status: "queued"` after a current runner accepts the message. Use `sessions turns --request-id NAME --watch` for a named request or `sessions turns --alias NAME --watch` for an alias to follow that ID in `messages`. The status is `queued` before transmission, `delivered` with its `turnNumber` once sent to the adapter, or `discarded` if the runner ends first. If the worker dies during transmission and cannot record the outcome, the message reports `unknown`. A delivered turn carries the same `messageId`. Older running Taube receivers can accept a follow-up but omit `messageId` from the receipt. Read the turn's own status to check whether the adapter completed it. The target receives it on the **same ACP session** when the current turn finishes. Follow-ups run in the order Taube accepts them. A foreground `dispatch` streams the replies in order, separated by a newline. In JSON mode, its `text` field contains the combined replies.
 
 The queue lives in the dispatch process and accepts up to 16 waiting messages of up to 1 MiB of UTF-8 text each. Local senders connect to the dispatch over loopback using a temporary private endpoint file in the Taube home. Taube keeps message text out of that file. Environments that block local connections can still run one-shot dispatches. A failed or interrupted turn ends the dispatch and discards any waiting messages. Use `sessions watch --once --id` with the Taube ID to check the final outcome. A finished dispatch is closed to further messages.
 
