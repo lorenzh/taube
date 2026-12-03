@@ -332,7 +332,7 @@ async function runAdapter(
       await saving;
     }
   };
-  const tools = new PermissionTools(permissions ? cwd : undefined);
+  const tools = new PermissionTools(!!permissions);
   let permissionDenied: ReturnType<PermissionTools["denied"]> | undefined;
   const permissionError = permissions
     ? "The ACP permission request was cancelled."
@@ -476,13 +476,12 @@ async function runAdapter(
               params.sessionId,
               params.toolCall,
               summary.toolKind ?? "other",
-              cwd,
             ),
             params.options,
             requestSignal,
             permissionAction(
               { ...params.toolCall, kind: summary.toolKind },
-              target.id === "claude" ? cwd : undefined,
+              target.id === "claude",
             ),
           );
           if (

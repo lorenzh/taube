@@ -615,14 +615,8 @@ test.each([
       } = await json([...list, "--include-action"]);
       const command = "git push origin HEAD:refs/heads/fixture";
       const action =
-        tool === "push"
-          ? {
-              command,
-              cwd: project,
-              ...(target === "claude"
-                ? { title: command, description: "Publish fixture branch" }
-                : {}),
-            }
+        tool === "push" && target === "codex"
+          ? { command, cwd: project }
           : tool === "write"
             ? { paths: [join(project, "fixture.txt")] }
             : undefined;
@@ -631,7 +625,7 @@ test.each([
       expect(plain.description).toEqual(request.description);
       const subject =
         tool === "push"
-          ? `Command: ${command}\nDirectory: ${project}`
+          ? `Command: ${command}\nDirectory: ${target === "claude" ? "unknown (adapter did not report it)" : project}`
           : tool === "write"
             ? `Paths: ${join(project, "fixture.txt")}`
             : 'Input: {"query": "fixture widget", "token": "[redacted]"}';

@@ -85,7 +85,6 @@ test("requests without a concrete subject are cancelled before listing", async (
     const view = permissionPresentation(
       { toolCallId: "opaque", title: "Use tool?", rawInput },
       kind,
-      "/repo",
     );
     expect(
       await broker.request(view, [option], new AbortController().signal),
@@ -100,7 +99,7 @@ test("delete and move descriptions list paths and fetch descriptions show the UR
     locations: [{ path: "/from" }, { path: "/to" }],
   };
   for (const kind of ["delete", "move"] as const) {
-    expect(permissionPresentation(call, kind, "/repo").subject).toBe(
+    expect(permissionPresentation(call, kind).subject).toBe(
       "Paths: /from, /to",
     );
   }
@@ -111,7 +110,6 @@ test("delete and move descriptions list paths and fetch descriptions show the UR
         content: [{ type: "diff", path: "/from", newText: "private contents" }],
       },
       "edit",
-      "/repo",
     ).subject,
   ).toBe("Paths: /from");
   expect(
@@ -124,7 +122,6 @@ test("delete and move descriptions list paths and fetch descriptions show the UR
         },
       },
       "fetch",
-      "/repo",
     ).subject,
   ).toBe("URL: https://example.invalid/page");
 });
@@ -137,7 +134,7 @@ test("a full permission queue fits in one datagram with actions and default desc
     title: 'π"'.repeat(1000),
     rawInput: { command: 'π"\\'.repeat(3000), cwd: "/repo" },
   } as const;
-  const view = permissionPresentation(call, "execute", "/repo");
+  const view = permissionPresentation(call, "execute");
   const action = permissionAction(call);
   const options = Array.from({ length: 12 }, (_, index) => ({
     ...option,
@@ -194,7 +191,7 @@ test("shell policy requires the complete structured request", () => {
   ).toBeUndefined();
 });
 
-test("Claude Bash requests use the session cwd and expose their presentation", () => {
+test("Claude Bash actions require an explicit cwd and expose their presentation", () => {
   // The pinned Claude adapter renders the Bash description in content as well.
   const command = "git status --short";
   const description = "Check working tree";
@@ -210,7 +207,14 @@ test("Claude Bash requests use the session cwd and expose their presentation", (
     ],
   } as const;
   expect(
-    permissionAction({ ...call, content: [...call.content] }, "/repo"),
+    permissionAction(
+      {
+        ...call,
+        rawInput: { ...call.rawInput, cwd: "/repo" },
+        content: [...call.content],
+      },
+      true,
+    ),
   ).toEqual({
     command,
     cwd: "/repo",
@@ -219,18 +223,99 @@ test("Claude Bash requests use the session cwd and expose their presentation", (
   });
   expect(permissionAction({ ...call, content: [] })).toBeUndefined();
   expect(
-    permissionAction({ ...call, name: "PowerShell", content: [] }, "/repo"),
+    permissionAction(
+      {
+        ...call,
+        name: "PowerShell",
+        content: [],
+        rawInput: { command, cwd: "/repo" },
+      },
+      true,
+    ),
   ).toBeUndefined();
   expect(
     permissionAction(
       {
         ...call,
         content: [],
-        rawInput: { command, description, dangerouslyDisableSandbox: true },
+        rawInput: {
+          command,
+          cwd: "/repo",
+          description,
+          dangerouslyDisableSandbox: true,
+        },
       },
-      "/repo",
+      true,
     ),
   ).toBeUndefined();
+});
+
+test("Claude Bash requests are display-only when the directory is unreported after cd", () => {
+  for (const command of ["mkdir -p sub && cd sub", "touch inner.txt"]) {
+    const call = {
+      toolCallId: command,
+      name: "Bash",
+      kind: "execute",
+      rawInput: { command },
+    } as const;
+    expect(permissionAction(call, true)).toBeUndefined();
+    expect(permissionPresentation(call, "execute").subject).toBe(
+      `Command: ${command}\nDirectory: unknown (adapter did not report it)`,
+    );
+  }
+});
+
+test.each([
+  [
+    false,
+    { additionalPermissions: { fileSystem: { write: ["/etc"] } } },
+    '"/etc"',
+  ],
+  [
+    true,
+    { dangerouslyDisableSandbox: true },
+    '"dangerouslyDisableSandbox": true',
+  ],
+] as const)(
+  "execute descriptions show extra sandbox inputs (Claude: %s)",
+  (claude, extra, detail) => {
+    const call = {
+      toolCallId: "exec",
+      kind: "execute",
+      rawInput: {
+        command: `true # ${"x".repeat(3000)}`,
+        cwd: "/repo",
+        ...extra,
+      },
+    } as const;
+    expect(permissionAction(call, claude)).toBeUndefined();
+    const subject = permissionPresentation(call, "execute").subject;
+    expect(subject).toContain("\nInput: ");
+    expect(subject).toContain(detail);
+  },
+);
+
+test("input previews redact credential keys and both forms of credential flags", () => {
+  const subject = permissionPresentation(
+    {
+      toolCallId: "tool",
+      rawInput: {
+        env: { GH_PAT: "secret-one", AUTH: "secret-two" },
+        args: [
+          "--password",
+          "secret-three",
+          "--token=secret-four",
+          "--keep",
+          "value",
+        ],
+      },
+    },
+    "other",
+  ).subject;
+  expect(subject).toContain(
+    '"--password", "[redacted]", "--token=[redacted]", "--keep", "value"',
+  );
+  expect(subject).not.toContain("secret-");
 });
 
 test("long commands are marked as truncated within the JSON byte budget", () => {

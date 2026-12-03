@@ -65,7 +65,11 @@ export class PermissionTools {
     { summary: ToolSummary; presentation?: PermissionPresentation }
   >();
 
-  constructor(private readonly cwd?: string) {}
+  private readonly capturePresentation: boolean;
+
+  constructor(capturePresentation = false) {
+    this.capturePresentation = capturePresentation;
+  }
 
   private key(sessionId: string, call: ToolCallUpdate) {
     if (
@@ -82,15 +86,13 @@ export class PermissionTools {
     if (!key) return;
     const previous = this.calls.get(key);
     const summary = summarize(call, previous?.summary);
-    const presentation =
-      this.cwd === undefined
-        ? undefined
-        : permissionPresentation(
-            call,
-            summary.toolKind ?? "other",
-            this.cwd,
-            previous?.presentation,
-          );
+    const presentation = !this.capturePresentation
+      ? undefined
+      : permissionPresentation(
+          call,
+          summary.toolKind ?? "other",
+          previous?.presentation,
+        );
     this.calls.delete(key);
     if (this.calls.size >= 128) {
       const oldest = this.calls.keys().next();
@@ -104,17 +106,11 @@ export class PermissionTools {
     return summarize(call, key ? this.calls.get(key)?.summary : undefined);
   }
 
-  describe(
-    sessionId: string,
-    call: ToolCallUpdate,
-    kind: ToolKind,
-    cwd: string,
-  ) {
+  describe(sessionId: string, call: ToolCallUpdate, kind: ToolKind) {
     const key = this.key(sessionId, call);
     return permissionPresentation(
       call,
       kind,
-      cwd,
       key ? this.calls.get(key)?.presentation : undefined,
     );
   }

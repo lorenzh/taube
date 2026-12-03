@@ -64,17 +64,15 @@ function escapeControls(value: string) {
   );
 }
 
-// Codex sends { command, cwd }. Claude's Bash request uses the session cwd
-// and can repeat its rawInput description as a text content block.
+// A Bash grant requires an explicit cwd. Claude can repeat its description
+// as a text content block.
 function shellAction(
   call: ToolCallUpdate,
   input: Record<string, unknown> | undefined,
-  claudeCwd?: string,
+  claude = false,
 ): ShellAction | undefined {
   if (!input) return;
-  const { command } = input;
-  const cwd = "cwd" in input ? input.cwd : claudeCwd;
-  const claude = claudeCwd !== undefined;
+  const { command, cwd } = input;
   const rawDescription =
     typeof input.description === "string"
       ? input.description
@@ -152,10 +150,10 @@ function editAction(
 
 export function permissionAction(
   call: ToolCallUpdate,
-  claudeCwd?: string,
+  claude = false,
 ): PermissionAction | undefined {
   const input = inputObject(call.rawInput);
-  if (call.kind === "execute") return shellAction(call, input, claudeCwd);
+  if (call.kind === "execute") return shellAction(call, input, claude);
   if (call.kind === "edit") return editAction(call, input);
 }
 
@@ -167,25 +165,43 @@ function inputObject(raw: unknown) {
 
 // Keep generic inputs legible without copying large or deeply nested payloads.
 const sensitiveKey =
-  /(?:password|passwd|secret|token|credential|api[-_]?key|authorization|cookie|private[-_]?key)/iu;
+  /(?:password|passwd|secret|token|credential|api[-_]?key|authorization|(?:^|[-_])(?:auth|pat)(?:$|[-_])|cookie|private[-_]?key)/iu;
+function sensitiveFlag(value: unknown) {
+  return (
+    typeof value === "string" &&
+    value.startsWith("--") &&
+    sensitiveKey.test(value.slice(2).split("=", 1)[0])
+  );
+}
+
 function previewInput(value: unknown, depth = 0): string {
-  if (typeof value === "string") return JSON.stringify(boundedText(value, 160));
+  if (typeof value === "string") {
+    const equals = value.indexOf("=");
+    const text =
+      equals !== -1 && sensitiveFlag(value)
+        ? `${value.slice(0, equals)}=[redacted]`
+        : value;
+    return JSON.stringify(boundedText(text, 160));
+  }
   if (!value || typeof value !== "object") return String(value);
-  if (depth >= 3) return truncation.trimStart();
+  if (depth >= 4) return truncation.trimStart();
   const array = Array.isArray(value);
   const entries = Object.entries(value);
   const items = entries
     .slice(0, 6)
-    .map(([key, item]) =>
+    .map(([key, item], index) =>
       array
-        ? previewInput(item, depth + 1)
+        ? sensitiveFlag(value[index - 1]) &&
+          !String(value[index - 1]).includes("=")
+          ? '"[redacted]"'
+          : previewInput(item, depth + 1)
         : `${JSON.stringify(boundedText(key, 80))}: ${sensitiveKey.test(key) ? '"[redacted]"' : previewInput(item, depth + 1)}`,
     );
   if (entries.length > items.length) items.push(truncation.trimStart());
   return array ? `[${items.join(", ")}]` : `{${items.join(", ")}}`;
 }
 
-function permissionSubject(call: ToolCallUpdate, kind: ToolKind, cwd: string) {
+function permissionSubject(call: ToolCallUpdate, kind: ToolKind) {
   const input = inputObject(call.rawInput);
   if (
     kind === "execute" &&
@@ -193,9 +209,16 @@ function permissionSubject(call: ToolCallUpdate, kind: ToolKind, cwd: string) {
     input.command.trim()
   ) {
     const directory =
-      typeof input.cwd === "string" && input.cwd.trim() ? input.cwd : cwd;
-    const command = boundedText(escapeControls(input.command), 550);
-    return `Command: ${command}\nDirectory: ${boundedText(escapeControls(directory), 205)}`;
+      typeof input.cwd === "string" && input.cwd.trim()
+        ? boundedText(escapeControls(input.cwd), 205)
+        : "unknown (adapter did not report it)";
+    const { cwd, description, command_description, ...extra } = input;
+    delete extra.command;
+    const extraInput = Object.keys(extra).length > 0;
+    const subject = `Command: ${boundedText(escapeControls(input.command), extraInput ? 250 : 550)}\nDirectory: ${directory}`;
+    return extraInput
+      ? `${subject}\nInput: ${boundedText(escapeControls(previewInput(extra)), 300)}`
+      : subject;
   }
   if (kind === "fetch" && typeof input?.url === "string" && input.url.trim())
     return `URL: ${escapeControls(input.url)}`;
@@ -225,13 +248,12 @@ export type PermissionPresentation = {
 export function permissionPresentation(
   call: ToolCallUpdate,
   toolKind: ToolKind,
-  cwd: string,
   previous?: PermissionPresentation,
 ): PermissionPresentation {
   const name = "name" in call ? call.name : undefined;
   const title =
     label(call.title) ?? label(name) ?? previous?.toolTitle ?? "Tool request";
-  const subject = permissionSubject(call, toolKind, cwd);
+  const subject = permissionSubject(call, toolKind);
   return {
     toolKind,
     toolTitle: boundedText(title, maxTitleBytes),

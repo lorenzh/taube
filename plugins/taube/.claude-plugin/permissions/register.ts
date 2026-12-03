@@ -367,6 +367,12 @@ export const register: Register = (on) => {
       if (!request.description.endsWith(`\n${shell}`)) details.push(shell);
       if (action.description)
         details.push(`Description: ${action.description}`);
+    } else if (request.toolKind === "execute" && displayOnly(request)) {
+      details.push(
+        action && "command" in action && action.truncated
+          ? "The command was truncated. The relay requires the complete command to grant it."
+          : "The adapter did not supply a grantable shell action. The relay requires an explicit directory and declines extra shell inputs.",
+      );
     }
     const select = async (option?: Option) => {
       if (menu !== shown) return;
