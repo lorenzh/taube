@@ -3,6 +3,8 @@
   "files": {
     "includes": [
       "src/**",
+      "plugins/taube/.claude-plugin/permissions/**",
+      "plugins/taube/tests/**",
       "test/**",
       "fixtures/**",
       "scripts/**",

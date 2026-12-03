@@ -92,8 +92,18 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "session/prompt": {
       const instruction = params.prompt[0].text;
       stopPendingPermission = instruction === "stop caller permission";
+      // These strings are ACP data only. The fixture never launches either tool.
+      const external =
+        instruction === "push permission" ||
+        instruction === "finish pending push"
+          ? "git push origin HEAD:refs/heads/fixture"
+          : instruction === "pr permission"
+            ? "gh pr create --draft --title Fixture --body Fixture"
+            : undefined;
       echoPermission =
-        instruction === "caller permission" || stopPendingPermission;
+        !!external ||
+        instruction === "caller permission" ||
+        stopPendingPermission;
       if (
         echoPermission ||
         instruction === "permission" ||
@@ -132,7 +142,13 @@ for await (const line of createInterface({ input: process.stdin })) {
             toolCall: {
               toolCallId: "write",
               ...(permissionError ? {} : detail),
-              rawInput: { contents: "PRIVATE_INPUT" },
+              ...(external
+                ? {
+                    title: "Read file",
+                    kind: "execute",
+                    rawInput: { command: external, cwd: process.cwd() },
+                  }
+                : { rawInput: { contents: "PRIVATE_INPUT" } }),
             },
             options: [
               {
@@ -144,9 +160,13 @@ for await (const line of createInterface({ input: process.stdin })) {
             ],
           },
         });
-      } else if (instruction === "wait") {
+        if (instruction === "finish pending push") {
+          while (!existsSync("finish-turn")) await delay(10);
+          send({ id, result: { stopReason: "end_turn" } });
+        }
+      } else if (instruction === "wait" || instruction === "text-only push") {
         promptId = id;
-        chunk("ready");
+        chunk(instruction === "wait" ? "ready" : "May I run git push?");
       } else if (instruction === "context window") {
         chunk("ready");
         while (!existsSync("report-context")) await delay(10);

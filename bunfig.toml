@@ -1,0 +1,3 @@
+[test]
+# Claude Code runs the native mod tests with its bundled claude-code/testing API.
+root = "./test"

@@ -16,6 +16,12 @@ To run installation checks for Codex, Claude Code, and Grok Build, put `codex`, 
 TAUBE_TEST_NATIVE_PLUGINS=1 bun test test/plugins.test.ts
 ```
 
+To exercise the Claude Code permission pane against the synthetic ACP adapter, install Claude Code and tmux and run the terminal test on Linux. It uses a temporary host configuration, a private tmux socket, and a loopback model URL. The fixture emits structured ACP requests for a synthetic push and PR creation. The tests compare the option IDs received by the worker under manual and Auto policies. The same push rule grants once in the calling directory and refuses in a linked worktree of the same fixture repository. Neither command executes.
+
+```sh
+TAUBE_TEST_CLAUDE_TUI=1 bun test test/detach.test.ts -t 'Claude terminal forwards'
+```
+
 Edit the CLI, installation, discovery, and session follow-up guides in `plugins/taube/skills/taube-docs/references/`. The standalone installer copies that directory with the skill. The corresponding files under `docs/` link to the same guides.
 
 Contributions go through pull requests. CI checks the build, types, formatting, tests, and synchronized patch versions.

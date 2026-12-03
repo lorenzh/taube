@@ -587,6 +587,8 @@ async function sessionPermission(list: boolean, args: string[], help: string) {
     options: {
       ...callerOptions,
       dispatcher: scopeOptions.dispatcher,
+      wait: { type: "boolean" },
+      "include-action": { type: "boolean" },
       option: { type: "string", multiple: true },
       cancel: { type: "boolean", multiple: true },
       help: { type: "boolean", short: "h" },
@@ -597,7 +599,11 @@ async function sessionPermission(list: boolean, args: string[], help: string) {
     return 0;
   }
   const choices = (values.option?.length ?? 0) + (values.cancel?.length ?? 0);
-  if (positionals.length !== (list ? 1 : 2) || choices !== (list ? 0 : 1))
+  if (
+    (!list && (values.wait || values["include-action"])) ||
+    positionals.length !== (list ? 1 : 2) ||
+    choices !== (list ? 0 : 1)
+  )
     throw new Error(
       "Use permissions ID or permission ID REQUEST_ID (--option OPTION_ID | --cancel).",
     );
@@ -605,15 +611,31 @@ async function sessionPermission(list: boolean, args: string[], help: string) {
   const dispatcher = currentDispatcher(values.dispatcher, caller);
   const { permissionCommand } = await import("./permission-channel.ts");
   const [id, requestId] = positionals;
+  if (list) {
+    // Stay within a foreground host tool call. A closed endpoint ends the wait.
+    const deadline = performance.now() + 15_000;
+    while (true) {
+      const result = (await permissionCommand(id, caller, dispatcher, {
+        action: values["include-action"] ? "list-actions" : "list",
+      })) as { requests: unknown[] };
+      if (
+        !values.wait ||
+        result.requests.length ||
+        performance.now() >= deadline
+      ) {
+        console.log(JSON.stringify(result));
+        return 0;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
   const result = await permissionCommand(
     id,
     caller,
     dispatcher,
-    list
-      ? { action: "list" }
-      : values.option
-        ? { action: "select", requestId, optionId: values.option[0] }
-        : { action: "cancel", requestId },
+    values.option
+      ? { action: "select", requestId, optionId: values.option[0] }
+      : { action: "cancel", requestId },
   );
   console.log(JSON.stringify(result));
   return 0;
