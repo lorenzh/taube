@@ -25,7 +25,7 @@ import {
   matchesStatus,
   type SessionRecord,
 } from "./sessions.ts";
-import { targets } from "./targets.ts";
+import { findTarget } from "./targets.ts";
 
 function findDispatcherProject(cwd: string): Promise<string> {
   const env = taubeChildEnv();
@@ -175,7 +175,7 @@ async function runResumedSession(
     throw new Error("The source has no ACP session ID.");
   if (!isAbsolute(source.cwd))
     throw new Error("The source has no absolute working directory.");
-  const target = targets.find(({ id }) => id === source.target);
+  const target = await findTarget(source.target);
   if (!target) throw new Error(`Unknown source target: ${source.target}.`);
   const { runDirectAcp } = await import("./direct-acp.ts");
   return runDirectAcp(target, {

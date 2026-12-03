@@ -3,9 +3,9 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveAdapter } from "../src/adapter.ts";
-import { targets } from "../src/targets.ts";
+import { builtinTargets, findTarget } from "../src/targets.ts";
 
-const [codex, claude, grok] = targets;
+const [codex, claude, grok] = builtinTargets;
 
 test("workspace launcher overrides preserve argv and reject invalid shapes", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "taube-adapter-"));
@@ -106,3 +106,32 @@ test.skipIf(process.platform === "win32")(
     }
   },
 );
+
+test("user registry rejects invalid and reserved IDs while built-ins remain resolvable", async () => {
+  const home = await mkdtemp(join(tmpdir(), "taube-registry-"));
+  const previous = process.env.LOSOFT_TAUBE_HOME;
+  process.env.LOSOFT_TAUBE_HOME = home;
+  try {
+    for (const id of ["../escape", "codex", "grok-build"]) {
+      await writeFile(
+        join(home, "config.json"),
+        JSON.stringify({ agents: { [id]: { argv: ["tool"] } } }),
+      );
+      await expect(findTarget("lab")).rejects.toThrow(
+        /Invalid target ID|reserved/,
+      );
+      expect(await findTarget("codex")).toBe(codex);
+    }
+    await writeFile(
+      join(home, "config.json"),
+      JSON.stringify({ agents: { lab: { argv: ["./project-tool"] } } }),
+    );
+    expect((await findTarget("lab"))?.configError).toContain(
+      "absolute executable path",
+    );
+  } finally {
+    if (previous === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+    else process.env.LOSOFT_TAUBE_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  }
+});

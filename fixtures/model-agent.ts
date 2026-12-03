@@ -76,7 +76,7 @@ const advertisements: Record<string, object> = {
   "modes-only": { modes: legacy.modes },
 };
 
-function send(id: number, reply: object) {
+function send(id: number | undefined, reply: object) {
   writeSync(1, `${JSON.stringify({ jsonrpc: "2.0", id, ...reply })}\n`);
 }
 
@@ -90,12 +90,27 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (scenario === "auth-required") {
       send(id, { error: { code: -32000, message: "Authentication required" } });
     } else {
+      const sessionId = crypto.randomUUID();
       send(id, {
         result: {
-          sessionId: crypto.randomUUID(),
+          sessionId,
           ...advertisements[scenario],
         },
       });
+      if (scenario === "empty") {
+        const update = {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [],
+        };
+        setTimeout(
+          () =>
+            send(undefined, {
+              method: "session/update",
+              params: { sessionId, update },
+            }),
+          20,
+        );
+      }
     }
   } else if (id !== undefined) {
     send(id, {

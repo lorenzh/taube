@@ -1,6 +1,13 @@
 import { accessSync, constants as fsConstants, statSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
-import { delimiter, dirname, join, resolve } from "node:path";
+import {
+  delimiter,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  resolve,
+} from "node:path";
 import { taubeChildEnv } from "./home.ts";
 import type { Target } from "./targets.ts";
 
@@ -10,12 +17,13 @@ const packages = {
   claude: "@agentclientprotocol/claude-agent-acp@0.95.0",
 } as const;
 
-export function executableOnPath(command: string) {
+export function executableOnPath(command: string, configured = false) {
   const extensions =
-    process.platform === "win32"
+    process.platform === "win32" && !(configured && extname(command))
       ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";")
       : [""];
   for (const directory of (process.env.PATH ?? "").split(delimiter)) {
+    if (configured && !isAbsolute(directory) && !isAbsolute(command)) continue;
     for (const extension of extensions) {
       const candidate = resolve(directory, command + extension);
       try {
@@ -32,8 +40,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function configuredArgv(cwd: string, profile: Target["profile"]) {
-  const path = join(cwd, ".acpxrc.json");
+export async function readAgentConfig(path: string) {
   let source: string;
   try {
     source = await readFile(path, "utf8");
@@ -53,9 +60,10 @@ async function configuredArgv(cwd: string, profile: Target["profile"]) {
   if (agents === undefined) return;
   if (!isRecord(agents))
     throw new Error(`Expected an agents object in ${path}`);
-  if (!Object.hasOwn(agents, profile)) return;
+  return agents;
+}
 
-  const agent = agents[profile];
+export function parseArgv(agent: unknown, profile: string, path: string) {
   if (!isRecord(agent) || Object.keys(agent).some((key) => key !== "argv")) {
     throw new Error(
       `The direct adapter accepts only agents.${profile}.argv in ${path}`,
@@ -99,7 +107,7 @@ async function packageLauncher(spec: string, launcher: string) {
 }
 
 export type Adapter = {
-  source: "worktree-override" | "path" | "pinned-npx";
+  source: "user-config" | "worktree-override" | "path" | "pinned-npx";
   command: string;
   args: string[];
   env: NodeJS.ProcessEnv;
@@ -118,14 +126,33 @@ export async function resolveAdapter(
     ...(codexPath && { CODEX_PATH: codexPath }),
   };
 
-  const override = await configuredArgv(cwd, target.profile);
+  if (target.configError) throw new Error(target.configError);
+  const path = join(cwd, ".acpxrc.json");
+  const agents = target.argv ? undefined : await readAgentConfig(path);
+  const override =
+    target.argv ??
+    (agents && Object.hasOwn(agents, target.profile)
+      ? parseArgv(agents[target.profile], target.profile, path)
+      : undefined);
   if (override) {
-    const [command, ...args] = override;
+    const [executable, ...args] = override;
+    const command = target.argv
+      ? executableOnPath(executable, true)
+      : executable;
+    if (!command)
+      throw new Error(
+        `Cannot find an executable for configured target ${target.id}. Check agents.${target.id}.argv and PATH.`,
+      );
     if (requiresWindowsShell(command))
       throw new Error(
         "On Windows, set the adapter command to a native executable or an interpreter.",
       );
-    return { source: "worktree-override", command, args, env };
+    return {
+      source: target.argv ? "user-config" : "worktree-override",
+      command,
+      args,
+      env,
+    };
   }
 
   const command = executableOnPath(target.launcher);

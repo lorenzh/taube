@@ -1,11 +1,12 @@
 # Surface discovery
 
-`taube surfaces` lists targets without starting an adapter. Each entry keeps the built-in launcher name in `launcher.command`. The `launcher.onPath` field reports whether that executable is on `PATH`.
+`taube surfaces` lists targets without starting an adapter. Each entry shows the built-in launcher name or configured executable in `launcher.command`. The `launcher.onPath` field reports whether that executable is on `PATH`.
 
 The `launcher.source` field shows how dispatch selects its launcher for the directory.
 
 | Source | Meaning |
 | --- | --- |
+| `user-config` | Dispatch uses the configured target’s literal argument array from the Taube home config.json. |
 | `worktree-override` | Dispatch uses the target's `argv` from the local `.acpxrc.json`. Discovery keeps the command arguments and environment private. |
 | `path` | Dispatch uses the built-in executable found on `PATH`. |
 | `pinned-npx` | Dispatch uses `npx` to run the pinned adapter package. |

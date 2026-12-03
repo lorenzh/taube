@@ -313,9 +313,23 @@ A successful decision prints `{"accepted":true}`. Each request accepts one decis
 
 The runner keeps pending requests in memory. An aborted or finished dispatch cannot accept a decision. Older runners and dispatches in deny mode have no permission channel.
 
+## Configured targets
+
+Add an `agents` object to `config.json` under `taube --print-home`. Each key is a target ID. Start it with a lowercase ASCII letter or digit. The remaining characters can also include underscores and hyphens. Taube reserves `codex`, `claude`, `grok` and `grok-build`.
+
+```json
+{"agents":{"opencode":{"argv":["opencode","acp"]}}}
+```
+
+The `argv` array uses acpx’s structured launcher format. Supply an absolute executable path or an executable in an absolute directory on `PATH`. Each subsequent string becomes one literal argument, including empty strings. Use absolute paths for adapter scripts. Taube runs the process in the dispatch working directory. Raw command strings and legacy `command` entries are unsupported. [acpx custom agent configuration](https://github.com/openclaw/acpx/blob/main/docs/CLI.md#config-command)
+
+A configured ID always uses its user entry. Worktree files can override the existing built-in profiles only. Malformed JSON, invalid IDs and reserved IDs produce configuration errors when reading the registry. A malformed launcher entry or missing executable fails that target alone. Taube has no automatic installation fallback for configured targets.
+
+`taube surfaces ID --models` queries the configured adapter and returns its model IDs, mode IDs, effort selector and values, session configuration options, initialization capabilities and command names from ACP session updates. When the initial response arrives before the command list, the probe waits up to another 250 ms for that notification. An empty array records an explicitly empty catalog. A missing or null field means the value was unavailable. ACP request errors include the adapter's error code and message. A scoped resume resolves the saved target ID against the current user configuration and uses the advertised `session/load` or `session/resume` method. Keep the ID associated with the same adapter to reuse its sessions. Explicit `auth check` commands are available for the three built-in CLIs.
+
 ## Local launcher override
 
-Taube reads `.acpxrc.json` directly in the working directory set by `--cwd`. It uses `agents[profile].argv` to set the launcher for the selected target. The first array item is the executable. The remaining items are arguments. Taube starts the executable directly, with no shell expansion.
+For built-in targets, Taube reads `.acpxrc.json` directly in the working directory set by `--cwd`. It uses `agents[profile].argv` to set the launcher for the selected target. The first array item is the executable. The remaining items are arguments. Taube starts the executable directly, with no shell expansion.
 
 ```json
 {

@@ -19,7 +19,7 @@ Run `command -v taube` in the host shell to check PATH. If found, check `taube -
 
 Run discovery before offering Taube as a dispatch surface. Report each supported target, effort option, and detected launcher from its JSON output. Limit a discovery request to reporting these capabilities.
 
-Read `launcher.source` for the effective launch method and `authenticated` with `checkedAt` for the last known login. A null timestamp means authentication has never been checked. To refresh the login status on request, run `taube auth check <target>` with the CLI invocation selected above. When the user or orchestrator needs model choices, run `taube surfaces TARGET --models --cwd DIR` for one target or omit TARGET to query all adapters with the selected CLI invocation and the dispatch working directory. Offer the IDs in the target’s `modelIds` list. If the list is null, report its `modelError`. Obtain effort values from verified target information or the user. If discovery fails, report the failure.
+Read `launcher.source` for the effective launch method and `authenticated` with `checkedAt` for the last known login. A null timestamp means authentication has never been checked. To refresh a built-in target’s login status on request, run `taube auth check <target>` with the CLI invocation selected above. When the user or orchestrator needs model choices, run `taube surfaces TARGET --models --cwd DIR` for one target or omit TARGET to query all adapters with the selected CLI invocation and the dispatch working directory. Offer the IDs in the target’s `modelIds` list. If the list is null, report its `modelError`. Use advertised `effortIds` when available. Otherwise obtain effort values from verified target information or the user. If discovery fails, report the failure.
 
 Done when the orchestrator has the available choices or the reason discovery could not return them.
 
@@ -38,7 +38,7 @@ taube dispatch codex --detach --request-id review --prompt-file review.md \
 taube sessions wait --dispatcher "codex:$caller_id" --request-id review
 ```
 
-Pass the brief on stdin to `taube dispatch <codex|claude|grok> [--model ID] [--effort LEVEL] [--cwd DIR]` when using the compatible CLI on PATH. Otherwise, pass it on stdin to `npx --yes @losoft/taube@latest dispatch <codex|claude|grok> [--model ID] [--effort LEVEL] [--cwd DIR]`. Use the CLI invocation selected during discovery throughout the task to avoid sending the brief twice.
+Pass the brief on stdin to `taube dispatch <target> [--model ID] [--effort LEVEL] [--cwd DIR]` when using the compatible CLI on PATH. Otherwise, pass it on stdin to `npx --yes @losoft/taube@latest dispatch <target> [--model ID] [--effort LEVEL] [--cwd DIR]`. Use the CLI invocation selected during discovery throughout the task to avoid sending the brief twice.
 
 For a short brief, use `--prompt TEXT`. For an existing UTF-8 text file, use `--prompt-file FILE`. When the caller needs a structured result, use `--output json` and read `status`, `exitCode`, `text`, and `error`. The output also includes the Taube `sessionId` and the adapter’s `acpSessionId`.
 

@@ -1,10 +1,12 @@
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { Writable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { client, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
 import { adapterOutput, stopAdapter } from "./acp-process.ts";
 import { type Adapter, resolveAdapter } from "./adapter.ts";
 import {
+  advertisedEffort,
   advertisedModeIds,
   advertisedModelIds,
   openSession,
@@ -12,13 +14,6 @@ import {
 import type { Target } from "./targets.ts";
 
 const discoveryTimeout = 15_000;
-
-type ModelDiscovery = {
-  source: Adapter["source"] | "unavailable";
-  modelIds: string[] | null;
-  modeIds?: string[];
-  modelError?: string;
-};
 
 async function probeSession(
   adapter: Adapter,
@@ -42,14 +37,38 @@ async function probeSession(
   child.stdin.on("error", failure.reject);
   child.stdout.on("error", failure.reject);
   try {
-    const connection = client().connect(
-      ndJsonStream(Writable.toWeb(child.stdin), adapterOutput(child.stdout)),
-    );
+    // Commands arrive as notifications, sometimes just after session/new.
+    const earlyCommands = new Map<string, string[]>();
+    const announced = Promise.withResolvers<string[]>();
+    let sessionId: string | undefined;
+    const connection = client()
+      .onNotification("session/update", ({ params }) => {
+        if (params.update.sessionUpdate === "available_commands_update") {
+          const names = params.update.availableCommands.map(
+            (command) => command.name,
+          );
+          if (sessionId === undefined)
+            earlyCommands.set(params.sessionId, names);
+          else if (params.sessionId === sessionId) announced.resolve(names);
+        }
+      })
+      .connect(
+        ndJsonStream(Writable.toWeb(child.stdin), adapterOutput(child.stdout)),
+      );
     try {
-      return await Promise.race([
+      const session = await Promise.race([
         openSession(connection.agent, cwd),
         failure.promise,
       ]);
+      sessionId = session.sessionId;
+      let commandNames = earlyCommands.get(sessionId) ?? null;
+      if (commandNames === null && adapter.source === "user-config")
+        commandNames = await Promise.race([
+          announced.promise,
+          delay(250, null, { ref: false }),
+          failure.promise,
+        ]);
+      return { session, commandNames };
     } finally {
       connection.close();
     }
@@ -63,11 +82,27 @@ async function probeSession(
   }
 }
 
+function sessionSurfaces(
+  target: Target,
+  { session, commandNames }: Awaited<ReturnType<typeof probeSession>>,
+) {
+  const modeIds = advertisedModeIds(session);
+  return target.argv
+    ? {
+        modeIds: modeIds ?? null,
+        configOptions: session.configOptions ?? null,
+        agentCapabilities: session.agentCapabilities ?? null,
+        commandNames,
+        ...advertisedEffort(session, target),
+      }
+    : { modeIds };
+}
+
 export async function discoverModels(
   target: Target,
   cwd: string,
   signal?: AbortSignal,
-): Promise<ModelDiscovery> {
+) {
   const directory = resolve(cwd);
   const failure = Promise.withResolvers<never>();
   const onAbort = () => failure.reject(signal?.reason);
@@ -79,8 +114,8 @@ export async function discoverModels(
   );
   let modelError =
     "Could not resolve the adapter. Check the launcher and .acpxrc.json.";
-  let source: ModelDiscovery["source"] = "unavailable";
-  let modeIds: string[] | undefined;
+  let source: Adapter["source"] | "unavailable" = "unavailable";
+  let details: ReturnType<typeof sessionSurfaces> | undefined;
   try {
     signal?.throwIfAborted();
     const adapter = await Promise.race([
@@ -90,27 +125,32 @@ export async function discoverModels(
     source = adapter.source;
     signal?.throwIfAborted();
     modelError = "Could not open an ACP session to discover model IDs.";
-    const session = await probeSession(adapter, directory, failure);
-    modeIds = advertisedModeIds(session);
+    const probe = await probeSession(adapter, directory, failure);
+    details = sessionSurfaces(target, probe);
+    const { session } = probe;
     modelError = "The adapter returned invalid model metadata.";
     const modelIds = advertisedModelIds(session);
     return modelIds === null
       ? {
           source,
-          modeIds,
+          ...details,
           modelIds,
           modelError: "The adapter did not advertise model IDs.",
         }
-      : { source, modeIds, modelIds };
+      : { source, ...details, modelIds };
   } catch (error) {
     if (signal?.aborted) modelError = "Model discovery was interrupted.";
     else if (error === timeoutError) modelError = timeoutError.message;
+    else if (target.argv && error instanceof RequestError)
+      modelError = `ACP error ${error.code}: ${error.message}`;
     else if (error instanceof RequestError && error.code === -32000)
       modelError = `Authentication required. Sign in to ${target.id}.`;
     else if ((error as NodeJS.ErrnoException)?.code === "ENOENT")
       modelError =
         "Could not start the adapter. Check the launcher and working directory.";
-    return { source, modeIds, modelIds: null, modelError };
+    else if ((target.argv || target.configError) && error instanceof Error)
+      modelError = error.message;
+    return { source, ...details, modelIds: null, modelError };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);

@@ -27,6 +27,16 @@ BRIEF
 
 `surfaces` lists the available targets. A foreground dispatch streams the assistant’s answer to standard output. If Taube cannot detect your caller, see [how to supply a caller identity](plugins/taube/skills/taube-docs/references/cli.md#identify-the-calling-conversation).
 
+## Add an ACP target
+
+With OpenCode installed, save this as `config.json` in the directory printed by `taube --print-home` (normally `~/.taube`).
+
+```json
+{"agents":{"opencode":{"argv":["opencode","acp"]}}}
+```
+
+Run `taube surfaces opencode --models` to see what the installed adapter advertises. From your caller conversation, run `taube dispatch opencode --prompt "Summarize this project."`. Use the same configuration shape for any installed ACP stdio adapter, including `["pi-acp"]` for the Pi ACP bridge.
+
 ## Coordinate agents
 
 Use the same dispatcher ID for jobs that belong together. Run these commands from a conversation Taube can detect. With the CLI installed, start two sessions and wait for their results:
