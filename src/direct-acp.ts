@@ -13,7 +13,7 @@ import { adapterOutput, shutdownGrace, stopAdapter } from "./acp-process.ts";
 import { resolveAdapter } from "./adapter.ts";
 import { recordAuth } from "./auth-state.ts";
 import { adapterCallerBaseline } from "./caller.ts";
-import { CallerPermissions } from "./caller-permissions.ts";
+import { CallerPermissions, shellAction } from "./caller-permissions.ts";
 import {
   type DirectOptions,
   GenericAcpClient,
@@ -475,6 +475,7 @@ async function runAdapter(
             summary,
             params.options,
             requestSignal,
+            shellAction(params.toolCall),
           );
           if (
             optionId !== undefined &&

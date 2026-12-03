@@ -1,0 +1,249 @@
+import { expect, test } from "claude-code/testing";
+
+const session = "c1328466-d061-4ecc-aaab-559a94a5de05";
+const caller = "b1328466-d061-4ecc-aaab-559a94a5de05";
+const requestId = "f1328466-d061-4ecc-aaab-559a94a5de05";
+const pane = {
+  plugin: "taube",
+  component: "Pane",
+  requestId: "taube-acp-permission",
+  surface: "terminal",
+  viewport: { columns: 100, rows: 30 },
+  props: {
+    title: "Taube permission",
+    isFocused: true,
+    bodyColumns: 60,
+    placement: "inline",
+    scroll: { offset: 0, bodyRows: 10 },
+    view: {},
+  },
+} as const;
+
+const push = "git push origin HEAD:refs/heads/fixture";
+const pr = "gh pr create --draft --title Fixture --body Fixture";
+const cwd = "/fixture";
+const dispatcher = "editor's queue";
+const scope = `--caller-harness claude --caller-session-id ${caller} --dispatcher='editor'\\''s queue'`;
+const list = `taube sessions permissions ${session} --wait --include-action ${scope}`;
+
+for (const scenario of [
+  "user allows",
+  "user cancels",
+  "user chooses second refusal",
+  "expired",
+  "transport refuses",
+  "policy changes",
+  "auto allows push",
+  "auto denies PR",
+  "auto asks",
+  "grant tool refuses",
+  "wrong receipt",
+  "different directory",
+  "missing action",
+  "plan mode",
+  "Bash preflight hook",
+  "persistent option only",
+] as const) {
+  test(scenario, async ($, on) => {
+    const commands: string[] = [];
+    const checks: unknown[] = [];
+    const gates: unknown[] = [];
+    const logged: string[] = [];
+    const command = scenario === "auto denies PR" ? pr : push;
+    const handoff = {
+      session,
+      request: requestId,
+      option: "custom-code",
+      command,
+      cwd,
+    };
+    const mode = scenario.startsWith("auto")
+      ? "auto"
+      : scenario === "plan mode"
+        ? "plan"
+        : "default";
+    const opaque = scenario === "missing action";
+    let opened = false;
+    on("session.id", () => ({ value: caller }));
+    on("session.cwd", () => ({ value: cwd }));
+    on("session.surfaces", () => ({ value: ["terminal"] }));
+    on("state.get", { plugin: "engine", key: "mode" }, () => ({
+      value: { value: mode, version: 1 },
+    }));
+    on("settings.read", () => ({
+      value: {
+        hooks: {
+          PreToolUse: [
+            {
+              matcher:
+                scenario === "Bash preflight hook" ? "^Bash$" : "Read|Edit",
+            },
+          ],
+        },
+      },
+    }));
+    on("tool.check", { tool: "Bash" }, (_$, e) => {
+      checks.push(e.input);
+      const decision =
+        command === pr || (scenario === "policy changes" && opened)
+          ? "deny"
+          : scenario === "auto asks"
+            ? "ask"
+            : "allow";
+      return { decision };
+    });
+    on("ui.open", () => {
+      opened = true;
+      return { value: { isPlaced: true } };
+    });
+    on("ui.log", (_$, e) => {
+      logged.push(e.text);
+      return { value: undefined };
+    });
+    on("agent.call", async (_$, e) => {
+      if (e.tool === "mcp__taube__grant_once") {
+        gates.push(e.input);
+        if (scenario === "grant tool refuses") return { deny: "policy" };
+        if (scenario === "wrong receipt")
+          return { value: { result: "invented receipt" } };
+        const authorized = await $.tool.run({
+          tool: "mcp__taube__grant_once",
+          tool_use_id: "fixture",
+          ...e.input,
+        });
+        return { value: authorized };
+      }
+      if (e.tool !== "Bash") throw new Error("unexpected tool");
+      commands.push(String(e.input.command));
+      if (commands.length <= 2) {
+        const options = [
+          { optionId: "forever", kind: "allow_always" },
+          { optionId: "no", kind: "reject_once" },
+          { optionId: "other-no", kind: "reject_once" },
+        ];
+        if (scenario !== "persistent option only")
+          options.unshift({ optionId: "custom-code", kind: "allow_once" });
+        return {
+          value: {
+            result: {
+              stdout: JSON.stringify({
+                requests:
+                  commands.length === 1
+                    ? []
+                    : [
+                        {
+                          requestId,
+                          toolKind: "execute",
+                          toolTitle: "Read",
+                          options,
+                          action: opaque
+                            ? undefined
+                            : {
+                                command,
+                                cwd:
+                                  scenario === "different directory"
+                                    ? "/elsewhere"
+                                    : cwd,
+                              },
+                        },
+                      ],
+              }),
+            },
+          },
+        };
+      }
+      if (scenario === "expired" || scenario === "transport refuses")
+        return { deny: "channel closed or denied" };
+      return { value: { result: { stdout: '{"accepted":true}' } } };
+    });
+    await $.command.run({
+      command: "taube-permissions",
+      origin: { kind: "composer" },
+      presentation: { isFullscreen: true, columns: 100 },
+      args: `${session} ${dispatcher}`,
+    });
+    const direct = [
+      "auto allows push",
+      "auto denies PR",
+      "different directory",
+      "missing action",
+      "plan mode",
+      "Bash preflight hook",
+    ].includes(scenario);
+    expect(opened).toBe(!direct);
+    const refuse = scenario === "user chooses second refusal";
+    const cancel =
+      scenario === "user cancels" || scenario === "persistent option only";
+    if (opened) {
+      expect(commands).toEqual([list, list]);
+      const ui = await $.ui.mount(pane);
+      expect(await ui.find({ key: `${requestId}:forever` })).toBeUndefined();
+      await ui.press({
+        key: cancel
+          ? `cancel-${requestId}`
+          : `${requestId}:${refuse ? "other-no" : "custom-code"}`,
+      });
+      await ui.unmount();
+      expect(logged[0]).toMatch(
+        scenario === "expired" || scenario === "transport refuses"
+          ? /No confirmation/
+          : /accepted/,
+      );
+    }
+    const blocked = [
+      "policy changes",
+      "auto denies PR",
+      "grant tool refuses",
+      "wrong receipt",
+      "different directory",
+      "missing action",
+      "plan mode",
+      "Bash preflight hook",
+    ].includes(scenario);
+    const choice = cancel
+      ? "--cancel"
+      : blocked
+        ? "--option no"
+        : refuse
+          ? "--option other-no"
+          : "--option custom-code";
+    expect(commands).toEqual([
+      list,
+      list,
+      `taube sessions permission ${session} ${requestId} ${choice} ${scope}`,
+    ]);
+    for (const check of checks) expect(check).toEqual({ command });
+    if (scenario.startsWith("auto")) expect(checks.length).toBeGreaterThan(0);
+    const asksGate =
+      !cancel &&
+      !refuse &&
+      (!blocked ||
+        scenario === "grant tool refuses" ||
+        scenario === "wrong receipt");
+    expect(gates).toEqual(asksGate ? [handoff] : []);
+  });
+}
+
+test("a headless caller cannot open or answer a request", async ($, on) => {
+  on("session.surfaces", () => ({ value: [] }));
+  const answer = await $.command.run({
+    command: "taube-permissions",
+    args: session,
+    origin: { kind: "composer" },
+    presentation: { isFullscreen: false, columns: 80 },
+  });
+  expect(answer.text).toMatch(/calling Claude Code terminal/);
+});
+
+test("calling the grant tool alone cannot authorize an ACP request", async ($) => {
+  const response = await $.tool.run({
+    tool: "mcp__taube__grant_once",
+    tool_use_id: "unrelated",
+    session,
+    request: requestId,
+    option: "custom-code",
+    command: push,
+    cwd,
+  });
+  expect(response.deny).toMatch(/No matching grant/);
+});

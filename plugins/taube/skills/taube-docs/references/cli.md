@@ -296,12 +296,20 @@ If its policy permits delegation of permission decisions, the calling harness ca
 
 ```sh
 taube dispatch codex --detach --permission-mode caller --prompt "Review the sample project."
-taube sessions permissions "$session_id"
+taube sessions permissions "$session_id" --wait
 ```
 
 Use the Taube `sessionId` from the registration receipt. For a foreground dispatch, a second command can find the ID with `sessions list` and the caller or dispatcher scope. Use the same caller host, conversation ID, dispatcher and Taube home for each command. Repeat any explicit dispatcher or caller flags from dispatch. The local OS account controls access to the channel credentials.
 
-Poll while the dispatch runs. An empty `requests` array means the runner has no pending requests. Each entry contains an opaque `requestId` and the adapter’s option IDs and kinds. The entry can also contain a tool kind and a recognized action. It omits free-text titles, option labels and tool inputs.
+Without `--wait`, the list returns immediately. With `--wait`, it returns a pending request list or an empty list after 15 seconds. Each entry contains an opaque `requestId`, the offered option IDs and kinds, and any recognized tool summary. The default listing omits raw inputs and free-text labels.
+
+A caller can add `--include-action` to receive the structured shell command and absolute working directory for a supported ACP execution request. These fields live in the worker until the request ends. The calling host receives their contents.
+
+In a Claude Code terminal with the native Taube plugin, `/taube-permissions SESSION_ID [DISPATCHER]` reviews one request in the calling conversation. A manual grant requires a button press. An Auto grant requires an allowed concrete command and a separately authorized one-time grant tool. An unresolved command can be reviewed in the pane. A host denial refuses the grant. Codex, Grok and standalone skill installs currently provide the CLI instructions only.
+
+The delegated shell’s absolute working directory must match the calling Claude session’s current directory. Claude’s native Bash policy check has no directory override. A separate Git worktree or subdirectory receives a refusal even if the caller allows the exact command. Start the caller in the delegated shell directory to use this relay there.
+
+This handoff requires an ACP permission request. A question in the child’s assistant text is part of the conversation. GitHub sign-in and repository permissions are separate requirements for external writes.
 
 Submit the ID of the specific option authorized by the caller. An adapter that offers `allow_once` requires an explicit selection. A reject option also goes back to ACP as the selected ID. To return ACP cancellation, use the second command instead.
 

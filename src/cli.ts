@@ -40,7 +40,7 @@ const help = `Usage:
   taube sessions turns (ID | --request-id NAME) [--watch] ${readScopeUsage}
   taube sessions wait [ID ...] [--request-id NAME ...] [--dispatcher ID | --mine | --all] [--any] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result]
   taube sessions watch [--id ID | --request-id NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS]
-  taube sessions permissions ID [--dispatcher ID] ${fallbackUsage}
+  taube sessions permissions ID [--wait] [--include-action] [--dispatcher ID] ${fallbackUsage}
   taube sessions permission ID REQUEST_ID (--option OPTION_ID | --cancel) [--dispatcher ID] ${fallbackUsage}
   taube sessions send (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--dispatcher ID | --mine | --all]
   taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID | --mine] ${fallbackUsage}
@@ -63,6 +63,8 @@ sessions wait prints a single JSON result after all selected sessions finish by 
 sessions resume loads a completed run for a follow-up prompt.
 sessions continue loads a failed or interrupted run. With no prompt or nonblank stdin, it asks the agent to check partial work and finish the task.
 sessions stop prints a stopping receipt when the runner accepts cancellation. The interrupted foreground dispatch exits 130. For a detached job, read status and exitCode from sessions wait or watch.
+sessions permissions --wait returns pending requests as soon as one arrives, or an empty list after 15s.
+--include-action includes a supported command and cwd for the caller to evaluate.
 sessions compact queues the adapter's advertised /compact command. Match the receipt's messageId to its turn in sessions turns output to check completion.
 dispatch starts a conversation or sends a follow-up with --session or --alias.
 Assistant text streams to stdout. Diagnostics go to stderr. Partial turns and

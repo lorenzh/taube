@@ -54,6 +54,22 @@ taube sessions wait --request-id implementation --request-id review --include-re
 
 Open [Taube Monitor](https://github.com/lorenzh/taube-monitor) to follow sessions and inspect their conversations in a terminal.
 
+## Review a delegated permission in Claude Code
+
+In the Claude Code terminal, start an authorized job with `taube dispatch TARGET --detach --permission-mode caller --prompt "…"`. Enter `/taube-permissions SESSION_ID` with the ID from the registration receipt. If dispatch used a custom dispatcher, type its ID after the session ID. Both commands need the same Taube home and a compatible `taube` executable on PATH.
+
+The plugin waits while the worker runs. For a shell approval, the adapter must supply an ACP `execute` request with structured `{ command, cwd }` in the same directory as the caller. The installed Codex ACP adapter uses this shape. Extra permissions, missing inputs, and other tool kinds fail closed. The ordinary CLI list continues to redact commands. The plugin explicitly requests the action over the live caller-scoped channel, so the calling host can see the command and directory.
+
+**Separate Git worktrees.** Claude Code 2.1.335 checks Bash permissions in the calling session’s current directory. Its permission-check API accepts no working-directory override. If the child requests a command in a sibling worktree or a different subdirectory, the plugin refuses it, even when both worktrees share Git history and the caller has an exact allow rule. To use the relay for that worktree, start the calling Claude session in the directory where the child will run the command.
+
+Claude checks its Bash policy against the exact command without executing it. In manual or accept-edits mode, the terminal shows the directory, command, and offered option IDs. Select a one-time option or cancel. In Auto mode, a Bash denial refuses the request, an unresolved check opens the pane, and an allow can proceed directly when there is exactly one offered one-time grant. Other modes fail closed. Every positive decision also requires Claude to authorize the native tool `mcp__taube__grant_once` with that command, directory, session, request and option. Claude can deny this tool even after a click. Bash policy is checked again after the grant tool returns. The plugin never selects a persistent grant.
+
+For example, the caller can allow a particular `git push` and deny `gh pr create` in the same directory. The nonexecuting Bash check consults rules and mod checks. Classic PreToolUse hooks and the Auto classifier run on the **delegated grant tool** when the host calls for them. The relay refuses a grant when a classic PreToolUse or PermissionRequest hook in the effective settings could match Bash. Execution-time policies supplied elsewhere, such as a separate plugin, need to cover the delegated grant tool. A grant authorizes one ACP operation. Git or GitHub credentials and repository write access still come from the child's environment. If the child only asks “May I push?” in chat, there is no ACP request to review.
+
+Run the slash command again for another request. Closing the pane leaves it unanswered. The worker expires it after 60 seconds and refuses late choices, including after the job finishes or stops. Dispatch defaults to `deny`; only jobs started in caller mode expose this channel.
+
+This path requires Claude Code terminal mods (tested with 2.1.335). Codex exposes input and elicitation requests to its app-server client. Grok Build renders question and MCP elicitation cards. The Taube plugins for those hosts currently ship shared skills, with no executable permission relay. Standalone skill installs also lack the Claude mod. A custom caller can use `taube sessions permissions ID --wait` to poll and `taube sessions permission` to forward a decision under its own host policy.
+
 ## Documentation
 
 | Guide | What it covers |

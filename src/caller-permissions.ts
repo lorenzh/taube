@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { PermissionOption, ToolKind } from "@agentclientprotocol/sdk";
+import { isAbsolute } from "node:path";
+import type {
+  PermissionOption,
+  ToolCallUpdate,
+  ToolKind,
+} from "@agentclientprotocol/sdk";
 
 const supported = new Set([
   "allow_once",
@@ -12,19 +17,54 @@ const maxPending = 12;
 const maxOptions = 12;
 const optionIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9.:_-]{0,95}$/u;
 type Summary = { toolKind?: ToolKind; toolTitle?: string };
+type ShellAction = { command: string; cwd: string };
+
+// The codex-acp command approval contains { command, cwd }. Network, sandbox
+// profile and other compound approvals cannot be represented by a Bash check.
+export function shellAction(call: ToolCallUpdate): ShellAction | undefined {
+  const input = call.rawInput;
+  if (
+    call.kind !== "execute" ||
+    call.content?.length ||
+    !input ||
+    typeof input !== "object" ||
+    !("command" in input) ||
+    !("cwd" in input) ||
+    Object.keys(input).length !== 2
+  )
+    return;
+  const { command, cwd } = input;
+  if (
+    typeof command !== "string" ||
+    !command.trim() ||
+    typeof cwd !== "string" ||
+    !isAbsolute(cwd) ||
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(command + cwd)
+  )
+    return;
+  // Bound the encoded object, including escaping, within the list packet budget.
+  const action = { command, cwd };
+  if (Buffer.byteLength(JSON.stringify(action)) <= 2048) return action;
+}
 type Pending = Summary & {
   requestId: string;
   options: Pick<PermissionOption, "optionId" | "kind">[];
 };
 export type PermissionCommand =
   | { action: "list" }
+  | { action: "list-actions" }
   | { action: "select"; requestId: string; optionId: string }
   | { action: "cancel"; requestId: string };
 
 export class CallerPermissions {
   private pending = new Map<
     string,
-    { view: Pending; deadline: number; finish: (option?: string) => void }
+    {
+      view: Pending;
+      action?: ShellAction;
+      deadline: number;
+      finish: (option?: string) => void;
+    }
   >();
   private closed = false;
   private readonly timeoutMs: number;
@@ -40,6 +80,7 @@ export class CallerPermissions {
     summary: Summary,
     options: PermissionOption[],
     signal: AbortSignal,
+    action?: ShellAction,
   ): Promise<string | undefined> {
     if (
       this.closed ||
@@ -75,6 +116,7 @@ export class CallerPermissions {
       const timer = setTimeout(cancel, this.timeoutMs);
       this.pending.set(requestId, {
         view,
+        action,
         deadline: performance.now() + this.timeoutMs,
         finish,
       });
@@ -86,10 +128,14 @@ export class CallerPermissions {
     for (const entry of this.pending.values())
       if (performance.now() >= entry.deadline) entry.finish();
     const fields = Object.keys(command).length;
-    if (command.action === "list") {
+    if (command.action === "list" || command.action === "list-actions") {
       if (fields !== 1) return;
       return {
-        requests: Array.from(this.pending.values(), (entry) => entry.view),
+        requests: Array.from(this.pending.values(), (entry) =>
+          command.action === "list-actions" && entry.action
+            ? { ...entry.view, action: entry.action }
+            : entry.view,
+        ),
       };
     }
     const entry = this.pending.get(command.requestId);

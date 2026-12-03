@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   copyFile,
   mkdir,
@@ -33,9 +35,9 @@ beforeEach(async () => {
 
 afterEach(() => rm(home, { recursive: true, force: true }));
 
-async function adapter(fixture: string) {
+async function adapter(fixture: string, cwd = project) {
   await writeFile(
-    join(project, ".acpxrc.json"),
+    join(cwd, ".acpxrc.json"),
     JSON.stringify({
       agents: { codex: { argv: [process.execPath, fixture, "codex"] } },
     }),
@@ -433,12 +435,7 @@ test.each(["allow_once", "deny", "cancel", "abort"])(
       "caller permission",
     ]);
     const list = ["sessions", "permissions", sessionId];
-    let requests = (await json(list)).requests;
-    const deadline = Date.now() + 4000;
-    while (!requests.length && Date.now() < deadline) {
-      await Bun.sleep(20);
-      requests = (await json(list)).requests;
-    }
+    const { requests } = await json([...list, "--wait"]);
     expect(requests).toEqual([
       {
         requestId: expect.any(String),
@@ -513,4 +510,365 @@ test.each(["allow_once", "deny", "cancel", "abort"])(
     expect(await readdir(join(home, "permissions"))).toEqual([]);
   },
   20_000,
+);
+
+test("finishing the ACP turn invalidates a displayed external-write request", async () => {
+  await adapter(peer);
+  const { sessionId } = await json([
+    ...dispatch,
+    "--permission-mode",
+    "caller",
+    "--prompt",
+    "finish pending push",
+  ]);
+  const list = ["sessions", "permissions", sessionId];
+  const {
+    requests: [request],
+  } = await json([...list, "--wait", "--include-action"]);
+  expect(request.action).toEqual({
+    command: "git push origin HEAD:refs/heads/fixture",
+    cwd: project,
+  });
+  expect((await json(list)).requests[0]).not.toHaveProperty("action");
+  await writeFile(join(project, "finish-turn"), "");
+  const ended = await run([
+    "sessions",
+    "wait",
+    sessionId,
+    "--timeout-ms",
+    "5000",
+  ]);
+  expect(JSON.parse(ended.out).sessions[0].status).toBe("failed");
+  expect(
+    (
+      await run([
+        "sessions",
+        "permission",
+        sessionId,
+        request.requestId,
+        "--option",
+        "allow_once",
+      ])
+    ).code,
+  ).toBe(1);
+  expect((await run(["sessions", "turns", sessionId])).out).not.toContain(
+    request.action.command,
+  );
+}, 15000);
+
+test("a plain-text external-write question has no ACP permission to answer", async () => {
+  await adapter(peer);
+  const { sessionId } = await json([
+    ...dispatch,
+    "--permission-mode",
+    "caller",
+    "--prompt",
+    "text-only push",
+  ]);
+  try {
+    const deadline = Date.now() + 5000;
+    let turns = "";
+    do {
+      turns = (await run(["sessions", "turns", sessionId])).out;
+      if (turns.includes("May I run git push?")) break;
+      await Bun.sleep(50);
+    } while (Date.now() < deadline);
+    expect(turns).toContain("May I run git push?");
+    expect(
+      await json(["sessions", "permissions", sessionId, "--include-action"]),
+    ).toEqual({ requests: [] });
+  } finally {
+    await run(["sessions", "stop", sessionId]);
+  }
+}, 15000);
+
+// Opt-in because this exercises a real terminal and the installed host binary.
+test.skipIf(process.env.TAUBE_TEST_CLAUDE_TUI !== "1").each([
+  {
+    mode: "default",
+    prompt: "push permission",
+    decision: "click",
+    optionId: "allow_once",
+  },
+  {
+    mode: "auto",
+    prompt: "push permission",
+    decision: "allow",
+    optionId: "allow_once",
+  },
+  {
+    mode: "auto",
+    prompt: "push permission",
+    decision: "ask",
+    optionId: "allow_once",
+  },
+  {
+    mode: "auto",
+    prompt: "push permission",
+    decision: "refused grant",
+    optionId: "deny",
+  },
+  {
+    mode: "default",
+    prompt: "push permission",
+    decision: "stop",
+    optionId: "",
+  },
+  {
+    mode: "auto",
+    prompt: "push permission",
+    decision: "classic hook",
+    optionId: "deny",
+  },
+  {
+    mode: "auto",
+    prompt: "push permission",
+    decision: "linked worktree refusal",
+    optionId: "deny",
+  },
+  { mode: "auto", prompt: "pr permission", decision: "deny", optionId: "deny" },
+])(
+  "Claude terminal forwards $decision for $prompt in $mode mode",
+  async ({ mode, prompt, decision, optionId }) => {
+    const linked = decision === "linked worktree refusal";
+    const delegatedCwd = linked ? join(home, "linked worktree") : project;
+    const caller = randomUUID();
+    const settings = join(home, ".claude");
+    await mkdir(settings);
+    await writeFile(
+      join(settings, ".claude.json"),
+      JSON.stringify({
+        hasCompletedOnboarding: true,
+        theme: "dark",
+        projects: { [project]: { hasTrustDialogAccepted: true } },
+      }),
+    );
+    await writeFile(
+      join(settings, "settings.json"),
+      JSON.stringify({
+        tui: "fullscreen",
+        ...(decision === "classic hook" && {
+          hooks: {
+            PreToolUse: [
+              {
+                matcher: "Bash",
+                hooks: [
+                  {
+                    type: "command",
+                    if: "Bash(git push *)",
+                    command: "exit 2",
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+        permissions: {
+          allow: [
+            "Bash(taube sessions permissions *)",
+            "Bash(taube sessions permission *)",
+            ...(decision === "ask"
+              ? []
+              : ["Bash(git push origin HEAD:refs/heads/fixture)"]),
+            ...(decision === "refused grant" ? [] : ["mcp__taube__grant_once"]),
+          ],
+          ask: decision === "ask" ? ["Bash(git push *)"] : [],
+          deny: [
+            "Bash(gh pr create *)",
+            ...(decision === "refused grant" ? ["mcp__taube__grant_once"] : []),
+          ],
+        },
+      }),
+    );
+    // Keep an accidental execution local and observable, even if a future
+    // change mistakenly sends the child's command to the parent's Bash tool.
+    const realGit = Bun.which("git");
+    if (!realGit) throw new Error("The native terminal test requires git.");
+    const trap = 'echo attempted >> "$HOME/external-write-attempt"; exit 91';
+    await writeFile(
+      join(home, "git"),
+      `#!/bin/sh\nif [ "$1" = push ]; then ${trap}; fi\nexec "$TAUBE_FIXTURE_GIT" "$@"\n`,
+      { mode: 0o700 },
+    );
+    await writeFile(
+      join(home, "gh"),
+      `#!/bin/sh\nif [ "$1 $2" = "pr create" ]; then ${trap}; fi\nexit 1\n`,
+      { mode: 0o700 },
+    );
+    const env = {
+      PATH: `${home}:${process.env.PATH}`,
+      GIT_CEILING_DIRECTORIES: home,
+      TAUBE_FIXTURE_GIT: realGit,
+      HOME: home,
+      TMPDIR: home,
+      TERM: "xterm-256color",
+      LANG: "C.UTF-8",
+      SHELL: "/bin/bash",
+      CLAUDE_CONFIG_DIR: settings,
+      LOSOFT_TAUBE_HOME: home,
+      TAUBE_DISPATCHER: "caller",
+      ANTHROPIC_AUTH_TOKEN: "synthetic",
+      ANTHROPIC_BASE_URL: "http://127.0.0.1:9",
+      DISABLE_AUTOUPDATER: "1",
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+      CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+    };
+    function local(command: string, args: string[]) {
+      return execFileSync(command, args, {
+        cwd: project,
+        env,
+        encoding: "utf8",
+        timeout: 10000,
+      });
+    }
+    function tmux(...args: string[]) {
+      return local("tmux", [
+        "-S",
+        join(home, "tty"),
+        "-f",
+        "/dev/null",
+        ...args,
+      ]);
+    }
+    async function waitForScreen(pattern: RegExp) {
+      const deadline = Date.now() + 12000;
+      let screen: string;
+      do {
+        screen = tmux("capture-pane", "-p");
+        if (pattern.test(screen)) return;
+        await Bun.sleep(200);
+      } while (Date.now() < deadline);
+      throw new Error(`Claude terminal did not show ${pattern}\n${screen}`);
+    }
+    if (linked || decision === "allow") {
+      local("git", ["init", "--quiet", "--template="]);
+      if (linked) {
+        local("git", [
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=fixture@example.invalid",
+          "commit",
+          "--allow-empty",
+          "--no-gpg-sign",
+          "-qm",
+          "Fixture",
+        ]);
+        local("git", ["worktree", "add", "--quiet", "--detach", delegatedCwd]);
+        const commonDir = [
+          "rev-parse",
+          "--path-format=absolute",
+          "--git-common-dir",
+        ];
+        expect(local("git", ["-C", delegatedCwd, ...commonDir])).toBe(
+          local("git", commonDir),
+        );
+      }
+    }
+    await adapter(peer, delegatedCwd);
+    // Install into the fixture's home so Claude writes generated mod types there.
+    local("claude", ["plugin", "marketplace", "add", root]);
+    local("claude", ["plugin", "install", "taube@taube-plugins"]);
+    tmux(
+      "new-session",
+      "-d",
+      "-x",
+      "125",
+      "-y",
+      "40",
+      "claude",
+      "--strict-mcp-config",
+      "--setting-sources",
+      "user",
+      "--session-id",
+      caller,
+      "--model",
+      "haiku",
+      "--permission-mode",
+      mode,
+    );
+    let session: string | undefined;
+    try {
+      await waitForScreen(
+        mode === "auto" ? /auto mode on/i : /manual mode on|for shortcuts/,
+      );
+      tmux("send-keys", "-l", "!");
+      await Bun.sleep(300);
+      tmux(
+        "send-keys",
+        "-l",
+        `taube dispatch codex --detach --permission-mode caller${linked ? " --cwd '../linked worktree'" : ""} --prompt '${prompt}'`,
+      );
+      await waitForScreen(/--prompt '(push|pr) permission'/);
+      await Bun.sleep(650);
+      tmux("send-keys", "Enter");
+      await waitForScreen(/registered/);
+      const {
+        sessions: [record],
+      } = await json(["sessions", "list"]);
+      session = record.id as string;
+      expect(record.caller).toMatchObject({
+        host: "claude",
+        conversationId: caller,
+      });
+      if (linked || decision === "allow") {
+        expect(record.dispatcherCwd).toBe(project);
+        expect(record.cwd).toBe(delegatedCwd);
+        const pending = await run(
+          ["sessions", "permissions", session, "--wait", "--include-action"],
+          "",
+          { env: { CLAUDE_CODE_SESSION_ID: caller } },
+        );
+        expect(pending.code, pending.err).toBe(0);
+        expect(JSON.parse(pending.out).requests[0].action).toEqual({
+          command: "git push origin HEAD:refs/heads/fixture",
+          cwd: delegatedCwd,
+        });
+      }
+      tmux("send-keys", "-l", `/taube-permissions ${session}`);
+      await waitForScreen(new RegExp(`/taube-permissions ${session}`));
+      await Bun.sleep(650);
+      tmux("send-keys", "Enter");
+      if (["click", "ask", "stop"].includes(decision)) {
+        await waitForScreen(
+          /Command: git push origin HEAD:refs\/heads\/fixture/,
+        );
+        if (decision === "stop") await json(["sessions", "stop", session]);
+        for (const key of ["Tab", "Enter"]) {
+          await Bun.sleep(400);
+          tmux("send-keys", key);
+        }
+      }
+      if (decision === "stop") {
+        await waitForScreen(/No confirmation from Taube/);
+        expect((await run(["sessions", "permissions", session])).code).toBe(1);
+        return;
+      }
+      const result = await json([
+        "sessions",
+        "wait",
+        session,
+        "--timeout-ms",
+        "5000",
+        "--include-response",
+      ]);
+      expect(
+        result.sessions[0]?.response,
+        tmux("capture-pane", "-p"),
+      ).toBeTruthy();
+      expect(JSON.parse(result.sessions[0].response)).toEqual({
+        outcome: "selected",
+        optionId,
+      });
+    } finally {
+      if (session) await run(["sessions", "stop", session]);
+      tmux("kill-session");
+      expect(
+        await Bun.file(join(home, "external-write-attempt")).exists(),
+      ).toBe(false);
+    }
+  },
+  60000,
 );

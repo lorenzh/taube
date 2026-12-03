@@ -188,6 +188,7 @@ nativeTest(
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       };
       run(["claude", "plugin", "validate", "--strict", plugin], home, env);
+      run(["claude", "plugin", "test", plugin], home, env);
       run(
         ["claude", "plugin", "validate", "--strict", claudeMarketplace],
         home,
