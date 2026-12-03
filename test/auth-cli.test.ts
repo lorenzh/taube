@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { checkAuth } from "../src/auth-check.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
@@ -89,7 +90,7 @@ async function runCli(
         TAUBE_TEST_AUTH_TRACE: probeLog,
         ...env,
       },
-      timeout: 10_000,
+      timeout: 45_000,
       killSignal: "SIGKILL",
       stdin: new Blob([input]),
       stdout: "pipe",
@@ -155,8 +156,13 @@ test("auth check caches definitive results and surfaces only reads the cache", a
   for (const result of [offline, missing]) {
     expect(result.status).toBe(1);
     expect(result.out).toBe("");
-    expect(result.err).not.toBe("");
   }
+  expect(offline.err).toContain(
+    "Could not determine codex authentication from its status command.",
+  );
+  expect(missing.err).toContain(
+    "Could not check codex authentication: CLI not found.",
+  );
   expect(await codexSurface()).toEqual(cachedYes);
 
   const signedOut = await runCli(authCheck, "", {
@@ -176,7 +182,27 @@ test("auth check caches definitive results and surfaces only reads the cache", a
   expect(await readFile(probeLog, "utf8")).toBe(
     "login status\nlogin status\nlogin status\n",
   );
-}, 25_000);
+}, 60_000);
+
+test("auth check reports when the Claude status probe exceeds its timeout", async () => {
+  await writeFile(join(bin, "claude"), "#!/bin/sh\nexec /bin/sleep 5\n", {
+    mode: 0o755,
+  });
+  const originalPath = process.env.PATH;
+  process.env.PATH = bin;
+  try {
+    await expect(checkAuth("claude", 50)).rejects.toThrow(
+      "Could not check claude authentication: `claude auth status --json` did not finish within 0.05 s.",
+    );
+    await writeFile(join(bin, "claude"), '#!/bin/sh\nkill -KILL "$$"\n');
+    await expect(checkAuth("claude")).rejects.toThrow(
+      "Could not check claude authentication: status command did not complete.",
+    );
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+  }
+});
 
 test("dispatch updates authentication for ACP success or auth_required and preserves it on generic errors", async () => {
   const dispatch = ["dispatch", "codex"];
@@ -201,4 +227,4 @@ test("dispatch updates authentication for ACP success or auth_required and prese
   const failure = await runCli(dispatch, "exit before completion");
   expect(failure.status).toBe(1);
   expect(await codexSurface()).toEqual(cachedNo);
-}, 25_000);
+}, 60_000);

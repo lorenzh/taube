@@ -4,7 +4,12 @@ import { recordAuth } from "./auth-state.ts";
 import { taubeChildEnv } from "./home.ts";
 import type { BuiltinId } from "./targets.ts";
 
-function probe(target: BuiltinId, command: string, args: string[]) {
+function probe(
+  target: BuiltinId,
+  command: string,
+  args: string[],
+  timeoutMs: number,
+) {
   return new Promise<{ code: number; stdout: string; stderr: string }>(
     (resolve, reject) => {
       const child = execFile(
@@ -12,7 +17,7 @@ function probe(target: BuiltinId, command: string, args: string[]) {
         args,
         {
           encoding: "utf8",
-          timeout: 8000,
+          signal: AbortSignal.timeout(timeoutMs),
           killSignal: "SIGKILL",
           maxBuffer: 128 * 1024,
           windowsHide: true,
@@ -20,10 +25,12 @@ function probe(target: BuiltinId, command: string, args: string[]) {
         },
         (error, stdout, stderr) => {
           if (error && (error.killed || error.signal || error.code !== 1)) {
-            const reason =
-              error.code === "ENOENT"
-                ? "CLI not found"
-                : "status command did not complete";
+            let reason = "status command did not complete";
+            if (error.code === "ENOENT") reason = "CLI not found";
+            if (error.code === "ABORT_ERR") {
+              const invocation = [command, ...args].join(" ");
+              reason = `\`${invocation}\` did not finish within ${timeoutMs / 1000} s`;
+            }
             reject(
               new Error(`Could not check ${target} authentication: ${reason}.`),
             );
@@ -96,14 +103,19 @@ function authenticated(
   if (lines.some((line) => /^logged in using\s+/i.test(line))) return true;
 }
 
-export async function checkAuth(target: BuiltinId) {
+export async function checkAuth(target: BuiltinId, timeoutMs = 30_000) {
   const commands: Record<BuiltinId, [string, ...string[]]> = {
     codex: [process.env.CODEX_PATH ?? "codex", "login", "status"],
     claude: ["claude", "auth", "status", "--json"],
     grok: ["grok", "usage", "--json"],
   };
   const [command, ...args] = commands[target];
-  const { code, stdout, stderr } = await probe(target, command, args);
+  const { code, stdout, stderr } = await probe(
+    target,
+    command,
+    args,
+    timeoutMs,
+  );
   const result = authenticated(target, code, stdout, stderr);
   if (result === undefined)
     throw new Error(
