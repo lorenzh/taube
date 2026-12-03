@@ -7,6 +7,59 @@ import { parseSubject } from "../.github/scripts/conventional";
 import { createRelease, previousBase } from "../.github/scripts/github-release";
 import { validTitles } from "../.github/scripts/pr-title";
 
+test("the title reporter selects the run head independently of display metadata", async () => {
+  const workflow = async (name: string) =>
+    Bun.YAML.parse(
+      await Bun.file(
+        new URL(`../.github/workflows/${name}.yml`, import.meta.url),
+      ).text(),
+    );
+  const headSelector = `\${{ inputs.head_sha || github.event.workflow_run.head_sha }}`;
+
+  expect(await workflow("pr-title")).toMatchObject({
+    name: "PR title event",
+    on: {
+      pull_request: {
+        branches: ["main"],
+        types: [
+          "opened",
+          "edited",
+          "reopened",
+          "synchronize",
+          "ready_for_review",
+        ],
+      },
+    },
+    permissions: {},
+  });
+  expect(await workflow("pr-title-status")).toMatchObject({
+    on: {
+      workflow_run: {
+        workflows: ["PR title event"],
+        types: ["requested", "completed"],
+      },
+      workflow_dispatch: {
+        inputs: { head_sha: { required: true, type: "string" } },
+      },
+    },
+    jobs: {
+      report: {
+        if: [
+          "github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' ||",
+          " (github.event_name == 'workflow_run' &&",
+          "  github.event.workflow_run.event == 'pull_request' &&",
+          "  github.event.workflow_run.path == '.github/workflows/pr-title.yml'))",
+        ].join("\n"),
+        concurrency: {
+          group: `pr-title-status-${headSelector}`,
+          "cancel-in-progress": false,
+        },
+        env: { HEAD_SHA: headSelector },
+      },
+    },
+  });
+});
+
 test("conventional titles accept every supported type and treat punctuation as data", () => {
   for (const type of "feat fix docs style refactor perf test build ci chore revert".split(
     " ",
@@ -49,7 +102,9 @@ test("rechecks the live title on an unchanged SHA including shared PR heads", ()
   expect(validTitles([old], sha)).toBe(false);
   expect(validTitles([pr, { ...pr, title: "ci: corrected" }], sha)).toBe(false);
   pr.title = "ci: corrected";
-  expect(validTitles([pr], sha)).toBe(true);
+  expect(
+    validTitles([pr, { ...pr, title: "fix: handle another case" }], sha),
+  ).toBe(true);
 });
 
 test("release ranges, recovery and conflicts use the exact squash history", async () => {
