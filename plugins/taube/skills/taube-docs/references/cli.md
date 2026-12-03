@@ -196,9 +196,11 @@ Use `taube sessions stop ID` or `taube sessions stop --request-id NAME` with the
 
 Use `--include-result` with either wait mode for a single `result` object containing `text` and `source`. A `final` source identifies the final assistant message. A `transcript` source contains the latest completed turn’s streamed response and can include progress messages. Failed or interrupted sessions, missing journals, and unfinished turns return `result: null`.
 
+When a foreground or detached runner records a failure or interruption, the saved session record includes an `error` string. Taube strips terminal escape sequences and normalizes whitespace and control characters, then limits the message to 1,024 UTF-16 code units. The field is available in `sessions list`, `sessions watch`, and `sessions wait` with or without `--include-result`. Older records and interruptions detected after a worker exits without saving its outcome can omit the field or have a null value.
+
 Use `--include-final-response` with either wait mode to receive `finalResponse` separately. It contains the final assistant text of the latest successfully completed turn when the adapter supplies a final-answer marker or identifiable assistant messages. Older journals, incomplete turns and adapters without usable message boundaries return `null`. Combine it with `--include-response` when you need both the full streamed reply and the final message. `sessions turns` retains the full conversation.
 
-The dispatch JSON reports `selection.requested` for the caller’s model and effort and `selection.confirmed` for the values the adapter reported. A null value means the corresponding setting was omitted or unreported. This identifies the adapter’s selection, which can be a model alias.
+The dispatch JSON reports `selection.requested` for the caller’s model and effort and `selection.confirmed` for the values the adapter reported. A null value means the corresponding setting was omitted or unreported. This identifies the adapter’s selection, which can be a model alias. Taube verifies requested settings before the first turn of each run. Later turns use the adapter’s current settings, and updates such as an in-session `/model` change are saved in `selection.confirmed`.
 
 ## Compact the context of a running session
 

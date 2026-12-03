@@ -10,6 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import {
   type Caller,
   type CallerIdentity,
@@ -21,6 +22,10 @@ import { linuxHostId, recordedLocalBoot } from "./linux-boot.ts";
 import type { DispatchFailure } from "./permission.ts";
 
 type FinishedStatus = "completed" | "failed" | "interrupted";
+
+// Node's VT stripper can leave OSC payloads that contain spaces.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: Match OSC and its BEL or ST terminators.
+const oscSequence = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c\x9d]*(?:\x07|\x1b\\|\x9c)/gu;
 
 type SelectionValues = { model: string | null; effort: string | null };
 export type Selection = {
@@ -66,6 +71,7 @@ export interface SessionRecord extends Partial<DispatcherLocation> {
   startedAt: string;
   finishedAt: string | null;
   exitCode: number | null;
+  error?: string | null;
   failure?: DispatchFailure;
 }
 
@@ -352,14 +358,27 @@ export async function startSession(
     finish: (
       status: FinishedStatus,
       exitCode: number,
-      details: Pick<SessionRecord, "reportedModel" | "failure"> = {},
-    ) =>
-      update({
+      {
+        error,
+        ...details
+      }: Pick<SessionRecord, "reportedModel" | "failure" | "error"> = {},
+    ) => {
+      const message =
+        status === "completed" || error == null
+          ? undefined
+          : stripVTControlCharacters(error.replace(oscSequence, ""))
+              .replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ")
+              .trim()
+              .slice(0, 1024)
+              .toWellFormed() || `Dispatch ${status}.`;
+      return update({
         status,
         exitCode,
         ...details,
+        error: message,
         finishedAt: new Date().toISOString(),
-      }),
+      });
+    },
   };
 }
 

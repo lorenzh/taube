@@ -324,6 +324,7 @@ test("continuous watch emits a scoped snapshot followed by the session's status 
       status: "interrupted",
       finishedAt: expect.any(String),
       exitCode: 143,
+      error: "interrupted (SIGTERM)",
     },
   };
   expect(lines(changed).map((line) => JSON.parse(line))).toEqual([
