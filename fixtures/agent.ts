@@ -167,6 +167,21 @@ for await (const line of createInterface({ input: process.stdin })) {
       } else if (instruction === "wait" || instruction === "text-only push") {
         promptId = id;
         chunk(instruction === "wait" ? "ready" : "May I run git push?");
+      } else if (instruction === "/model alternate") {
+        selections.model = "alternate";
+        selections.reasoning_effort = "high";
+        send({
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: "config_option_update",
+              configOptions: options(),
+            },
+          },
+        });
+        while (!existsSync("release")) await delay(10);
+        send({ id, result: { stopReason: "end_turn" } });
       } else if (instruction === "context window") {
         chunk("ready");
         while (!existsSync("report-context")) await delay(10);

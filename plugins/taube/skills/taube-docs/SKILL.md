@@ -27,6 +27,8 @@ Try dispatch, resume, and continue without caller flags. If Taube returns `calle
 
 Use the same pair with `sessions list` or `sessions turns` to query saved work for a specific conversation across dispatchers. See [read sessions by caller](references/cli.md#read-sessions-by-caller).
 
+For a failed or interrupted run, read the saved `error` in `sessions list`, `sessions wait`, or `sessions watch` when present.
+
 ## Which follow-up command applies?
 
 For a new prompt in an existing conversation, see [dispatch by Taube ID or alias](references/cli.md#send-a-prompt-to-an-existing-conversation). A turn is one prompt and its response. A Taube run has its own journal, and a resume starts a new run in the same ACP conversation.

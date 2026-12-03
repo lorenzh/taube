@@ -240,6 +240,7 @@ export async function runDirectAcp(
       outcome.status === "completed" ? journal?.reportedModel : undefined;
     try {
       await record?.finish(outcome.status, outcome.exitCode, {
+        error: outcome.error,
         failure: outcome.failure,
         reportedModel,
       });
@@ -572,8 +573,8 @@ async function runAdapter(
     let prompt = instruction;
     let messageId: string | undefined;
     try {
+      verifySelection(record.selection);
       for (;;) {
-        verifySelection(record.selection);
         if (acceptEdits) configuration.verifyAcceptEdits();
         const turnCapture = new FinalResponseCapture();
         usageModels.clear();
