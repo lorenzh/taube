@@ -6,7 +6,7 @@
 
 Taube lets Codex CLI, Claude Code, and Grok Build hand tasks to each other from the terminal. You stay in the original conversation and get the other agent's answer there.
 
-Taube connects directly to target adapters through the Agent Client Protocol (ACP). Each task starts a fresh session. Codex, Claude Code, and Grok Build share three skills. You can also install them individually with `npx skills add lorenzh/taube --skill NAME`.
+Taube connects directly to target adapters through the Agent Client Protocol (ACP). A new dispatch starts a fresh target session. A follow-up with `--session` or `--alias` continues an existing conversation. Codex, Claude Code, and Grok Build share three skills. You can also install them individually with `npx skills add lorenzh/taube --skill NAME`.
 
 | Skill | When to use it |
 | --- | --- |
@@ -53,6 +53,14 @@ taube sessions wait --request-id implementation --request-id review --include-re
 ```
 
 Open [Taube Monitor](https://github.com/lorenzh/taube-monitor) to follow sessions and inspect their conversations in a terminal.
+
+## Follow up or stop a session
+
+Send another prompt to an existing conversation with `taube dispatch --session ID` or `taube dispatch --alias NAME`. An alias is scoped to the calling conversation and project. Supply a target when the alias is new. A running conversation returns a queue receipt. A finished run loads its ACP conversation for the new prompt. Follow-ups to an existing conversation cannot use launch options such as `--detach`, `--cwd`, `--model`, `--effort`, `--accept-edits`, `--permission-mode` or `--request-id`.
+
+Stop a running dispatch with `taube sessions stop ID` or `taube sessions stop --request-id NAME`. An accepted stop prints a stopping receipt. The interrupted foreground dispatch exits 130 and keeps its partial output.
+
+See [Send a prompt to an existing conversation](plugins/taube/skills/taube-docs/references/cli.md#send-a-prompt-to-an-existing-conversation) and the stop notes in [Coordinate parallel dispatches](plugins/taube/skills/taube-docs/references/cli.md#coordinate-parallel-dispatches).
 
 ## Review a delegated permission in Claude Code
 

@@ -66,6 +66,8 @@ claude plugin install taube@taube-plugins
 
 Start a new Claude Code session and run `/taube:taube-dispatch`, `/taube:taube-collect`, or `/taube:taube-docs`.
 
+The Claude Code plugin also adds `/taube-permissions SESSION_ID` for reviewing a delegated permission request. See [Review a delegated permission in Claude Code](../../../../../README.md#review-a-delegated-permission-in-claude-code).
+
 ### Grok Build
 
 ```sh
