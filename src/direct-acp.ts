@@ -16,7 +16,7 @@ import { adapterCallerBaseline } from "./caller.ts";
 import { CallerPermissions, shellAction } from "./caller-permissions.ts";
 import {
   type DirectOptions,
-  openSession,
+  GenericAcpClient,
   sessionConfiguration,
   verifySelection,
 } from "./direct-session.ts";
@@ -553,7 +553,10 @@ async function runAdapter(
   child.once("exit", onExit);
 
   const run = async () => {
-    const session = await openSession(agent, cwd, resume?.acpSessionId);
+    const session = await new GenericAcpClient(agent).openSession(
+      cwd,
+      resume?.acpSessionId,
+    );
     if (finished) return;
     sessionId = session.sessionId;
     followUps.compactAvailable = earlyCompact.has(sessionId);

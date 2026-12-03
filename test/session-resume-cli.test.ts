@@ -703,3 +703,122 @@ test("the same alias can start separate conversations by caller and project", as
     expect(JSON.parse(followUp.out).resumedFromSessionId).toBe(ids[index]);
   }
 });
+
+test("user target probes, dispatches and loads the native session in scope", async () => {
+  await mkdir(state);
+  const argv = [
+    process.execPath,
+    peer,
+    "catalog",
+    "",
+    "$HOME",
+    "a 'quoted' argument",
+  ];
+  await writeFile(
+    join(state, "config.json"),
+    JSON.stringify({ agents: { lab: { argv } } }),
+  );
+  await writeFile(
+    join(workspace, ".acpxrc.json"),
+    JSON.stringify({
+      agents: { lab: { argv: ["wrong-project-command"] }, other: { argv } },
+    }),
+  );
+  const plain = await start(["surfaces"], "", {}, workspace).result;
+  expect(
+    JSON.parse(plain.out).targets.map((entry: { id: string }) => entry.id),
+  ).toEqual(["codex", "claude", "grok", "lab"]);
+  expect(await readdir(workspace)).not.toContain("trace");
+  const probe = await start(["surfaces", "lab", "--models", "--cwd", workspace])
+    .result;
+  expect(JSON.parse(probe.out).targets).toMatchObject([
+    {
+      id: "lab",
+      launcher: { source: "user-config" },
+      modelIds: ["fixture/v1"],
+      effortOption: "depth",
+      effortIds: ["deep thought"],
+      modeIds: null,
+      commandNames: ["inspect"],
+      agentCapabilities: { loadSession: true },
+    },
+  ]);
+  const source = await json([
+    "dispatch",
+    "lab",
+    "--model",
+    "fixture/v1",
+    "--effort",
+    "deep thought",
+    "--prompt",
+    "first",
+    "--output",
+    "json",
+  ]);
+  expect(source).toMatchObject({
+    target: "lab",
+    status: "completed",
+    text: "first",
+    selection: { confirmed: { model: "fixture/v1", effort: "deep thought" } },
+  });
+  const denied = await json(
+    resume(source.sessionId, "--dispatcher", "different", "--prompt", "next"),
+  );
+  expect(denied.error).toContain("selected scope");
+  const next = await json(resume(source.sessionId, "--prompt", "next"));
+  expect(next).toMatchObject({
+    target: "lab",
+    status: "completed",
+    acpSessionId: source.acpSessionId,
+    text: "next",
+  });
+  const calls = await trace();
+  expect(calls.filter((e) => e.method === "session/load")).toHaveLength(1);
+  expect(
+    calls.every(
+      (e) =>
+        JSON.stringify(e.argv) === JSON.stringify(argv.slice(2)) &&
+        e.cwd === workspace,
+    ),
+  ).toBe(true);
+}, 15000);
+
+test("configured adapter advertising only session/resume handles a scoped follow-up", async () => {
+  await mkdir(state);
+  await writeFile(
+    join(state, "config.json"),
+    JSON.stringify({
+      agents: { lab: { argv: [process.execPath, peer, "resume-only"] } },
+    }),
+  );
+  const source = await json([
+    "dispatch",
+    "lab",
+    "--prompt",
+    "first",
+    "--output",
+    "json",
+  ]);
+  const next = await json([
+    "dispatch",
+    "--session",
+    source.sessionId,
+    "--prompt",
+    "follow-up",
+    "--output",
+    "json",
+  ]);
+  expect(next).toMatchObject({
+    status: "completed",
+    text: "follow-up",
+    acpSessionId: source.acpSessionId,
+  });
+  expect((await trace()).map((event) => event.method)).toEqual([
+    "initialize",
+    "session/new",
+    "session/prompt",
+    "initialize",
+    "session/resume",
+    "session/prompt",
+  ]);
+}, 15000);

@@ -90,7 +90,7 @@ test("the dispatch skill is discoverable by orchestration workflows", () => {
     /^description: .*orchestrating-agents.*orchestrate-agents/m,
   );
   expect(instructions).toContain("`taube surfaces`");
-  expect(instructions).toContain("`taube dispatch <codex|claude|grok>");
+  expect(instructions).toContain("`taube dispatch <target>");
 });
 
 test("all three shared skills declare discoverable names and descriptions", () => {

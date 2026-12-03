@@ -1,0 +1,1032 @@
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
+import { resolveAdapter } from "../src/adapter.ts";
+import { addAdapter, install, registration } from "../src/install.ts";
+import {
+  catalog,
+  type Manifest,
+  pinnedPackage,
+  platformKey,
+} from "../src/registry.ts";
+import { findTarget, surfaces } from "../src/targets.ts";
+import { detectedCallerEnv } from "./fixtures/caller-env.ts";
+
+let dir: string, file: string;
+const previous = { ...process.env };
+const fixture: Manifest = {
+  id: "example-acp",
+  name: "Example",
+  description: "Fixture",
+  version: "1.2.3",
+  distribution: {
+    npx: { package: "example-acp@1.2.3", args: ["catalog", "$literal"] },
+  },
+};
+const peer = resolve(import.meta.dir, "../fixtures/resume-agent.ts");
+const nextRelease = {
+  ...fixture,
+  version: "2.0.0",
+  distribution: {
+    npx: { package: "example-acp@2.0.0", args: ["new-launch-mode"] },
+  },
+};
+const node = Bun.which("node") ?? "node";
+const cli = resolve(import.meta.dir, "../src/cli.ts");
+async function index(...agents: Manifest[]) {
+  await writeFile(file, JSON.stringify({ version: "1.0.0", agents }));
+}
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "taube-catalog-"));
+  file = join(dir, "registry.json");
+  process.env.TAUBE_OFFLINE = "1";
+  process.env.TAUBE_REGISTRY_FILE = file;
+  process.env.LOSOFT_TAUBE_HOME = dir;
+  await index(fixture);
+});
+afterEach(async () => {
+  for (const key of [
+    "TAUBE_REGISTRY_FILE",
+    "TAUBE_OFFLINE",
+    "LOSOFT_TAUBE_HOME",
+    "PATH",
+    "npm_config_registry",
+    "npm_config_cache",
+  ]) {
+    if (previous[key] === undefined) delete process.env[key];
+    else process.env[key] = previous[key];
+  }
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("missing and malformed registry preserve manual resolution; stale offline cache remains available", async () => {
+  for (const text of [
+    "{",
+    JSON.stringify({ version: "2", agents: [] }),
+    JSON.stringify({
+      version: "1.0.0",
+      agents: [{ ...fixture, id: "../escape" }],
+    }),
+  ]) {
+    await writeFile(file, text);
+    expect((await catalog()).warning).toContain("unavailable");
+  }
+  await rm(file);
+  expect((await catalog()).agents).toEqual([]);
+  await writeFile(
+    join(dir, "config.json"),
+    JSON.stringify({ agents: { lab: { argv: [process.execPath] } } }),
+  );
+  expect((await findTarget("lab"))?.argv).toEqual([process.execPath]);
+  delete process.env.TAUBE_REGISTRY_FILE;
+  file = join(dir, "registry-v1.json");
+  await index(fixture);
+  await utimes(file, 1, 1);
+  expect(await catalog()).toMatchObject({
+    agents: [fixture],
+    warning: expect.stringContaining("stale"),
+  });
+});
+
+test("existing private installation receipts remain local targets offline", async () => {
+  const directory = join(dir, "adapters", fixture.id);
+  await mkdir(directory, { recursive: true });
+  await writeFile(
+    join(directory, "active.json"),
+    JSON.stringify({
+      command: process.execPath,
+      args: [peer],
+      version: "1.2.2",
+      env: {},
+    }),
+  );
+  await rm(file);
+  const target = await findTarget(fixture.id);
+  if (!target) throw new Error("Missing installed target");
+  expect(await resolveAdapter(target, dir)).toMatchObject({
+    source: "registry-install",
+    installedVersion: "1.2.2",
+    args: [peer],
+  });
+  expect(
+    (await surfaces()).targets.find((t) => t.id === fixture.id)?.launcher
+      .source,
+  ).toBe("registry-install");
+});
+
+test("registry access reuses a fresh cache and replaces an hour-old index only after a valid fetch", async () => {
+  delete process.env.TAUBE_REGISTRY_FILE;
+  delete process.env.TAUBE_OFFLINE;
+  const newer = nextRelease;
+  const cache = join(dir, "registry-v1.json");
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  const clock = spyOn(Date, "now").mockReturnValue(now);
+  const fetch = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(
+      Response.json({ version: "1.0.0", agents: [fixture] }),
+    )
+    .mockResolvedValueOnce(Response.json({ version: "1.0.0", agents: [newer] }))
+    .mockResolvedValueOnce(new Response("invalid"))
+    .mockRejectedValue(new Error("network unavailable"));
+  try {
+    expect(await catalog()).toEqual({ agents: [fixture] });
+    const lastFetch = now / 1000 - 3599;
+    await utimes(cache, lastFetch, lastFetch);
+    expect(await catalog()).toEqual({ agents: [fixture] });
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    clock.mockReturnValue(now + 2000);
+    expect(await catalog()).toEqual({ agents: [newer] });
+    expect(await catalog()).toEqual({ agents: [newer] });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const validText = await readFile(cache, "utf8");
+    expect(JSON.parse(validText).agents).toEqual([newer]);
+    const validTime = (await stat(cache)).mtimeMs;
+    clock.mockReturnValue(validTime + 3_600_001);
+    for (const warning of [
+      "Malformed",
+      "network unavailable",
+      "Offline mode",
+    ]) {
+      if (warning === "Offline mode") process.env.TAUBE_OFFLINE = "1";
+      const result = await catalog();
+      expect(result.agents).toEqual([newer]);
+      expect(result.warning).toContain("Using stale registry");
+      expect(result.warning).toContain(warning);
+      expect(await readFile(cache, "utf8")).toBe(validText);
+      expect((await stat(cache)).mtimeMs).toBe(validTime);
+    }
+    expect(fetch).toHaveBeenCalledTimes(4);
+  } finally {
+    fetch.mockRestore();
+    clock.mockRestore();
+  }
+});
+
+test("an expired catalog refresh leaves registered and installed adapters pinned", async () => {
+  delete process.env.TAUBE_REGISTRY_FILE;
+  delete process.env.TAUBE_OFFLINE;
+  const binary = {
+    ...fixture,
+    id: "private-fixture",
+    distribution: {
+      binary: {
+        [platformKey()]: {
+          cmd: "./fixture.exe",
+          archive: "http://127.0.0.1/fixture.exe",
+        },
+      },
+    },
+  };
+  const fetch = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response("original executable"))
+    .mockResolvedValueOnce(
+      Response.json({
+        version: "1.0.0",
+        agents: [
+          nextRelease,
+          {
+            ...binary,
+            version: "2.0.0",
+            distribution: {
+              binary: {
+                [platformKey()]: {
+                  cmd: "./fixture.exe",
+                  archive: "http://127.0.0.1/v2/fixture.exe",
+                },
+              },
+            },
+          },
+        ],
+      }),
+    )
+    .mockRejectedValue(new Error("unexpected request"));
+  try {
+    await addAdapter(fixture);
+    await install(binary, "binary");
+    const installed = await registration(binary.id);
+    if (!installed?.installation)
+      throw new Error("Missing fixture installation.");
+    const cache = join(dir, "registry-v1.json");
+    await writeFile(
+      cache,
+      JSON.stringify({ version: "1.0.0", agents: [fixture, binary] }),
+    );
+    await utimes(cache, 1, 1);
+    const local = await surfaces();
+    expect((await catalog()).agents.map((e) => e.version)).toEqual([
+      "2.0.0",
+      "2.0.0",
+    ]);
+    for (const selected of [fixture, binary])
+      expect(local.targets.find((t) => t.id === selected.id)?.registry).toEqual(
+        selected,
+      );
+    expect(await registration(fixture.id)).toEqual({
+      id: fixture.id,
+      manifest: fixture,
+      installation: undefined,
+    });
+    expect(await registration(binary.id)).toEqual(installed);
+    expect(await readFile(installed.installation.command, "utf8")).toBe(
+      "original executable",
+    );
+    expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+      "http://127.0.0.1/fixture.exe",
+      "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
+    ]);
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+test.skipIf(process.platform === "win32")(
+  "bulk model discovery never launches extra registry targets on PATH",
+  async () => {
+    await writeFile(
+      join(dir, fixture.id),
+      "#!/bin/sh\necho invoked > unexpected\n",
+      { mode: 0o755 },
+    );
+    process.env.PATH = dir;
+    const result = await surfaces({
+      cwd: dir,
+      signal: new AbortController().signal,
+    });
+    expect(result.targets.map((t) => t.id)).toEqual([
+      "codex",
+      "claude",
+      "grok",
+    ]);
+    expect(await readdir(dir)).not.toContain("unexpected");
+  },
+);
+test("catalog keeps official metadata and stable aliases; package pins must match", async () => {
+  await index({ ...fixture, id: "codex-acp" }, fixture);
+  expect((await findTarget("codex-acp"))?.id).toBe("codex");
+  expect((await invoke("surfaces", "--registry")).agents).toEqual([
+    { ...fixture, id: "codex-acp" },
+    fixture,
+  ]);
+  expect(await findTarget(fixture.id)).toBeUndefined();
+  await invoke("adapters", "add", fixture.id);
+  const list = await surfaces();
+  expect(
+    list.targets.find((t) => t.id === "example-acp")?.registry,
+  ).toMatchObject({ name: "Example", version: "1.2.3" });
+  for (const pkg of [
+    "example-acp",
+    "example-acp@latest",
+    "example-acp@1.0.0",
+    "--flag@1.2.3",
+    "file:./example@1.2.3",
+  ])
+    expect(() =>
+      pinnedPackage(
+        { ...fixture, distribution: { npx: { package: pkg } } },
+        "npx",
+      ),
+    ).toThrow("exact");
+  await expect(
+    install(
+      { ...fixture, distribution: { uvx: { package: "example==1.2.3" } } },
+      "uvx",
+    ),
+  ).rejects.toThrow("manually");
+});
+
+test.skipIf(process.platform === "win32")(
+  "registry PATH and manual precedence use literal arguments",
+  async () => {
+    const entry = {
+      ...fixture,
+      distribution: {
+        binary: {
+          [platformKey()]: { cmd: "./tool-acp", args: ["acp", "a b"] },
+        },
+      },
+    };
+    await index(entry);
+    await invoke("adapters", "add", entry.id);
+    await symlink(process.execPath, join(dir, "tool-acp"));
+    process.env.PATH = dir;
+    const target = await findTarget(entry.id);
+    if (!target) throw new Error("Missing registry target");
+    expect(await resolveAdapter(target, dir)).toMatchObject({
+      command: join(dir, "tool-acp"),
+      args: ["acp", "a b"],
+    });
+    const argv = [process.execPath, "literal $", ""];
+    await writeFile(
+      join(dir, ".acpxrc.json"),
+      JSON.stringify({ agents: { [entry.id]: { argv } } }),
+    );
+    expect(await resolveAdapter(target, dir)).toMatchObject({
+      source: "worktree-override",
+      args: argv.slice(1),
+    });
+    await writeFile(
+      join(dir, "config.json"),
+      JSON.stringify({
+        agents: { [entry.id]: { argv: [process.execPath, "manual"] } },
+      }),
+    );
+    const manual = await findTarget(entry.id);
+    if (!manual) throw new Error("Missing manual target");
+    expect(await resolveAdapter(manual, dir)).toMatchObject({
+      source: "user-config",
+      args: ["manual"],
+    });
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "local listing prefers the executable ID over an identical registry alias",
+  async () => {
+    const entry = {
+      ...fixture,
+      id: "tool",
+      distribution: {
+        binary: { [platformKey()]: { cmd: "./tool", args: ["acp"] } },
+      },
+    };
+    const alias = { ...entry, id: "tool-legacy" };
+    await index(alias, entry);
+    await symlink(process.execPath, join(dir, "tool"));
+    process.env.PATH = dir;
+
+    const local = (await surfaces()).targets.filter((t) =>
+      t.id.startsWith("tool"),
+    );
+    expect(local.map((t) => t.id)).toEqual(["tool"]);
+    expect((await findTarget(alias.id))?.detected?.args).toEqual(["acp"]);
+
+    await addAdapter(alias);
+    const explicit = (await surfaces()).targets.filter((t) =>
+      t.id.startsWith("tool"),
+    );
+    expect(explicit.map((t) => t.id)).toEqual([alias.id]);
+  },
+);
+
+async function runCli(...args: string[]) {
+  const proc = Bun.spawn([node, cli, ...args], {
+    cwd: dir,
+    env: { ...process.env, ...detectedCallerEnv, TAUBE_DISPATCHER: "fixture" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [status, out, err] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  return { status, out, err };
+}
+async function invoke(...args: string[]) {
+  const { status, out, err } = await runCli(...args);
+  expect(status, err).toBe(0);
+  return JSON.parse(out);
+}
+
+test.skipIf(process.platform === "win32")(
+  "host-only Codex and Claude dispatch with deployed pins; discovery and registry IDs never invoke npx",
+  async () => {
+    const launches = join(dir, "npx-argv");
+    const aliases = [
+      {
+        id: "codex",
+        registryId: "codex-acp",
+        executable: "codex-acp",
+        version: "1.13.1",
+      },
+      {
+        id: "claude",
+        registryId: "claude-acp",
+        executable: "claude-agent-acp",
+        version: "0.95.0",
+      },
+    ];
+    await index(
+      fixture,
+      ...aliases.map(({ registryId, executable }) => ({
+        ...fixture,
+        id: registryId,
+        version: "9.9.9",
+        distribution: {
+          npx: { package: `@agentclientprotocol/${executable}@9.9.9` },
+        },
+      })),
+    );
+    for (const { id } of aliases)
+      await writeFile(
+        join(dir, id),
+        "#!/bin/sh\necho unexpected > native-host-launched\n",
+        { mode: 0o755 },
+      );
+    await writeFile(
+      join(dir, "npx"),
+      String.raw`#!${process.execPath}
+import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(launches)}, JSON.stringify(process.argv.slice(2)) + "\n");
+await import(${JSON.stringify(peer)});
+`,
+      { mode: 0o755 },
+    );
+    process.env.PATH = dir;
+    const list = await invoke("surfaces");
+    for (const { id, executable } of aliases) {
+      expect(
+        list.targets.find((t: { id: string }) => t.id === id).launcher,
+      ).toEqual({ command: executable, onPath: false, source: "pinned-npx" });
+      expect(
+        (await invoke("surfaces", id, "--models")).targets[0],
+      ).toMatchObject({ modelIds: null, launcher: { source: "pinned-npx" } });
+    }
+    await invoke("surfaces", "--models");
+    expect(await readdir(dir)).not.toContain("npx-argv");
+    for (const { id } of aliases) {
+      expect(
+        await invoke(
+          "dispatch",
+          id,
+          ...(id === "codex" ? ["--alias", "host-only-run"] : []),
+          "--prompt",
+          "local fixture",
+          "--output",
+          "json",
+        ),
+      ).toMatchObject({
+        target: id,
+        text: "local fixture",
+        status: "completed",
+      });
+    }
+    const expected = aliases.map(({ executable, version }) => [
+      "--yes",
+      "--package",
+      `@agentclientprotocol/${executable}@${version}`,
+      "--",
+      executable,
+    ]);
+    const observed = () =>
+      readFile(launches, "utf8").then((text) =>
+        text
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line)),
+      );
+    expect(await observed()).toEqual(expected);
+    for (const id of ["codex-acp", "claude-acp", fixture.id, "grok"]) {
+      expect(
+        (await runCli("dispatch", id, "--prompt", "must not launch")).status,
+      ).toBe(1);
+    }
+    expect(
+      (
+        await runCli(
+          "dispatch",
+          "codex-acp",
+          "--alias",
+          "host-only-run",
+          "--prompt",
+          "respect the requested registry ID",
+        )
+      ).status,
+    ).toBe(1);
+    await invoke("adapters", "add", "codex-acp");
+    expect(
+      (await invoke("surfaces")).targets.find(
+        (t: { id: string }) => t.id === "codex",
+      ).launcher.source,
+    ).toBe("unavailable");
+    expect(
+      (await runCli("dispatch", "codex", "--prompt", "respect registered pin"))
+        .status,
+    ).toBe(1);
+    expect(await observed()).toEqual(expected);
+    expect(await readdir(dir)).not.toContain("native-host-launched");
+  },
+  20000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "host binary metadata detects OpenCode, keeps literal ACP arguments and skips incomplete launchers",
+  async () => {
+    const binary = (id: string, value: Record<string, unknown>) => ({
+      ...fixture,
+      id,
+      distribution: { binary: { [platformKey()]: value } },
+    });
+    const opencode = binary("opencode", { cmd: "./opencode", args: ["acp"] });
+    await index(
+      opencode,
+      binary("no-command", { args: ["acp"] }),
+      binary("node-acp", { cmd: "./node", args: ["-e", "some code"] }),
+      binary("sidecar-acp", { cmd: "./sidecar-acp", args: ["./bundled.js"] }),
+      binary("missing-mode", { cmd: "./missing-mode" }),
+      binary("unsafe", { cmd: "../unsafe", args: ["acp"] }),
+      binary("generic", { cmd: "./cli", args: ["acp"] }),
+      binary("bad-args", { cmd: "./bad-args", args: "--acp" }),
+    );
+    await writeFile(
+      join(dir, "opencode"),
+      `#!${process.execPath}\nimport {appendFileSync} from "node:fs"; appendFileSync("invoked",JSON.stringify(process.argv.slice(2))); process.argv[2]="catalog"; await import(${JSON.stringify(peer)});\n`,
+      { mode: 0o755 },
+    );
+    for (const name of [
+      "no-command",
+      "node",
+      "sidecar-acp",
+      "missing-mode",
+      "unsafe",
+      "cli",
+      "bad-args",
+    ])
+      await writeFile(
+        join(dir, name),
+        "#!/bin/sh\necho wrong > wrong-launch\n",
+        { mode: 0o755 },
+      );
+    process.env.PATH = dir;
+    const local = await invoke("surfaces");
+    expect(local.targets.map((t: { id: string }) => t.id)).toEqual([
+      "codex",
+      "claude",
+      "grok",
+      "opencode",
+    ]);
+    expect(local.targets[3].launcher).toEqual({
+      command: "opencode",
+      source: "path",
+      onPath: true,
+    });
+    for (const path of ["invoked", "wrong-launch", "adapters"])
+      expect(await readdir(dir)).not.toContain(path);
+    expect(
+      (await invoke("surfaces", "opencode", "--models")).targets[0].modelIds,
+    ).toEqual(["fixture/v1"]);
+    expect(await readFile(join(dir, "invoked"), "utf8")).toBe('["acp"]');
+    await writeFile(
+      join(dir, "config.json"),
+      JSON.stringify({
+        agents: { opencode: { argv: [process.execPath, peer, "catalog"] } },
+      }),
+    );
+    expect(
+      (await invoke("surfaces")).targets.find(
+        (t: { id: string }) => t.id === "opencode",
+      ).launcher.source,
+    ).toBe("user-config");
+  },
+  15000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "npm detection verifies the package's declared default bin, actual PATH target and installed version",
+  async () => {
+    const bin = join(dir, "bin"),
+      pkg = join(dir, "lib", "node_modules", "@fixture", "package");
+    await mkdir(bin);
+    await mkdir(pkg, { recursive: true });
+    process.env.PATH = [bin, dir].join(delimiter);
+    const meta = {
+      name: "@fixture/package",
+      version: "0.8.0",
+      bin: { "different-launcher": "entry" },
+    };
+    await writeFile(
+      join(pkg, "entry"),
+      "#!/bin/sh\necho launched > unexpected\n",
+      { mode: 0o755 },
+    );
+    await writeFile(join(pkg, "package.json"), JSON.stringify(meta));
+    const link = join(bin, "different-launcher");
+    await symlink(join(pkg, "entry"), link);
+    for (const name of ["npx", "uvx", "npm-id", "uv-id", "missing"])
+      await writeFile(join(bin, name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const entry = {
+      ...fixture,
+      id: "npm-id",
+      distribution: {
+        npx: {
+          package: "@fixture/package",
+          args: ["--stdio", "a b", "$literal"],
+          env: { FIXTURE: "yes" },
+        },
+      },
+    };
+    await index(entry, {
+      ...fixture,
+      id: "uv-id",
+      distribution: { uvx: { package: "missing==1.2.3" } },
+    });
+    const local = await invoke("surfaces");
+    expect(local.targets.map((t: { id: string }) => t.id)).toEqual([
+      "codex",
+      "claude",
+      "grok",
+      "npm-id",
+    ]);
+    expect(local.targets[3]).toMatchObject({
+      launcher: { command: "different-launcher", source: "path" },
+      installedVersion: "0.8.0",
+    });
+    const target = await findTarget(entry.id);
+    if (!target) throw new Error("Missing npm adapter");
+    expect(await resolveAdapter(target, dir)).toMatchObject({
+      command: link,
+      args: ["--stdio", "a b", "$literal"],
+      env: { FIXTURE: "yes" },
+    });
+    await writeFile(
+      join(pkg, "package.json"),
+      JSON.stringify({ ...meta, bin: { one: "one", two: "two" } }),
+    );
+    expect(await findTarget(entry.id)).toBeUndefined();
+    await writeFile(
+      join(pkg, "package.json"),
+      JSON.stringify({ ...meta, name: "unrelated" }),
+    );
+    expect(await findTarget(entry.id)).toBeUndefined();
+    await writeFile(join(pkg, "package.json"), JSON.stringify(meta));
+    await rm(link);
+    await symlink(join(bin, "npx"), link);
+    expect(await findTarget(entry.id)).toBeUndefined();
+    expect(await readdir(dir)).not.toContain("unexpected");
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "uvx detection requires the exposed executable to belong to the named installed distribution",
+  async () => {
+    const root = join(dir, "venv");
+    const bin = join(root, "bin");
+    const info = join(
+      root,
+      "lib",
+      "python3.12",
+      "site-packages",
+      "py_tool-1.0.0.dist-info",
+    );
+    await mkdir(bin, { recursive: true });
+    await mkdir(info, { recursive: true });
+    await writeFile(join(root, "pyvenv.cfg"), "");
+    await writeFile(join(info, "METADATA"), "Name: py-tool\nVersion: 1.0.0\n");
+    await writeFile(
+      join(bin, "py-tool"),
+      "#!/bin/sh\necho invoked > unexpected\n",
+      { mode: 0o755 },
+    );
+    await symlink(join(bin, "py-tool"), join(dir, "py-tool"));
+    process.env.PATH = dir;
+    await index({
+      ...fixture,
+      id: "python-adapter",
+      distribution: { uvx: { package: "py-tool==1.2.3", args: ["serve"] } },
+    });
+    await writeFile(join(info, "RECORD"), "../../../bin/unrelated,,\n");
+    expect(await findTarget("python-adapter")).toBeUndefined();
+    await writeFile(join(info, "RECORD"), "../../../bin/py-tool,,\n");
+    const target = await findTarget("python-adapter");
+    if (!target) throw new Error("Missing Python adapter");
+    expect(await resolveAdapter(target, dir)).toMatchObject({
+      command: join(dir, "py-tool"),
+      args: ["serve"],
+      installedVersion: "1.0.0",
+    });
+    const other = join(bin, "other-command");
+    await writeFile(other, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await writeFile(join(info, "RECORD"), "../../../bin/other-command,,\n");
+    await rm(join(dir, "py-tool"));
+    await symlink(other, join(dir, "py-tool"));
+    expect(await findTarget("python-adapter")).toBeUndefined();
+    expect(await readdir(dir)).not.toContain("unexpected");
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "registry browsing, registration and local probes have distinct scopes",
+  async () => {
+    const selected = {
+      ...fixture,
+      distribution: {
+        npx: { package: "example-acp@1.2.3", args: ["catalog"] },
+      },
+    };
+    const other = { ...fixture, id: "other-acp" };
+    await index(selected, other);
+    await writeFile(
+      join(dir, other.id),
+      "#!/bin/sh\necho invoked > unexpected\n",
+      { mode: 0o755 },
+    );
+    process.env.PATH = dir;
+    const config = join(dir, "config.json");
+    await writeFile(config, "invalid local config");
+    expect(await invoke("surfaces", "--registry")).toEqual({
+      version: "1.0.0",
+      agents: [selected, other],
+    });
+    await rm(config);
+    expect(
+      (await invoke("surfaces")).targets.map((t: { id: string }) => t.id),
+    ).toEqual(["codex", "claude", "grok"]);
+    expect((await runCli("surfaces", other.id, "--models")).status).toBe(1);
+    for (const args of [
+      ["--models"],
+      ["--caller"],
+      ["--cwd", dir],
+      [selected.id],
+    ])
+      expect((await runCli("surfaces", "--registry", ...args)).status).toBe(1);
+    expect((await runCli("adapters", "add", "absent")).status).toBe(1);
+    await invoke("adapters", "add", selected.id);
+    const packageRoot = join(dir, "local", selected.id);
+    await mkdir(packageRoot, { recursive: true });
+    await writeFile(
+      join(packageRoot, "package.json"),
+      JSON.stringify({
+        name: selected.id,
+        version: selected.version,
+        bin: "runner",
+      }),
+    );
+    await writeFile(
+      join(packageRoot, "runner"),
+      `#!${process.execPath}\nimport ${JSON.stringify(peer)};\n`,
+      { mode: 0o755 },
+    );
+    await symlink(join(packageRoot, "runner"), join(dir, selected.id));
+    expect(await readdir(join(dir, "adapters"))).toEqual([selected.id]);
+    expect(await readdir(join(dir, "adapters", selected.id))).toEqual([
+      "active.json",
+    ]);
+    expect(await readdir(dir)).not.toContain("trace");
+    await index({ ...selected, version: "2.0.0" }, other);
+    expect((await invoke("surfaces", "--registry")).agents[0].version).toBe(
+      "2.0.0",
+    );
+    await rm(file);
+    const list = await invoke("surfaces");
+    expect(list.targets.map((t: { id: string }) => t.id)).toEqual([
+      "codex",
+      "claude",
+      "grok",
+      selected.id,
+    ]);
+    expect(list.targets[3].registry).toEqual(selected);
+    expect(
+      (await invoke("surfaces", selected.id, "--models")).targets.map(
+        (t: { id: string }) => t.id,
+      ),
+    ).toEqual([selected.id]);
+    expect((await invoke("surfaces", "--models")).targets[3].modelIds).toEqual([
+      "fixture/v1",
+    ]);
+    expect(
+      (await readFile(join(dir, "trace"), "utf8")).match(
+        /"method":"initialize"/g,
+      ),
+    ).toHaveLength(2);
+    expect(await readdir(dir)).not.toContain("unexpected");
+  },
+  20000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "exact npm package from loopback registry installs, probes, dispatches and resumes",
+  async () => {
+    const pkg = join(dir, "package");
+    await mkdir(pkg);
+    await writeFile(
+      join(pkg, "peer"),
+      `#!${process.execPath}\nimport ${JSON.stringify(peer)};\n`,
+      { mode: 0o755 },
+    );
+    const meta = {
+      name: "example-acp",
+      version: "1.2.3",
+      bin: { "example-acp": "peer" },
+    };
+    await writeFile(join(pkg, "package.json"), JSON.stringify(meta));
+    const bytes = execFileSync("tar", ["czf", "-", "package"], { cwd: dir });
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === "/fixture.tgz") return new Response(bytes);
+        if (url.pathname !== "/example-acp")
+          return new Response(null, { status: 404 });
+        return Response.json({
+          name: meta.name,
+          "dist-tags": { latest: meta.version },
+          versions: {
+            [meta.version]: {
+              ...meta,
+              dist: {
+                tarball: new URL("/fixture.tgz", url).href,
+                integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`,
+              },
+            },
+          },
+        });
+      },
+    });
+    try {
+      process.env.npm_config_registry = server.url.href;
+      process.env.npm_config_cache = join(dir, "npm-cache");
+      await invoke("adapters", "add", fixture.id);
+      await index();
+      await invoke("install", fixture.id, "npx");
+      const probe = await invoke("surfaces", fixture.id, "--models");
+      expect(probe.targets[0]).toMatchObject({
+        modelIds: ["fixture/v1"],
+        commandNames: ["inspect"],
+      });
+      const result = await invoke(
+        "dispatch",
+        fixture.id,
+        "--model",
+        "fixture/v1",
+        "--prompt",
+        "first",
+        "--output",
+        "json",
+      );
+      expect(result).toMatchObject({
+        text: "first",
+        target: fixture.id,
+        status: "completed",
+      });
+      const resumed = await invoke(
+        "sessions",
+        "resume",
+        result.sessionId,
+        "--prompt",
+        "second",
+        "--output",
+        "json",
+      );
+      expect(resumed).toMatchObject({
+        text: "second",
+        acpSessionId: result.acpSessionId,
+      });
+      expect(await readFile(join(dir, "trace"), "utf8")).toContain(
+        '"argv":["catalog","$literal"]',
+      );
+    } finally {
+      server.stop(true);
+    }
+  },
+  20000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "binary install streams only the named regular file and preserves a good installation on failure",
+  async () => {
+    const source = join(dir, "opencode");
+    await writeFile(
+      source,
+      `#!${process.execPath}\nimport ${JSON.stringify(peer)};\n`,
+    );
+    let bytes = execFileSync("tar", ["czf", "-", "opencode"], { cwd: dir });
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response(bytes),
+    });
+    try {
+      const binary = {
+        cmd: "./opencode",
+        archive: new URL("tool.tar.gz", server.url).href,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        args: ["catalog"],
+      };
+      const entry = {
+        ...fixture,
+        id: "opencode",
+        distribution: { binary: { [platformKey()]: binary } },
+      };
+      await index(entry);
+      await invoke("install", "opencode", "binary");
+      expect(
+        (await invoke("surfaces", "opencode", "--models")).targets[0].modelIds,
+      ).toEqual(["fixture/v1"]);
+      const result = await invoke(
+        "dispatch",
+        "opencode",
+        "--prompt",
+        "binary dispatch",
+        "--output",
+        "json",
+      );
+      expect(result.text).toBe("binary dispatch");
+      const resumed = await invoke(
+        "sessions",
+        "resume",
+        result.sessionId,
+        "--prompt",
+        "binary resume",
+        "--output",
+        "json",
+      );
+      expect(resumed.acpSessionId).toBe(result.acpSessionId);
+      await index();
+      expect(
+        (await surfaces()).targets.find((t) => t.id === entry.id)?.launcher
+          .source,
+      ).toBe("registry-install");
+      const active = (await registration(entry.id))?.installation;
+      binary.sha256 = "0".repeat(64);
+      await expect(install(entry, "binary")).rejects.toThrow(
+        "SHA-256 mismatch",
+      );
+      binary.cmd = "../outside";
+      await expect(install(entry, "binary")).rejects.toThrow(
+        "Invalid binary cmd",
+      );
+      binary.cmd = "./link";
+      await symlink("../outside", join(dir, "link"));
+      bytes = execFileSync("tar", ["czf", "-", "link"], { cwd: dir });
+      binary.sha256 = createHash("sha256").update(bytes).digest("hex");
+      await expect(install(entry, "binary")).rejects.toThrow(
+        "expected regular file",
+      );
+      expect((await registration(entry.id))?.installation).toEqual(active);
+      expect(await readdir(dir)).not.toContain("outside");
+    } finally {
+      server.stop(true);
+    }
+  },
+  20000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "ZIP install ignores sibling paths, rejects a linked command and accepts a raw executable",
+  async () => {
+    const makeZip = (linked: boolean) =>
+      execFileSync("python3", [
+        "-I",
+        "-c",
+        `
+import io, stat, sys, zipfile
+buf = io.BytesIO()
+with zipfile.ZipFile(buf,"w") as archive:
+    archive.writestr("../escaped", "ignored")
+    entry = zipfile.ZipInfo("folder/tool")
+    entry.external_attr = (stat.S_IFLNK if sys.argv[1] == "link" else stat.S_IFREG) << 16
+    archive.writestr(entry, "fixture")
+sys.stdout.buffer.write(buf.getvalue())
+`,
+        linked ? "link" : "file",
+      ]);
+    let body: Buffer<ArrayBufferLike> = makeZip(false);
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response(new Uint8Array(body)),
+    });
+    try {
+      const dist = {
+        cmd: "./folder/tool",
+        archive: new URL("tool.zip", server.url).href,
+      };
+      const entry = {
+        ...fixture,
+        distribution: { binary: { [platformKey()]: dist } },
+      };
+      await install(entry, "binary");
+      const receipt = (await registration(entry.id))?.installation;
+      if (!receipt) throw new Error("Missing installation");
+      expect(await readFile(receipt.command, "utf8")).toBe("fixture");
+      body = makeZip(true);
+      await expect(install(entry, "binary")).rejects.toThrow(
+        "expected regular file",
+      );
+      body = Buffer.from("raw fixture");
+      dist.archive = new URL("tool", server.url).href;
+      await install(entry, "binary");
+      const raw = (await registration(entry.id))?.installation;
+      if (!raw) throw new Error("Missing raw installation");
+      expect(await readFile(raw.command, "utf8")).toBe("raw fixture");
+    } finally {
+      server.stop(true);
+    }
+  },
+  15000,
+);
