@@ -207,6 +207,7 @@ test("concurrent dispatchers see their own running sessions by default", async (
         status: "interrupted",
         finishedAt: expect.any(String),
         exitCode: 143,
+        error: "interrupted (SIGTERM)",
       })),
     ),
   );

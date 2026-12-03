@@ -27,6 +27,8 @@ Try dispatch, resume, and continue without caller flags. If Taube returns `calle
 
 Use the same pair with `sessions list` or `sessions turns` to query saved work for a specific conversation across dispatchers. See [read sessions by caller](references/cli.md#read-sessions-by-caller).
 
+For a failed or interrupted run, read the saved `error` in `sessions list`, `sessions wait`, or `sessions watch` when present.
+
 ## Which follow-up command applies?
 
 For a new prompt in an existing conversation, see [dispatch by Taube ID or alias](references/cli.md#send-a-prompt-to-an-existing-conversation). Use `sessions turns --alias NAME` to check delivery after an alias follow-up. The `wait`, `watch`, `send`, and `stop` commands also accept `--alias NAME`. A turn is one prompt and its response. A Taube run has its own journal, and a resume starts a new run in the same ACP conversation.
@@ -42,6 +44,8 @@ Use the explicit session commands when the caller wants a specific operation.
 Resume and continue need a recorded ACP session ID and an adapter that can load it. Keep the new Taube ID for the next follow-up.
 
 ## Check the local CLI
+
+`taube auth check <target>` gives the target CLI’s status command 30 seconds. On timeout, Taube reports the command and time limit on stderr.
 
 Use `command -v taube` and `taube --version` to identify a local install. Check the command and flags in `taube --help`. For example, a development symlink reporting 0.1.7 can support `sessions wait --any --include-result` yet lack `sessions continue`. If a command or flag is missing, check `npx --yes @losoft/taube@latest --help` when npm is available. For an offline question, describe the feature from the bundled guide and identify any local limitation.
 

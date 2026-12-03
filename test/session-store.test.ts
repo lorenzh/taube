@@ -72,6 +72,7 @@ test("session updates retain the ACP ID, selection, context and outcome under co
       handle.confirm({ model: "adapter-default", effort: null }),
       handle.reportContextWindow({ used: 0, size: 200 }),
       handle.finish("failed", 6, {
+        error: `\u001b]0;${"window title ".repeat(100)}\u001b\\\u001b]0;another title\u0007\u001b[31mAdapter failed\u001b[0m\r\n\tDetails\u0000 ${"x".repeat(2000)}`,
         failure: {
           code: "permission_required",
           toolKind: "edit",
@@ -90,6 +91,7 @@ test("session updates retain the ACP ID, selection, context and outcome under co
         },
         status: "failed",
         exitCode: 6,
+        error: `Adapter failed Details ${"x".repeat(1001)}`,
         failure: { code: "permission_required", toolKind: "edit" },
       }),
     ]);
@@ -98,6 +100,7 @@ test("session updates retain the ACP ID, selection, context and outcome under co
     delete old.session.selection;
     delete old.session.contextWindow;
     delete old.session.failure;
+    delete old.session.error;
     const contents = JSON.stringify(old);
     await writeFile(path, contents);
     expect((await listSessions())[0]).toEqual({
@@ -112,6 +115,9 @@ test("session updates retain the ACP ID, selection, context and outcome under co
       expect((await stat(path)).mode & 0o077).toBe(0);
       expect((await stat(join(home, "sessions"))).mode & 0o077).toBe(0);
     }
+    old.session.error = null;
+    await writeFile(path, JSON.stringify(old));
+    expect((await listSessions())[0]?.error).toBeNull();
   } finally {
     if (previous === undefined) delete process.env.LOSOFT_TAUBE_HOME;
     else process.env.LOSOFT_TAUBE_HOME = previous;

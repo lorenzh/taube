@@ -203,9 +203,11 @@ Use `taube sessions stop ID` or `taube sessions stop --request-id NAME` with the
 
 Use `--include-result` with either wait mode for a single `result` object containing `text` and `source`. A `final` source identifies the final assistant message. A `transcript` source contains the latest completed turn’s streamed response and can include progress messages. Failed or interrupted sessions, missing journals, and unfinished turns return `result: null`.
 
+When a foreground or detached runner records a failure or interruption, the saved session record includes an `error` string. Taube strips terminal escape sequences and normalizes whitespace and control characters, then limits the message to 1,024 UTF-16 code units. The field is available in `sessions list`, `sessions watch`, and `sessions wait` with or without `--include-result`. Older records and interruptions detected after a worker exits without saving its outcome can omit the field or have a null value.
+
 Use `--include-final-response` with either wait mode to receive `finalResponse` separately. It contains the final assistant text of the latest successfully completed turn when the adapter supplies a final-answer marker or identifiable assistant messages. Older journals, incomplete turns and adapters without usable message boundaries return `null`. Combine it with `--include-response` when you need both the full streamed reply and the final message. `sessions turns` retains the full conversation.
 
-The dispatch JSON reports `selection.requested` for the caller’s model and effort and `selection.confirmed` for the values the adapter reported. A null value means the corresponding setting was omitted or unreported. This identifies the adapter’s selection, which can be a model alias.
+The dispatch JSON reports `selection.requested` for the caller’s model and effort and `selection.confirmed` for the values the adapter reported. A null value means the corresponding setting was omitted or unreported. This identifies the adapter’s selection, which can be a model alias. Taube verifies requested settings before the first turn of each run. Later turns use the adapter’s current settings, and updates such as an in-session `/model` change are saved in `selection.confirmed`.
 
 ## Compact the context of a running session
 
@@ -294,6 +296,8 @@ npx @losoft/taube auth check codex
 
 The check queries the local target CLI and prints `target`, `authenticated`, and `checkedAt` as JSON. It exits with 0 for a confirmed login and 1 for a confirmed logout. An inconclusive check, such as a missing executable or unavailable service, exits with 1 and reports the reason on stderr. Some Grok Build versions cannot confirm login through their usage command. A successful Grok dispatch then supplies the first confirmation. The previous result remains available in `surfaces`.
 
+Taube stops the status command after 30 seconds and reports the command and time limit on stderr.
+
 A successful dispatch also records `authenticated: true` and refreshes the timestamp. If the adapter explicitly requests authentication, Taube records `false`. Other dispatch failures preserve the previous result. To sign in, use the target CLI.
 
 For Codex, `CODEX_PATH` selects the `codex` executable. If `CODEX_PATH` is unset, Taube looks for `codex` on `PATH`.
@@ -330,7 +334,9 @@ taube sessions permission "$session_id" "$request_id" --cancel
 
 Taube supports ACP’s once and always options for both allow and reject. A request can offer up to 12 unique option IDs. Each ID must start with an ASCII letter or digit. The remaining characters can also include dots, colons, underscores and hyphens. The maximum length is 96 characters. Taube cancels unsupported requests.
 
-A successful decision prints `{"accepted":true}`. Each request accepts one decision and expires after 60 seconds. Cancellation or timeout fails the dispatch with `permission_required`. If the caller gets no receipt, delivery is uncertain. Check the pending list and dispatch status before acting again.
+A successful decision prints `{"accepted":true}`. Each request accepts one decision and expires after 60 seconds. Using `--cancel` or letting the request expire fails the dispatch with `permission_required`. If the caller gets no receipt, delivery is uncertain. Check the pending list and dispatch status before acting again.
+
+If the caller selects a `reject_once` or `reject_always` option and the adapter ends that turn with `cancelled`, Taube records `failed` with exit code 1, `failure.code: "permission_rejected"`, and any available `failure.toolKind` and `failure.toolTitle`. If the adapter continues the turn, it can finish normally. An explicit `taube sessions stop` records `interrupted` with exit code 130.
 
 The runner keeps pending requests in memory. An aborted or finished dispatch cannot accept a decision. Older runners and dispatches in deny mode have no permission channel.
 
@@ -379,8 +385,8 @@ Some adapters put provider errors in the answer and report a complete turn.
 | Status | Meaning |
 | --- | --- |
 | `0` | The command succeeded. For `dispatch`, the adapter reported `end_turn`. |
-| `1` | Taube rejected the request or the adapter stopped early, for example at the token limit. |
-| `130` | The adapter cancelled the turn or the process received `SIGINT`. |
+| `1` | Taube rejected the request, the dispatch failed with `permission_required` or `permission_rejected`, or the adapter stopped early, for example at the token limit. |
+| `130` | The dispatch was stopped by `sessions stop` or `SIGINT`, or the adapter cancelled the turn on its own. |
 | Other nonzero status | An adapter exited with an error or the process received another signal. Taube reports signal exits as `128` plus the signal number. |
 
 If Taube reports an empty instruction, send a non-empty brief on stdin. If the adapter rejects a model or effort value, select a value it advertises. If a launcher fails to start, check `PATH` and the local launcher override. For a missing Codex or Claude adapter, run `taube install codex npx` or `taube install claude npx`.

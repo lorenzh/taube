@@ -4,7 +4,14 @@ import { recordAuth } from "./auth-state.ts";
 import { taubeChildEnv } from "./home.ts";
 import type { BuiltinId } from "./targets.ts";
 
-function probe(target: BuiltinId, command: string, args: string[]) {
+export const DEFAULT_AUTH_PROBE_TIMEOUT_MS = 30_000;
+
+function probe(
+  target: BuiltinId,
+  command: string,
+  args: string[],
+  timeoutMs: number,
+) {
   return new Promise<{ code: number; stdout: string; stderr: string }>(
     (resolve, reject) => {
       const child = execFile(
@@ -12,13 +19,13 @@ function probe(target: BuiltinId, command: string, args: string[]) {
         args,
         {
           encoding: "utf8",
-          timeout: 8000,
           killSignal: "SIGKILL",
           maxBuffer: 128 * 1024,
           windowsHide: true,
           env: { ...taubeChildEnv(), NO_COLOR: "1" },
         },
         (error, stdout, stderr) => {
+          clearTimeout(deadline);
           if (error && (error.killed || error.signal || error.code !== 1)) {
             const reason =
               error.code === "ENOENT"
@@ -32,6 +39,18 @@ function probe(target: BuiltinId, command: string, args: string[]) {
           }
         },
       );
+      const deadline = setTimeout(() => {
+        const invocation = [command, ...args].join(" ");
+        reject(
+          new Error(
+            `Could not check ${target} authentication: \`${invocation}\` did not finish within ${timeoutMs / 1000} s.`,
+          ),
+        );
+        child.kill("SIGKILL");
+        // Descendants can keep these pipes open after the direct child exits.
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, timeoutMs);
       child.stdin?.end();
     },
   );
@@ -96,14 +115,22 @@ function authenticated(
   if (lines.some((line) => /^logged in using\s+/i.test(line))) return true;
 }
 
-export async function checkAuth(target: BuiltinId) {
+export async function checkAuth(
+  target: BuiltinId,
+  timeoutMs = DEFAULT_AUTH_PROBE_TIMEOUT_MS,
+) {
   const commands: Record<BuiltinId, [string, ...string[]]> = {
     codex: [process.env.CODEX_PATH ?? "codex", "login", "status"],
     claude: ["claude", "auth", "status", "--json"],
     grok: ["grok", "usage", "--json"],
   };
   const [command, ...args] = commands[target];
-  const { code, stdout, stderr } = await probe(target, command, args);
+  const { code, stdout, stderr } = await probe(
+    target,
+    command,
+    args,
+    timeoutMs,
+  );
   const result = authenticated(target, code, stdout, stderr);
   if (result === undefined)
     throw new Error(

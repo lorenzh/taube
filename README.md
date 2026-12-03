@@ -27,6 +27,8 @@ BRIEF
 
 `surfaces` lists the available targets. A foreground dispatch streams the assistant’s answer to standard output. If Taube cannot detect your caller, see [how to supply a caller identity](plugins/taube/skills/taube-docs/references/cli.md#identify-the-calling-conversation).
 
+Run `taube auth check claude` to refresh Claude’s login status. Authentication checks give the target CLI 30 seconds to respond and report a timeout on stderr.
+
 ## Add an ACP target
 
 Run `taube surfaces` to discover local adapters, including registry launchers already on PATH. Listing inspects files without starting candidates. For example, an installed OpenCode can be probed directly with `taube surfaces opencode --models`.
@@ -56,6 +58,8 @@ Use `taube sessions turns --alias NAME` to read an alias dispatch. The
 `wait`, `watch`, `send`, and `stop` subcommands also accept `--alias NAME`
 and select the latest linked run in the calling conversation and project.
 
+For failed or interrupted runs, use `sessions wait`, `sessions list`, or `sessions watch` to read the session record’s `error` when present. Follow-ups on a running session use the adapter’s current model and effort, including changes made in the conversation.
+
 Open [Taube Monitor](https://github.com/lorenzh/taube-monitor) to follow sessions and inspect their conversations in a terminal.
 
 ## Follow up or stop a session
@@ -81,6 +85,8 @@ For example, the caller can allow a particular `git push` and deny `gh pr create
 Run the slash command again for another request. Closing the pane leaves it unanswered. The worker expires it after 60 seconds and refuses late choices, including after the job finishes or stops. Dispatch defaults to `deny`; only jobs started in caller mode expose this channel.
 
 This path requires Claude Code terminal mods (tested with 2.1.335). Codex exposes input and elicitation requests to its app-server client. Grok Build renders question and MCP elicitation cards. The Taube plugins for those hosts currently ship shared skills, with no executable permission relay. Standalone skill installs also lack the Claude mod. A custom caller can use `taube sessions permissions ID --wait` to poll and `taube sessions permission` to forward a decision under its own host policy.
+
+If the caller selects a reject option and the adapter ends that turn with `cancelled`, Taube records a failed run with exit code 1 and `failure.code: "permission_rejected"`. An adapter can also continue after a rejection and finish normally. An explicit `taube sessions stop` still records an interruption with exit code 130.
 
 ## Documentation
 
