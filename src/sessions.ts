@@ -17,6 +17,7 @@ import {
   unknownCaller,
 } from "./caller.ts";
 import { taubeHome } from "./home.ts";
+import { linuxHostId, recordedLocalBoot } from "./linux-boot.ts";
 import type { DispatchFailure } from "./permission.ts";
 
 type FinishedStatus = "completed" | "failed" | "interrupted";
@@ -70,6 +71,7 @@ export interface SessionRecord extends Partial<DispatcherLocation> {
 type Owner = {
   pid: number;
   identity: string | null;
+  hostId?: string;
   pidNamespace?: string;
   timeNamespace?: string;
 };
@@ -164,6 +166,7 @@ export async function currentOwner(): Promise<Owner> {
       return {
         pid,
         identity: `${view.boot}:${stat.start}`,
+        hostId: await linuxHostId(),
         pidNamespace: view.pidNamespace,
         timeNamespace: view.timeNamespace,
       };
@@ -183,8 +186,13 @@ export async function ownerIsDead(owner: Owner | undefined) {
   if (!identity) return false;
   const [, boot, start] = identity;
   const view = await linuxProcessView();
-  if (!view || owner.pidNamespace !== view.pidNamespace || boot !== view.boot)
-    return false;
+  if (!view) return false;
+  if (boot !== view.boot) {
+    return owner.hostId
+      ? owner.hostId === (await linuxHostId())
+      : recordedLocalBoot(boot, view.boot);
+  }
+  if (owner.pidNamespace !== view.pidNamespace) return false;
   try {
     const stat = await linuxProcessStat(owner.pid);
     // Start times in /proc are relative to the reader's time namespace.

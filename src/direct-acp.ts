@@ -111,7 +111,7 @@ export async function runDirectAcp(
     const instruction = await readPrompt(
       options,
       controller.signal,
-      options.resume?.sourceStatus === "failed"
+      options.resume && options.resume.sourceStatus !== "completed"
         ? "Check the previous attempt for partial work and verify what is already complete. Continue the original task from the current state without repeating completed actions."
         : undefined,
     );

@@ -22,7 +22,7 @@ export type DirectOptions = DispatchProvenance & {
   resume?: {
     sourceId: string;
     acpSessionId: string;
-    sourceStatus: "completed" | "failed";
+    sourceStatus: "completed" | "failed" | "interrupted";
   };
 };
 

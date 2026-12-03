@@ -90,7 +90,17 @@ const markerPattern = /^\.prune\.([A-Za-z0-9_-]+)\.(.+)$/;
 async function withPruneLock<T>(directory: Directory, work: () => T) {
   const owner = await currentOwner();
   // Publish identity and namespace atomically with the unique marker.
-  const identity = Buffer.from(JSON.stringify(owner)).toString("base64url");
+  // Keep the original marker format within the filesystem filename limit.
+  // Cross-boot probes for these short-lived markers use the local journal.
+  const { pid, identity: processIdentity, pidNamespace, timeNamespace } = owner;
+  const identity = Buffer.from(
+    JSON.stringify({
+      pid,
+      identity: processIdentity,
+      pidNamespace,
+      timeNamespace,
+    }),
+  ).toString("base64url");
   const name = `.prune.${identity}.${randomUUID()}`;
   for (let attempt = 0; attempt < 20; attempt++) {
     inDirectory(directory, () => closeSync(openSync(name, "wx", 0o600)));

@@ -198,11 +198,18 @@ async function resumeSession(
         `Could not identify the current dispatcher. Use --dispatcher ID to ${command} a session.`,
       );
     const source = await resolveSession(dispatcher, positionals[0], ids[0]);
-    const sourceStatus = command === "continue" ? "failed" : "completed";
-    if (source.status !== sourceStatus)
+    const sourceStatus = source.status;
+    if (
+      sourceStatus === "running" ||
+      (command === "resume" && sourceStatus !== "completed") ||
+      (command === "continue" && sourceStatus === "completed")
+    ) {
+      const expected =
+        command === "resume" ? "completed" : "failed or interrupted";
       throw new Error(
-        `Session ${source.id} is ${source.status}. Use sessions ${command} with a ${sourceStatus} session.`,
+        `Session ${source.id} is ${sourceStatus}. Use sessions ${command} with a ${expected} session.`,
       );
+    }
     if (typeof source.acpSessionId !== "string" || !source.acpSessionId.trim())
       throw new Error("The source has no ACP session ID.");
     if (!isAbsolute(source.cwd))
