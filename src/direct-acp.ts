@@ -13,7 +13,7 @@ import { adapterOutput, shutdownGrace, stopAdapter } from "./acp-process.ts";
 import { resolveAdapter } from "./adapter.ts";
 import { recordAuth } from "./auth-state.ts";
 import { adapterCallerBaseline } from "./caller.ts";
-import { CallerPermissions, shellAction } from "./caller-permissions.ts";
+import { CallerPermissions, permissionAction } from "./caller-permissions.ts";
 import {
   type DirectOptions,
   GenericAcpClient,
@@ -334,7 +334,7 @@ async function runAdapter(
       await saving;
     }
   };
-  const tools = new PermissionTools();
+  const tools = new PermissionTools(!!permissions);
   let permissionDenied: ReturnType<PermissionTools["denied"]> | undefined;
   let permissionRejected: ReturnType<PermissionTools["denied"]> | undefined;
   const permissionError = permissions
@@ -475,10 +475,17 @@ async function runAdapter(
           !permissionDenied
         ) {
           const optionId = await permissions.request(
-            summary,
+            tools.describe(
+              params.sessionId,
+              params.toolCall,
+              summary.toolKind ?? "other",
+            ),
             params.options,
             requestSignal,
-            shellAction(params.toolCall),
+            permissionAction(
+              { ...params.toolCall, kind: summary.toolKind },
+              target.id === "claude",
+            ),
           );
           if (
             optionId !== undefined &&

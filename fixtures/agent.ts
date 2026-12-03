@@ -102,11 +102,13 @@ for await (const line of createInterface({ input: process.stdin })) {
           : instruction === "pr permission"
             ? "gh pr create --draft --title Fixture --body Fixture"
             : undefined;
-      echoPermission =
-        !!external ||
+      const unknown = instruction === "unknown permission";
+      const write =
+        instruction === "write permission" ||
         instruction === "caller permission" ||
         cancelOnRejection ||
         stopPendingPermission;
+      echoPermission = !!external || write || unknown;
       if (
         echoPermission ||
         instruction === "permission" ||
@@ -115,6 +117,82 @@ for await (const line of createInterface({ input: process.stdin })) {
         promptId = id;
         permissionError = instruction === "permission by id";
         const detail = { title: "Write file: PRIVATE_PATH", kind: "edit" };
+        // The Claude adapter repeats Bash's description and includes the Write
+        // input and diff in the permission request.
+        const description = "Publish fixture branch";
+        const filePath = `${process.cwd()}/fixture.txt`;
+        const toolCall = external
+          ? target === "claude"
+            ? {
+                name: "Bash",
+                status: "pending",
+                title: external,
+                kind: "execute",
+                rawInput: { command: external, description },
+                content: [
+                  {
+                    type: "content",
+                    content: { type: "text", text: description },
+                  },
+                ],
+              }
+            : {
+                title: "Read file",
+                kind: "execute",
+                rawInput: { command: external, cwd: process.cwd() },
+              }
+          : write
+            ? target === "claude"
+              ? {
+                  name: "Write",
+                  status: "pending",
+                  title: "Write fixture.txt",
+                  kind: "edit",
+                  rawInput: { file_path: filePath, content: "PRIVATE_INPUT" },
+                  content: [
+                    {
+                      type: "diff",
+                      path: filePath,
+                      oldText: null,
+                      newText: "PRIVATE_INPUT",
+                    },
+                  ],
+                  locations: [{ path: filePath }],
+                }
+              : {
+                  kind: "edit",
+                  title: "Apply patch",
+                  locations: [{ path: filePath }],
+                }
+            : unknown
+              ? target === "claude"
+                ? {
+                    kind: "other",
+                    name: "mcp__fixture__lookup",
+                    status: "pending",
+                    title: "Look up fixture",
+                    rawInput: {
+                      query: "fixture widget",
+                      token: "PRIVATE_TOKEN",
+                    },
+                  }
+                : {}
+              : { rawInput: { contents: "PRIVATE_INPUT" } };
+        if (unknown && target === "codex") {
+          send({
+            method: "session/update",
+            params: {
+              sessionId,
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "write",
+                title: "Look up fixture",
+                kind: "other",
+                rawInput: { query: "fixture widget", token: "PRIVATE_TOKEN" },
+              },
+            },
+          });
+        }
         if (permissionError) {
           for (const [peer, toolCallId, fields] of [
             [sessionId, "write", { kind: "edit", title: "Edit" }],
@@ -144,23 +222,21 @@ for await (const line of createInterface({ input: process.stdin })) {
             sessionId,
             toolCall: {
               toolCallId: "write",
-              ...(permissionError ? {} : detail),
-              ...(external
-                ? {
-                    title: "Read file",
-                    kind: "execute",
-                    rawInput: { command: external, cwd: process.cwd() },
-                  }
-                : { rawInput: { contents: "PRIVATE_INPUT" } }),
+              ...(permissionError || unknown ? {} : detail),
+              ...toolCall,
             },
             options: [
               {
-                optionId: "allow_once",
+                optionId: target === "claude" ? "allow-once" : "allow_once",
                 name: "Allow PRIVATE_LABEL",
                 kind: "allow_once",
               },
               {
-                optionId: cancelOnRejection ? "cancel" : "deny",
+                optionId: cancelOnRejection
+                  ? "cancel"
+                  : target === "claude"
+                    ? "reject"
+                    : "deny",
                 name: "Deny",
                 kind: "reject_once",
               },

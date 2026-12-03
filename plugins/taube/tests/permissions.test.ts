@@ -28,6 +28,10 @@ const list = `taube sessions permissions ${session} --wait --include-action ${sc
 
 for (const scenario of [
   "user allows",
+  "user allows Claude Bash",
+  "user rejects edit",
+  "user rejects unknown tool",
+  "user rejects truncated command",
   "user cancels",
   "user chooses second refusal",
   "expired",
@@ -62,7 +66,31 @@ for (const scenario of [
       : scenario === "plan mode"
         ? "plan"
         : "default";
-    const opaque = scenario === "missing action";
+    const edit = scenario === "user rejects edit";
+    const unknown = scenario === "user rejects unknown tool";
+    const truncated = scenario === "user rejects truncated command";
+    const preview =
+      edit || truncated || unknown || scenario === "missing action";
+    const shell = {
+      command,
+      cwd: scenario === "different directory" ? "/elsewhere" : cwd,
+      ...(scenario === "user allows Claude Bash"
+        ? { title: command, description: "Publish fixture branch" }
+        : {}),
+    };
+    const action = edit
+      ? { paths: ["/fixture/file.txt"] }
+      : truncated
+        ? { command: `${command} [truncated]`, cwd, truncated: true }
+        : unknown || scenario === "missing action"
+          ? undefined
+          : shell;
+    const toolKind = edit ? "edit" : unknown ? "other" : "execute";
+    const description = edit
+      ? "Write file (edit)\nPaths: /fixture/file.txt"
+      : unknown
+        ? 'Look up fixture (other)\nInput: {"query": "widget"}'
+        : `Run command (execute)\nCommand: ${truncated ? `${command} [truncated]` : command}\nDirectory: ${shell.cwd}`;
     let opened = false;
     on("session.id", () => ({ value: caller }));
     on("session.cwd", () => ({ value: cwd }));
@@ -133,18 +161,11 @@ for (const scenario of [
                     : [
                         {
                           requestId,
-                          toolKind: "execute",
+                          toolKind,
+                          description,
                           toolTitle: "Read",
                           options,
-                          action: opaque
-                            ? undefined
-                            : {
-                                command,
-                                cwd:
-                                  scenario === "different directory"
-                                    ? "/elsewhere"
-                                    : cwd,
-                              },
+                          action,
                         },
                       ],
               }),
@@ -156,7 +177,7 @@ for (const scenario of [
         return { deny: "channel closed or denied" };
       return { value: { result: { stdout: '{"accepted":true}' } } };
     });
-    await $.command.run({
+    const answer = await $.command.run({
       command: "taube-permissions",
       origin: { kind: "composer" },
       presentation: { isFullscreen: true, columns: 100 },
@@ -166,11 +187,11 @@ for (const scenario of [
       "auto allows push",
       "auto denies PR",
       "different directory",
-      "missing action",
       "plan mode",
       "Bash preflight hook",
     ].includes(scenario);
     expect(opened).toBe(!direct);
+    if (direct) expect(answer.text).toContain(description);
     const refuse = scenario === "user chooses second refusal";
     const cancel =
       scenario === "user cancels" || scenario === "persistent option only";
@@ -178,10 +199,14 @@ for (const scenario of [
       expect(commands).toEqual([list, list]);
       const ui = await $.ui.mount(pane);
       expect(await ui.find({ key: `${requestId}:forever` })).toBeUndefined();
+      if (preview)
+        expect(
+          await ui.find({ key: `${requestId}:custom-code` }),
+        ).toBeUndefined();
       await ui.press({
         key: cancel
           ? `cancel-${requestId}`
-          : `${requestId}:${refuse ? "other-no" : "custom-code"}`,
+          : `${requestId}:${preview ? "no" : refuse ? "other-no" : "custom-code"}`,
       });
       await ui.unmount();
       expect(logged[0]).toMatch(
@@ -190,16 +215,18 @@ for (const scenario of [
           : /accepted/,
       );
     }
-    const blocked = [
-      "policy changes",
-      "auto denies PR",
-      "grant tool refuses",
-      "wrong receipt",
-      "different directory",
-      "missing action",
-      "plan mode",
-      "Bash preflight hook",
-    ].includes(scenario);
+    const blocked =
+      preview ||
+      [
+        "policy changes",
+        "auto denies PR",
+        "grant tool refuses",
+        "wrong receipt",
+        "different directory",
+        "missing action",
+        "plan mode",
+        "Bash preflight hook",
+      ].includes(scenario);
     const choice = cancel
       ? "--cancel"
       : blocked
