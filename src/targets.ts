@@ -8,7 +8,12 @@ import {
 } from "./adapter.ts";
 import { readAuth } from "./auth-state.ts";
 import { taubeHome } from "./home.ts";
-import { type Registration, registration, registrations } from "./install.ts";
+import {
+  type Registration,
+  registration,
+  registrationForListing,
+  registrations,
+} from "./install.ts";
 import {
   detectPathAdapter,
   indexPathExecutables,
@@ -91,7 +96,7 @@ async function configuredTargets(): Promise<Target[]> {
 }
 
 async function registryTarget(
-  { id, manifest, installation }: Registration,
+  { id, manifest, installation, configError }: Registration,
   legacyNpx?: string,
   lookup?: Awaited<ReturnType<typeof indexPathExecutables>>,
 ): Promise<Target> {
@@ -107,6 +112,7 @@ async function registryTarget(
     registryId: id,
     manifest,
     installation,
+    configError,
     detected,
     launcher: detected?.name ?? compat?.launcher ?? id,
   };
@@ -114,6 +120,7 @@ async function registryTarget(
 
 export async function findTarget(
   id: string | undefined,
+  { forListing = false } = {},
 ): Promise<Target | undefined> {
   if (!id || !/^[a-z0-9][a-z0-9_-]*$/.test(id)) return;
   const alias: Target | undefined = builtinTargets.find((t) => t.id === id);
@@ -122,7 +129,9 @@ export async function findTarget(
     if (manual) return manual;
   }
   const registryId = alias?.registryId ?? id;
-  const selected = await registration(registryId);
+  const selected = await (forListing ? registrationForListing : registration)(
+    registryId,
+  );
   if (selected) return registryTarget(selected);
   const legacy = alias ?? builtinTargets.find((t) => t.registryId === id);
   const entry = (await catalog()).agents.find((e) => e.id === registryId);
@@ -153,7 +162,11 @@ export async function surfaces(probe?: {
       selected.set(target.id, target);
     }
     for (const t of await configuredTargets())
-      selected.set(t.id, { ...selected.get(t.id), ...t });
+      selected.set(t.id, {
+        ...selected.get(t.id),
+        configError: undefined,
+        ...t,
+      });
     const index = await catalog();
     registryWarning = index.warning;
     const lookup = index.agents.length

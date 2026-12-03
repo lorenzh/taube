@@ -402,6 +402,85 @@ async function invoke(...args: string[]) {
   return JSON.parse(out);
 }
 
+test.each(["empty object", "invalid installation", "invalid JSON"])(
+  "isolates a malformed adapter receipt (%s) from listing and dispatch",
+  async (kind) => {
+    process.env.PATH = dir;
+    const installation = {
+      command: process.execPath,
+      args: [peer, "catalog"],
+      env: {},
+      version: fixture.version,
+    };
+    const validDir = join(dir, "adapters", fixture.id);
+    await mkdir(validDir, { recursive: true });
+    await writeFile(
+      join(validDir, "active.json"),
+      JSON.stringify({ manifest: fixture, installation }),
+    );
+
+    const brokenId = kind === "invalid installation" ? "codex" : "broken-acp";
+    const registryId = brokenId === "codex" ? "codex-acp" : brokenId;
+    const brokenDir = join(dir, "adapters", registryId);
+    await mkdir(brokenDir, { recursive: true });
+    const brokenReceipts = {
+      "empty object": "{}",
+      "invalid installation": JSON.stringify({
+        manifest: { ...fixture, id: registryId },
+        installation: { ...installation, args: 123 },
+      }),
+      "invalid JSON": '{"secret": "receipt contents",',
+    };
+    await writeFile(join(brokenDir, "active.json"), brokenReceipts[kind]);
+
+    const configError = `Invalid adapter registration for ${registryId}.`;
+    const unavailable = {
+      id: brokenId,
+      launcher: { source: "unavailable" },
+      configError,
+    };
+    const find = (list: { targets: { id: string }[] }, id: string) =>
+      list.targets.find((target) => target.id === id);
+    const list = await invoke("surfaces");
+    expect(find(list, fixture.id)).toMatchObject({
+      launcher: { source: "registry-install" },
+    });
+    expect(find(list, brokenId)).toMatchObject(unavailable);
+    const models = await invoke("surfaces", "--models");
+    expect(find(models, fixture.id)).toMatchObject({
+      modelIds: ["fixture/v1"],
+    });
+    const unavailableModels = {
+      ...unavailable,
+      modelIds: null,
+      modelError: configError,
+    };
+    expect(find(models, brokenId)).toMatchObject(unavailableModels);
+    expect(
+      (await invoke("surfaces", brokenId, "--models")).targets,
+    ).toMatchObject([unavailableModels]);
+
+    expect(
+      await invoke(
+        "dispatch",
+        fixture.id,
+        "--prompt",
+        "local fixture",
+        "--output",
+        "json",
+      ),
+    ).toMatchObject({ text: "local fixture", status: "completed" });
+    const failed = await runCli(
+      "dispatch",
+      brokenId,
+      "--prompt",
+      "local fixture",
+    );
+    expect(failed.status).toBe(1);
+    expect(failed.err.trim()).toBe(`taube: ${configError}`);
+  },
+);
+
 test.skipIf(process.platform === "win32")(
   "host-only Codex and Claude dispatch with deployed pins; discovery and registry IDs never invoke npx",
   async () => {

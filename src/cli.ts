@@ -151,7 +151,7 @@ async function showSurfaces(args: string[]) {
     console.log(JSON.stringify({ caller: probeCaller(process.env) }));
     return 0;
   }
-  const target = await findTarget(positionals[0]);
+  const target = await findTarget(positionals[0], { forListing: true });
   if (positionals.length === 1 && values.models && !target)
     throw new Error(
       "Unknown local target. Browse taube surfaces --registry, then run taube adapters add <id>.",
