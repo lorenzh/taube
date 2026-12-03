@@ -287,6 +287,8 @@ npx @losoft/taube auth check codex
 
 The check queries the local target CLI and prints `target`, `authenticated`, and `checkedAt` as JSON. It exits with 0 for a confirmed login and 1 for a confirmed logout. An inconclusive check, such as a missing executable or unavailable service, exits with 1 and reports the reason on stderr. Some Grok Build versions cannot confirm login through their usage command. A successful Grok dispatch then supplies the first confirmation. The previous result remains available in `surfaces`.
 
+Taube stops the status command after 30 seconds and reports the command and time limit on stderr.
+
 A successful dispatch also records `authenticated: true` and refreshes the timestamp. If the adapter explicitly requests authentication, Taube records `false`. Other dispatch failures preserve the previous result. To sign in, use the target CLI.
 
 For Codex, `CODEX_PATH` selects the `codex` executable. If `CODEX_PATH` is unset, Taube looks for `codex` on `PATH`.
