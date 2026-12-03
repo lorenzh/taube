@@ -1,11 +1,13 @@
 ---
 name: taube-docs
-description: Offline Taube CLI and plugin reference. Use when someone asks how to install Taube, choose commands or flags, identify session IDs, interpret a result, or follow up on a running, completed, or failed dispatch.
+description: Taube help and offline CLI, plugin, and session documentation. Use when someone asks about Taube, asks how Taube works or how to install or use it, asks what a command, flag, alias, session ID, ACP session, turn, resume, or error means, or asks how to start or collect without requesting the action. German examples include „Wie funktioniert Taube?“ and „Was ist der Unterschied zwischen Session und Turn?“
 ---
 
 # Taube documentation
 
-Answer usage questions from the guides bundled with this skill. Open them relative to this file. You can read them offline without a checkout or an installed CLI.
+**Open the relevant bundled guide before answering a Taube question.**
+
+Use the paths relative to this file. The guides work without a checkout or an installed CLI. For a question about local behavior, compare the guide with the installed command's help.
 
 | Question | Guide |
 | --- | --- |
@@ -26,6 +28,10 @@ Try dispatch, resume, and continue without caller flags. If Taube returns `calle
 Use the same pair with `sessions list` or `sessions turns` to query saved work for a specific conversation across dispatchers. See [read sessions by caller](references/cli.md#read-sessions-by-caller).
 
 ## Which follow-up command applies?
+
+For a new prompt in an existing conversation, see [dispatch by Taube ID or alias](references/cli.md#send-a-prompt-to-an-existing-conversation). A turn is one prompt and its response. A Taube run has its own journal, and a resume starts a new run in the same ACP conversation.
+
+Use the explicit session commands when the caller wants a specific operation.
 
 | Source status | Command | What happens |
 | --- | --- | --- |
