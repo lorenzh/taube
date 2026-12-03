@@ -18,9 +18,12 @@ export const uuidPattern =
   /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 const overhead = nonceBytes + tagBytes + receiptBytes;
 const deadlineMs = 5_000;
-const closedMessage = "Session is not accepting follow-up messages.";
-const unknownDelivery = "No queue receipt was received; delivery is unknown.";
+
 export type FollowUp = { type: "message"; text: string } | { type: "compact" };
+type SessionRequest = FollowUp | { type: "stop" };
+// Invalid UTF-8 keeps this control frame distinct from every text prompt.
+const stopPayload = Buffer.from([0xff]);
+
 type Acceptance = boolean | "unsupported";
 
 function endpointPath(id: string) {
@@ -51,10 +54,21 @@ function validateText(text: string) {
     throw new Error("Follow-up messages require non-empty text.");
 }
 
+function decodeRequest(payload: Buffer): SessionRequest {
+  if (payload.equals(stopPayload)) return { type: "stop" };
+  if (!payload.length) return { type: "compact" };
+  const text = new TextDecoder("utf-8", {
+    fatal: true,
+    ignoreBOM: true,
+  }).decode(payload);
+  validateText(text);
+  return { type: "message", text };
+}
+
 export async function openSessionChannel(
   id: string,
   accept: (
-    request: FollowUp,
+    request: SessionRequest,
     messageId: string,
   ) => Acceptance | Promise<Acceptance>,
 ) {
@@ -106,16 +120,7 @@ export async function openSessionChannel(
           decipher.update(bytes.subarray(nonceBytes, -tagBytes)),
           decipher.final(),
         ]);
-        const text = new TextDecoder("utf-8", {
-          fatal: true,
-          ignoreBOM: true,
-        }).decode(plain.subarray(receiptBytes));
-        // A receipt with no payload requests compact. Text sends always have
-        // a nonempty payload, including when their text is literally "/compact".
-        const request: FollowUp = text
-          ? { type: "message", text }
-          : { type: "compact" };
-        if (request.type === "message") validateText(request.text);
+        const request = decodeRequest(plain.subarray(receiptBytes));
         // Once accept runs, shutdown must allow this response to flush.
         incoming.delete(socket);
         const messageId = randomUUID();
@@ -164,6 +169,7 @@ export async function openSessionChannel(
           key: key.toString("hex"),
           trackedReceipts: true,
           compactRequests: true,
+          stopRequests: true,
         }),
         { mode: 0o600, flag: "wx" },
       );
@@ -199,13 +205,26 @@ export function compactSession(id: string) {
   return sendFollowUp(id, { type: "compact" });
 }
 
-async function sendFollowUp(id: string, request: FollowUp) {
+export function stopSession(id: string) {
+  return sendFollowUp(id, { type: "stop" });
+}
+
+async function sendFollowUp(id: string, request: SessionRequest) {
+  const closedMessage =
+    request.type === "stop"
+      ? "Session is not accepting stop requests."
+      : "Session is not accepting follow-up messages.";
+  const unknownDelivery =
+    request.type === "stop"
+      ? "No stop receipt was received; acceptance is unknown."
+      : "No queue receipt was received; delivery is unknown.";
   const path = endpointPath(id);
   if (request.type === "message") validateText(request.text);
   let port: number;
   let key: Buffer;
   let tracked: boolean;
   let compactRequests: boolean;
+  let stopRequests: boolean;
   try {
     await checkDirectory(join(taubeHome(), "channels"));
     const endpoint = JSON.parse(await readFile(path, "utf8"));
@@ -220,6 +239,7 @@ async function sendFollowUp(id: string, request: FollowUp) {
     port = endpoint.port;
     key = Buffer.from(endpoint.key, "hex");
     tracked = endpoint.trackedReceipts === true;
+    stopRequests = endpoint.stopRequests === true && tracked;
     compactRequests = endpoint.compactRequests === true && tracked;
   } catch {
     throw new FollowUpNotAccepted(closedMessage);
@@ -227,15 +247,24 @@ async function sendFollowUp(id: string, request: FollowUp) {
   if (request.type === "compact" && !compactRequests)
     throw new Error("This session runner does not support compact requests.");
 
+  if (request.type === "stop" && !stopRequests)
+    throw new Error("This session runner does not support stop requests.");
+
   // A stale port can belong to another listener. Only the session owner can
-  // decrypt the message and return its random receipt after queuing the text.
+  // decrypt the request and return its random receipt.
   const nonce = randomBytes(nonceBytes);
   const receipt = randomBytes(receiptBytes);
   const cipher = createCipheriv("aes-256-gcm", key, nonce);
+  const payload =
+    request.type === "message"
+      ? Buffer.from(request.text)
+      : request.type === "stop"
+        ? stopPayload
+        : Buffer.alloc(0);
   const body = Buffer.concat([
     nonce,
     cipher.update(receipt),
-    cipher.update(request.type === "message" ? request.text : "", "utf8"),
+    cipher.update(payload),
     cipher.final(),
     cipher.getAuthTag(),
   ]);
@@ -269,7 +298,11 @@ async function sendFollowUp(id: string, request: FollowUp) {
           resolve(messageId);
         if (reply[0] === 0)
           reject(
-            new FollowUpNotAccepted("Session declined the follow-up message."),
+            new FollowUpNotAccepted(
+              request.type === "stop"
+                ? "Session declined the stop request."
+                : "Session declined the follow-up message.",
+            ),
           );
         if (reply[0] === 2 && request.type === "compact")
           reject(

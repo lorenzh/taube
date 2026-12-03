@@ -19,6 +19,7 @@ import {
   openSessionChannel,
   removeSessionEndpoint,
   sendSessionMessage,
+  stopSession,
 } from "../src/session-channel.ts";
 import { openTurnJournal } from "../src/turn-journal.ts";
 
@@ -173,6 +174,7 @@ test("a stale port receives no plaintext and cannot forge a queue receipt", asyn
     expect(failure).toBeInstanceOf(Error);
     expect(failure).not.toBeInstanceOf(FollowUpNotAccepted);
     expect(failure.message).toContain("delivery is unknown");
+    await expect(stopSession(id)).rejects.toThrow("acceptance is unknown");
     const captured = Buffer.concat(bytes);
     expect(captured.length).toBeGreaterThan(Buffer.byteLength(text));
     expect(captured.includes(text)).toBe(false);

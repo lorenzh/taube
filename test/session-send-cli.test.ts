@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { sendSessionMessage } from "../src/session-channel.ts";
 import type { SessionRecord } from "../src/sessions.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 
@@ -778,3 +779,88 @@ test("dispatch queues exactly once on a running alias in its caller conversation
   ).toHaveLength(2);
   expect(await sessions()).toHaveLength(1);
 });
+
+test.each(["json", "text"] as const)(
+  "sessions stop interrupts the foreground process and preserves its %s output",
+  async (output) => {
+    await configureAdapter("partial");
+    const { running, session } = await startHeldDispatch(
+      output,
+      "--request-id",
+      "work",
+    );
+    const previousHome = process.env.LOSOFT_TAUBE_HOME;
+    process.env.LOSOFT_TAUBE_HOME = state;
+    const queued = [];
+    try {
+      for (let n = 0; n < 16; n++)
+        queued.push(await sendSessionMessage(session.id, `pending ${n}`));
+      await expect(sendSessionMessage(session.id, "overflow")).rejects.toThrow(
+        "declined",
+      );
+    } finally {
+      if (previousHome === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+      else process.env.LOSOFT_TAUBE_HOME = previousHome;
+    }
+    const stop = ["sessions", "stop", "--request-id", "work"];
+    const foreign = await runCli(stop, { dispatcher: "other" });
+    expect(foreign.status).toBe(1);
+    expect(foreign.out).toBe("");
+    const accepted = await runCli([...stop, "--dispatcher", owner]);
+    expect(accepted.status, accepted.err).toBe(0);
+    expect(JSON.parse(accepted.out)).toEqual({
+      sessionId: session.id,
+      status: "stopping",
+    });
+    const ended = await result(running);
+    expect(ended.status).toBe(130);
+    if (output === "json") {
+      expect(JSON.parse(ended.out)).toMatchObject({
+        sessionId: session.id,
+        status: "interrupted",
+        exitCode: 130,
+        text: "partial reply",
+      });
+    } else expect(ended.out).toBe("partial reply");
+    const final = await history(session.id);
+    expect(final.turns).toMatchObject([
+      {
+        status: "interrupted",
+        response: "partial reply",
+        stopReason: "cancelled",
+      },
+    ]);
+    expect(final.messages).toEqual(
+      queued.map((messageId) => ({
+        messageId,
+        status: "discarded",
+        turnNumber: null,
+      })),
+    );
+  },
+  15_000,
+);
+
+test("stop rejects a runner without the capability and preserves its completed result", async () => {
+  const { running, session } = await startHeldDispatch("json");
+  const path = join(state, "channels", `${session.id}.json`);
+  const descriptor = JSON.parse(await readFile(path, "utf8"));
+  delete descriptor.stopRequests;
+  await writeFile(path, JSON.stringify(descriptor));
+  const stop = ["sessions", "stop", session.id, "--all"];
+  const unsupported = await runCli(stop);
+  expect(unsupported.status).toBe(1);
+  expect(unsupported.out).toBe("");
+  expect(unsupported.err).toContain("does not support stop");
+  await writeFile(release, "");
+  expect((await result(running)).status).toBe(0);
+  const completed = await runCli(stop);
+  expect(completed.status).toBe(1);
+  expect(completed.out).toBe("");
+  expect(completed.err).toContain("is completed");
+  await expectExchange(session, [initialPrompt]);
+  expect((await sessions())[0]).toMatchObject({
+    status: "completed",
+    exitCode: 0,
+  });
+}, 15_000);

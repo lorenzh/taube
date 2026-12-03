@@ -6,7 +6,7 @@ const release = process.env.TAUBE_TEST_SEND_RELEASE;
 if (!trace || !release) throw new Error("Missing session fixture paths");
 
 const sessionId = crypto.randomUUID();
-const compactMode = process.argv[2];
+const mode = process.argv[2];
 let heldPrompt: number | undefined;
 let barrier: ReturnType<typeof setInterval> | undefined;
 
@@ -40,17 +40,21 @@ function usage(used: number) {
   });
 }
 
-function finish(id: number, instruction: string, stopReason = "end_turn") {
+function chunk(text: string) {
   send({
     method: "session/update",
     params: {
       sessionId,
       update: {
         sessionUpdate: "agent_message_chunk",
-        content: { type: "text", text: `[${instruction}]` },
+        content: { type: "text", text },
       },
     },
   });
+}
+
+function finish(id: number, instruction: string, stopReason = "end_turn") {
+  chunk(`[${instruction}]`);
   send({ id, result: { stopReason } });
 }
 
@@ -62,10 +66,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case "session/new":
       log({ method, sessionId, cwd: params.cwd });
-      if (compactMode === "early") {
+      if (mode === "early") {
         commands(["compact"]);
         commands([], "foreign");
-      } else if (compactMode === "withdrawn") {
+      } else if (mode === "withdrawn") {
         commands(["compact"]);
         commands(["compact-extra"]);
         commands(["compact"], "foreign");
@@ -83,11 +87,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       ) {
         const initial = instruction === "hold initial turn";
         const gate = initial ? release : `${release}-next`;
-        if (initial && compactMode) {
-          if (compactMode === "late") commands(["compact"]);
-          commands(compactMode === "withdrawn" ? ["compact"] : [], "foreign");
+        if (initial && mode && mode !== "partial") {
+          if (mode === "late") commands(["compact"]);
+          commands(mode === "withdrawn" ? ["compact"] : [], "foreign");
           usage(800);
         }
+        if (mode === "partial") chunk("partial reply");
         heldPrompt = id;
         barrier = setInterval(() => {
           if (!existsSync(gate)) return;
@@ -98,7 +103,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         barrier.unref();
       } else {
         if (instruction === "withdraw compact") commands([]);
-        if (instruction === "/compact" && compactMode === "early") usage(143);
+        if (instruction === "/compact" && mode === "early") usage(143);
         finish(
           id,
           instruction,
