@@ -15,6 +15,7 @@ let promptId: number | undefined;
 let permissionError = false;
 let echoPermission = false;
 let stopPendingPermission = false;
+let cancelOnRejection = false;
 
 function send(message: object) {
   writeSync(1, `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
@@ -92,6 +93,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "session/prompt": {
       const instruction = params.prompt[0].text;
       stopPendingPermission = instruction === "stop caller permission";
+      cancelOnRejection = instruction === "cancel on reject";
       // These strings are ACP data only. The fixture never launches either tool.
       const external =
         instruction === "push permission" ||
@@ -103,6 +105,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       echoPermission =
         !!external ||
         instruction === "caller permission" ||
+        cancelOnRejection ||
         stopPendingPermission;
       if (
         echoPermission ||
@@ -156,7 +159,20 @@ for await (const line of createInterface({ input: process.stdin })) {
                 name: "Allow PRIVATE_LABEL",
                 kind: "allow_once",
               },
-              { optionId: "deny", name: "Deny", kind: "reject_once" },
+              {
+                optionId: cancelOnRejection ? "cancel" : "deny",
+                name: "Deny",
+                kind: "reject_once",
+              },
+              ...(cancelOnRejection
+                ? [
+                    {
+                      optionId: "deny_always",
+                      name: "Always deny",
+                      kind: "reject_always",
+                    },
+                  ]
+                : []),
             ],
           },
         });
@@ -167,6 +183,21 @@ for await (const line of createInterface({ input: process.stdin })) {
       } else if (instruction === "wait" || instruction === "text-only push") {
         promptId = id;
         chunk(instruction === "wait" ? "ready" : "May I run git push?");
+      } else if (instruction === "/model alternate") {
+        selections.model = "alternate";
+        selections.reasoning_effort = "high";
+        send({
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: "config_option_update",
+              configOptions: options(),
+            },
+          },
+        });
+        while (!existsSync("release")) await delay(10);
+        send({ id, result: { stopReason: "end_turn" } });
       } else if (instruction === "context window") {
         chunk("ready");
         while (!existsSync("report-context")) await delay(10);
@@ -247,6 +278,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         if (echoPermission) chunk(JSON.stringify(result.outcome));
         else if (result?.outcome?.outcome !== "cancelled")
           throw new Error("Expected cancellation");
+        const rejected =
+          cancelOnRejection &&
+          ["cancel", "deny_always"].includes(result.outcome.optionId);
         send(
           permissionError
             ? {
@@ -256,7 +290,10 @@ for await (const line of createInterface({ input: process.stdin })) {
             : {
                 id: promptId,
                 result: {
-                  stopReason: stopPendingPermission ? "cancelled" : "end_turn",
+                  stopReason:
+                    stopPendingPermission || rejected
+                      ? "cancelled"
+                      : "end_turn",
                 },
               },
         );

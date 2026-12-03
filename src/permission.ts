@@ -18,7 +18,10 @@ export function parsePermissionMode(
 
 type ToolSummary = { toolKind?: ToolKind; toolTitle?: string };
 export type DispatchFailure =
-  | ({ code: "permission_required"; acpErrorCode?: number } & ToolSummary)
+  | ({
+      code: "permission_required" | "permission_rejected";
+      acpErrorCode?: number;
+    } & ToolSummary)
   | { code: "mode_unavailable" | "mode_unconfirmed"; acpErrorCode?: number };
 
 export class ModeError extends Error {

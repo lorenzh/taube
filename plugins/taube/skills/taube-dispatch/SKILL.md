@@ -59,7 +59,7 @@ Add `--any` to handle results as they arrive. Process every returned terminal re
 
 If the shell tool yields a command session for a still-running waiter, resume that same command session on this turn until the wait returns. A shell time slice gives you a handle to the running command. Completion arrives through the waiter's output.
 
-Use `sessions send --request-id NAME` for a targeted follow-up and `sessions turns --request-id NAME` for earlier turns. Match a follow-up receipt's `messageId` to its turn, or check `messages` for queued or discarded delivery. Report `selection.confirmed` as the selected adapter option. When present, `reportedModel` identifies the concrete model reported for the turn.
+Use `sessions send --request-id NAME` for a targeted follow-up and `sessions turns --request-id NAME` for earlier turns. Match a follow-up receipt's `messageId` to its turn, or check `messages` for queued or discarded delivery. Later turns respect model and effort changes made in the conversation. Report the latest adapter selection from `selection.confirmed`. When present, `reportedModel` identifies the concrete model reported for the turn.
 
 Done when the foreground dispatch returns, the detached wait has started, or Taube reports a dispatch error. Registration alone suffices only for an explicitly start-only request.
 
@@ -87,9 +87,11 @@ For an authorized editing task in Claude, `--accept-edits` requests Claude’s n
 
 When the calling host’s policy permits delegated permission decisions, use `--permission-mode caller`. In a Claude Code terminal with the native Taube plugin, review a live request with `/taube-permissions SESSION_ID [DISPATCHER]`. Follow-ups inherit the source run’s mode. Use `--permission-mode caller` or `--permission-mode deny` to change it when starting a new run. Review any new requests using that run’s Taube ID.
 
+In caller permission mode, `permission_rejected` means the caller selected a reject option and the adapter ended that turn with `cancelled`. If the adapter continues after the rejection, use the eventual run outcome.
+
 ## 3. Report the result
 
-For a foreground dispatch, read the result when the command exits. For detached work, check each terminal record’s status and exit code, then read `result.text` when available. If you need details, open `sessions turns` in the same scope. Report the result and the agent’s verification. Report failures with the available error or stop reason.
+For a foreground dispatch, read the result when the command exits. For detached work, check each terminal record’s status and exit code, then read `result.text` when available. If you need details, open `sessions turns` in the same scope. Report the result and the agent’s verification. For a failed or interrupted run, report the record’s `error` when present, or use the available stop reason.
 
 Done when the caller has each requested job’s terminal outcome and available result, or the concrete error preventing collection. For an explicitly start-only request, report the registration receipts.
 
