@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">Taube</title>
+  <g transform="translate(256 256) scale(1.65) translate(-107.5 -123)" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="currentColor" d="M 141 117
+      C 130 109 134 86 103 68
+      C 77 53 60 35 52 11
+      C 48 -2 31 18 37 40
+      C 39 48 44 54 49 58
+      M 37 44
+      C 33 39 29 38 26 44
+      C 16 62 29 84 48 93
+      M 35 85
+      C 26 81 22 91 27 103
+      C 33 117 47 127 62 127
+      M 47 123
+      C 36 137 67 156 94 154
+      C 100 154 104 153 109 151
+      M 98 154
+      C 81 172 55 174 32 172
+      C 19 171 10 170 7 180
+      C 3 196 23 202 59 186
+      M 21 196
+      C 7 199 7 216 20 220
+      C 31 224 47 215 62 202
+      M 36 219
+      C 26 227 30 239 43 239
+      C 62 239 71 221 81 206
+      C 88 196 96 190 111 190
+      C 146 190 165 171 175 141
+      C 181 121 184 102 209 98
+      C 200 93 198 82 184 82
+      C 160 82 154 109 141 117
+      Q 145 120 149 120"/>
+    <path stroke="currentColor" d="M 45 64 C 51 79 72 97 96 99
+      M 53 103 C 62 114 77 122 93 122"/>
+  </g>
+</svg>
