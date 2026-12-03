@@ -1,47 +1,30 @@
-name: Prepare patch and publish npm package
+name: Release
 
 on:
   push:
     branches: [main]
-  pull_request_target:
-    branches: [main]
-    types: [opened, reopened, synchronize, edited]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Bump for the next release
+        type: choice
+        options: [patch, minor, major]
+        default: patch
 
 permissions: {}
+concurrency:
+  group: release-main
+  queue: max
 
 jobs:
-  prepare:
-    if: github.event_name == 'pull_request_target'
-    concurrency:
-      group: prepare-patch-${{ github.event.number }}
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: read
-      actions: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.2
-      - name: Prepare the patch from the trusted base
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.number }}
-        run: bun .github/scripts/prepare-patch.ts
-
-  pack:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  classify:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: read
     outputs:
-      changed: ${{ steps.compare.outputs.changed }}
-      integrity: ${{ steps.compare.outputs.integrity }}
+      version: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,50 +33,58 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+      - name: Identify a merged release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun .github/scripts/release-pr.ts classify "$GITHUB_SHA"
+
+  pack:
+    needs: classify
+    if: needs.classify.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      integrity: ${{ steps.pack.outputs.integrity }}
+      version: ${{ needs.classify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
       - uses: actions/setup-node@v4
         with:
           node-version: 24.16.0
-      - name: Build and compare both npm tarballs
-        id: compare
+      - name: Build, pack, and test the release tarball
+        id: pack
         env:
-          BEFORE: ${{ github.event.before }}
+          VERSION: ${{ needs.classify.outputs.version }}
         run: |
-          git worktree add --detach "$RUNNER_TEMP/before" "$BEFORE"
-          for revision in before after; do
-            source="$GITHUB_WORKSPACE"
-            if [[ "$revision" == before ]]; then source="$RUNNER_TEMP/before"; fi
-            out="$RUNNER_TEMP/$revision-pack"
-            mkdir "$out"
-            (cd "$source" && bun install --frozen-lockfile --ignore-scripts && bun run build && npm pack --ignore-scripts --pack-destination "$out")
-            mv "$out"/*.tgz "$out/taube.tgz"
-            tar -xzf "$out/taube.tgz" -C "$out"
-            bun .github/scripts/normalize-payload.ts "$out/package"
-          done
-          if git diff --no-index --quiet "$RUNNER_TEMP/before-pack/package" "$RUNNER_TEMP/after-pack/package"; then
-            echo 'The npm package has no release changes.'
-            exit 0
-          else
-            [[ $? == 1 ]]
-          fi
-          archive="$RUNNER_TEMP/after-pack/taube.tgz"
+          [[ "$(jq -er .version package.json)" == "$VERSION" ]]
+          out="$RUNNER_TEMP/release"
+          mkdir "$out"
+          bun install --frozen-lockfile --ignore-scripts
+          bun run build
+          npm pack --ignore-scripts --pack-destination "$out"
+          archive="$RUNNER_TEMP/taube.tgz"
+          mv "$out"/*.tgz "$archive"
           smoke="$RUNNER_TEMP/consumer"
           npm install --prefix "$smoke" --ignore-scripts --no-audit --no-fund "$archive"
           "$smoke/node_modules/.bin/taube" surfaces | jq -e '[.targets[].id] == ["codex", "claude", "grok"]'
           echo "integrity=sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)" >> "$GITHUB_OUTPUT"
-          echo 'changed=true' >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
-        if: steps.compare.outputs.changed == 'true'
         with:
           name: taube-npm-${{ github.sha }}
-          path: ${{ runner.temp }}/after-pack/taube.tgz
+          path: ${{ runner.temp }}/taube.tgz
           if-no-files-found: error
           overwrite: true
 
   publish:
-    outputs:
-      version: ${{ steps.registry.outputs.version }}
     needs: pack
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.pack.outputs.changed == 'true'
+    if: needs.pack.result == 'success'
     runs-on: ubuntu-latest
     concurrency:
       group: publish-taube-npm
@@ -118,28 +109,57 @@ jobs:
         working-directory: ${{ runner.temp }}/publish
         env:
           INTEGRITY: ${{ needs.pack.outputs.integrity }}
+          EXPECTED_VERSION: ${{ needs.pack.outputs.version }}
         run: node "$GITHUB_WORKSPACE/.github/scripts/publish-npm.ts"
 
   release:
-    needs: publish
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.publish.result == 'success'
+    needs: [classify, publish]
+    if: needs.publish.result == 'success'
     runs-on: ubuntu-latest
-    concurrency:
-      group: release-taube-github
-      queue: max
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
       - uses: actions/setup-node@v4
         with:
           node-version: 24.16.0
-      - name: Release the verified npm version
+      - name: Publish the approved release notes
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.publish.outputs.version }}
-        run: node .github/scripts/github-release.ts
+          VERSION: ${{ needs.classify.outputs.version }}
+        run: |
+          RELEASE_NOTES=$(bun .github/scripts/release-pr.ts notes "$GITHUB_SHA")
+          export RELEASE_NOTES
+          node .github/scripts/github-release.ts
+
+  sync:
+    needs: [classify, release]
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+        (github.event_name == 'workflow_dispatch' ||
+        (needs.classify.result == 'success' &&
+        (needs.classify.outputs.version == '' || needs.release.result == 'success'))) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - name: Refresh the release pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP: ${{ inputs.bump }}
+        run: bun .github/scripts/release-pr.ts sync "$BUMP"

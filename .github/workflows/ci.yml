@@ -24,23 +24,29 @@ jobs:
     name: Build and test
     runs-on: ubuntu-latest
     steps:
-      - name: Identify the base commit
+      - name: Identify the pull request and base
         id: base
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ inputs.pull_request }}
-          HEAD_SHA: ${{ inputs.head_sha }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR: ${{ inputs.pull_request || github.event.number }}
+          HEAD_SHA: ${{ inputs.head_sha || github.event.pull_request.head.sha }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            base="$PR_BASE"
-          else
-            [[ "$GITHUB_REF" == refs/heads/main && "$PR" =~ ^[1-9][0-9]*$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
-            base=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" | jq -er \
-              --arg sha "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" \
-              'select(.state == "open" and .base.ref == "main" and .head.repo.full_name == $repo and .head.sha == $sha) | .base.sha')
+          [[ "$PR" =~ ^[1-9][0-9]*$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
+          base=$(jq -er --arg sha "$HEAD_SHA" '
+            select(.state == "open" and .base.ref == "main" and .head.sha == $sha)
+            | .base.sha | select(test("^[0-9a-f]{40}$"))
+          ' <<< "$pr")
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main ]]
+            jq -e --arg repo "$GITHUB_REPOSITORY" '.head.repo.full_name == $repo' <<< "$pr" >/dev/null
+          fi
+          kind=change
+          if jq -e --arg repo "$GITHUB_REPOSITORY" '.head.ref == "release/next" and .head.repo.full_name == $repo and .user.login == "github-actions[bot]"' <<< "$pr" >/dev/null; then
+            kind=release
           fi
           echo "sha=$base" >> "$GITHUB_OUTPUT"
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.head_sha || github.sha }}
@@ -52,17 +58,19 @@ jobs:
       - name: Check release versions, build, lint, type-check and test
         env:
           BASE_SHA: ${{ steps.base.outputs.sha }}
+          HEAD_SHA: ${{ inputs.head_sha || github.event.pull_request.head.sha }}
+          PR_KIND: ${{ steps.base.outputs.kind }}
         run: |
           if ! git merge-base --is-ancestor "$BASE_SHA" HEAD; then
             echo "Update the PR branch from main and push it to run CI against the current base."
             exit 1
           fi
-          base_version=$(git show "${BASE_SHA}:package.json" | jq -er .version)
           # Run contributor code without runner credentials, command files or cache access.
           docker run --rm -v "$PWD:/project" -v "$(command -v bun):/usr/local/bin/bun:ro" \
-            -w /project -e BASE_VERSION="$base_version" \
+            -w /project -e BASE_SHA -e HEAD_SHA -e PR_KIND \
             node:24-bookworm sh -ec '
-              bun scripts/version.ts check "$BASE_VERSION"
+              git config --global --add safe.directory /project
+              bun .github/scripts/release-pr.ts verify "$BASE_SHA" "$HEAD_SHA" "$PR_KIND"
               bun install --frozen-lockfile
               bun run build
               bun run check
