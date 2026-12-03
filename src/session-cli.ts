@@ -25,7 +25,7 @@ import {
   matchesStatus,
   type SessionRecord,
 } from "./sessions.ts";
-import { targets } from "./targets.ts";
+import { findTarget, type Target } from "./targets.ts";
 
 function findDispatcherProject(cwd: string): Promise<string> {
   const env = taubeChildEnv();
@@ -168,6 +168,7 @@ async function runResumedSession(
   output: "text" | "json",
   dispatcher: string | null,
   provenance: DispatchProvenance,
+  selectedTarget?: Target,
 ) {
   if (source.status === "running")
     throw new Error("Cannot resume a running session.");
@@ -175,7 +176,7 @@ async function runResumedSession(
     throw new Error("The source has no ACP session ID.");
   if (!isAbsolute(source.cwd))
     throw new Error("The source has no absolute working directory.");
-  const target = targets.find(({ id }) => id === source.target);
+  const target = selectedTarget ?? (await findTarget(source.target));
   if (!target) throw new Error(`Unknown source target: ${source.target}.`);
   const { runDirectAcp } = await import("./direct-acp.ts");
   return runDirectAcp(target, {
@@ -269,7 +270,7 @@ export async function dispatchToSession(
   output: "text" | "json",
   dispatcher: string | null,
   provenance: DispatchProvenance,
-  target?: string,
+  target?: Target,
   byAlias = false,
 ) {
   try {
@@ -279,9 +280,9 @@ export async function dispatchToSession(
       );
     const aliasScope = byAlias ? provenance : undefined;
     let source = await latestFollowUpSource(dispatcher, id, aliasScope);
-    if (target !== undefined && source.target !== target)
+    if (target !== undefined && source.target !== target.id)
       throw new Error(
-        `Session ${id} uses ${source.target}, expected ${target}.`,
+        `Session ${id} uses ${source.target}, expected ${target.id}.`,
       );
     const prompt = await readPrompt(promptInput);
     // The run can finish or be resumed while the caller writes to stdin.
@@ -312,6 +313,7 @@ export async function dispatchToSession(
       output,
       dispatcher,
       provenance,
+      target,
     );
   } catch (error) {
     if (output === "json") printPreflightFailure(error);

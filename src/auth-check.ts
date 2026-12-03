@@ -2,9 +2,9 @@ import { execFile } from "node:child_process";
 import { stripVTControlCharacters } from "node:util";
 import { recordAuth } from "./auth-state.ts";
 import { taubeChildEnv } from "./home.ts";
-import type { Target } from "./targets.ts";
+import type { BuiltinId } from "./targets.ts";
 
-function probe(target: Target["id"], command: string, args: string[]) {
+function probe(target: BuiltinId, command: string, args: string[]) {
   return new Promise<{ code: number; stdout: string; stderr: string }>(
     (resolve, reject) => {
       const child = execFile(
@@ -48,7 +48,7 @@ function jsonObject(output: string): Record<string, unknown> | undefined {
 }
 
 function authenticated(
-  target: Target["id"],
+  target: BuiltinId,
   code: number,
   stdout: string,
   stderr: string,
@@ -96,8 +96,8 @@ function authenticated(
   if (lines.some((line) => /^logged in using\s+/i.test(line))) return true;
 }
 
-export async function checkAuth(target: Target["id"]) {
-  const commands: Record<Target["id"], [string, ...string[]]> = {
+export async function checkAuth(target: BuiltinId) {
+  const commands: Record<BuiltinId, [string, ...string[]]> = {
     codex: [process.env.CODEX_PATH ?? "codex", "login", "status"],
     claude: ["claude", "auth", "status", "--json"],
     grok: ["grok", "usage", "--json"],
