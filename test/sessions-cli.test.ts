@@ -137,6 +137,7 @@ test("concurrent dispatchers see their own running sessions by default", async (
       {
         id: expect.any(String),
         acpSessionId: expect.any(String),
+        permissionMode: "deny",
         selection: {
           requested: { model: null, effort: null },
           confirmed: { model: "standard", effort: "low" },

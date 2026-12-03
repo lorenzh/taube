@@ -70,7 +70,7 @@ function start(
     stdin: new Blob([input]),
     stdout,
     stderr,
-    timeout: 10000,
+    timeout: 30_000,
   });
   children.push(child);
   const result = child.exited.then(async (code) => ({
@@ -120,8 +120,12 @@ async function trace() {
     .split("\n")
     .map((line) => JSON.parse(line));
 }
-async function waitFor(method: string, lastDispatcher?: string) {
-  const until = Date.now() + 5000;
+async function waitFor(
+  method: string,
+  lastDispatcher?: string,
+  timeout = 5000,
+) {
+  const until = Date.now() + timeout;
   while (Date.now() < until) {
     const event = (await trace()).find(
       (e) => e.method === method && e.dispatcher !== lastDispatcher,
@@ -144,6 +148,157 @@ const recordByRequest = (dispatcher: string, requestId: string) =>
     ),
     "utf8",
   );
+
+test.each(["--session", "--alias", "resume", "continue"])(
+  "%s inherits the source permission mode and records an explicit override",
+  async (form) => {
+    if (form === "continue") await configure("fail-turn");
+    const source = await dispatch(
+      "--permission-mode",
+      "caller",
+      ...(form === "--alias" ? ["--alias", "review"] : []),
+    );
+    const status = form === "continue" ? "failed" : "completed";
+    expect(source.status).toBe(status);
+    const followUp = (id: string, ...args: string[]) => {
+      const prompt = ["--prompt", "next", ...args];
+      if (form === "resume") return json(resume(id, ...prompt));
+      if (form === "continue") return json(continueRun(id, ...prompt));
+      return json([
+        "dispatch",
+        form,
+        form === "--alias" ? "review" : id,
+        "--output",
+        "json",
+        ...prompt,
+      ]);
+    };
+    const inherited = await followUp(source.sessionId);
+    const overridden = await followUp(
+      inherited.sessionId,
+      "--permission-mode",
+      "deny",
+    );
+    expect(inherited.status).toBe(status);
+    expect(overridden.status).toBe(status);
+    const listed = await start(["sessions", "list"]).result;
+    expect(listed.code, listed.err).toBe(0);
+    const { sessions } = JSON.parse(listed.out);
+    for (const [run, mode, parent] of [
+      [source, "caller", undefined],
+      [inherited, "caller", source.sessionId],
+      [overridden, "deny", inherited.sessionId],
+    ]) {
+      expect(
+        sessions.find((entry: SessionRecord) => entry.id === run.sessionId),
+      ).toMatchObject({ permissionMode: mode });
+      expect(run.resumedFromSessionId).toBe(parent);
+    }
+  },
+);
+
+test("continue can answer a permission request after a caller-mode failure", async () => {
+  const initial = await start(
+    [
+      "dispatch",
+      "claude",
+      "--detach",
+      "--prompt",
+      "request permission",
+      "--permission-mode",
+      "caller",
+    ],
+    "",
+    cliEnv(),
+  ).result;
+  expect(initial.code, initial.err).toBe(0);
+  const initialId = JSON.parse(initial.out).sessionId;
+  async function pendingPermission(id: string) {
+    const pending = await start(["sessions", "permissions", id, "--wait"])
+      .result;
+    expect(pending.code, pending.err).toBe(0);
+    const { requests } = JSON.parse(pending.out);
+    expect(requests).toHaveLength(1);
+    return requests[0].requestId as string;
+  }
+  const first = await pendingPermission(initialId);
+  const conflicting = await start([
+    "dispatch",
+    "--session",
+    initialId,
+    "--prompt",
+    "queued",
+    "--permission-mode",
+    "deny",
+  ]).result;
+  expect(conflicting.code).toBe(1);
+  expect(conflicting.err).toContain("running session");
+  const cancel = await start([
+    "sessions",
+    "permission",
+    initialId,
+    first,
+    "--cancel",
+  ]).result;
+  expect(cancel.code, cancel.err).toBe(0);
+  const failed = await start([
+    "sessions",
+    "wait",
+    initialId,
+    "--timeout-ms",
+    "5000",
+  ]).result;
+  expect(failed.code, failed.err).toBe(0);
+  expect(JSON.parse(failed.out).sessions[0]).toMatchObject({
+    id: initialId,
+    status: "failed",
+    permissionMode: "caller",
+    failure: { code: "permission_required" },
+  });
+
+  const retry = start(continueRun(initialId, "--prompt", "request permission"));
+  await waitFor("session/load", undefined, 15_000);
+  const listed = await start(["sessions", "list", "--status", "running"])
+    .result;
+  expect(listed.code, listed.err).toBe(0);
+  const { sessions } = JSON.parse(listed.out);
+  expect(sessions).toHaveLength(1);
+  const nextId = sessions[0].id;
+  const requestId = await pendingPermission(nextId);
+  const allow = await start([
+    "sessions",
+    "permission",
+    nextId,
+    requestId,
+    "--option",
+    "once",
+  ]).result;
+  expect(allow.code, allow.err).toBe(0);
+  const completed = await retry.result;
+  expect(completed.code, completed.err).toBe(0);
+  expect(JSON.parse(completed.out)).toMatchObject({
+    sessionId: nextId,
+    resumedFromSessionId: initialId,
+    text: "request permissionselected",
+  });
+});
+
+test("follow-ups of older records without a permission mode default to deny", async () => {
+  const source = await dispatch();
+  const stored = JSON.parse(await record(source.sessionId));
+  delete stored.session.permissionMode;
+  await writeFile(
+    join(state, "sessions", `${source.sessionId}.json`),
+    JSON.stringify(stored),
+  );
+  const next = await json(
+    resume(source.sessionId, "--prompt", "request permission"),
+  );
+  expect(next.failure.code).toBe("permission_required");
+  expect(JSON.parse(await record(next.sessionId)).session.permissionMode).toBe(
+    "deny",
+  );
+});
 
 test.each(["resume", "continue"])(
   "%s validates the invoking caller and accepts a fallback without changing the source",
