@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/lorenzh/taube/main/docs/logo.svg" alt="Taube dove logo" width="128">
+</p>
+
 # Taube
 
 [![npm](https://img.shields.io/npm/v/@losoft/taube)](https://www.npmjs.com/package/@losoft/taube)
