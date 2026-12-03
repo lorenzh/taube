@@ -60,6 +60,12 @@ async function publish() {
   ) {
     throw new Error(`Expected the public package ${name}`);
   }
+  if (
+    process.env.EXPECTED_VERSION &&
+    manifest.version !== process.env.EXPECTED_VERSION
+  ) {
+    throw new Error("Artifact version differs from the release version");
+  }
   const tag = publishTag(manifest.version, integrity, await registryPackage());
   if (!tag) {
     console.log(`Verified existing ${name}@${manifest.version}`);

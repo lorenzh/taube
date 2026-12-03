@@ -3,7 +3,7 @@ import { headings, parseSubject } from "./conventional.ts";
 
 // Last main commit before the release-notes rollout. This also covers
 // skipped pushes between the rollout and the first publish.
-const bootstrap = "e1fd8c927b5b2d96be9a485d74e3037b7a91067e";
+export const bootstrap = "e1fd8c927b5b2d96be9a485d74e3037b7a91067e";
 const shaPattern = /^[0-9a-f]{40}$/;
 const versionTag = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 interface Release {
@@ -33,7 +33,7 @@ export function notes(base: string, sha: string) {
     "--format=%H%x09%s",
     `${base}..${sha}`,
   );
-  for (const record of records.split("\n")) {
+  for (const record of records ? records.split("\n") : []) {
     const hash = record.slice(0, 40);
     if (!shaPattern.test(hash))
       throw new Error("Expected a commit in the release range");
@@ -112,6 +112,7 @@ export async function createRelease(
   sha: string,
   request = api,
   fallback = bootstrap,
+  approvedNotes?: string,
 ) {
   const tag = `v${version}`;
   if (
@@ -155,13 +156,14 @@ export async function createRelease(
       !git("rev-list", "--first-parent", `${sha}^`)
         .split("\n")
         .includes(marker[1]) ||
-      existing.body !== notes(marker[1], sha)
+      existing.body !== (approvedNotes ?? notes(marker[1], sha))
     )
       throw new Error(`Existing release ${tag} differs`);
     return;
   }
 
-  const body = notes(previousBase(sha, releases, fallback), sha);
+  const body =
+    approvedNotes ?? notes(previousBase(sha, releases, fallback), sha);
   if (!ref) await request("git/refs", { ref: `refs/tags/${tag}`, sha });
   await request("releases", {
     tag_name: tag,
@@ -173,4 +175,10 @@ export async function createRelease(
 }
 
 if (import.meta.main)
-  await createRelease(process.env.VERSION ?? "", process.env.GITHUB_SHA ?? "");
+  await createRelease(
+    process.env.VERSION ?? "",
+    process.env.GITHUB_SHA ?? "",
+    api,
+    bootstrap,
+    process.env.RELEASE_NOTES,
+  );

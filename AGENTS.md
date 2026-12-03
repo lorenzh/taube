@@ -9,35 +9,35 @@ Taube provides native plugins for Codex, Claude Code, and Grok. The Taube CLI co
 
 ## Merging a change
 
-Open a pull request against `main`. Every merge advances the project and its native plugins by one patch version. The version workflow prepares this change on the pull request branch. If another pull request merges first, update your branch with the latest `main` and wait for the checks on the updated commit.
+Open a conventional pull request against `main` and use a squash merge.
+Require the `CI guard` and `Conventional PR title` statuses.
 
-For a fork, apply the bump in the fork before merging. With `upstream/main` pointing at the current Taube base, run the following command and commit the changed manifests to the pull request.
+## Release pull request
 
-```sh
-bun scripts/version.ts write "$(git show upstream/main:package.json | jq -r .version)"
-```
+Leave versions and `CHANGELOG.md` to the release workflow. Each push to `main`
+refreshes the same bot-owned PR from `release/next` and dispatches CI and title
+checks. The PR contains the next version and notes for every change since the
+last published release. A PR with an empty release range stays a draft.
 
-## Publishing the npm package
+To change the next version, run **Release** from `main` with `bump` set to
+`patch`, `minor`, or `major`. The selection persists on the release branch
+until merge. Run the workflow with the default `patch` to reset the selection.
 
-On a push to `main`, `prepare-patch.yml` builds and packs both ends of the push.
-It compares the installed CLI, runtime metadata, plugins, marketplaces, and other
-packed files. Changes limited to the root README, synchronized versions, or
-development metadata skip npm publication. The first switch from the private
-package to `@losoft/taube` triggers a release.
+Require branches to be up to date before merging to `main`, and enable **Allow
+GitHub Actions to create and approve pull requests** in the repository Actions
+settings. Use squash merges and keep `release/next` reserved for the workflow.
+When deploying this workflow, update any open PR branches that still carry an
+old automatic version bump.
 
-For the first release, a maintainer with publish access to the `@losoft` scope
-can download the `taube-npm-<commit>` artifact from that push, extract
-`taube.tgz`, and run `npm publish ./taube.tgz --access=public --ignore-scripts`
-with their npm account and 2FA. Use that exact tarball so CI can verify its
-registry integrity on retry.
+## Publishing
 
-In the npm package settings, add a GitHub Actions trusted publisher for
-`lorenzh/taube`, workflow filename `prepare-patch.yml`, with direct
-`npm publish` permission. Leave the environment field empty. The build and PR
-jobs have no npm credentials. Only the publish job on a push to `main`
-requests an OIDC token. [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
+Merge the release PR when the notes and required statuses are ready.
+`prepare-patch.yml` packs and smoke-tests the exact release commit, publishes
+`@losoft/taube`, verifies its SHA-512 integrity, and creates the GitHub
+Release with the changelog text from that commit. It then opens the next
+patch PR. Wait for successful publication before preparing a second release.
 
-Rerun the failed job on the original push after bootstrap or a registry error.
-A matching SHA-512 integrity value completes the run. A different value for
-the same version requires a new patch. Missing older versions publish under
-the `backfill` tag so `latest` keeps its newer version.
+Keep `prepare-patch.yml` configured as the npm trusted publisher workflow,
+with direct publish permission and no environment name. Only the npm publish
+job requests an OIDC token. Rerun a failed job on the original release commit
+to retry with the same artifact or finish creating the GitHub Release.
