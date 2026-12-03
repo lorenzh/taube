@@ -35,7 +35,7 @@ An explicit `--dispatcher ID` takes precedence over `TAUBE_DISPATCHER` and Codex
 caller_id="$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
 taube dispatch codex --detach --request-id review --prompt-file review.md \
   --caller-harness codex --caller-session-id "$caller_id"
-taube sessions wait --dispatcher "codex:$caller_id" --request-id review
+taube sessions wait --dispatcher "codex:$caller_id" --request-id review --include-result
 ```
 
 Pass the brief on stdin to `taube dispatch <codex|claude|grok> [--model ID] [--effort LEVEL] [--cwd DIR]` when using the compatible CLI on PATH. Otherwise, pass it on stdin to `npx --yes @losoft/taube@latest dispatch <codex|claude|grok> [--model ID] [--effort LEVEL] [--cwd DIR]`. Use the CLI invocation selected during discovery throughout the task to avoid sending the brief twice.
@@ -44,9 +44,24 @@ For a short brief, use `--prompt TEXT`. For an existing UTF-8 text file, use `--
 
 When a model or effort is selected, pass it explicitly. Omit an optional setting only when the target default is acceptable to the caller. If the target cannot select a required setting, report the limit and ask for a supported choice before dispatch.
 
-Done when Taube has accepted the authorized brief or returned a dispatch error.
+For parallel jobs, use `dispatch --detach` and give each dispatch a unique `--request-id NAME` under the same dispatcher. The receipt confirms registration only. Taube sends no separate completion notification for a detached dispatch.
 
-For parallel jobs, use `dispatch --detach` to get the registered session ID while the worker runs. Pass a unique `--request-id NAME` to each dispatch under the same dispatcher identity. Use `sessions send --request-id NAME` for a targeted follow-up. Wait for the whole batch with `sessions wait --request-id NAME1 --request-id NAME2 --include-result`. Check each record’s status, then read `result.text`. Its source is `final` when the adapter identified the last assistant message, or `transcript` when the reply may include progress. A missing result is null. A detached start returns a registration receipt; for a single foreground job use `dispatch --output json`. Use `sessions turns --request-id NAME` for earlier turns. Match a follow-up receipt's `messageId` to its turn, or check `messages` for queued or discarded delivery. Report `selection.confirmed` as the selected adapter option. When present, `reportedModel` identifies the concrete model reported for the turn.
+**If the detached work is part of the current task, run `sessions wait --include-result` immediately after registration, or after the last registration in the batch.** On every wait, use the original `--dispatcher ID` and the exact Taube session IDs or `--request-id` values. If the receipt has no dispatcher, use `--all` with the exact Taube session IDs.
+
+After registering `review-api` and `review-tests`, use the recorded dispatcher in `$dispatcher` to wait for both jobs.
+
+```sh
+taube sessions wait --dispatcher "$dispatcher" --include-result \
+  --request-id review-api --request-id review-tests
+```
+
+Add `--any` to handle results as they arrive. Process every returned terminal record, then repeat with only `pendingSessionIds` and `pendingRequestIds` until both are empty.
+
+If the shell tool yields a command session for a still-running waiter, resume that same command session on this turn until the wait returns. A shell time slice gives you a handle to the running command. Completion arrives through the waiter's output.
+
+Use `sessions send --request-id NAME` for a targeted follow-up and `sessions turns --request-id NAME` for earlier turns. Match a follow-up receipt's `messageId` to its turn, or check `messages` for queued or discarded delivery. Report `selection.confirmed` as the selected adapter option. When present, `reportedModel` identifies the concrete model reported for the turn.
+
+Done when the foreground dispatch returns, the detached wait has started, or Taube reports a dispatch error. Registration alone suffices only for an explicitly start-only request.
 
 ## Check your sessions
 
@@ -62,17 +77,15 @@ For a failed or interrupted run with an ACP ID, use `taube sessions continue ID 
 
 When a running session needs context space, use `taube sessions compact ID`. Check the queued turn and the next reported `contextWindow` for its outcome. To clean up old local history, preview `taube sessions prune --older-than 30d` in the requested dispatcher scope. Add `--apply` when the user has authorized removal.
 
-To handle the first completion in a known batch, use `taube sessions wait --any` with its session IDs or request names. Check every returned terminal record, then wait using only `pendingSessionIds` and `pendingRequestIds`.
-
 When waiting for work, run `taube sessions watch --id ID --once` for one known Taube session or `taube sessions watch --once --status finished` for the next terminal outcome in the current scope. Leave the shell call open until it returns, then read the event’s `session.status` and `session.exitCode`. Use the continuous `taube sessions watch` form when the host can consume each JSON line as it arrives.
 
 For an authorized editing task in Claude, `--accept-edits` requests Claude’s native edit mode. Commands may still need separate permission. If the job fails, inspect `failure.code`, `failure.toolKind`, and `failure.toolTitle` where present.
 
 ## 3. Report the result
 
-For a foreground dispatch, read the result when the command exits. For a detached dispatch, wait for the session, check its terminal status and exit code, then read `response` when waiting with `--include-response`, or open `sessions turns` for the conversation. Use `--include-final-response` for the final assistant message. When `finalResponse` is null, use the turn history or the full recorded response. Report the result and the agent’s verification. Report failures with the available error or stop reason.
+For a foreground dispatch, read the result when the command exits. For detached work, check each terminal record’s status and exit code, then read `result.text` when available. If you need details, open `sessions turns` in the same scope. Report the result and the agent’s verification. Report failures with the available error or stop reason.
 
-Done when the orchestrator has the result or the concrete reason the agent run failed.
+Done when the caller has each requested job’s terminal outcome and available result, or the concrete error preventing collection. For an explicitly start-only request, report the registration receipts.
 
 ## Example
 
