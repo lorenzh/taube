@@ -80,6 +80,8 @@ Run the slash command again for another request. Closing the pane leaves it unan
 
 This path requires Claude Code terminal mods (tested with 2.1.335). Codex exposes input and elicitation requests to its app-server client. Grok Build renders question and MCP elicitation cards. The Taube plugins for those hosts currently ship shared skills, with no executable permission relay. Standalone skill installs also lack the Claude mod. A custom caller can use `taube sessions permissions ID --wait` to poll and `taube sessions permission` to forward a decision under its own host policy.
 
+If the caller selects a reject option and the adapter ends that turn with `cancelled`, Taube records a failed run with exit code 1 and `failure.code: "permission_rejected"`. An adapter can also continue after a rejection and finish normally. An explicit `taube sessions stop` still records an interruption with exit code 130.
+
 ## Documentation
 
 | Guide | What it covers |

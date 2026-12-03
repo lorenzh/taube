@@ -512,6 +512,59 @@ test.each(["allow_once", "deny", "cancel", "abort"])(
   20_000,
 );
 
+test.each(["cancel", "deny_always", "deny"])(
+  "caller rejection %s only affects cancellation of the same turn",
+  async (optionId) => {
+    await adapter(peer);
+    const cancelsSameTurn = optionId !== "deny";
+    const { sessionId } = await json([
+      ...dispatch,
+      "--permission-mode",
+      "caller",
+      "--prompt",
+      cancelsSameTurn ? "cancel on reject" : "caller permission",
+    ]);
+    const {
+      requests: [request],
+    } = await json(["sessions", "permissions", sessionId, "--wait"]);
+    if (!cancelsSameTurn) {
+      await json(["sessions", "send", sessionId, "--prompt", "cancelled"]);
+    }
+    expect(
+      await json([
+        "sessions",
+        "permission",
+        sessionId,
+        request.requestId,
+        "--option",
+        optionId,
+      ]),
+    ).toEqual({ accepted: true });
+    const { sessions } = await json([
+      "sessions",
+      "wait",
+      sessionId,
+      "--timeout-ms",
+      "5000",
+    ]);
+    expect(sessions).toMatchObject([
+      cancelsSameTurn
+        ? {
+            status: "failed",
+            exitCode: 1,
+            failure: {
+              code: "permission_rejected",
+              toolKind: "edit",
+              toolTitle: "Write file",
+            },
+          }
+        : { status: "interrupted", exitCode: 130 },
+    ]);
+    if (!cancelsSameTurn) expect(sessions[0]).not.toHaveProperty("failure");
+  },
+  60_000,
+);
+
 test("finishing the ACP turn invalidates a displayed external-write request", async () => {
   await adapter(peer);
   const { sessionId } = await json([
