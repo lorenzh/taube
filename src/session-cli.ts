@@ -580,7 +580,48 @@ async function prune(args: string[], help: string) {
   return result.failedIds.length ? 1 : 0;
 }
 
+async function sessionPermission(list: boolean, args: string[], help: string) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      ...callerOptions,
+      dispatcher: scopeOptions.dispatcher,
+      option: { type: "string", multiple: true },
+      cancel: { type: "boolean", multiple: true },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (values.help) {
+    console.log(help);
+    return 0;
+  }
+  const choices = (values.option?.length ?? 0) + (values.cancel?.length ?? 0);
+  if (positionals.length !== (list ? 1 : 2) || choices !== (list ? 0 : 1))
+    throw new Error(
+      "Use permissions ID or permission ID REQUEST_ID (--option OPTION_ID | --cancel).",
+    );
+  const caller = resolveCaller(process.env, values);
+  const dispatcher = currentDispatcher(values.dispatcher, caller);
+  const { permissionCommand } = await import("./permission-channel.ts");
+  const [id, requestId] = positionals;
+  const result = await permissionCommand(
+    id,
+    caller,
+    dispatcher,
+    list
+      ? { action: "list" }
+      : values.option
+        ? { action: "select", requestId, optionId: values.option[0] }
+        : { action: "cancel", requestId },
+  );
+  console.log(JSON.stringify(result));
+  return 0;
+}
+
 export async function showSessions(args: string[], help: string) {
+  if (args[0] === "permissions" || args[0] === "permission")
+    return sessionPermission(args[0] === "permissions", args.slice(1), help);
   if (args[0] === "resume" || args[0] === "continue")
     return resumeSession(args[0], args.slice(1), help);
   if (args[0] === "prune") return prune(args.slice(1), help);

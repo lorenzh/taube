@@ -426,3 +426,96 @@ test("dispatch identifies the target that needs a new login", async () => {
   expect(out).toBe("");
   expect(err).toContain("Sign in to grok");
 });
+
+test.each(["allow", "stop"])(
+  "foreground caller permission preserves the single JSON envelope on %s",
+  async (action) => {
+    const requestId = `foreground-permission-${action}`;
+    const child = startCli(
+      [
+        ...dispatch("codex"),
+        "--request-id",
+        requestId,
+        "--permission-mode",
+        "caller",
+        "--output",
+        "json",
+      ],
+      action === "stop" ? "stop caller permission" : "caller permission",
+    );
+    const output = new Response(child.stdout).text();
+    const errors = new Response(child.stderr).text();
+    try {
+      let sessionId: string | undefined;
+      let pending: { requestId: string } | undefined;
+      const deadline = Date.now() + 6000;
+      while (!pending && Date.now() < deadline) {
+        if (!sessionId) {
+          const { out } = await runCli([
+            "sessions",
+            "list",
+            "--status",
+            "running",
+          ]);
+          sessionId = JSON.parse(out).sessions.find(
+            (s: { requestId?: string }) => s.requestId === requestId,
+          )?.id;
+        }
+        if (sessionId) {
+          const list = await runCli(["sessions", "permissions", sessionId]);
+          if (list.status === 0) [pending] = JSON.parse(list.out).requests;
+        }
+        if (!pending) await Bun.sleep(20);
+      }
+      if (!pending || !sessionId) throw new Error("Missing pending permission");
+      const decision = [
+        "sessions",
+        "permission",
+        sessionId,
+        pending.requestId,
+        "--option",
+        "allow_once",
+      ];
+      const result = await runCli(
+        action === "stop" ? ["sessions", "stop", sessionId] : decision,
+      );
+      expect(result.status, result.err).toBe(0);
+      if (action === "stop") {
+        expect(JSON.parse(result.out)).toEqual({
+          sessionId,
+          status: "stopping",
+        });
+        expect(await child.exited, await errors).toBe(130);
+        const interrupted = { status: "interrupted", exitCode: 130 };
+        expect(JSON.parse(await output)).toMatchObject({
+          sessionId,
+          ...interrupted,
+          text: JSON.stringify({ outcome: "cancelled" }),
+        });
+        const waited = await runCli([
+          "sessions",
+          "wait",
+          sessionId,
+          "--timeout-ms",
+          "5000",
+        ]);
+        expect(waited.status, waited.err).toBe(0);
+        expect(JSON.parse(waited.out).sessions).toMatchObject([
+          { id: sessionId, ...interrupted },
+        ]);
+        expect((await runCli(decision)).status).toBe(1);
+      } else {
+        expect(await child.exited, await errors).toBe(0);
+        expect(JSON.parse(await output)).toMatchObject({
+          sessionId,
+          status: "completed",
+          text: JSON.stringify({ outcome: "selected", optionId: "allow_once" }),
+        });
+      }
+    } finally {
+      if (child.exitCode === null) child.kill();
+      await child.exited;
+    }
+  },
+  15_000,
+);

@@ -13,6 +13,8 @@ const models = ["standard", "alternate", "alternate[effort=high]"];
 const sessionId = crypto.randomUUID();
 let promptId: number | undefined;
 let permissionError = false;
+let echoPermission = false;
+let stopPendingPermission = false;
 
 function send(message: object) {
   writeSync(1, `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
@@ -89,7 +91,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case "session/prompt": {
       const instruction = params.prompt[0].text;
-      if (instruction === "permission" || instruction === "permission by id") {
+      stopPendingPermission = instruction === "stop caller permission";
+      echoPermission =
+        instruction === "caller permission" || stopPendingPermission;
+      if (
+        echoPermission ||
+        instruction === "permission" ||
+        instruction === "permission by id"
+      ) {
         promptId = id;
         permissionError = instruction === "permission by id";
         const detail = { title: "Write file: PRIVATE_PATH", kind: "edit" };
@@ -126,7 +135,11 @@ for await (const line of createInterface({ input: process.stdin })) {
               rawInput: { contents: "PRIVATE_INPUT" },
             },
             options: [
-              { optionId: "allow", name: "Allow", kind: "allow_once" },
+              {
+                optionId: "allow_once",
+                name: "Allow PRIVATE_LABEL",
+                kind: "allow_once",
+              },
               { optionId: "deny", name: "Deny", kind: "reject_once" },
             ],
           },
@@ -205,11 +218,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     }
     case "session/cancel":
+      // Keep the prompt open until the caller permission reply reaches the peer.
+      if (stopPendingPermission) break;
       send({ id: promptId, result: { stopReason: "cancelled" } });
       break;
     default:
       if (id === "permit") {
-        if (result?.outcome?.outcome !== "cancelled")
+        if (echoPermission) chunk(JSON.stringify(result.outcome));
+        else if (result?.outcome?.outcome !== "cancelled")
           throw new Error("Expected cancellation");
         send(
           permissionError
@@ -217,7 +233,12 @@ for await (const line of createInterface({ input: process.stdin })) {
                 id: promptId,
                 error: { code: -32042, message: "PRIVATE_ERROR" },
               }
-            : { id: promptId, result: { stopReason: "end_turn" } },
+            : {
+                id: promptId,
+                result: {
+                  stopReason: stopPendingPermission ? "cancelled" : "end_turn",
+                },
+              },
         );
       }
   }
