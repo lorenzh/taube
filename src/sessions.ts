@@ -18,7 +18,7 @@ import {
 } from "./caller.ts";
 import { taubeHome } from "./home.ts";
 import { linuxHostId, recordedLocalBoot } from "./linux-boot.ts";
-import type { DispatchFailure } from "./permission.ts";
+import type { DispatchFailure, PermissionMode } from "./permission.ts";
 
 type FinishedStatus = "completed" | "failed" | "interrupted";
 
@@ -55,6 +55,7 @@ export interface SessionRecord extends Partial<DispatcherLocation> {
   requestId?: string;
   requestIdScope?: "caller-project";
   resumedFromSessionId?: string;
+  permissionMode?: PermissionMode;
   acpSessionId: string | null;
   selection: Selection;
   contextWindow?: ContextWindow;
@@ -257,6 +258,7 @@ export async function startSession(
     requestId,
     requestIdScope,
     resumedFromSessionId,
+    permissionMode = "deny",
     selection = initialSelection(),
     caller = unknownCaller,
     dispatcherCwd,
@@ -266,6 +268,7 @@ export async function startSession(
     requestId?: string;
     requestIdScope?: SessionRecord["requestIdScope"];
     resumedFromSessionId?: string;
+    permissionMode?: PermissionMode;
     selection?: Selection;
   } = {},
 ) {
@@ -284,6 +287,7 @@ export async function startSession(
     requestId,
     requestIdScope,
     resumedFromSessionId,
+    permissionMode,
     acpSessionId: null,
     selection,
     target,

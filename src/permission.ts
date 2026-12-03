@@ -1,5 +1,21 @@
 import type { ToolCallUpdate, ToolKind } from "@agentclientprotocol/sdk";
 
+export type PermissionMode = "deny" | "caller";
+
+export const permissionModeOptions = {
+  "permission-mode": { type: "string", multiple: true },
+} as const;
+
+export function parsePermissionMode(
+  modes?: string[],
+): PermissionMode | undefined {
+  if (modes === undefined) return undefined;
+  const [mode] = modes;
+  if (modes.length !== 1 || (mode !== "deny" && mode !== "caller"))
+    throw new Error("Specify --permission-mode once with caller or deny.");
+  return mode;
+}
+
 type ToolSummary = { toolKind?: ToolKind; toolTitle?: string };
 export type DispatchFailure =
   | ({ code: "permission_required"; acpErrorCode?: number } & ToolSummary)

@@ -166,6 +166,7 @@ export async function runDirectAcp(
         requestId: options.requestId,
         requestIdScope: options.requestIdScope,
         resumedFromSessionId: options.resume?.sourceId,
+        permissionMode: options.permissionMode,
         selection,
         caller: options.caller,
         dispatcherCwd: options.dispatcherCwd,
