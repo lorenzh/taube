@@ -10,6 +10,8 @@
 | `npx @losoft/taube dispatch [<target>] --alias NAME --prompt TEXT` | Finds or starts a conversation by alias in the calling conversation and project. |
 | `npx @losoft/taube sessions [list] [options]` | Lists sessions as JSON, newest first. Defaults to the current dispatcher and supports [caller scope](#read-sessions-by-caller). |
 | `npx @losoft/taube sessions compact [ID] [options]` | Queues the harness’s advertised context compaction command on a live session. |
+| `taube sessions permissions ID` | Lists pending permission requests for a live dispatch in caller mode. |
+| `taube sessions permission ID REQUEST_ID` | Accepts one decision with `--option OPTION_ID` or `--cancel`. |
 | `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible local session records and transcripts. Add `--apply` to remove them. |
 | `npx @losoft/taube sessions resume ID --prompt TEXT` | Starts a new Taube run in the completed run’s native ACP conversation. See [Resume a native session](resume.md). |
 | `npx @losoft/taube sessions continue ID` | Continues a failed or interrupted run in its native ACP conversation. Accepts a Taube ID or `--request-id NAME`. See [Continue a failed or interrupted run](resume.md#continue-a-failed-or-interrupted-run). |
@@ -60,6 +62,7 @@ lost and delivery is unknown, Taube reports the error and stops the attempt.
 | --- | --- | --- |
 | `--prompt TEXT` | Read stdin to EOF | Send this argument as the full instruction. |
 | `--prompt-file FILE` | Read stdin to EOF | Read the entire UTF-8 file as the instruction. Relative paths start in the calling shell’s directory, including when you set `--cwd`. Choose one input flag. |
+| `--permission-mode deny\|caller` | `deny` | Choose who answers ACP permission requests for this dispatch. |
 | `--accept-edits` | Off | Ask Claude to use its advertised native `acceptEdits` mode and require confirmation before sending the prompt. Shell commands can still require approval. |
 | `--detach` | Off | Return a JSON registration receipt and continue the dispatch in a local background worker. |
 | `--request-id NAME` | Unset | Give this dispatch a caller-chosen handle in its dispatcher scope. Choose a new name for each job. |
@@ -282,7 +285,33 @@ A successful dispatch also records `authenticated: true` and refreshes the times
 
 For Codex, `CODEX_PATH` selects the `codex` executable. If `CODEX_PATH` is unset, Taube looks for `codex` on `PATH`.
 
-Taube declines interactive permission requests and fails the dispatch. For a tool permission failure, foreground JSON and the saved record include `failure.code: "permission_required"` and the available tool action or kind. A detached worker exposes the same fields through `sessions wait`. For an authorized Claude editing task, pass `--accept-edits` to request the adapter’s native mode. A missing or unconfirmed mode stops the dispatch before the prompt. The target controls permissions for its built-in tools. The calling host's Auto mode does not apply to the target. The calling host still controls access to the provider and local session files. Taube supplies no ACP file or terminal operations.
+By default, Taube cancels ACP permission requests and fails the dispatch. For a tool permission failure, foreground JSON and the saved record include `failure.code: "permission_required"` and the available tool action or kind. A detached worker exposes the same fields through `sessions wait`. For an authorized Claude editing task, pass `--accept-edits` to request the adapter’s native mode. A missing or unconfirmed mode stops the dispatch before the prompt. The target controls permissions for its built-in tools. The calling host's Auto mode does not apply to the target. The calling host still controls access to the provider and local session files. Taube supplies no ACP file or terminal operations.
+
+### Answer a live permission request
+
+If its policy permits delegation of permission decisions, the calling harness can select `--permission-mode caller`. The harness applies that policy to each request and obtains any required user consent. Taube reads no host approval setting. If the summary gives too little detail for a decision, cancel the request.
+
+```sh
+taube dispatch codex --detach --permission-mode caller --prompt "Review the sample project."
+taube sessions permissions "$session_id"
+```
+
+Use the Taube `sessionId` from the registration receipt. For a foreground dispatch, a second command can find the ID with `sessions list` and the caller or dispatcher scope. Use the same caller host, conversation ID, dispatcher and Taube home for each command. Repeat any explicit dispatcher or caller flags from dispatch. The local OS account controls access to the channel credentials.
+
+Poll while the dispatch runs. An empty `requests` array means the runner has no pending requests. Each entry contains an opaque `requestId` and the adapter’s option IDs and kinds. The entry can also contain a tool kind and a recognized action. It omits free-text titles, option labels and tool inputs.
+
+Submit the ID of the specific option authorized by the caller. An adapter that offers `allow_once` requires an explicit selection. A reject option also goes back to ACP as the selected ID. To return ACP cancellation, use the second command instead.
+
+```sh
+taube sessions permission "$session_id" "$request_id" --option "$option_id"
+taube sessions permission "$session_id" "$request_id" --cancel
+```
+
+Taube supports ACP’s once and always options for both allow and reject. A request can offer up to 12 unique option IDs. Each ID must start with an ASCII letter or digit. The remaining characters can also include dots, colons, underscores and hyphens. The maximum length is 96 characters. Taube cancels unsupported requests.
+
+A successful decision prints `{"accepted":true}`. Each request accepts one decision and expires after 60 seconds. Cancellation or timeout fails the dispatch with `permission_required`. If the caller gets no receipt, delivery is uncertain. Check the pending list and dispatch status before acting again.
+
+The runner keeps pending requests in memory. An aborted or finished dispatch cannot accept a decision. Older runners and dispatches in deny mode have no permission channel.
 
 ## Local launcher override
 

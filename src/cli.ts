@@ -37,6 +37,8 @@ const help = `Usage:
   taube sessions turns (ID | --request-id NAME) [--watch] ${readScopeUsage}
   taube sessions wait [ID ...] [--request-id NAME ...] [--dispatcher ID | --mine | --all] [--any] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result]
   taube sessions watch [--id ID | --request-id NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS]
+  taube sessions permissions ID [--dispatcher ID] ${fallbackUsage}
+  taube sessions permission ID REQUEST_ID (--option OPTION_ID | --cancel) [--dispatcher ID] ${fallbackUsage}
   taube sessions send (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--dispatcher ID | --mine | --all]
   taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID | --mine] ${fallbackUsage}
   taube sessions continue (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID | --mine] ${fallbackUsage}
@@ -44,7 +46,7 @@ const help = `Usage:
   taube sessions compact (ID | --request-id NAME) [--dispatcher ID | --mine | --all]
   taube dispatch --session ID [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID] ${fallbackUsage}
   taube dispatch [<target>] --alias NAME [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID] ${fallbackUsage}
-  taube dispatch <${targetIds.join("|")}> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] [--cwd DIR] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}
+  taube dispatch <${targetIds.join("|")}> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] [--permission-mode deny|caller] [--cwd DIR] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}
 
 surfaces lists the target launchers and their last known authentication status.
 surfaces --caller prints the caller detected in this shell, or an unknown caller.
@@ -59,7 +61,7 @@ sessions stop prints a stopping receipt when the runner accepts cancellation. Th
 sessions compact queues the adapter's advertised /compact command. Match the receipt's messageId to its turn in sessions turns output to check completion.
 dispatch starts a conversation or sends a follow-up with --session or --alias.
 Assistant text streams to stdout. Diagnostics go to stderr. Partial turns and
-permission requests exit nonzero.
+unanswered permission requests exit nonzero.
 
   --cwd DIR       Run the adapter in DIR (default: current directory).
   --prompt TEXT   Use TEXT as the instruction. With no input flag, read stdin to EOF (sessions continue skips terminal input).
@@ -71,11 +73,12 @@ permission requests exit nonzero.
   --models        Query the selected adapters for model and mode IDs in DIR.
   --model ID      Select a model advertised by the adapter.
   --effort LEVEL  Select an advertised reasoning effort for Codex, Claude or Grok.
+  --permission-mode MODE  Cancel ACP permission requests (deny, default) or wait up to 60s for the caller.
   --accept-edits  Request Claude's advertised acceptEdits mode before sending the prompt.
   --dispatcher ID  Group dispatches and scope request IDs and session lookups.
   --caller-harness NAME --caller-session-id ID
                    Read-only scope for sessions list and sessions turns. Selects the recorded caller across dispatchers.
-                   Caller fallback for dispatch, sessions resume and sessions continue.
+                   Caller fallback for dispatch, resume, continue and permission commands.
                    Try without these flags first. If detection fails, supply the calling harness and conversation ID.
   --mine           Select sessions started by the current dispatcher (default).
   --all            Include sessions from all dispatchers.
@@ -228,6 +231,7 @@ async function main([command, targetId, ...args]: string[]) {
       output: { type: "string" },
       model: { type: "string" },
       effort: { type: "string" },
+      "permission-mode": { type: "string", multiple: true },
       "accept-edits": { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
@@ -259,6 +263,14 @@ async function main([command, targetId, ...args]: string[]) {
     model,
     effort,
   } = settings;
+  const modes = settings["permission-mode"];
+  const permissionMode = modes?.[0];
+  if (
+    modes &&
+    (modes.length !== 1 ||
+      (permissionMode !== "caller" && permissionMode !== "deny"))
+  )
+    throw new Error("Specify --permission-mode once with caller or deny.");
   const selectors = tokens.filter(
     (token) =>
       token.kind === "option" &&
@@ -295,6 +307,7 @@ async function main([command, targetId, ...args]: string[]) {
       model !== undefined ||
       effort !== undefined ||
       acceptEdits ||
+      permissionMode !== undefined ||
       requestId !== undefined
     )
       throw new Error(
@@ -327,6 +340,7 @@ async function main([command, targetId, ...args]: string[]) {
     model,
     effort,
     acceptEdits,
+    permissionMode: permissionMode === "caller" ? "caller" : "deny",
     requestId: alias ?? requestId,
     requestIdScope: alias === undefined ? undefined : "caller-project",
     ...source,

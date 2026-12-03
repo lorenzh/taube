@@ -13,6 +13,7 @@ import { adapterOutput, shutdownGrace, stopAdapter } from "./acp-process.ts";
 import { resolveAdapter } from "./adapter.ts";
 import { recordAuth } from "./auth-state.ts";
 import { adapterCallerBaseline } from "./caller.ts";
+import { CallerPermissions } from "./caller-permissions.ts";
 import {
   type DirectOptions,
   openSession,
@@ -25,6 +26,7 @@ import {
   ModeError,
   PermissionTools,
 } from "./permission.ts";
+import { openPermissionChannel } from "./permission-channel.ts";
 import { readPrompt } from "./prompt.ts";
 import { type FollowUp, openSessionChannel } from "./session-channel.ts";
 import { initialSelection, type Selection, startSession } from "./sessions.ts";
@@ -104,6 +106,11 @@ export async function runDirectAcp(
   const journalReady = Promise.withResolvers<TurnJournal | undefined>();
   const selection = initialSelection(options);
   let channel: Awaited<ReturnType<typeof openSessionChannel>> | undefined;
+  const permissions =
+    options.permissionMode === "caller" ? new CallerPermissions() : undefined;
+  let permissionChannel:
+    | Awaited<ReturnType<typeof openPermissionChannel>>
+    | undefined;
   let record: SessionHandle | undefined;
   let journal: TurnJournal | undefined;
   let resumeLock: { close(): void } | undefined;
@@ -165,6 +172,13 @@ export async function runDirectAcp(
         dispatcherProject: options.dispatcherProject,
       },
     );
+    if (permissions)
+      permissionChannel = await openPermissionChannel(
+        id,
+        options.caller,
+        options.dispatcher ?? null,
+        permissions,
+      );
     journal = await openTurnJournal(id);
     journalReady.resolve(journal);
     if (onRegistered) {
@@ -182,6 +196,7 @@ export async function runDirectAcp(
       followUps,
       journal,
       options,
+      permissions,
     );
   } catch (error) {
     outcome = {
@@ -196,7 +211,7 @@ export async function runDirectAcp(
     followUps.close();
     journalReady.resolve(undefined);
     try {
-      await channel?.close();
+      await Promise.all([permissionChannel?.close(), channel?.close()]);
     } catch (error) {
       console.error(
         "taube: could not close the session channel:",
@@ -280,6 +295,7 @@ async function runAdapter(
   followUps: FollowUpQueue,
   journal: TurnJournal,
   { acceptEdits, resume }: Pick<DirectOptions, "acceptEdits" | "resume">,
+  permissions?: CallerPermissions,
 ): Promise<Outcome> {
   signal.throwIfAborted();
   const adapter = await resolveAdapter(target, cwd);
@@ -318,6 +334,9 @@ async function runAdapter(
   };
   const tools = new PermissionTools();
   let permissionDenied: ReturnType<PermissionTools["denied"]> | undefined;
+  const permissionError = permissions
+    ? "The ACP permission request was cancelled."
+    : "The adapter requested permission during a non-interactive dispatch.";
   let graceTimer: NodeJS.Timeout | undefined;
   const failAfterGrace = (reason: Error) => {
     graceTimer ??= setTimeout(() => fail(reason), shutdownGrace);
@@ -437,18 +456,42 @@ async function runAdapter(
         writeText(update.content.text);
       }
     })
-    .onRequest("session/request_permission", ({ params }) => {
-      permissionDenied ??= params.toolCall
-        ? tools.denied(params.sessionId, params.toolCall)
-        : {};
-      followUps.close();
-      failAfterGrace(
-        new Error(
-          "The adapter requested permission during a non-interactive dispatch.",
-        ),
-      );
-      return { outcome: { outcome: "cancelled" } };
-    })
+    .onRequest(
+      "session/request_permission",
+      async ({ params, signal: requestSignal }) => {
+        const summary = params.toolCall
+          ? tools.denied(params.sessionId, params.toolCall)
+          : {};
+        if (
+          permissions &&
+          capture &&
+          params.toolCall &&
+          params.sessionId === sessionId &&
+          !finished &&
+          !signal.aborted &&
+          !permissionDenied
+        ) {
+          const optionId = await permissions.request(
+            summary,
+            params.options,
+            requestSignal,
+          );
+          if (
+            optionId !== undefined &&
+            !finished &&
+            !signal.aborted &&
+            !requestSignal.aborted &&
+            !permissionDenied
+          )
+            return { outcome: { outcome: "selected", optionId } };
+        }
+        permissionDenied ??= summary;
+        permissions?.close();
+        followUps.close();
+        failAfterGrace(new Error(permissionError));
+        return { outcome: { outcome: "cancelled" } };
+      },
+    )
     .connect({
       readable: transport.readable,
       writable: new WritableStream({
@@ -475,6 +518,7 @@ async function runAdapter(
     });
   const { agent } = connection;
   const cancel = () => {
+    permissions?.close();
     followUps.close();
     if (sessionId)
       void agent.notify("session/cancel", { sessionId }).catch(fail);
@@ -485,6 +529,7 @@ async function runAdapter(
   child.stdin.on("error", fail);
   child.stdout.on("error", fail);
   const onExit = async () => {
+    permissions?.close();
     // A launcher can exit with its output still buffered or with a descendant
     // holding stdout open. Allow all in-flight output to drain before treating
     // an open, idle pipe as an incomplete exchange.
@@ -539,6 +584,8 @@ async function runAdapter(
           prompt: [{ type: "text", text: prompt }],
         });
         capture = undefined;
+        // A peer can finish its turn while a permission callback is outstanding.
+        if (permissions?.hasPending) permissions.close();
         await promptWrite;
         if (finished) return;
         if (pendingPrompt)
@@ -595,6 +642,7 @@ async function runAdapter(
     failure = error;
   } finally {
     finished = true;
+    permissions?.close();
     followUps.close();
     child.off("exit", onExit);
     clearTimeout(graceTimer);
@@ -633,7 +681,7 @@ async function runAdapter(
     return {
       status: "failed",
       exitCode: 1,
-      error: `The adapter requested permission during a non-interactive dispatch.${tool ? ` Tool: ${tool}.` : ""}`,
+      error: `${permissionError}${tool ? ` Tool: ${tool}.` : ""}`,
       failure: {
         code: "permission_required",
         ...permissionDenied,

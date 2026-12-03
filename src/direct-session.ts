@@ -17,6 +17,7 @@ export type DirectOptions = DispatchProvenance & {
   model?: string;
   effort?: string;
   acceptEdits?: boolean;
+  permissionMode?: "deny" | "caller";
   dispatcher?: string | null;
   requestId?: string;
   requestIdScope?: "caller-project";

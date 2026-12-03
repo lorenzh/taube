@@ -420,3 +420,97 @@ test("detached stop leaves registration successful and wait reports exit 130", a
     await writeFile(join(project, "release"), "");
   }
 }, 15_000);
+
+test.each(["allow_once", "deny", "cancel", "abort"])(
+  "caller permission %s on a registered synthetic dispatch",
+  async (decision) => {
+    await adapter(peer);
+    const { sessionId } = await json([
+      ...dispatch,
+      "--permission-mode",
+      "caller",
+      "--prompt",
+      "caller permission",
+    ]);
+    const list = ["sessions", "permissions", sessionId];
+    let requests = (await json(list)).requests;
+    const deadline = Date.now() + 4000;
+    while (!requests.length && Date.now() < deadline) {
+      await Bun.sleep(20);
+      requests = (await json(list)).requests;
+    }
+    expect(requests).toEqual([
+      {
+        requestId: expect.any(String),
+        toolKind: "edit",
+        toolTitle: "Write file",
+        options: [
+          { optionId: "allow_once", kind: "allow_once" },
+          { optionId: "deny", kind: "reject_once" },
+        ],
+      },
+    ]);
+    const resolve = [
+      "sessions",
+      "permission",
+      sessionId,
+      requests[0].requestId,
+    ];
+    const allow = [...resolve, "--option", "allow_once"];
+    if (decision === "allow_once") {
+      for (const env of [
+        { CLAUDE_CODE_SESSION_ID: "other" },
+        {
+          CLAUDE_CODE_SESSION_ID: undefined,
+          CODEX_THREAD_ID: "launch-conversation",
+        },
+        { TAUBE_DISPATCHER: "other" },
+      ]) {
+        for (const args of [list, allow])
+          expect((await run(args, "", { env })).code).toBe(1);
+      }
+      for (const args of [
+        [...resolve, "--option", "allow_always"],
+        [...allow, "--cancel"],
+        [...allow, "--all"],
+      ])
+        expect((await run(args)).code).toBe(1);
+      const competing = await Promise.all([run(allow), run(allow)]);
+      expect(competing.map((r) => r.code).sort()).toEqual([0, 1]);
+    } else if (decision === "abort") {
+      const [name] = await readdir(join(home, "sessions"));
+      const { owner } = await Bun.file(join(home, "sessions", name)).json();
+      process.kill(owner.pid, "SIGTERM");
+    } else {
+      expect(
+        await json([
+          ...resolve,
+          ...(decision === "cancel" ? ["--cancel"] : ["--option", decision]),
+        ]),
+      ).toEqual({ accepted: true });
+    }
+    const waited = await run([
+      "sessions",
+      "wait",
+      sessionId,
+      "--timeout-ms",
+      "5000",
+      "--include-response",
+    ]);
+    const [session] = JSON.parse(waited.out).sessions;
+    if (decision === "abort") expect(session.status).toBe("interrupted");
+    else if (decision === "cancel") {
+      expect(session.failure.code).toBe("permission_required");
+      expect(JSON.parse(session.response)).toEqual({ outcome: "cancelled" });
+    } else {
+      expect(session.status).toBe("completed");
+      expect(JSON.parse(session.response)).toEqual({
+        outcome: "selected",
+        optionId: decision,
+      });
+    }
+    expect((await run(allow)).code).toBe(1);
+    expect(await readdir(join(home, "permissions"))).toEqual([]);
+  },
+  20_000,
+);
