@@ -6,6 +6,8 @@
 | `npx @losoft/taube surfaces --caller` | Prints the caller detected in the current environment. Reads no session or authentication data and starts no adapter. |
 | `npx @losoft/taube surfaces [TARGET] --models [--cwd DIR]` | Queries the selected adapter, or every adapter when TARGET is omitted, for model IDs you can pass to `dispatch --model`. |
 | `npx @losoft/taube dispatch <target> [options]` | Sends an instruction from stdin, `--prompt`, or `--prompt-file` to a fresh target session. |
+| `npx @losoft/taube dispatch --session ID --prompt TEXT` | Sends a follow-up to an existing conversation by Taube ID. |
+| `npx @losoft/taube dispatch [<target>] --alias NAME --prompt TEXT` | Finds or starts a conversation by alias in the calling conversation and project. |
 | `npx @losoft/taube sessions [list] [options]` | Lists sessions as JSON, newest first. Defaults to the current dispatcher and supports [caller scope](#read-sessions-by-caller). |
 | `npx @losoft/taube sessions compact [ID] [options]` | Queues the harness’s advertised context compaction command on a live session. |
 | `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible local session records and transcripts. Add `--apply` to remove them. |
@@ -27,6 +29,29 @@ npx --yes @losoft/taube dispatch codex --cwd "$PWD" <<'BRIEF'
 Review the recent changes for bugs. Return findings with file names and line numbers. Leave the files unchanged.
 BRIEF
 ```
+
+## Send a prompt to an existing conversation
+
+Use a Taube ID from a dispatch receipt or the sessions list, or use a named
+alias.
+
+```sh
+taube dispatch codex --alias review --prompt "Check the change."
+taube dispatch --alias review --prompt "Check the test results."
+taube dispatch --session "$session_id" --prompt "Summarize what changed."
+```
+
+An alias belongs to the calling harness, its conversation ID, and the project
+root recorded at invocation. Outside Git, Taube uses the invocation directory.
+Supply a target when the alias is new. Choose either `--alias` or `--session`.
+For a follow-up, Taube keeps the target and working directory of the existing
+conversation and uses its latest linked run.
+
+A running adapter returns a JSON queue receipt with `status: "queued"`.
+The receipt confirms queuing. Use `sessions turns` to check delivery and read
+the response. If the run has finished, Taube loads its ACP conversation and
+returns text or a JSON result in the requested format. If the queue receipt is
+lost and delivery is unknown, Taube reports the error and stops the attempt.
 
 ## Dispatch options
 

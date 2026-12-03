@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   compactSession,
+  FollowUpNotAccepted,
   openSessionChannel,
   removeSessionEndpoint,
   sendSessionMessage,
@@ -54,7 +55,9 @@ test("private channel acknowledges exact text, enforces byte limits, and reports
       "at most 1 MiB",
     );
     await expect(sendSessionMessage(id, " \n")).rejects.toThrow("non-empty");
-    await expect(sendSessionMessage(id, "decline")).rejects.toThrow("declined");
+    await expect(sendSessionMessage(id, "decline")).rejects.toBeInstanceOf(
+      FollowUpNotAccepted,
+    );
     expect(received).toEqual([text, maximum]);
     expect(await readFile(endpoint(), "utf8")).not.toContain("first line");
     if (process.platform !== "win32") {
@@ -166,9 +169,10 @@ test("a stale port receives no plaintext and cannot forge a queue receipt", asyn
     descriptor.port = (listener.address() as AddressInfo).port;
     await writeFile(endpoint(), JSON.stringify(descriptor), { mode: 0o600 });
     const text = "private follow-up for original owner";
-    await expect(sendSessionMessage(id, text)).rejects.toThrow(
-      "delivery is unknown",
-    );
+    const failure = await sendSessionMessage(id, text).catch((error) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(FollowUpNotAccepted);
+    expect(failure.message).toContain("delivery is unknown");
     const captured = Buffer.concat(bytes);
     expect(captured.length).toBeGreaterThan(Buffer.byteLength(text));
     expect(captured.includes(text)).toBe(false);
