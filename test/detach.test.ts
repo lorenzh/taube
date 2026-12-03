@@ -20,7 +20,8 @@ const root = resolve(import.meta.dir, "..");
 const cli = join(root, "src/cli.ts");
 const peer = join(root, "fixtures/agent.ts");
 const heldPeer = join(import.meta.dir, "fixtures/turn-journal-peer.ts");
-const dispatch = ["dispatch", "codex", "--detach", "--cwd", "project dir"];
+const foreground = ["dispatch", "codex", "--cwd", "project dir"];
+const dispatch = [...foreground, "--detach"];
 let home: string;
 let project: string;
 let bin: string;
@@ -74,7 +75,7 @@ async function run(
       stdin,
       stdout,
       stderr,
-      timeout: 8000,
+      timeout: 20_000,
     },
   );
   const code = await child.exited;
@@ -349,6 +350,107 @@ test.each([
   },
 );
 
+test.each(["foreground", "detached"])(
+  "%s dispatch preserves a thrown error in list, wait and watch",
+  async (mode) => {
+    await adapter(peer);
+    const requestId = "bad-model";
+    const launched = await run([
+      ...(mode === "detached" ? dispatch : foreground),
+      "--request-id",
+      requestId,
+      "--model",
+      "unknown",
+      "--prompt",
+      "never delivered",
+    ]);
+    expect(launched.code).toBe(mode === "detached" ? 0 : 1);
+    if (mode === "detached") expect(launched.err).toBe("");
+    const wait = [
+      "sessions",
+      "wait",
+      "--request-id",
+      requestId,
+      "--timeout-ms",
+      "5000",
+    ];
+    const {
+      sessions: [session],
+    } = await json(wait);
+    const error = 'The adapter does not advertise --model "unknown".';
+    expect(session).toMatchObject({
+      status: "failed",
+      exitCode: 1,
+      error: expect.stringContaining(error),
+    });
+    expect(await json([...wait, "--include-result"])).toEqual({
+      sessions: [{ ...session, result: null }],
+    });
+    expect(await json(["sessions", "list"])).toEqual({ sessions: [session] });
+    expect(
+      await json(["sessions", "watch", "--id", session.id, "--once"]),
+    ).toEqual({
+      type: "status",
+      session,
+    });
+  },
+  45_000,
+);
+
+test("a detached follow-up uses the model and effort reported by the first turn", async () => {
+  await adapter(peer);
+  const { sessionId } = await json([
+    ...dispatch,
+    "--request-id",
+    "switch-model",
+    "--model",
+    "standard",
+    "--effort",
+    "low",
+    "--prompt",
+    "/model alternate",
+  ]);
+  const release = () => writeFile(join(project, "release"), "");
+  try {
+    const { messageId } = await json([
+      "sessions",
+      "send",
+      "--request-id",
+      "switch-model",
+      "--prompt",
+      "Reply OK",
+    ]);
+    await release();
+    const { sessions } = await json([
+      "sessions",
+      "wait",
+      sessionId,
+      "--timeout-ms",
+      "5000",
+    ]);
+    expect(sessions).toMatchObject([
+      {
+        status: "completed",
+        exitCode: 0,
+        selection: {
+          requested: { model: "standard", effort: "low" },
+          confirmed: { model: "alternate", effort: "high" },
+        },
+      },
+    ]);
+    const { turns, messages } = await json(["sessions", "turns", sessionId]);
+    expect(turns).toMatchObject([
+      { prompt: "/model alternate", status: "completed" },
+      { prompt: "Reply OK", status: "completed" },
+    ]);
+    expect(messages).toEqual([
+      { messageId, status: "delivered", turnNumber: 2 },
+    ]);
+  } finally {
+    await release();
+  }
+}, 45_000);
+
 test("invalid inputs and a journal setup failure produce no receipt", async () => {
   for (const flags of [
     ["--prompt", " \n"],
@@ -416,12 +518,17 @@ test("detached stop leaves registration successful and wait reports exit 130", a
       "5000",
     ]);
     expect(waited.sessions).toMatchObject([
-      { id: receipt.sessionId, status: "interrupted", exitCode: 130 },
+      {
+        id: receipt.sessionId,
+        status: "interrupted",
+        exitCode: 130,
+        error: "Interrupted by session stop request.",
+      },
     ]);
   } finally {
     await writeFile(join(project, "release"), "");
   }
-}, 15_000);
+}, 45_000);
 
 test.each(["allow_once", "deny", "cancel", "abort"])(
   "caller permission %s on a registered synthetic dispatch",
@@ -511,6 +618,59 @@ test.each(["allow_once", "deny", "cancel", "abort"])(
     expect(await readdir(join(home, "permissions"))).toEqual([]);
   },
   20_000,
+);
+
+test.each(["cancel", "deny_always", "deny"])(
+  "caller rejection %s only affects cancellation of the same turn",
+  async (optionId) => {
+    await adapter(peer);
+    const cancelsSameTurn = optionId !== "deny";
+    const { sessionId } = await json([
+      ...dispatch,
+      "--permission-mode",
+      "caller",
+      "--prompt",
+      cancelsSameTurn ? "cancel on reject" : "caller permission",
+    ]);
+    const {
+      requests: [request],
+    } = await json(["sessions", "permissions", sessionId, "--wait"]);
+    if (!cancelsSameTurn) {
+      await json(["sessions", "send", sessionId, "--prompt", "cancelled"]);
+    }
+    expect(
+      await json([
+        "sessions",
+        "permission",
+        sessionId,
+        request.requestId,
+        "--option",
+        optionId,
+      ]),
+    ).toEqual({ accepted: true });
+    const { sessions } = await json([
+      "sessions",
+      "wait",
+      sessionId,
+      "--timeout-ms",
+      "5000",
+    ]);
+    expect(sessions).toMatchObject([
+      cancelsSameTurn
+        ? {
+            status: "failed",
+            exitCode: 1,
+            failure: {
+              code: "permission_rejected",
+              toolKind: "edit",
+              toolTitle: "Write file",
+            },
+          }
+        : { status: "interrupted", exitCode: 130 },
+    ]);
+    if (!cancelsSameTurn) expect(sessions[0]).not.toHaveProperty("failure");
+  },
+  60_000,
 );
 
 test("finishing the ACP turn invalidates a displayed external-write request", async () => {

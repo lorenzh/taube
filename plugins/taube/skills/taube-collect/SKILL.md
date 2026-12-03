@@ -31,7 +31,7 @@ Done when the wait returns a snapshot or a concrete error.
 
 ## Report what the agent returned
 
-For each record, give the Taube ID, request name when present, target, status and exit code. If a job failed, include any recorded `failure.code`, `failure.toolKind`, and `failure.toolTitle`. An interrupted job can have an unknown exit code.
+For each record, give the Taube ID, request name when present, target, status and exit code. For a failed or interrupted job, include its `error` when present. Include any recorded `failure.code`, `failure.toolKind`, and `failure.toolTitle` for a failed job. An interrupted job can have an unknown exit code.
 
 - `result.source` is `final` — report `result.text` as the final assistant message.
 - `result.source` is `transcript` — label `result.text` as a transcript of the latest completed turn. It can include progress messages.
