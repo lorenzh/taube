@@ -36,11 +36,11 @@ beforeEach(async () => {
 
 afterEach(() => rm(home, { recursive: true, force: true }));
 
-async function adapter(fixture: string, cwd = project) {
+async function adapter(fixture: string, cwd = project, target = "codex") {
   await writeFile(
     join(cwd, ".acpxrc.json"),
     JSON.stringify({
-      agents: { codex: { argv: [process.execPath, fixture, "codex"] } },
+      agents: { [target]: { argv: [process.execPath, fixture, target] } },
     }),
   );
 }
@@ -547,7 +547,8 @@ test.each(["allow_once", "deny", "cancel", "abort"])(
       {
         requestId: expect.any(String),
         toolKind: "edit",
-        toolTitle: "Write file",
+        toolTitle: "Apply patch",
+        description: `Apply patch (edit)\nPaths: ${join(project, "fixture.txt")}`,
         options: [
           { optionId: "allow_once", kind: "allow_once" },
           { optionId: "deny", kind: "reject_once" },
@@ -662,7 +663,7 @@ test.each(["cancel", "deny_always", "deny"])(
             failure: {
               code: "permission_rejected",
               toolKind: "edit",
-              toolTitle: "Write file",
+              toolTitle: "Apply patch",
             },
           }
         : { status: "interrupted", exitCode: 130 },
@@ -741,6 +742,107 @@ test("a plain-text external-write question has no ACP permission to answer", asy
     await run(["sessions", "stop", sessionId]);
   }
 }, 15000);
+
+test.each([
+  ["claude", "push"],
+  ["claude", "write"],
+  ["claude", "unknown"],
+  ["codex", "push"],
+  ["codex", "write"],
+  ["codex", "unknown"],
+])(
+  "%s %s permission exposes its subject in the default listing",
+  async (target, tool) => {
+    await adapter(peer, project, target);
+    const { sessionId } = await json([
+      "dispatch",
+      target,
+      "--detach",
+      "--cwd",
+      project,
+      "--permission-mode",
+      "caller",
+      "--prompt",
+      `${tool} permission`,
+    ]);
+    try {
+      const list = ["sessions", "permissions", sessionId];
+      const {
+        requests: [plain],
+      } = await json([...list, "--wait"]);
+      const {
+        requests: [request],
+      } = await json([...list, "--include-action"]);
+      const command = "git push origin HEAD:refs/heads/fixture";
+      const action =
+        tool === "push" && target === "codex"
+          ? { command, cwd: project }
+          : tool === "write"
+            ? { paths: [join(project, "fixture.txt")] }
+            : undefined;
+      expect(request.action).toEqual(action);
+      expect(plain).not.toHaveProperty("action");
+      expect(plain.description).toEqual(request.description);
+      const subject =
+        tool === "push"
+          ? `Command: ${command}\nDirectory: ${target === "claude" ? "unknown (adapter did not report it)" : project}`
+          : tool === "write"
+            ? `Paths: ${join(project, "fixture.txt")}`
+            : 'Input: {"query": "fixture widget", "token": "[redacted]"}';
+      expect(plain.description).toBe(
+        `${plain.toolTitle} (${plain.toolKind})\n${subject}`,
+      );
+      expect(plain.toolKind).toBe(
+        tool === "push" ? "execute" : tool === "write" ? "edit" : "other",
+      );
+      expect(plain.toolTitle).toBe(
+        tool === "push"
+          ? target === "claude"
+            ? command
+            : "Read file"
+          : tool === "write"
+            ? target === "claude"
+              ? "Write fixture.txt"
+              : "Apply patch"
+            : "Look up fixture",
+      );
+      expect(plain.description).not.toMatch(/PRIVATE_INPUT|PRIVATE_TOKEN/);
+      expect((await run(["sessions", "turns", sessionId])).out).not.toContain(
+        tool === "push"
+          ? command
+          : tool === "write"
+            ? "fixture.txt"
+            : "fixture widget",
+      );
+      const allow = target === "claude" ? "allow-once" : "allow_once";
+      expect(
+        await json([
+          "sessions",
+          "permission",
+          sessionId,
+          request.requestId,
+          "--option",
+          allow,
+        ]),
+      ).toEqual({ accepted: true });
+      const result = await json([
+        "sessions",
+        "wait",
+        sessionId,
+        "--timeout-ms",
+        "5000",
+        "--include-response",
+      ]);
+      expect(JSON.parse(result.sessions[0].response)).toEqual({
+        outcome: "selected",
+        optionId: allow,
+      });
+    } finally {
+      await run(["sessions", "stop", sessionId]);
+    }
+  },
+  20_000,
+);
 
 // Opt-in because this exercises a real terminal and the installed host binary.
 test.skipIf(process.env.TAUBE_TEST_CLAUDE_TUI !== "1").each([

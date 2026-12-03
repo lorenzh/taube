@@ -1,4 +1,8 @@
 import type { ToolCallUpdate, ToolKind } from "@agentclientprotocol/sdk";
+import {
+  type PermissionPresentation,
+  permissionPresentation,
+} from "./caller-permissions.ts";
 
 export type PermissionMode = "deny" | "caller";
 
@@ -75,7 +79,16 @@ function summarize(call: ToolCallUpdate, previous?: ToolSummary): ToolSummary {
 }
 
 export class PermissionTools {
-  private calls = new Map<string, ToolSummary>();
+  private calls = new Map<
+    string,
+    { summary: ToolSummary; presentation?: PermissionPresentation }
+  >();
+
+  private readonly capturePresentation: boolean;
+
+  constructor(capturePresentation = false) {
+    this.capturePresentation = capturePresentation;
+  }
 
   private key(sessionId: string, call: ToolCallUpdate) {
     if (
@@ -90,18 +103,35 @@ export class PermissionTools {
   update(sessionId: string, call: ToolCallUpdate) {
     const key = this.key(sessionId, call);
     if (!key) return;
-    const summary = summarize(call, this.calls.get(key));
+    const previous = this.calls.get(key);
+    const summary = summarize(call, previous?.summary);
+    const presentation = !this.capturePresentation
+      ? undefined
+      : permissionPresentation(
+          call,
+          summary.toolKind ?? "other",
+          previous?.presentation,
+        );
     this.calls.delete(key);
     if (this.calls.size >= 128) {
       const oldest = this.calls.keys().next();
       if (!oldest.done) this.calls.delete(oldest.value);
     }
-    this.calls.set(key, summary);
+    this.calls.set(key, { summary, presentation });
   }
 
   denied(sessionId: string, call: ToolCallUpdate): ToolSummary {
     const key = this.key(sessionId, call);
-    return summarize(call, key ? this.calls.get(key) : undefined);
+    return summarize(call, key ? this.calls.get(key)?.summary : undefined);
+  }
+
+  describe(sessionId: string, call: ToolCallUpdate, kind: ToolKind) {
+    const key = this.key(sessionId, call);
+    return permissionPresentation(
+      call,
+      kind,
+      key ? this.calls.get(key)?.presentation : undefined,
+    );
   }
 
   clear() {

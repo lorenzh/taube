@@ -7,11 +7,21 @@ const token = /^[a-zA-Z0-9][a-zA-Z0-9.:_-]{0,95}$/;
 const kinds = ["allow_once", "allow_always", "reject_once", "reject_always"];
 
 type Option = { optionId: string; kind: string };
+type Action =
+  | {
+      command: string;
+      cwd: string;
+      title?: string;
+      description?: string;
+      truncated?: true;
+    }
+  | { paths: string[]; pathsOmitted?: true };
 type Request = {
   requestId: string;
-  toolKind?: string;
+  toolKind: string;
+  description: string;
   options: Option[];
-  action?: { command: string; cwd: string };
+  action?: Action;
 };
 
 function readOutput(response: {
@@ -37,6 +47,9 @@ function validRequest(request: Request) {
     request &&
     typeof request.requestId === "string" &&
     uuid.test(request.requestId) &&
+    typeof request.toolKind === "string" &&
+    typeof request.description === "string" &&
+    !!request.description.trim() &&
     Array.isArray(request.options) &&
     request.options.length > 0 &&
     request.options.every(
@@ -77,6 +90,8 @@ async function policy($: EngineInterface, request: Request) {
   if (
     !action ||
     request.toolKind !== "execute" ||
+    !("command" in action) ||
+    action.truncated ||
     typeof action.command !== "string" ||
     !action.command ||
     action.cwd !== (await $.session.cwd())
@@ -101,6 +116,19 @@ async function policy($: EngineInterface, request: Request) {
   if (check.decision === "ask" || check.ceiling === "ask") return "ask";
   if (check.decision !== "allow") return "deny";
   return mode === "auto" ? "allow" : "ask";
+}
+
+function displayOnly(request: Request) {
+  const action = request.action;
+  return !(
+    request.toolKind === "execute" &&
+    action &&
+    "command" in action &&
+    typeof action.command === "string" &&
+    action.command &&
+    typeof action.cwd === "string" &&
+    !action.truncated
+  );
 }
 
 function rejection(request: Request) {
@@ -150,7 +178,7 @@ async function authorized(
 ) {
   const { request, session } = review;
   const action = request.action;
-  if (!action) return false;
+  if (!action || !("command" in action)) return false;
   const acceptable = (verdict: string) =>
     verdict === "allow" || (!automatic && verdict === "ask");
   if (!acceptable(await policy($, request))) return false;
@@ -158,7 +186,8 @@ async function authorized(
     session,
     request: request.requestId,
     option: option.optionId,
-    ...action,
+    command: action.command,
+    cwd: action.cwd,
   };
   const key = grantKey(input);
   if (grants.has(key)) return false;
@@ -292,16 +321,16 @@ export const register: Register = (on) => {
           (option: Option) => option.kind === "allow_once",
         );
         if (
-          verdict === "deny" ||
+          (verdict === "deny" && !displayOnly(request)) ||
           (verdict === "allow" && oneTime.length === 1)
         ) {
           return {
-            text: await decide(
+            text: `${request.description}\n${await decide(
               $,
               review,
               verdict === "deny" ? rejection(request) : oneTime[0],
               true,
-            ),
+            )}`,
           };
         }
         menu = review;
@@ -331,6 +360,20 @@ export const register: Register = (on) => {
     const shown = menu;
     if (!shown) return Text({ children: ["No pending selection."] });
     const { session, request } = shown;
+    const action = request.action;
+    const details = [request.description];
+    if (action && "command" in action && !displayOnly(request)) {
+      const shell = `Command: ${action.command}\nDirectory: ${action.cwd}`;
+      if (!request.description.endsWith(`\n${shell}`)) details.push(shell);
+      if (action.description)
+        details.push(`Description: ${action.description}`);
+    } else if (request.toolKind === "execute" && displayOnly(request)) {
+      details.push(
+        action && "command" in action && action.truncated
+          ? "The command was truncated. The relay requires the complete command to grant it."
+          : "The adapter did not supply a grantable shell action. The relay requires an explicit directory and declines extra shell inputs.",
+      );
+    }
     const select = async (option?: Option) => {
       if (menu !== shown) return;
       menu = undefined;
@@ -348,7 +391,11 @@ export const register: Register = (on) => {
       children: [
         Text({
           children: [
-            `Session ${session}\nRequest ${request.requestId}\nDirectory: ${request.action?.cwd}\nCommand: ${request.action?.command}`,
+            [
+              `Session ${session}`,
+              `Request ${request.requestId}`,
+              ...details,
+            ].join("\n"),
           ],
         }),
         Button({
@@ -358,10 +405,11 @@ export const register: Register = (on) => {
           onPress: () => select(),
         }),
         ...request.options.map((option) =>
-          option.kind.endsWith("_always")
+          option.kind.endsWith("_always") ||
+          (option.kind === "allow_once" && displayOnly(request))
             ? Text({
                 children: [
-                  `${option.kind} (option ID: ${option.optionId}, unavailable for a one-time decision)`,
+                  `${option.kind} (option ID: ${option.optionId}, unavailable in this relay)`,
                 ],
               })
             : Button({
