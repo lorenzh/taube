@@ -1,15 +1,17 @@
 ---
 name: taube-dispatch
-description: Taube dispatch surface for agent orchestration. Use when orchestrating-agents or orchestrate-agents looks up available dispatch surfaces, or when the user asks to delegate coding work to Codex, Claude Code, or Grok through Taube.
+description: Start Taube coding jobs and send follow-up prompts. Use when asked to start or launch a Taube job, dispatch or delegate work through Taube, use Taube with Codex, Claude Code, or Grok, send a prompt with a Taube session or alias, or resume a Taube run. German examples include „mit Taube starten“ and „Starte einen Taube-Job“. Use when orchestrating-agents or orchestrate-agents starts, or when the user asks to coordinate agents in parallel and the dispatch tool is still open.
 ---
 
 # Dispatch coding agents with Taube
 
 Find available coding agents and send an authorized task to the chosen agent.
 
-**Use current dispatch capabilities and verify the requested model and effort before sending a brief.**
+**Before sending a prompt, check the installed Taube CLI and use the target or existing conversation the caller selected.**
 
 ## 1. Discover the dispatch surface
+
+Before the first delegation, check which dispatch tool the user selected. If the user selected Taube, use Taube. If the tool is unspecified, check Taube availability and ask which tool to use before starting any jobs.
 
 Use the same Taube home for discovery, dispatch, and follow-up commands. For a custom store, run `taube --print-home` with the selected CLI invocation and set `LOSOFT_TAUBE_HOME` to the reported absolute path for subsequent calls. The default is `~/.taube`.
 
@@ -27,13 +29,13 @@ Use the target, working directory, and settings authorized by the user or the en
 
 Try dispatch, resume, and continue without caller flags first. On `caller_required` or `caller_ambiguous`, retry with `--caller-harness NAME --caller-session-id ID`. On a dispatch retry, reuse the same brief and request ID. Use the calling harness label and its actual conversation ID. For CI without conversations, use a stable job ID. If you have no caller ID, report the error. On `caller_conflict`, retry without both flags. Read `errorCode` with `--output json` or read the code in the stderr diagnostic.
 
-An explicit `--dispatcher ID` takes precedence over `TAUBE_DISPATCHER` and Codex or Claude Code dispatcher defaults. If none applies, Taube uses the manual pair as `NAME:ID`. If the pair supplies the dispatcher, reuse it on resume and continue. For session lookup, pass the recorded dispatcher with `--dispatcher ID`. For a GitHub Actions job without a dispatcher, use this fallback after a caller detection error.
+An explicit `--dispatcher ID` takes precedence over `TAUBE_DISPATCHER` and Codex or Claude Code dispatcher defaults. If none applies, Taube uses the manual pair as `NAME:ID`. If the pair supplies the dispatcher, reuse it on resume and continue. For session lookup, pass the recorded dispatcher with `--dispatcher ID`. For a GitHub Actions job running Codex without a dispatcher, use this fallback after a caller detection error.
 
 ```sh
 caller_id="$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
 taube dispatch codex --detach --request-id review --prompt-file review.md \
-  --caller-harness github-actions --caller-session-id "$caller_id"
-taube sessions wait --dispatcher "github-actions:$caller_id" --request-id review
+  --caller-harness codex --caller-session-id "$caller_id"
+taube sessions wait --dispatcher "codex:$caller_id" --request-id review
 ```
 
 Pass the brief on stdin to `taube dispatch <codex|claude|grok> [--model ID] [--effort LEVEL] [--cwd DIR]` when using the compatible CLI on PATH. Otherwise, pass it on stdin to `npx --yes @losoft/taube@latest dispatch <codex|claude|grok> [--model ID] [--effort LEVEL] [--cwd DIR]`. Use the CLI invocation selected during discovery throughout the task to avoid sending the brief twice.
@@ -48,11 +50,13 @@ For parallel jobs, use `dispatch --detach` to get the registered session ID whil
 
 ## Check your sessions
 
-Run `taube sessions` or `npx --yes @losoft/taube@latest sessions` to see the current dispatcher’s jobs. Use `--dispatcher ID` if the dispatch used a different dispatcher. Add `--status running` for active work or `--status finished` for all terminal outcomes. Read each record’s `status` and `exitCode` before reporting success. Use `--all` when the user asks for an overview across dispatchers. Use `taube-collect` for a collection request.
+Run `taube sessions` or `npx --yes @losoft/taube@latest sessions` to see the current dispatcher’s jobs. Use `--dispatcher ID` if the dispatch used a different dispatcher. Add `--status running` for active work or `--status finished` for all terminal outcomes. Read each record’s `status` and `exitCode` before reporting success. Use `--all` when the user asks for an overview across dispatchers. For a read-only request about existing results, collect from the original dispatcher and leave its jobs running.
 
-To add instructions to a running dispatch, use `taube sessions send ID --prompt TEXT`, `--prompt-file FILE`, or stdin. A `queued` receipt means Taube accepted the message for the next turn in that ACP session. Read the original dispatch output for the reply.
+For a new instruction in an existing conversation, use `taube dispatch --session ID --prompt TEXT` or `taube dispatch --alias NAME --prompt TEXT` when the installed CLI supports it. A new alias also needs a target. Alias lookup uses the caller conversation and invocation project.
 
-For a follow-up to a completed run, use `taube sessions resume ID --prompt TEXT --output json` in the same dispatcher scope. Save the new Taube ID for further continuations. The ACP ID is shared with the source run.
+A running adapter returns a queue receipt. A finished run loads its ACP conversation and returns the new run ID. If delivery is unknown, report it and retry only after checking the turn history.
+
+On an older CLI, use `sessions send ID` for a running dispatch and `sessions resume ID` for a completed run. Save the new Taube ID after resume.
 
 For a failed or interrupted run with an ACP ID, use `taube sessions continue ID --output json` in the same dispatcher scope. You can also select the source with `--request-id NAME`. At a terminal or with blank stdin, the agent checks partial work before continuing the original task. Supply a different instruction with `--prompt TEXT`, `--prompt-file FILE`, or piped text. Save the new Taube ID from the result. If the adapter cannot load the session, report the error.
 
