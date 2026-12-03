@@ -85,6 +85,8 @@ When waiting for work, run `taube sessions watch --id ID --once` for one known T
 
 For an authorized editing task in Claude, `--accept-edits` requests Claude’s native edit mode. Commands may still need separate permission. If the job fails, inspect `failure.code`, `failure.toolKind`, and `failure.toolTitle` where present.
 
+In caller permission mode, `permission_rejected` means the caller selected a reject option and the adapter ended that turn with `cancelled`. If the adapter continues after the rejection, use the eventual run outcome.
+
 ## 3. Report the result
 
 For a foreground dispatch, read the result when the command exits. For detached work, check each terminal record’s status and exit code, then read `result.text` when available. If you need details, open `sessions turns` in the same scope. Report the result and the agent’s verification. For a failed or interrupted run, report the record’s `error` when present, or use the available stop reason.

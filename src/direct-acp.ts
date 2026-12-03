@@ -335,6 +335,7 @@ async function runAdapter(
   };
   const tools = new PermissionTools();
   let permissionDenied: ReturnType<PermissionTools["denied"]> | undefined;
+  let permissionRejected: ReturnType<PermissionTools["denied"]> | undefined;
   const permissionError = permissions
     ? "The ACP permission request was cancelled."
     : "The adapter requested permission during a non-interactive dispatch.";
@@ -484,8 +485,14 @@ async function runAdapter(
             !signal.aborted &&
             !requestSignal.aborted &&
             !permissionDenied
-          )
+          ) {
+            const kind = params.options.find(
+              (option) => option.optionId === optionId,
+            )?.kind;
+            if (kind === "reject_once" || kind === "reject_always")
+              permissionRejected = summary;
             return { outcome: { outcome: "selected", optionId } };
+          }
         }
         permissionDenied ??= summary;
         permissions?.close();
@@ -508,6 +515,7 @@ async function runAdapter(
               throw new Error("Dispatch stopped before issuing the prompt.");
             if (acceptEdits) configuration?.verifyAcceptEdits();
             tools.clear();
+            permissionRejected = undefined;
             capture = prompt.capture;
             await outbound.write(message);
             persist(journal.start(prompt.text, prompt.messageId));
@@ -679,17 +687,22 @@ async function runAdapter(
   }
 
   signal.throwIfAborted();
-  if (permissionDenied) {
-    const tool = [permissionDenied.toolKind, permissionDenied.toolTitle]
+  const rejection = stopReason === "cancelled" ? permissionRejected : undefined;
+  const permissionFailure = rejection ?? permissionDenied;
+  if (permissionFailure) {
+    const tool = [permissionFailure.toolKind, permissionFailure.toolTitle]
       .filter(Boolean)
       .join(" / ");
+    const reason = rejection
+      ? "The caller rejected the ACP permission request."
+      : permissionError;
     return {
       status: "failed",
       exitCode: 1,
-      error: `${permissionError}${tool ? ` Tool: ${tool}.` : ""}`,
+      error: `${reason}${tool ? ` Tool: ${tool}.` : ""}`,
       failure: {
-        code: "permission_required",
-        ...permissionDenied,
+        code: rejection ? "permission_rejected" : "permission_required",
+        ...permissionFailure,
         acpErrorCode:
           failure instanceof RequestError && Number.isSafeInteger(failure.code)
             ? failure.code
