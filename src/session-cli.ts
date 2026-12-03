@@ -15,6 +15,7 @@ import {
   compactSession,
   FollowUpNotAccepted,
   sendSessionMessage,
+  stopSession,
 } from "./session-channel.ts";
 import { watchSessions } from "./session-watch.ts";
 import {
@@ -385,8 +386,8 @@ async function resumeSession(
   }
 }
 
-async function queueFollowUp(
-  command: "send" | "compact",
+async function controlSession(
+  command: "send" | "compact" | "stop",
   args: string[],
   help: string,
 ) {
@@ -409,12 +410,12 @@ async function queueFollowUp(
   const requestIds = values["request-id"] ?? [];
   const requestId = requestIds.at(-1);
   if (
-    command === "compact" &&
+    command !== "send" &&
     (values.prompt !== undefined || values["prompt-file"] !== undefined)
   )
-    throw new Error("sessions compact takes no prompt.");
+    throw new Error(`sessions ${command} takes no prompt.`);
   if (
-    (command === "compact" && requestIds.length > 1) ||
+    (command !== "send" && requestIds.length > 1) ||
     (requestId === undefined
       ? positionals.length !== 1 || !id.trim()
       : positionals.length !== 0)
@@ -427,6 +428,11 @@ async function queueFollowUp(
   const session = await resolveSession(dispatcher, id, requestId);
   if (session.status !== "running")
     throw new Error(`Session ${requestId ?? id} is ${session.status}.`);
+  if (command === "stop") {
+    await stopSession(session.id);
+    console.log(JSON.stringify({ sessionId: session.id, status: "stopping" }));
+    return 0;
+  }
   const messageId =
     command === "compact"
       ? await compactSession(session.id)
@@ -579,8 +585,8 @@ export async function showSessions(args: string[], help: string) {
     return resumeSession(args[0], args.slice(1), help);
   if (args[0] === "prune") return prune(args.slice(1), help);
   if (args[0] === "turns") return showTurns(args.slice(1), help);
-  if (args[0] === "send" || args[0] === "compact")
-    return queueFollowUp(args[0], args.slice(1), help);
+  if (args[0] === "send" || args[0] === "compact" || args[0] === "stop")
+    return controlSession(args[0], args.slice(1), help);
   if (args[0] === "wait") return waitSessions(args.slice(1), help);
   const watching = args[0] === "watch";
   const sessionArgs = watching || args[0] === "list" ? args.slice(1) : args;
@@ -631,7 +637,7 @@ export async function showSessions(args: string[], help: string) {
   }
   if (requestId !== undefined)
     throw new Error(
-      "Use --request-id with taube sessions send, compact, resume, continue, turns, watch or wait.",
+      "Use --request-id with taube sessions send, compact, stop, resume, continue, turns, watch or wait.",
     );
   if (values.id !== undefined || values.once)
     throw new Error("Use --id and --once with taube sessions watch.");

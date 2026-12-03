@@ -58,6 +58,10 @@ class FollowUpQueue {
     return true;
   }
 
+  get closed() {
+    return this.pending === null;
+  }
+
   next() {
     return this.pending?.shift();
   }
@@ -92,6 +96,7 @@ export async function runDirectAcp(
   onRegistered?: (sessionId: string) => Promise<void>,
 ): Promise<number> {
   const controller = new AbortController();
+  const requestedStop = new Error("Interrupted by session stop request.");
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   const onSignal = (signal: NodeJS.Signals) => controller.abort(signal);
   for (const signal of signals) process.on(signal, onSignal);
@@ -129,11 +134,14 @@ export async function runDirectAcp(
     try {
       channel = await openSessionChannel(id, async (request, messageId) => {
         const writer = await journalReady.promise;
-        return (
-          !!writer &&
-          !controller.signal.aborted &&
-          followUps.accept(request, messageId, writer)
-        );
+        if (!writer || controller.signal.aborted || followUps.closed)
+          return false;
+        if (request.type === "stop") {
+          followUps.close();
+          controller.abort(requestedStop);
+          return true;
+        }
+        return followUps.accept(request, messageId, writer);
       });
     } catch {
       // The ACP connection can still serve the initial prompt without local IPC.
@@ -197,7 +205,13 @@ export async function runDirectAcp(
     }
   }
   try {
-    if (controller.signal.aborted)
+    if (controller.signal.reason === requestedStop)
+      outcome = {
+        status: "interrupted",
+        exitCode: 130,
+        error: requestedStop.message,
+      };
+    else if (controller.signal.aborted)
       outcome = signalOutcome(controller.signal.reason);
     try {
       await journal?.close(outcome.status);

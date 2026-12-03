@@ -394,3 +394,29 @@ test("losing the receipt reader closes the handshake before adapter launch", asy
   expect(session).toMatchObject({ acpSessionId: null, status: "failed" });
   expect((await json(["sessions", "turns", session.id])).turns).toEqual([]);
 });
+
+test("detached stop leaves registration successful and wait reports exit 130", async () => {
+  await adapter(heldPeer);
+  const receipt = await json([...dispatch, "--prompt", "hold"]);
+  expect(receipt.status).toBe("registered");
+  try {
+    expect(
+      await json(["sessions", "stop", receipt.sessionId, "--mine"]),
+    ).toEqual({
+      sessionId: receipt.sessionId,
+      status: "stopping",
+    });
+    const waited = await json([
+      "sessions",
+      "wait",
+      receipt.sessionId,
+      "--timeout-ms",
+      "5000",
+    ]);
+    expect(waited.sessions).toMatchObject([
+      { id: receipt.sessionId, status: "interrupted", exitCode: 130 },
+    ]);
+  } finally {
+    await writeFile(join(project, "release"), "");
+  }
+}, 15_000);
