@@ -1,14 +1,28 @@
 import { expect, test } from "bun:test";
-import { CallerPermissions, shellAction } from "../src/caller-permissions.ts";
+import {
+  CallerPermissions,
+  permissionAction,
+  permissionPresentation,
+} from "../src/caller-permissions.ts";
 
 const option = {
   kind: "allow_once",
   optionId: "yes",
   name: "ignored",
 } as const;
+const presentation = {
+  toolKind: "execute",
+  toolTitle: "Run command",
+  subject: "Command: git push origin fixture\nDirectory: /repo",
+} as const;
+
 test("unanswered permission expires and rejects late selection", async () => {
-  const broker = new CallerPermissions(10);
-  const pending = broker.request({}, [option], new AbortController().signal);
+  const broker = new CallerPermissions(100);
+  const pending = broker.request(
+    presentation,
+    [option],
+    new AbortController().signal,
+  );
   const [entry] = broker.handle({ action: "list" })?.requests ?? [];
   expect(entry).toBeDefined();
   expect(await pending).toBeUndefined();
@@ -31,32 +45,123 @@ test("cancelled ACP requests and unsupported menus cannot be selected", async ()
     [{ ...option, optionId: "private path" }],
   ]) {
     expect(
-      await broker.request({}, options, controller.signal),
+      await broker.request(presentation, options, controller.signal),
     ).toBeUndefined();
   }
-  const pending = broker.request({}, [option], controller.signal);
+  const pending = broker.request(presentation, [option], controller.signal);
   controller.abort();
   expect(await pending).toBeUndefined();
   expect(broker.handle({ action: "list" })).toEqual({ requests: [] });
 });
 
-test("only the scoped action listing includes the exact command and directory", async () => {
+test("the default description is available alongside the optional structured action", async () => {
   const broker = new CallerPermissions();
   const action = { command: "git push origin fixture", cwd: "/repo" };
   const pending = broker.request(
-    { toolKind: "execute" },
+    presentation,
     [option],
     new AbortController().signal,
     action,
   );
   const [entry] = broker.handle({ action: "list" })?.requests ?? [];
   expect(entry).not.toHaveProperty("action");
+  expect(entry.description).toBe(
+    `Run command (execute)\n${presentation.subject}`,
+  );
   expect(broker.handle({ action: "list-actions" })).toEqual({
     requests: [{ ...entry, action }],
   });
   broker.close();
   expect(await pending).toBeUndefined();
   expect(broker.handle({ action: "list-actions" })).toEqual({ requests: [] });
+});
+
+test("requests without a concrete subject are cancelled before listing", async () => {
+  const broker = new CallerPermissions();
+  for (const [kind, rawInput] of [
+    ["other", {}],
+    ["edit", { content: "private file contents" }],
+  ] as const) {
+    const view = permissionPresentation(
+      { toolCallId: "opaque", title: "Use tool?", rawInput },
+      kind,
+      "/repo",
+    );
+    expect(
+      await broker.request(view, [option], new AbortController().signal),
+    ).toBeUndefined();
+  }
+  expect(broker.handle({ action: "list" })).toEqual({ requests: [] });
+});
+
+test("delete and move descriptions list paths and fetch descriptions show the URL", () => {
+  const call = {
+    toolCallId: "tool",
+    locations: [{ path: "/from" }, { path: "/to" }],
+  };
+  for (const kind of ["delete", "move"] as const) {
+    expect(permissionPresentation(call, kind, "/repo").subject).toBe(
+      "Paths: /from, /to",
+    );
+  }
+  expect(
+    permissionPresentation(
+      {
+        toolCallId: "diff",
+        content: [{ type: "diff", path: "/from", newText: "private contents" }],
+      },
+      "edit",
+      "/repo",
+    ).subject,
+  ).toBe("Paths: /from");
+  expect(
+    permissionPresentation(
+      {
+        toolCallId: "fetch",
+        rawInput: {
+          url: "https://example.invalid/page",
+          prompt: "Describe the page",
+        },
+      },
+      "fetch",
+      "/repo",
+    ).subject,
+  ).toBe("URL: https://example.invalid/page");
+});
+
+test("a full permission queue fits in one datagram with actions and default descriptions", async () => {
+  const broker = new CallerPermissions();
+  const call = {
+    toolCallId: "exec",
+    kind: "execute",
+    title: 'π"'.repeat(1000),
+    rawInput: { command: 'π"\\'.repeat(3000), cwd: "/repo" },
+  } as const;
+  const view = permissionPresentation(call, "execute", "/repo");
+  const action = permissionAction(call);
+  const options = Array.from({ length: 12 }, (_, index) => ({
+    ...option,
+    optionId: String(index).padEnd(96, "X"),
+  }));
+  const signal = new AbortController().signal;
+  const pending = Array.from({ length: 12 }, () =>
+    broker.request(view, options, signal, action),
+  );
+  try {
+    const result = broker.handle({ action: "list-actions" });
+    expect(result?.requests).toHaveLength(12);
+    expect(result?.requests?.[0].description).toContain(
+      "[truncated]\nDirectory: /repo",
+    );
+    const response = { receipt: crypto.randomUUID(), result };
+    // AES-GCM adds a 12-byte nonce and a 16-byte tag.
+    expect(
+      Buffer.byteLength(JSON.stringify(response)) + 28,
+    ).toBeLessThanOrEqual(65507);
+  } finally {
+    broker.close();
+    await Promise.all(pending);
+  }
 });
 
 test("shell policy requires the complete structured request", () => {
@@ -67,7 +172,7 @@ test("shell policy requires the complete structured request", () => {
     title: "Read",
     rawInput: action,
   } as const;
-  expect(shellAction(call)).toEqual(action);
+  expect(permissionAction(call)).toEqual(action);
   for (const rawInput of [
     {},
     { command: action.command },
@@ -76,16 +181,112 @@ test("shell policy requires the complete structured request", () => {
     { ...action, url: "https://example.invalid" },
     { ...action, additionalPermissions: {} },
     { ...action, command: "line\nline" },
-    { ...action, command: "x".repeat(3000) },
   ])
-    expect(shellAction({ ...call, rawInput })).toBeUndefined();
-  expect(shellAction({ ...call, kind: "read" })).toBeUndefined();
+    expect(permissionAction({ ...call, rawInput })).toBeUndefined();
+  expect(permissionAction({ ...call, kind: "read" })).toBeUndefined();
   expect(
-    shellAction({
+    permissionAction({
       ...call,
       content: [
         { type: "content", content: { type: "text", text: "more access" } },
       ],
     }),
   ).toBeUndefined();
+});
+
+test("Claude Bash requests use the session cwd and expose their presentation", () => {
+  // The pinned Claude adapter renders the Bash description in content as well.
+  const command = "git status --short";
+  const description = "Check working tree";
+  const call = {
+    toolCallId: "toolu_fixture",
+    name: "Bash",
+    status: "pending",
+    rawInput: { command, description },
+    title: command,
+    kind: "execute",
+    content: [
+      { type: "content", content: { type: "text", text: description } },
+    ],
+  } as const;
+  expect(
+    permissionAction({ ...call, content: [...call.content] }, "/repo"),
+  ).toEqual({
+    command,
+    cwd: "/repo",
+    title: command,
+    description,
+  });
+  expect(permissionAction({ ...call, content: [] })).toBeUndefined();
+  expect(
+    permissionAction({ ...call, name: "PowerShell", content: [] }, "/repo"),
+  ).toBeUndefined();
+  expect(
+    permissionAction(
+      {
+        ...call,
+        content: [],
+        rawInput: { command, description, dangerouslyDisableSandbox: true },
+      },
+      "/repo",
+    ),
+  ).toBeUndefined();
+});
+
+test("long commands are marked as truncated within the JSON byte budget", () => {
+  const action = permissionAction({
+    toolCallId: "exec",
+    kind: "execute",
+    rawInput: { command: 'π"\\'.repeat(3000), cwd: "/repo" },
+  });
+  expect(action).toMatchObject({
+    command: expect.stringMatching(/^π.* \[truncated\]$/u),
+    cwd: "/repo",
+    truncated: true,
+  });
+  expect(Buffer.byteLength(JSON.stringify(action))).toBeLessThanOrEqual(2048);
+});
+
+test("edit action exposes only bounded paths from Claude input and Codex locations", () => {
+  const call = {
+    toolCallId: "toolu_fixture",
+    kind: "edit",
+    title: "Write new.txt",
+    rawInput: { file_path: "/repo/new.txt", content: "private contents" },
+    content: [
+      {
+        type: "diff",
+        path: "/repo/new.txt",
+        oldText: null,
+        newText: "private contents",
+      },
+    ],
+  } as const;
+  expect(permissionAction({ ...call, content: [...call.content] })).toEqual({
+    paths: ["/repo/new.txt"],
+  });
+  expect(
+    permissionAction({
+      toolCallId: "patch",
+      kind: "edit",
+      title: "Apply patch",
+      locations: [{ path: "/one" }, { path: "/two" }, { path: "/one" }],
+    }),
+  ).toEqual({ paths: ["/one", "/two"] });
+  const action = permissionAction({
+    toolCallId: "patch",
+    kind: "edit",
+    locations: Array.from({ length: 10 }, (_, index) => ({
+      path: `/${index}\x1b${"😀".repeat(1000)}`,
+    })),
+  });
+  expect(action).toMatchObject({
+    paths: Array.from({ length: 8 }, (_, index) =>
+      expect.stringMatching(
+        new RegExp(`^/${index}\\\\u\\{1b\\}😀+ \\[truncated\\]$`, "u"),
+      ),
+    ),
+    pathsOmitted: true,
+  });
+  expect(Buffer.byteLength(JSON.stringify(action))).toBeLessThanOrEqual(2048);
 });

@@ -13,7 +13,7 @@ import { adapterOutput, shutdownGrace, stopAdapter } from "./acp-process.ts";
 import { resolveAdapter } from "./adapter.ts";
 import { recordAuth } from "./auth-state.ts";
 import { adapterCallerBaseline } from "./caller.ts";
-import { CallerPermissions, shellAction } from "./caller-permissions.ts";
+import { CallerPermissions, permissionAction } from "./caller-permissions.ts";
 import {
   type DirectOptions,
   GenericAcpClient,
@@ -332,7 +332,7 @@ async function runAdapter(
       await saving;
     }
   };
-  const tools = new PermissionTools();
+  const tools = new PermissionTools(permissions ? cwd : undefined);
   let permissionDenied: ReturnType<PermissionTools["denied"]> | undefined;
   const permissionError = permissions
     ? "The ACP permission request was cancelled."
@@ -472,10 +472,18 @@ async function runAdapter(
           !permissionDenied
         ) {
           const optionId = await permissions.request(
-            summary,
+            tools.describe(
+              params.sessionId,
+              params.toolCall,
+              summary.toolKind ?? "other",
+              cwd,
+            ),
             params.options,
             requestSignal,
-            shellAction(params.toolCall),
+            permissionAction(
+              { ...params.toolCall, kind: summary.toolKind },
+              target.id === "claude" ? cwd : undefined,
+            ),
           );
           if (
             optionId !== undefined &&
