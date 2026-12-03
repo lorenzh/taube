@@ -27,6 +27,8 @@ BRIEF
 
 `surfaces` lists the available targets. A foreground dispatch streams the assistant’s answer to standard output. If Taube cannot detect your caller, see [how to supply a caller identity](plugins/taube/skills/taube-docs/references/cli.md#identify-the-calling-conversation).
 
+Run `taube auth check claude` to refresh Claude’s login status. Authentication checks give the target CLI 30 seconds to respond and report a timeout on stderr.
+
 ## Add an ACP target
 
 Run `taube surfaces` to discover local adapters, including registry launchers already on PATH. Listing inspects files without starting candidates. For example, an installed OpenCode can be probed directly with `taube surfaces opencode --models`.
