@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { checkAuth } from "../src/auth-check.ts";
+import { checkAuth, DEFAULT_AUTH_PROBE_TIMEOUT_MS } from "../src/auth-check.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
@@ -185,6 +185,7 @@ test("auth check caches definitive results and surfaces only reads the cache", a
 }, 60_000);
 
 test("auth check reports when the Claude status probe exceeds its timeout", async () => {
+  expect(DEFAULT_AUTH_PROBE_TIMEOUT_MS).toBe(30_000);
   await writeFile(join(bin, "claude"), "#!/bin/sh\nexec /bin/sleep 5\n", {
     mode: 0o755,
   });
@@ -197,6 +198,22 @@ test("auth check reports when the Claude status probe exceeds its timeout", asyn
     await writeFile(join(bin, "claude"), '#!/bin/sh\nkill -KILL "$$"\n');
     await expect(checkAuth("claude")).rejects.toThrow(
       "Could not check claude authentication: status command did not complete.",
+    );
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+  }
+});
+
+test("auth check times out when a descendant holds the status pipes open", async () => {
+  await writeFile(join(bin, "claude"), "#!/bin/sh\n/bin/sleep 1 &\nexit 0\n", {
+    mode: 0o755,
+  });
+  const originalPath = process.env.PATH;
+  process.env.PATH = bin;
+  try {
+    await expect(checkAuth("claude", 200)).rejects.toThrow(
+      "Could not check claude authentication: `claude auth status --json` did not finish within 0.2 s.",
     );
   } finally {
     if (originalPath === undefined) delete process.env.PATH;

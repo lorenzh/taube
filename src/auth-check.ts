@@ -4,6 +4,8 @@ import { recordAuth } from "./auth-state.ts";
 import { taubeChildEnv } from "./home.ts";
 import type { BuiltinId } from "./targets.ts";
 
+export const DEFAULT_AUTH_PROBE_TIMEOUT_MS = 30_000;
+
 function probe(
   target: BuiltinId,
   command: string,
@@ -17,20 +19,18 @@ function probe(
         args,
         {
           encoding: "utf8",
-          signal: AbortSignal.timeout(timeoutMs),
           killSignal: "SIGKILL",
           maxBuffer: 128 * 1024,
           windowsHide: true,
           env: { ...taubeChildEnv(), NO_COLOR: "1" },
         },
         (error, stdout, stderr) => {
+          clearTimeout(deadline);
           if (error && (error.killed || error.signal || error.code !== 1)) {
-            let reason = "status command did not complete";
-            if (error.code === "ENOENT") reason = "CLI not found";
-            if (error.code === "ABORT_ERR") {
-              const invocation = [command, ...args].join(" ");
-              reason = `\`${invocation}\` did not finish within ${timeoutMs / 1000} s`;
-            }
+            const reason =
+              error.code === "ENOENT"
+                ? "CLI not found"
+                : "status command did not complete";
             reject(
               new Error(`Could not check ${target} authentication: ${reason}.`),
             );
@@ -39,6 +39,18 @@ function probe(
           }
         },
       );
+      const deadline = setTimeout(() => {
+        const invocation = [command, ...args].join(" ");
+        reject(
+          new Error(
+            `Could not check ${target} authentication: \`${invocation}\` did not finish within ${timeoutMs / 1000} s.`,
+          ),
+        );
+        child.kill("SIGKILL");
+        // Descendants can keep these pipes open after the direct child exits.
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, timeoutMs);
       child.stdin?.end();
     },
   );
@@ -103,7 +115,10 @@ function authenticated(
   if (lines.some((line) => /^logged in using\s+/i.test(line))) return true;
 }
 
-export async function checkAuth(target: BuiltinId, timeoutMs = 30_000) {
+export async function checkAuth(
+  target: BuiltinId,
+  timeoutMs = DEFAULT_AUTH_PROBE_TIMEOUT_MS,
+) {
   const commands: Record<BuiltinId, [string, ...string[]]> = {
     codex: [process.env.CODEX_PATH ?? "codex", "login", "status"],
     claude: ["claude", "auth", "status", "--json"],
