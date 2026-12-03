@@ -64,7 +64,7 @@ Open [Taube Monitor](https://github.com/lorenzh/taube-monitor) to follow session
 
 ## Follow up or stop a session
 
-Send another prompt to an existing conversation with `taube dispatch --session ID` or `taube dispatch --alias NAME`. An alias is scoped to the calling conversation and project. Supply a target when the alias is new. A running conversation returns a queue receipt. A finished run loads its ACP conversation for the new prompt. Follow-ups to an existing conversation cannot use launch options such as `--detach`, `--cwd`, `--model`, `--effort`, `--accept-edits`, `--permission-mode` or `--request-id`.
+Send another prompt to an existing conversation with `taube dispatch --session ID` or `taube dispatch --alias NAME`. An alias is scoped to the calling conversation and project. Supply a target when the alias is new. A running conversation returns a queue receipt. A finished run loads its ACP conversation for the new prompt. Follow-ups to an existing conversation cannot use launch options such as `--detach`, `--cwd`, `--model`, `--effort`, `--accept-edits` or `--request-id`. `--permission-mode` overrides the inherited mode when the follow-up starts a new run.
 
 Stop a running dispatch with `taube sessions stop ID` or `taube sessions stop --request-id NAME`. An accepted stop prints a stopping receipt. The interrupted foreground dispatch exits 130 and keeps its partial output.
 

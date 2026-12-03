@@ -53,8 +53,9 @@ Supply a target when the alias is new. Choose either `--alias` or `--session`.
 For a follow-up, Taube keeps the target and working directory of the existing
 conversation and uses its latest linked run. A follow-up to an existing
 conversation rejects launch options: `--detach`, `--cwd`, `--model`,
-`--effort`, `--accept-edits`, `--permission-mode` and `--request-id`.
-Use those options only when starting a new conversation.
+`--effort`, `--accept-edits` and `--request-id`.
+Use those options only when starting a new conversation. `--permission-mode`
+overrides the inherited mode when the follow-up starts a new run.
 
 A running adapter returns a JSON queue receipt with `status: "queued"`.
 The receipt confirms queuing. Use `taube sessions turns --alias review` to check delivery and read
