@@ -34,8 +34,8 @@ An explicit `--dispatcher ID` takes precedence over `TAUBE_DISPATCHER` and Codex
 ```sh
 caller_id="$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
 taube dispatch codex --detach --request-id review --prompt-file review.md \
-  --caller-harness github-actions --caller-session-id "$caller_id"
-taube sessions wait --dispatcher "github-actions:$caller_id" --request-id review --include-result
+  --caller-harness codex --caller-session-id "$caller_id"
+taube sessions wait --dispatcher "codex:$caller_id" --request-id review --include-result
 ```
 
 Pass the brief on stdin to `taube dispatch <target> [--model ID] [--effort LEVEL] [--cwd DIR]` when using the compatible CLI on PATH. Otherwise, pass it on stdin to `npx --yes @losoft/taube@latest dispatch <target> [--model ID] [--effort LEVEL] [--cwd DIR]`. Use the CLI invocation selected during discovery throughout the task to avoid sending the brief twice.
