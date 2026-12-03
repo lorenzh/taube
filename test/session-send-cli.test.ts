@@ -66,11 +66,16 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-type CliOptions = { input?: string; dispatcher?: string; readable?: string[] };
+type CliOptions = {
+  input?: string;
+  dispatcher?: string;
+  readable?: string[];
+  callerSessionId?: string;
+};
 
 async function startCli(
   args: string[],
-  { input = "", dispatcher, readable }: CliOptions = {},
+  { input = "", dispatcher, readable, callerSessionId }: CliOptions = {},
 ) {
   const files = await mkdtemp(join(home, "cli-"));
   const stdin = Bun.file(join(files, "stdin"));
@@ -93,6 +98,7 @@ async function startCli(
       env: {
         ...process.env,
         ...detectedCallerEnv,
+        GROK_SESSION_ID: callerSessionId ?? detectedCallerEnv.GROK_SESSION_ID,
         HOME: home,
         LOSOFT_TAUBE_HOME: state,
         TAUBE_DISPATCHER: dispatcher,
@@ -742,3 +748,33 @@ test("dispatch --prompt-file reads the invocation directory and validates input 
   expect(recorded).toHaveLength(1);
   await expectExchange(recorded[0], [prompt]);
 }, 15_000);
+
+test("dispatch queues exactly once on a running alias in its caller conversation", async () => {
+  const { running, session } = await startHeldDispatch(
+    "json",
+    "--alias",
+    "review",
+  );
+  const args = ["dispatch", "--alias", "review", "--prompt", "follow-up"];
+  const foreign = await runCli(args, {
+    dispatcher: owner,
+    callerSessionId: "other-conversation",
+  });
+  expect(foreign.status).toBe(1);
+  expect(foreign.err).toContain("Supply a target");
+
+  const queued = await runCli(args, { dispatcher: owner });
+  expect(queued.status).toBe(0);
+  expect(JSON.parse(queued.out)).toEqual({
+    sessionId: session.id,
+    status: "queued",
+    messageId: messageIdMatcher,
+  });
+  await writeFile(release, "");
+  await waitForPrompt("follow-up", running);
+  expect((await result(running)).status).toBe(0);
+  expect(
+    (await readFile(trace, "utf8")).split(JSON.stringify("follow-up")),
+  ).toHaveLength(2);
+  expect(await sessions()).toHaveLength(1);
+});

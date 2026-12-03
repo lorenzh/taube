@@ -14,6 +14,8 @@ import { promptSource } from "./prompt.ts";
 import {
   currentDispatcher,
   dispatchProvenance,
+  dispatchToSession,
+  findDispatchAlias,
   printPreflightFailure,
   showSessions,
 } from "./session-cli.ts";
@@ -39,6 +41,8 @@ const help = `Usage:
   taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID | --mine] ${fallbackUsage}
   taube sessions continue (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID | --mine] ${fallbackUsage}
   taube sessions compact (ID | --request-id NAME) [--dispatcher ID | --mine | --all]
+  taube dispatch --session ID [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID] ${fallbackUsage}
+  taube dispatch [<target>] --alias NAME [--prompt TEXT | --prompt-file FILE] [--output text|json] [--dispatcher ID] ${fallbackUsage}
   taube dispatch <${targetIds.join("|")}> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] [--cwd DIR] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}
 
 surfaces lists the target launchers and their last known authentication status.
@@ -51,7 +55,7 @@ sessions wait prints a single JSON result after all selected sessions finish by 
 sessions resume loads a completed run for a follow-up prompt.
 sessions continue loads a failed or interrupted run. With no prompt or nonblank stdin, it asks the agent to check partial work and finish the task.
 sessions compact queues the adapter's advertised /compact command. Match the receipt's messageId to its turn in sessions turns output to check completion.
-dispatch sends one instruction to a fresh ACP session.
+dispatch starts a conversation or sends a follow-up with --session or --alias.
 Assistant text streams to stdout. Diagnostics go to stderr. Partial turns and
 permission requests exit nonzero.
 
@@ -59,6 +63,8 @@ permission requests exit nonzero.
   --prompt TEXT   Use TEXT as the instruction. With no input flag, read stdin to EOF (sessions continue skips terminal input).
   --prompt-file FILE  Read the instruction from a UTF-8 text file.
   --output FORMAT Stream text (default) or emit one JSON result when dispatch ends.
+  --session ID    Send a follow-up to an existing Taube conversation.
+  --alias NAME    Reuse an alias in this caller conversation and project or start it with a target.
   --detach        Print a JSON registration receipt and run the dispatch in the background.
   --models        Query the selected adapters for model and mode IDs in DIR.
   --model ID      Select a model advertised by the adapter.
@@ -197,12 +203,20 @@ async function main([command, targetId, ...args]: string[]) {
     throw new Error(
       "Expected surfaces, auth, sessions or dispatch. See taube --help.",
     );
-  const target = targets.find(({ id }) => id === targetId);
-  if (!target) throw new Error(`Choose one target: ${targetIds.join(", ")}.`);
-  const { values } = parseArgs({
-    args,
+  const targetArg = targetId?.startsWith("-") ? undefined : targetId;
+  const target = targets.find(({ id }) => id === targetArg);
+  if (targetArg !== undefined && !target)
+    throw new Error(`Choose one target: ${targetIds.join(", ")}.`);
+  const { values, tokens } = parseArgs({
+    args:
+      targetArg === undefined && targetId !== undefined
+        ? [targetId, ...args]
+        : args,
+    tokens: true,
     options: {
       ...callerOptions,
+      session: { type: "string" },
+      alias: { type: "string" },
       cwd: { type: "string" },
       dispatcher: { type: "string" },
       detach: { type: "boolean" },
@@ -225,6 +239,8 @@ async function main([command, targetId, ...args]: string[]) {
     "prompt-file": file,
     output = "text",
     detach,
+    session,
+    alias,
     ...settings
   } = values;
   const source = promptSource(prompt, file);
@@ -241,8 +257,20 @@ async function main([command, targetId, ...args]: string[]) {
     model,
     effort,
   } = settings;
-  if (acceptEdits && target.id !== "claude")
-    throw new Error("--accept-edits requires the claude target.");
+  const selectors = tokens.filter(
+    (token) =>
+      token.kind === "option" &&
+      (token.name === "session" || token.name === "alias"),
+  );
+  if (selectors.length > 1)
+    throw new Error("Choose one of --session ID or --alias NAME.");
+  if (session !== undefined && (!session.trim() || targetArg !== undefined))
+    throw new Error("Use --session with a Taube session ID and no target.");
+  if (alias !== undefined && (!alias.trim() || requestId !== undefined))
+    throw new Error("Use --alias with a non-empty name and no --request-id.");
+  if (!target && session === undefined && alias === undefined)
+    throw new Error(`Choose one target: ${targetIds.join(", ")}.`);
+
   let caller: ReturnType<typeof resolveCaller>;
   try {
     caller = resolveCaller(process.env, values);
@@ -251,16 +279,58 @@ async function main([command, targetId, ...args]: string[]) {
       printPreflightFailure(error);
     throw error;
   }
+  const dispatcher = currentDispatcher(settings.dispatcher, caller);
+  const provenance = await dispatchProvenance(caller);
+  const known =
+    alias === undefined
+      ? undefined
+      : await findDispatchAlias(alias, provenance);
+  const followUpId = session ?? known?.id;
+  if (followUpId !== undefined) {
+    if (
+      detach ||
+      cwd !== undefined ||
+      model !== undefined ||
+      effort !== undefined ||
+      acceptEdits ||
+      requestId !== undefined
+    )
+      throw new Error(
+        "Use launch options only when starting a new conversation.",
+      );
+    if (
+      known &&
+      settings.dispatcher !== undefined &&
+      known.dispatcher !== dispatcher
+    )
+      throw new Error(`Alias ${alias} belongs to a different dispatcher.`);
+    return dispatchToSession(
+      followUpId,
+      source,
+      output,
+      known ? known.dispatcher : dispatcher,
+      provenance,
+      target?.id,
+      known !== undefined,
+    );
+  }
+  if (!target)
+    throw new Error(
+      `Alias ${alias} does not exist in this caller conversation and project. Supply a target to start it.`,
+    );
+  if (acceptEdits && target.id !== "claude")
+    throw new Error("--accept-edits requires the claude target.");
   const dispatch: DirectOptions = {
     cwd,
     model,
     effort,
     acceptEdits,
-    requestId,
+    requestId: alias ?? requestId,
+    requestIdScope: alias === undefined ? undefined : "caller-project",
     ...source,
     output,
-    dispatcher: currentDispatcher(settings.dispatcher, caller),
-    ...(await dispatchProvenance(caller)),
+    dispatcher,
+    ...provenance,
   };
   if (detach) {
     const { dispatchDetached } = await import("./detach.ts");

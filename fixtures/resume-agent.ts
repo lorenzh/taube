@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-const native = "fixture/native-session";
 const mode = process.argv[2];
+let native =
+  mode === "unique" ? `fixture/${randomUUID()}` : "fixture/native-session";
 function send(message: object) {
   console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
 }
@@ -37,11 +39,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === "session/load") {
     if (
       mode === "missing" ||
-      params.sessionId !== native ||
+      (mode === "unique"
+        ? !params.sessionId.startsWith("fixture/")
+        : params.sessionId !== native) ||
       params.cwd !== process.cwd()
     ) {
       send({ id, error: { code: -32602, message: "Native session missing" } });
     } else {
+      native = params.sessionId;
       chunk("REPLAY");
       if (mode !== "hold-load") send({ id, result: {} });
     }

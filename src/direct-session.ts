@@ -19,6 +19,7 @@ export type DirectOptions = DispatchProvenance & {
   acceptEdits?: boolean;
   dispatcher?: string | null;
   requestId?: string;
+  requestIdScope?: "caller-project";
   resume?: {
     sourceId: string;
     acpSessionId: string;

@@ -11,9 +11,14 @@ import {
 } from "./caller.ts";
 import { taubeChildEnv } from "./home.ts";
 import { promptSource, readPrompt } from "./prompt.ts";
-import { compactSession, sendSessionMessage } from "./session-channel.ts";
+import {
+  compactSession,
+  FollowUpNotAccepted,
+  sendSessionMessage,
+} from "./session-channel.ts";
 import { watchSessions } from "./session-watch.ts";
 import {
+  type DispatchProvenance,
   findSessionByRequestId,
   listSessions,
   matchesStatus,
@@ -156,6 +161,163 @@ async function resolveSession(
   return session;
 }
 
+async function runResumedSession(
+  source: SessionRecord,
+  prompt: ReturnType<typeof promptSource>,
+  output: "text" | "json",
+  dispatcher: string | null,
+  provenance: DispatchProvenance,
+) {
+  if (source.status === "running")
+    throw new Error("Cannot resume a running session.");
+  if (typeof source.acpSessionId !== "string" || !source.acpSessionId.trim())
+    throw new Error("The source has no ACP session ID.");
+  if (!isAbsolute(source.cwd))
+    throw new Error("The source has no absolute working directory.");
+  const target = targets.find(({ id }) => id === source.target);
+  if (!target) throw new Error(`Unknown source target: ${source.target}.`);
+  const { runDirectAcp } = await import("./direct-acp.ts");
+  return runDirectAcp(target, {
+    ...prompt,
+    output,
+    cwd: source.cwd,
+    dispatcher,
+    ...provenance,
+    resume: {
+      sourceId: source.id,
+      acpSessionId: source.acpSessionId,
+      sourceStatus: source.status,
+    },
+  });
+}
+
+function matchesAliasScope(
+  entry: SessionRecord,
+  provenance: DispatchProvenance,
+) {
+  return (
+    entry.caller?.host === provenance.caller.host &&
+    entry.caller.conversationId === provenance.caller.conversationId &&
+    entry.dispatcherProject === provenance.dispatcherProject
+  );
+}
+
+async function latestFollowUpSource(
+  dispatcher: string | null,
+  id: string,
+  aliasScope?: DispatchProvenance,
+) {
+  const sessions = await listSessions();
+  let source = sessions.find(
+    (entry) =>
+      entry.id === id &&
+      entry.dispatcher === dispatcher &&
+      (!aliasScope || matchesAliasScope(entry, aliasScope)),
+  );
+  if (!source)
+    throw new Error(`Session ${id} was not found in the selected scope.`);
+
+  const seen = new Set([source.id]);
+  while (source.acpSessionId) {
+    const parent: SessionRecord = source;
+    const children = sessions.filter(
+      (entry) =>
+        entry.resumedFromSessionId === parent.id &&
+        entry.target === parent.target &&
+        entry.acpSessionId === parent.acpSessionId,
+    );
+    if (!children.length) break;
+    const next = children[0];
+    if (children.length !== 1 || seen.has(next.id))
+      throw new Error("Cannot identify the latest run of this conversation.");
+    if (
+      next.dispatcher !== dispatcher ||
+      (aliasScope && !matchesAliasScope(next, aliasScope))
+    )
+      throw new Error(
+        "A newer continuation exists outside the selected scope.",
+      );
+    seen.add(next.id);
+    source = next;
+  }
+  return source;
+}
+
+export async function findDispatchAlias(
+  alias: string,
+  provenance: DispatchProvenance,
+) {
+  const matches = (await listSessions()).filter(
+    (entry) =>
+      entry.requestId === alias && matchesAliasScope(entry, provenance),
+  );
+  const scoped = matches.find(
+    (entry) => entry.requestIdScope === "caller-project",
+  );
+  if (scoped) return scoped;
+  if (matches.length > 1)
+    throw new Error(
+      `Alias ${alias} is ambiguous in this caller conversation and project.`,
+    );
+  return matches[0];
+}
+
+export async function dispatchToSession(
+  id: string,
+  promptInput: ReturnType<typeof promptSource>,
+  output: "text" | "json",
+  dispatcher: string | null,
+  provenance: DispatchProvenance,
+  target?: string,
+  byAlias = false,
+) {
+  try {
+    if (dispatcher === null && !byAlias)
+      throw new Error(
+        "Could not identify the current dispatcher. Use --dispatcher ID.",
+      );
+    const aliasScope = byAlias ? provenance : undefined;
+    let source = await latestFollowUpSource(dispatcher, id, aliasScope);
+    if (target !== undefined && source.target !== target)
+      throw new Error(
+        `Session ${id} uses ${source.target}, expected ${target}.`,
+      );
+    const prompt = await readPrompt(promptInput);
+    // The run can finish or be resumed while the caller writes to stdin.
+    source = await latestFollowUpSource(dispatcher, source.id, aliasScope);
+    if (source.status === "running") {
+      try {
+        const messageId = await sendSessionMessage(source.id, prompt);
+        console.log(
+          JSON.stringify({ sessionId: source.id, status: "queued", messageId }),
+        );
+        return 0;
+      } catch (error) {
+        // A missing receipt is ambiguous. Only consider resume after a
+        // definitive refusal and a fresh terminal record for the same run.
+        if (!(error instanceof FollowUpNotAccepted)) throw error;
+        const ended = await latestFollowUpSource(
+          dispatcher,
+          source.id,
+          aliasScope,
+        );
+        if (ended.id !== source.id || ended.status === "running") throw error;
+        source = ended;
+      }
+    }
+    return await runResumedSession(
+      source,
+      { prompt },
+      output,
+      dispatcher,
+      provenance,
+    );
+  } catch (error) {
+    if (output === "json") printPreflightFailure(error);
+    throw error;
+  }
+}
+
 async function resumeSession(
   command: "resume" | "continue",
   args: string[],
@@ -210,25 +372,13 @@ async function resumeSession(
         `Session ${source.id} is ${sourceStatus}. Use sessions ${command} with a ${expected} session.`,
       );
     }
-    if (typeof source.acpSessionId !== "string" || !source.acpSessionId.trim())
-      throw new Error("The source has no ACP session ID.");
-    if (!isAbsolute(source.cwd))
-      throw new Error("The source has no absolute working directory.");
-    const target = targets.find(({ id }) => id === source.target);
-    if (!target) throw new Error(`Unknown source target: ${source.target}.`);
-    const { runDirectAcp } = await import("./direct-acp.ts");
-    return runDirectAcp(target, {
-      ...prompt,
+    return await runResumedSession(
+      source,
+      prompt,
       output,
-      cwd: source.cwd,
       dispatcher,
-      ...(await dispatchProvenance(caller)),
-      resume: {
-        sourceId: source.id,
-        acpSessionId: source.acpSessionId,
-        sourceStatus,
-      },
-    });
+      await dispatchProvenance(caller),
+    );
   } catch (error) {
     if (output === "json") printPreflightFailure(error);
     throw error;

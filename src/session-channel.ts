@@ -188,6 +188,9 @@ export async function openSessionChannel(
   };
 }
 
+// These failures prove that the follow-up never entered the receiver's queue.
+export class FollowUpNotAccepted extends Error {}
+
 export function sendSessionMessage(id: string, text: string) {
   return sendFollowUp(id, { type: "message", text });
 }
@@ -213,13 +216,13 @@ async function sendFollowUp(id: string, request: FollowUp) {
       typeof endpoint.key !== "string" ||
       !/^[\da-f]{64}$/.test(endpoint.key)
     )
-      throw new Error(closedMessage);
+      throw new FollowUpNotAccepted(closedMessage);
     port = endpoint.port;
     key = Buffer.from(endpoint.key, "hex");
     tracked = endpoint.trackedReceipts === true;
     compactRequests = endpoint.compactRequests === true && tracked;
   } catch {
-    throw new Error(closedMessage);
+    throw new FollowUpNotAccepted(closedMessage);
   }
   if (request.type === "compact" && !compactRequests)
     throw new Error("This session runner does not support compact requests.");
@@ -241,7 +244,11 @@ async function sendFollowUp(id: string, request: FollowUp) {
   return new Promise<string | undefined>((resolve, reject) => {
     const socket = connect(port, "127.0.0.1");
     const deadline = setTimeout(() => socket.destroy(), deadlineMs);
-    socket.once("connect", () => socket.write(Buffer.concat([length, body])));
+    let connected = false;
+    socket.once("connect", () => {
+      connected = true;
+      socket.write(Buffer.concat([length, body]));
+    });
     socket.on("readable", () => {
       // Older senders can still consume the original authenticated prefix.
       // Older receivers return only that prefix and cannot attest to an ID.
@@ -261,7 +268,9 @@ async function sendFollowUp(id: string, request: FollowUp) {
         )
           resolve(messageId);
         if (reply[0] === 0)
-          reject(new Error("Session declined the follow-up message."));
+          reject(
+            new FollowUpNotAccepted("Session declined the follow-up message."),
+          );
         if (reply[0] === 2 && request.type === "compact")
           reject(
             new Error(
@@ -273,9 +282,9 @@ async function sendFollowUp(id: string, request: FollowUp) {
     });
     socket.once("error", (error: NodeJS.ErrnoException) => {
       reject(
-        new Error(
-          error.code === "ECONNREFUSED" ? closedMessage : unknownDelivery,
-        ),
+        !connected && error.code === "ECONNREFUSED"
+          ? new FollowUpNotAccepted(closedMessage)
+          : new Error(unknownDelivery),
       );
     });
     socket.once("close", () => {

@@ -53,6 +53,7 @@ export interface SessionRecord extends Partial<DispatcherLocation> {
   caller?: Caller | (CallerIdentity & { source?: undefined }) | null;
   id: string;
   requestId?: string;
+  requestIdScope?: "caller-project";
   resumedFromSessionId?: string;
   acpSessionId: string | null;
   selection: Selection;
@@ -81,23 +82,41 @@ export function sessionsDirectory() {
   return join(taubeHome(), "sessions");
 }
 
+type SessionRecordKey = Pick<
+  SessionRecord,
+  "id" | "dispatcher" | "requestId" | "requestIdScope" | "dispatcherProject"
+> & {
+  caller?: { host: string | null; conversationId: string | null } | null;
+};
+
 export function sessionRecordName({
   id,
   dispatcher,
   requestId,
-}: Pick<SessionRecord, "id" | "dispatcher" | "requestId">) {
+  requestIdScope,
+  caller,
+  dispatcherProject,
+}: SessionRecordKey) {
+  const identity =
+    requestIdScope === "caller-project"
+      ? [
+          "caller-project",
+          caller?.host,
+          caller?.conversationId,
+          dispatcherProject,
+          requestId,
+        ]
+      : [dispatcher, requestId];
   const basename =
     requestId === undefined
       ? id
       : `request-${createHash("sha256")
-          .update(JSON.stringify([dispatcher, requestId]))
+          .update(JSON.stringify(identity))
           .digest("hex")}`;
   return `${basename}.json`;
 }
 
-export function sessionRecordPath(
-  session: Pick<SessionRecord, "id" | "dispatcher" | "requestId">,
-) {
+export function sessionRecordPath(session: SessionRecordKey) {
   return join(sessionsDirectory(), sessionRecordName(session));
 }
 
@@ -109,6 +128,7 @@ export function findSessionByRequestId(
   const matches = sessions.filter(
     (session) =>
       session.requestId === requestId &&
+      session.requestIdScope !== "caller-project" &&
       (dispatcher === null || session.dispatcher === dispatcher),
   );
   if (matches.length > 1)
@@ -235,6 +255,7 @@ export async function startSession(
   id: string = randomUUID(),
   {
     requestId,
+    requestIdScope,
     resumedFromSessionId,
     selection = initialSelection(),
     caller = unknownCaller,
@@ -243,6 +264,7 @@ export async function startSession(
   }: Partial<DispatcherLocation> & {
     caller?: Caller;
     requestId?: string;
+    requestIdScope?: SessionRecord["requestIdScope"];
     resumedFromSessionId?: string;
     selection?: Selection;
   } = {},
@@ -251,11 +273,16 @@ export async function startSession(
   await mkdir(directory, { mode: 0o700, recursive: true });
   // The named record itself is the claim. A crash before link leaves only an
   // ignored temporary file. After link, even an interrupted owner has history.
-  const path = sessionRecordPath({ id, dispatcher, requestId });
+  if (
+    requestIdScope === "caller-project" &&
+    (!requestId || caller.source === "unknown" || !dispatcherProject)
+  )
+    throw new Error("An alias requires a caller conversation and project.");
   const owner = await currentOwner();
   let session: SessionRecord = {
     id,
     requestId,
+    requestIdScope,
     resumedFromSessionId,
     acpSessionId: null,
     selection,
@@ -270,6 +297,7 @@ export async function startSession(
     finishedAt: null,
     exitCode: null,
   };
+  const path = sessionRecordPath(session);
   try {
     await save(
       path,
@@ -282,7 +310,9 @@ export async function startSession(
       (error as NodeJS.ErrnoException).code === "EEXIST"
     )
       throw new Error(
-        `Request ID ${requestId} already exists for this dispatcher.`,
+        requestIdScope === "caller-project"
+          ? `Alias ${requestId} already exists for this caller and project.`
+          : `Request ID ${requestId} already exists for this dispatcher.`,
       );
     throw error;
   }

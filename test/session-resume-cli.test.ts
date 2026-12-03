@@ -56,11 +56,16 @@ function cliEnv(initialDispatch = false) {
     NODE_NO_WARNINGS: "1",
   };
 }
-function start(args: string[], input = "", env: NodeJS.ProcessEnv = {}) {
+function start(
+  args: string[],
+  input = "",
+  env: NodeJS.ProcessEnv = {},
+  cwd?: string,
+) {
   const stdout = Bun.file(join(home, `stdout-${children.length}`));
   const stderr = Bun.file(join(home, `stderr-${children.length}`));
   const child = Bun.spawn([node, "--experimental-strip-types", cli, ...args], {
-    cwd: args[0] === "dispatch" ? workspace : caller,
+    cwd: cwd ?? (args[0] === "dispatch" ? workspace : caller),
     env: { ...cliEnv(args[0] === "dispatch"), ...env },
     stdin: new Blob([input]),
     stdout,
@@ -607,5 +612,94 @@ test("continue sends the default on an open terminal without waiting for input",
     });
   } finally {
     child.terminal?.close();
+  }
+});
+
+test("dispatch creates a missing alias and follows its latest native run", async () => {
+  const followUp = (selector: string[], prompt: string) =>
+    json(["dispatch", ...selector, "--prompt", prompt, "--output", "json"]);
+  const initial = await followUp(["claude", "--alias", "review"], "first");
+  expect(initial).toMatchObject({ status: "completed", requestId: "review" });
+
+  const resumed = await followUp(["--alias", "review"], "second");
+  expect(resumed).toMatchObject({
+    status: "completed",
+    resumedFromSessionId: initial.sessionId,
+    acpSessionId: initial.acpSessionId,
+  });
+  const third = await followUp(["--session", initial.sessionId], "third");
+  expect(third).toMatchObject({
+    status: "completed",
+    resumedFromSessionId: resumed.sessionId,
+    acpSessionId: initial.acpSessionId,
+  });
+  const events = await trace();
+  expect(events.filter((event) => event.method === "session/new")).toHaveLength(
+    1,
+  );
+  expect(
+    events.filter((event) => event.method === "session/load"),
+  ).toHaveLength(2);
+  const mismatch = await start([
+    "dispatch",
+    "codex",
+    "--alias",
+    "review",
+    "--prompt",
+    "wrong",
+  ]).result;
+  expect(mismatch.code).toBe(1);
+  expect(mismatch.err).toContain("uses claude");
+  const missing = await start([
+    "dispatch",
+    "--alias",
+    "other",
+    "--prompt",
+    "no target",
+  ]).result;
+  expect(missing.code).toBe(1);
+  expect(missing.err).toContain("Supply a target");
+});
+
+test("the same alias can start separate conversations by caller and project", async () => {
+  await configure("unique");
+  const args = [
+    "dispatch",
+    "claude",
+    "--cwd",
+    workspace,
+    "--alias",
+    "review",
+    "--prompt",
+    "first",
+    "--output",
+    "json",
+  ];
+  const results = await Promise.all([
+    start(args).result,
+    start(args, "", { CODEX_THREAD_ID: "another-caller" }).result,
+    start(args, "", {}, caller).result,
+  ]);
+  const ids = results.map(({ code, out, err }) => {
+    expect({ code, err }).toEqual({ code: 0, err: "" });
+    return JSON.parse(out).sessionId;
+  });
+  expect(new Set(ids).size).toBe(3);
+  for (const [index, env, cwd] of [
+    [0, {}, workspace],
+    [1, { CODEX_THREAD_ID: "another-caller" }, workspace],
+    [2, {}, caller],
+  ] as const) {
+    const followUp = await start(
+      ["dispatch", "--alias", "review", "--prompt", "next", "--output", "json"],
+      "",
+      env,
+      cwd,
+    ).result;
+    expect({ code: followUp.code, err: followUp.err }).toEqual({
+      code: 0,
+      err: "",
+    });
+    expect(JSON.parse(followUp.out).resumedFromSessionId).toBe(ids[index]);
   }
 });

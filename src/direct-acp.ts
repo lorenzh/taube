@@ -149,6 +149,7 @@ export async function runDirectAcp(
       id,
       {
         requestId: options.requestId,
+        requestIdScope: options.requestIdScope,
         resumedFromSessionId: options.resume?.sourceId,
         selection,
         caller: options.caller,
