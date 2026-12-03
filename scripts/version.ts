@@ -23,8 +23,16 @@ function parseVersion(value: string): Version {
   return [BigInt(match[1]), BigInt(match[2]), BigInt(match[3])];
 }
 
+export type ReleaseKind = "patch" | "minor" | "major";
+
 export function patchVersion(base: string): string {
+  return nextVersion(base, "patch");
+}
+
+export function nextVersion(base: string, kind: ReleaseKind): string {
   const [major, minor, patch] = parseVersion(base);
+  if (kind === "major") return `${major + 1n}.0.0`;
+  if (kind === "minor") return `${major}.${minor + 1n}.0`;
   return `${major}.${minor}.${patch + 1n}`;
 }
 

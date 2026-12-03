@@ -19,7 +19,7 @@ See the [development guide](docs/development.md) for native plugin tests. If you
 
 1. Branch from the latest `main` and open a pull request against `main`.
 2. Use a Conventional Commits title such as `fix(cli): handle empty input`. Describe the change and how you checked it.
-3. For branches in this repository, the version workflow prepares the patch bump across the package and plugin manifests. For forks, follow the version bump steps in [AGENTS.md](AGENTS.md).
+3. Leave package and plugin versions and the changelog to the [release workflow](AGENTS.md#release-pull-request).
 4. If `main` advances, update your branch and wait for `CI guard` and `Conventional PR title` to pass on the new head.
 
 Maintainers squash-merge pull requests using the pull request title as the commit subject.
