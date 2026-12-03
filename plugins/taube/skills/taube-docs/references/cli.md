@@ -376,8 +376,8 @@ Some adapters put provider errors in the answer and report a complete turn.
 | Status | Meaning |
 | --- | --- |
 | `0` | The command succeeded. For `dispatch`, the adapter reported `end_turn`. |
-| `1` | Taube rejected the request or the adapter stopped early, for example at the token limit. |
-| `130` | The adapter cancelled the turn or the process received `SIGINT`. |
+| `1` | Taube rejected the request, the dispatch failed with `permission_required` or `permission_rejected`, or the adapter stopped early, for example at the token limit. |
+| `130` | The dispatch was stopped by `sessions stop` or `SIGINT`, or the adapter cancelled the turn on its own. |
 | Other nonzero status | An adapter exited with an error or the process received another signal. Taube reports signal exits as `128` plus the signal number. |
 
 If Taube reports an empty instruction, send a non-empty brief on stdin. If the adapter rejects a model or effort value, select a value it advertises. If a launcher fails to start, check `PATH` and the local launcher override. For a missing Codex or Claude adapter, run `taube install codex npx` or `taube install claude npx`.
