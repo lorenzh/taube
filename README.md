@@ -52,7 +52,7 @@ taube dispatch claude --detach --request-id review --prompt 'Review the changes 
 taube sessions wait --request-id implementation --request-id review --include-result
 ```
 
-For failed or interrupted runs, read the session record’s `error` in `sessions wait`, `sessions list`, or `sessions watch`. Follow-ups on a running session use the adapter’s current model and effort, including changes made in the conversation.
+For failed or interrupted runs, use `sessions wait`, `sessions list`, or `sessions watch` to read the session record’s `error` when present. Follow-ups on a running session use the adapter’s current model and effort, including changes made in the conversation.
 
 Open [Taube Monitor](https://github.com/lorenzh/taube-monitor) to follow sessions and inspect their conversations in a terminal.
 

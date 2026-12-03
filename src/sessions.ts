@@ -23,6 +23,10 @@ import type { DispatchFailure } from "./permission.ts";
 
 type FinishedStatus = "completed" | "failed" | "interrupted";
 
+// Node's VT stripper can leave OSC payloads that contain spaces.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: Match OSC and its BEL or ST terminators.
+const oscSequence = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c\x9d]*(?:\x07|\x1b\\|\x9c)/gu;
+
 type SelectionValues = { model: string | null; effort: string | null };
 export type Selection = {
   requested: SelectionValues;
@@ -362,7 +366,7 @@ export async function startSession(
       const message =
         status === "completed" || error == null
           ? undefined
-          : stripVTControlCharacters(error)
+          : stripVTControlCharacters(error.replace(oscSequence, ""))
               .replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ")
               .trim()
               .slice(0, 1024)

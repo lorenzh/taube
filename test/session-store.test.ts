@@ -72,7 +72,7 @@ test("session updates retain the ACP ID, selection, context and outcome under co
       handle.confirm({ model: "adapter-default", effort: null }),
       handle.reportContextWindow({ used: 0, size: 200 }),
       handle.finish("failed", 6, {
-        error: `\u001b[31mAdapter failed\u001b[0m\r\n\tDetails\u0000 ${"x".repeat(2000)}`,
+        error: `\u001b]0;${"window title ".repeat(100)}\u001b\\\u001b]0;another title\u0007\u001b[31mAdapter failed\u001b[0m\r\n\tDetails\u0000 ${"x".repeat(2000)}`,
         failure: {
           code: "permission_required",
           toolKind: "edit",
