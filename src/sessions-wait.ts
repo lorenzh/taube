@@ -1,6 +1,5 @@
 import { watchSessions } from "./session-watch.ts";
 import {
-  type DispatchProvenance,
   findSessionByRequestId,
   matchesStatus,
   type SessionRecord,
@@ -12,7 +11,7 @@ type WaitOptions = {
   ids: string[];
   requestIds: string[];
   aliasIds?: string[];
-  aliasScope?: DispatchProvenance;
+  onMissingRequest?: (sessions: SessionRecord[], name: string) => Promise<void>;
   any?: boolean;
   timeout?: string;
   includeResult?: boolean;
@@ -36,7 +35,7 @@ export async function waitForSessions({
   ids,
   requestIds,
   aliasIds = [],
-  aliasScope,
+  onMissingRequest,
   any,
   timeout,
   includeResult = false,
@@ -73,7 +72,7 @@ export async function waitForSessions({
   let result: WaitResult | undefined;
   try {
     for await (const event of watchSessions({
-      dispatcher: aliasIds.length ? null : dispatcher,
+      dispatcher: aliasIds.length || onMissingRequest ? null : dispatcher,
       signal: controller.signal,
       snapshots: true,
     })) {
@@ -99,11 +98,11 @@ export async function waitForSessions({
           event.sessions,
           name,
           dispatcher,
-          aliasScope,
         );
         if (session) {
           selected.set(session.id, session);
         } else {
+          await onMissingRequest?.(event.sessions, name);
           if (dispatcher === null)
             throw new Error(
               `Request ID ${JSON.stringify(name)} was not found. Use --dispatcher ID or --mine to wait for registration.`,

@@ -145,7 +145,8 @@ async function resolveSession(
   id: string | undefined,
   requestId: string | undefined,
   matchesCaller?: (session: SessionRecord) => boolean,
-  callerFlags: CallerFlags = {},
+  flags: DispatcherFlags & CallerFlags = {},
+  command?: "compact" | "resume" | "continue",
 ) {
   if (requestId !== undefined && !requestId.trim())
     throw new Error("--request-id needs a non-empty value");
@@ -158,12 +159,10 @@ async function resolveSession(
             entry.id === id &&
             (dispatcher === null || entry.dispatcher === dispatcher),
         )
-      : findSessionByRequestId(
-          sessions,
-          requestId,
-          dispatcher,
-          await requestAliasScope(callerFlags),
-        );
+      : findSessionByRequestId(sessions, requestId, dispatcher);
+  if (!session && requestId !== undefined) {
+    await requestAliasHint(flags, command)(stored, requestId);
+  }
   if (!session)
     throw new Error(
       `Session ${requestId ?? id} was not found in the selected scope.`,
@@ -224,7 +223,8 @@ function latestFollowUpSource(
       (entry) =>
         entry.resumedFromSessionId === parent.id &&
         entry.target === parent.target &&
-        entry.acpSessionId === parent.acpSessionId,
+        (entry.acpSessionId === parent.acpSessionId ||
+          (aliasScope && entry.acpSessionId === null)),
     );
     if (!children.length) break;
     const next = children[0];
@@ -298,12 +298,49 @@ async function resolveAliases(
   });
 }
 
-async function requestAliasScope(flags: CallerFlags) {
-  try {
-    return await dispatchProvenance(resolveCaller(process.env, flags));
-  } catch (error) {
-    if (!(error instanceof CallerError)) throw error;
-  }
+function requestAliasHint(
+  flags: DispatcherFlags & CallerFlags,
+  command?: "compact" | "resume" | "continue",
+) {
+  let provenance: Promise<DispatchProvenance> | undefined;
+  return async (sessions: SessionRecord[], requestId: string) => {
+    if (
+      !sessions.some(
+        (session) =>
+          session.requestId === requestId &&
+          session.requestIdScope === "caller-project",
+      )
+    )
+      return;
+
+    let alias: SessionRecord | undefined;
+    try {
+      const caller = resolveCaller(process.env, flags);
+      const dispatcher =
+        flags.dispatcher !== undefined || flags.mine
+          ? sessionScope(flags, caller)
+          : null;
+      provenance ??= dispatchProvenance(caller);
+      alias = findAlias(sessions, requestId, await provenance);
+      if (dispatcher !== null && alias?.dispatcher !== dispatcher) return;
+    } catch {
+      // The diagnostic is optional, including for permission-restricted readers.
+      return;
+    }
+    if (alias?.requestIdScope !== "caller-project") return;
+    const name = JSON.stringify(requestId);
+    const suggestion = command
+      ? `Use sessions turns --alias ${name} to find the session ID for sessions ${command}.`
+      : `Use --alias ${name} to select this alias.`;
+    throw new Error(`No request ID ${name}. ${suggestion}`);
+  };
+}
+
+function rejectCallerOptions(flags: CallerFlags) {
+  const option = Object.keys(callerOptions).find((key) =>
+    Object.hasOwn(flags, key),
+  );
+  if (option) throw new Error(`Unknown option '--${option}'`);
 }
 
 export async function dispatchToSession(
@@ -421,6 +458,7 @@ async function resumeSession(
       ids[0],
       undefined,
       values,
+      command,
     );
     const sourceStatus = source.status;
     if (
@@ -490,11 +528,17 @@ async function controlSession(
       `Usage: taube sessions ${command} (ID | --request-id NAME${command === "compact" ? "" : " | --alias NAME"})${command === "send" ? " [--prompt TEXT | --prompt-file FILE]" : ""}`,
     );
   const source = promptSource(values.prompt, values["prompt-file"]);
-  if (alias === undefined && parseCallerFlags(values))
-    throw new Error("Use the caller pair with --alias.");
+  if (alias === undefined) rejectCallerOptions(values);
   const session =
     alias === undefined
-      ? await resolveSession(sessionScope(values), id, requestId)
+      ? await resolveSession(
+          sessionScope(values),
+          id,
+          requestId,
+          undefined,
+          values,
+          command === "compact" ? command : undefined,
+        )
       : (await resolveAliases(aliases, values))[0];
   if (session.status !== "running")
     throw new Error(
@@ -576,7 +620,7 @@ async function showTurns(args: string[], help: string) {
     (id !== undefined && !id.trim())
   )
     throw new Error(
-      "Usage: taube sessions turns (ID | --request-id NAME | --alias NAME) [--watch] [--dispatcher ID | --mine | --all | --caller-harness NAME --caller-session-id ID]",
+      "Usage: taube sessions turns (ID | --request-id NAME | --alias NAME) [--watch] [--dispatcher ID | --mine | --all] [--caller-harness NAME --caller-session-id ID]",
     );
   const { dispatcher, matchesCaller } = aliases.length
     ? { dispatcher: null }
@@ -620,8 +664,7 @@ async function waitSessions(args: string[], help: string) {
   const { waitForSessions } = await import("./sessions-wait.ts");
   const aliases = values.alias ?? [];
   const requestIds = values["request-id"] ?? [];
-  if (!aliases.length && parseCallerFlags(values))
-    throw new Error("Use the caller pair with --alias.");
+  if (!aliases.length) rejectCallerOptions(values);
   const dispatcher =
     aliases.length && !positionals.length && !requestIds.length
       ? null
@@ -633,7 +676,7 @@ async function waitSessions(args: string[], help: string) {
     aliasIds: aliases.length
       ? (await resolveAliases(aliases, values)).map(({ id }) => id)
       : [],
-    aliasScope: requestIds.length ? await requestAliasScope(values) : undefined,
+    onMissingRequest: requestIds.length ? requestAliasHint(values) : undefined,
     timeout: values["timeout-ms"],
     any: values.any,
     includeResult: values["include-result"],
@@ -766,8 +809,7 @@ export async function showSessions(args: string[], help: string) {
     throw new Error(
       "Use --alias with sessions turns, wait, stop, send or watch.",
     );
-  if (watching && !aliases.length && parseCallerFlags(values))
-    throw new Error("Use the caller pair with --alias.");
+  if (watching && !aliases.length) rejectCallerOptions(values);
   const { dispatcher, matchesCaller } = watching
     ? {
         dispatcher: aliases.length ? null : sessionScope(values),
@@ -801,7 +843,15 @@ export async function showSessions(args: string[], help: string) {
       ? (await resolveAliases(aliases, values))[0].id
       : requestId === undefined
         ? values.id
-        : (await resolveSession(dispatcher, undefined, requestId)).id;
+        : (
+            await resolveSession(
+              dispatcher,
+              undefined,
+              requestId,
+              undefined,
+              values,
+            )
+          ).id;
     return streamJson((signal) =>
       watchSessions({ dispatcher, status, id, once: values.once, signal }),
     );

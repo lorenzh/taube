@@ -258,6 +258,28 @@ test("a request ID routes follow-ups and watch events and a duplicate leaves the
   expect(await sessions()).toEqual(before);
 }, 25_000);
 
+test("read-only wait and turns select a named request with a detected caller", async () => {
+  const selector = ["--request-id", "review"];
+  const completed = await runCli(
+    dispatch("json", ...selector, "--prompt", "review"),
+    { dispatcher: owner },
+  );
+  expect(completed.status, completed.err).toBe(0);
+  const id = JSON.parse(completed.out).sessionId;
+  const [waited, turns] = await Promise.all(
+    ["wait", "turns"].map((command) =>
+      runCli(["sessions", command, ...selector], {
+        dispatcher: owner,
+        readable: [resolve(import.meta.dir, ".."), home],
+      }),
+    ),
+  );
+  expect(waited.status, waited.err).toBe(0);
+  expect(JSON.parse(waited.out).sessions).toMatchObject([{ id }]);
+  expect(turns.status, turns.err).toBe(0);
+  expect(JSON.parse(turns.out).sessionId).toBe(id);
+});
+
 test.skipIf(process.platform !== "linux")(
   "read-only scoped observers keep a killed worker's record, journal and channel intact",
   async () => {

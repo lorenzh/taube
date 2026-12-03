@@ -37,7 +37,8 @@ const help = `Usage:
   taube auth check <${builtinIds.join("|")}>
   taube sessions [list] ${readScopeUsage} [--status STATUS]
   taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]
-  taube sessions turns (ID | --request-id NAME | --alias NAME) [--watch] ${readScopeUsage}
+  taube sessions turns (ID | --request-id NAME) [--watch] ${readScopeUsage}
+  taube sessions turns --alias NAME [--watch] [--dispatcher ID | --mine | --all] ${fallbackUsage}
   taube sessions wait [ID ...] [--request-id NAME ...] [--alias NAME ...] [--dispatcher ID | --mine | --all] [--any] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result] [${callerPair}]
   taube sessions watch [--id ID | --request-id NAME | --alias NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS] [${callerPair}]
   taube sessions permissions ID [--wait] [--include-action] [--dispatcher ID] ${fallbackUsage}

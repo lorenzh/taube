@@ -552,7 +552,7 @@ test("--include-result keeps failed sessions visible without reading partial jou
 });
 
 test("wait selects an alias and diagnoses a mistaken request ID before registration", async () => {
-  const alias = await startSession("codex", home, "mine", undefined, {
+  const alias = await startSession("codex", home, "alias-owner", undefined, {
     requestId: "review",
     requestIdScope: "caller-project",
     caller: { source: "detected", host: "grok", conversationId: "fixture" },

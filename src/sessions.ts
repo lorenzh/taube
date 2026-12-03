@@ -135,7 +135,6 @@ export function findSessionByRequestId(
   sessions: SessionRecord[],
   requestId: string,
   dispatcher: string | null,
-  aliasScope?: DispatchProvenance,
 ): SessionRecord | undefined {
   const matches = sessions.filter(
     (session) =>
@@ -146,20 +145,6 @@ export function findSessionByRequestId(
   if (matches.length > 1)
     throw new Error(
       `Request ID ${requestId} is ambiguous in the selected scope. Select a dispatcher with --dispatcher ID.`,
-    );
-  if (
-    !matches.length &&
-    aliasScope &&
-    sessions.some(
-      (session) =>
-        session.requestId === requestId &&
-        session.requestIdScope === "caller-project" &&
-        (dispatcher === null || session.dispatcher === dispatcher) &&
-        matchesAliasScope(session, aliasScope),
-    )
-  )
-    throw new Error(
-      `No request ID ${JSON.stringify(requestId)}. Use --alias ${JSON.stringify(requestId)} to select this alias.`,
     );
   return matches[0];
 }

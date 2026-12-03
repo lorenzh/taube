@@ -592,4 +592,15 @@ test("turns resolves the latest linked run in the alias caller and project", asy
     "err",
     expect.stringContaining("selected scope"),
   );
+  const failed = await startSession("grok", ".", "owner", undefined, {
+    caller,
+    dispatcherProject,
+    resumedFromSessionId: latest.id,
+  });
+  await failed.finish("failed", 1);
+  const waited = await once(["wait", ...args.slice(1)]);
+  expect(waited.status).toEqual(ok);
+  expect(JSON.parse(waited.out).sessions).toMatchObject([
+    { id: failed.id, status: "failed", acpSessionId: null },
+  ]);
 });
