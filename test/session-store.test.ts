@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 
 import { tmpdir } from "node:os";
@@ -130,13 +131,33 @@ test.skipIf(process.platform !== "linux")(
       const data = JSON.parse(await readFile(path, "utf8"));
       const { owner } = data;
       const [boot, start] = owner.identity.split(":");
+      const previousIdentity = `${randomUUID()}:1234`;
       const reused = { ...owner, identity: `${boot}:${BigInt(start) + 1n}` };
       for (const [candidate, expected] of [
         [owner, "running"],
         [reused, "interrupted"],
         [{ ...reused, pidNamespace: "pid:[other]" }, "running"],
         [{ ...reused, timeNamespace: "time:[other]" }, "running"],
-        [{ ...reused, identity: "other-boot:1234" }, "running"],
+        [
+          { ...reused, hostId: undefined, identity: previousIdentity },
+          "running",
+        ],
+        [
+          { ...owner, hostId: "foreign-host", identity: previousIdentity },
+          "running",
+        ],
+        ...(owner.hostId
+          ? ([
+              [
+                {
+                  ...owner,
+                  identity: previousIdentity,
+                  pidNamespace: "pid:[old]",
+                },
+                "interrupted",
+              ],
+            ] as const)
+          : []),
         [{ ...reused, identity: `${boot}:unknown` }, "running"],
         [{ pid: owner.pid, identity: reused.identity }, "running"],
         [{ pid: 2147483647, identity: null }, "running"],

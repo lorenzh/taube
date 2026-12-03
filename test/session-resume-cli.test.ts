@@ -491,6 +491,18 @@ test("a crash after prompt delivery prevents retry from the previous checkpoint"
     (await json(resume(source.sessionId, "--prompt", "retry"))).status,
   ).toBe("failed");
   expect(await trace()).toEqual(events);
+  const history = await start(["sessions", "list", "--mine"]).result;
+  const interrupted = JSON.parse(history.out).sessions.find(
+    (entry: SessionRecord) => entry.resumedFromSessionId === source.sessionId,
+  );
+  expect(interrupted.status).toBe("interrupted");
+  const continued = await json(continueRun(interrupted.id));
+  expect(continued).toMatchObject({
+    status: "completed",
+    resumedFromSessionId: interrupted.id,
+    acpSessionId: source.acpSessionId,
+    text: expect.stringMatching(/check.*partial work/i),
+  });
 });
 
 test("continue rejects ineligible sources and ambiguous selectors before spawning", async () => {
@@ -510,7 +522,7 @@ test("continue rejects ineligible sources and ambiguous selectors before spawnin
   expect((await json(resume(source.sessionId))).error).toContain("is failed");
   const path = join(state, "sessions", `${source.sessionId}.json`);
   const { session } = JSON.parse(await record(source.sessionId));
-  for (const status of ["running", "completed", "interrupted"]) {
+  for (const status of ["running", "completed"]) {
     await writeFile(path, JSON.stringify({ session: { ...session, status } }));
     expect((await json(continueRun(source.sessionId))).error).toContain(
       `is ${status}`,

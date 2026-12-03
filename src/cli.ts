@@ -49,7 +49,7 @@ sessions prune previews terminal sessions by recorded finish time. With --apply,
 sessions turns prints one session's prompts and responses. With --watch, it streams snapshots until the session finishes.
 sessions wait prints a single JSON result after all selected sessions finish by default.
 sessions resume loads a completed run for a follow-up prompt.
-sessions continue loads a failed run. With no prompt or nonblank stdin, it asks the agent to check partial work and finish the task.
+sessions continue loads a failed or interrupted run. With no prompt or nonblank stdin, it asks the agent to check partial work and finish the task.
 sessions compact queues the adapter's advertised /compact command. Match the receipt's messageId to its turn in sessions turns output to check completion.
 dispatch sends one instruction to a fresh ACP session.
 Assistant text streams to stdout. Diagnostics go to stderr. Partial turns and

@@ -12,7 +12,7 @@ Answer usage questions from the guides bundled with this skill. Open them relati
 | How do I install the CLI, a host plugin, or a standalone skill? | [Installation](references/installation.md) |
 | What commands, flags, scopes, output fields, and exit codes does Taube support? | [CLI reference](references/cli.md) |
 | How do I find launchers, models, and authentication status? | [Surface discovery](references/discovery-notes.md) |
-| How do I resume a completed run or continue a failed one? | [Native session follow-ups](references/resume.md) |
+| How do I resume a completed run or continue a failed or interrupted one? | [Native session follow-ups](references/resume.md) |
 
 ## Which ID goes where?
 
@@ -31,8 +31,7 @@ Use the same pair with `sessions list` or `sessions turns` to query saved work f
 | --- | --- | --- |
 | `running` | `taube sessions send ID --prompt TEXT` | Queues another turn on the same runner. Match the receipt’s `messageId` in `sessions turns ID` to check delivery. |
 | `completed` | `taube sessions resume ID --prompt TEXT` | Loads the native conversation for a new instruction. |
-| `failed` | `taube sessions continue ID` | Loads the native conversation to check partial work and finish the task. An optional prompt replaces that instruction. |
-| `interrupted` | `taube sessions turns ID` | Inspect the recorded turns. Resume and continue both reject this status. |
+| `failed`, `interrupted` | `taube sessions continue ID` | Loads the native conversation to check partial work and finish the task. An optional prompt replaces that instruction. |
 
 Resume and continue need a recorded ACP session ID and an adapter that can load it. Keep the new Taube ID for the next follow-up.
 
