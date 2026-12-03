@@ -27,6 +27,7 @@ import {
   type DispatchProvenance,
   findSessionByRequestId,
   listSessions,
+  matchesAliasScope,
   matchesStatus,
   type SessionRecord,
 } from "./sessions.ts";
@@ -104,13 +105,15 @@ type DispatcherFlags = {
   all?: boolean;
 };
 
-function sessionScope(values: DispatcherFlags) {
+function sessionScope(values: DispatcherFlags, caller?: ResolvedCaller) {
   if (
     [values.mine, values.all, values.dispatcher !== undefined].filter(Boolean)
       .length > 1
   )
     throw new Error("Choose one of --mine, --dispatcher ID or --all.");
-  const dispatcher = values.all ? null : currentDispatcher(values.dispatcher);
+  const dispatcher = values.all
+    ? null
+    : currentDispatcher(values.dispatcher, caller);
   if (!values.all && dispatcher === null)
     throw new Error(
       "Could not identify the current dispatcher. Use --dispatcher ID to select a dispatcher or --all to include every dispatcher.",
@@ -147,6 +150,8 @@ async function resolveSession(
   id: string | undefined,
   requestId: string | undefined,
   matchesCaller?: (session: SessionRecord) => boolean,
+  flags: DispatcherFlags & CallerFlags = {},
+  command?: "compact" | "resume" | "continue",
 ) {
   if (requestId !== undefined && !requestId.trim())
     throw new Error("--request-id needs a non-empty value");
@@ -160,6 +165,9 @@ async function resolveSession(
             (dispatcher === null || entry.dispatcher === dispatcher),
         )
       : findSessionByRequestId(sessions, requestId, dispatcher);
+  if (!session && requestId !== undefined) {
+    await requestAliasHint(flags, command)(stored, requestId);
+  }
   if (!session)
     throw new Error(
       `Session ${requestId ?? id} was not found in the selected scope.`,
@@ -200,23 +208,13 @@ async function runResumedSession(
   });
 }
 
-function matchesAliasScope(
-  entry: SessionRecord,
-  provenance: DispatchProvenance,
-) {
-  return (
-    entry.caller?.host === provenance.caller.host &&
-    entry.caller.conversationId === provenance.caller.conversationId &&
-    entry.dispatcherProject === provenance.dispatcherProject
-  );
-}
-
-async function latestFollowUpSource(
+function latestFollowUpSource(
+  sessions: SessionRecord[],
   dispatcher: string | null,
   id: string,
   aliasScope?: DispatchProvenance,
+  includeUnattached = false,
 ) {
-  const sessions = await listSessions();
   let source = sessions.find(
     (entry) =>
       entry.id === id &&
@@ -232,12 +230,25 @@ async function latestFollowUpSource(
     const children = sessions.filter(
       (entry) =>
         entry.resumedFromSessionId === parent.id &&
-        entry.target === parent.target &&
-        entry.acpSessionId === parent.acpSessionId,
+        entry.target === parent.target,
     );
-    if (!children.length) break;
-    const next = children[0];
-    if (children.length !== 1 || seen.has(next.id))
+    const attached = children.filter(
+      (entry) => entry.acpSessionId === parent.acpSessionId,
+    );
+    const loading = aliasScope
+      ? children.find(
+          (entry) => entry.acpSessionId === null && entry.status === "running",
+        )
+      : undefined;
+    // A live load can accept messages, and an attached retry supersedes failed loads.
+    const next =
+      loading ??
+      attached[0] ??
+      (includeUnattached
+        ? children.find((entry) => entry.acpSessionId === null)
+        : undefined);
+    if (!next) break;
+    if (attached.length > 1 || seen.has(next.id))
       throw new Error("Cannot identify the latest run of this conversation.");
     if (
       next.dispatcher !== dispatcher ||
@@ -252,11 +263,12 @@ async function latestFollowUpSource(
   return source;
 }
 
-export async function findDispatchAlias(
+function findAlias(
+  sessions: SessionRecord[],
   alias: string,
   provenance: DispatchProvenance,
 ) {
-  const matches = (await listSessions()).filter(
+  const matches = sessions.filter(
     (entry) =>
       entry.requestId === alias && matchesAliasScope(entry, provenance),
   );
@@ -269,6 +281,88 @@ export async function findDispatchAlias(
       `Alias ${alias} is ambiguous in this caller conversation and project.`,
     );
   return matches[0];
+}
+
+export async function findDispatchAlias(
+  alias: string,
+  provenance: DispatchProvenance,
+) {
+  return findAlias(await listSessions(), alias, provenance);
+}
+
+async function resolveAliases(
+  aliases: string[],
+  flags: DispatcherFlags & CallerFlags,
+  includeUnattached = true,
+) {
+  if (aliases.some((alias) => !alias.trim()))
+    throw new Error("--alias needs a non-empty name.");
+  const caller = resolveCaller(process.env, flags);
+  const dispatcher =
+    flags.dispatcher !== undefined || flags.mine || flags.all
+      ? sessionScope(flags, caller)
+      : null;
+  const provenance = await dispatchProvenance(caller);
+  const sessions = await listSessions();
+  return aliases.map((alias) => {
+    const source = findAlias(sessions, alias, provenance);
+    if (!source || (dispatcher !== null && source.dispatcher !== dispatcher))
+      throw new Error(
+        `Alias ${JSON.stringify(alias)} was not found in the selected scope.`,
+      );
+    return latestFollowUpSource(
+      sessions,
+      source.dispatcher,
+      source.id,
+      provenance,
+      includeUnattached,
+    );
+  });
+}
+
+function requestAliasHint(
+  flags: DispatcherFlags & CallerFlags,
+  command?: "compact" | "resume" | "continue",
+) {
+  let provenance: Promise<DispatchProvenance> | undefined;
+  return async (sessions: SessionRecord[], requestId: string) => {
+    if (
+      !sessions.some(
+        (session) =>
+          session.requestId === requestId &&
+          session.requestIdScope === "caller-project",
+      )
+    )
+      return;
+
+    let alias: SessionRecord | undefined;
+    try {
+      const caller = resolveCaller(process.env, flags);
+      const dispatcher =
+        flags.dispatcher !== undefined || flags.mine
+          ? sessionScope(flags, caller)
+          : null;
+      provenance ??= dispatchProvenance(caller);
+      alias = findAlias(sessions, requestId, await provenance);
+      if (dispatcher !== null && alias?.dispatcher !== dispatcher) return;
+    } catch {
+      // The diagnostic is optional, including for permission-restricted readers.
+      return;
+    }
+    if (alias?.requestIdScope !== "caller-project") return;
+    const name = JSON.stringify(requestId);
+    const suggestion = command
+      ? `Use sessions turns --alias ${name} to find the session ID for sessions ${command}.`
+      : `Use --alias ${name} to select this alias.`;
+    throw new Error(`No request ID ${name}. ${suggestion}`);
+  };
+}
+
+function rejectCallerOptions(flags: CallerFlags) {
+  const option = Object.keys(callerOptions).find((key) =>
+    Object.hasOwn(flags, key),
+  );
+  if (option) throw new Error(`Unknown option '--${option}'`);
 }
 
 export async function dispatchToSession(
@@ -289,14 +383,24 @@ export async function dispatchToSession(
         "Could not identify the current dispatcher. Use --dispatcher ID.",
       );
     const aliasScope = byAlias ? provenance : undefined;
-    let source = await latestFollowUpSource(dispatcher, id, aliasScope);
+    let source = latestFollowUpSource(
+      await listSessions(),
+      dispatcher,
+      id,
+      aliasScope,
+    );
     if (target !== undefined && source.target !== target.id)
       throw new Error(
         `Session ${id} uses ${source.target}, expected ${target.id}.`,
       );
     const prompt = await readPrompt(promptInput);
     // The run can finish or be resumed while the caller writes to stdin.
-    source = await latestFollowUpSource(dispatcher, source.id, aliasScope);
+    source = latestFollowUpSource(
+      await listSessions(),
+      dispatcher,
+      source.id,
+      aliasScope,
+    );
     if (source.status === "running") {
       if (
         permissionMode !== undefined &&
@@ -315,7 +419,8 @@ export async function dispatchToSession(
         // A missing receipt is ambiguous. Only consider resume after a
         // definitive refusal and a fresh terminal record for the same run.
         if (!(error instanceof FollowUpNotAccepted)) throw error;
-        const ended = await latestFollowUpSource(
+        const ended = latestFollowUpSource(
+          await listSessions(),
           dispatcher,
           source.id,
           aliasScope,
@@ -382,7 +487,14 @@ async function resumeSession(
       throw new Error(
         `Could not identify the current dispatcher. Use --dispatcher ID to ${command} a session.`,
       );
-    const source = await resolveSession(dispatcher, positionals[0], ids[0]);
+    const source = await resolveSession(
+      dispatcher,
+      positionals[0],
+      ids[0],
+      undefined,
+      values,
+      command,
+    );
     const sourceStatus = source.status;
     if (
       sourceStatus === "running" ||
@@ -419,6 +531,8 @@ async function controlSession(
     allowPositionals: true,
     options: {
       ...scopeOptions,
+      ...callerOptions,
+      alias: { type: "string", multiple: true },
       "request-id": { type: "string", multiple: true },
       prompt: { type: "string" },
       "prompt-file": { type: "string" },
@@ -432,6 +546,8 @@ async function controlSession(
   const [id] = positionals;
   const requestIds = values["request-id"] ?? [];
   const requestId = requestIds.at(-1);
+  const aliases = values.alias ?? [];
+  const [alias] = aliases;
   if (
     command !== "send" &&
     (values.prompt !== undefined || values["prompt-file"] !== undefined)
@@ -439,18 +555,31 @@ async function controlSession(
     throw new Error(`sessions ${command} takes no prompt.`);
   if (
     (command !== "send" && requestIds.length > 1) ||
-    (requestId === undefined
-      ? positionals.length !== 1 || !id.trim()
-      : positionals.length !== 0)
+    (command === "compact" && alias !== undefined) ||
+    positionals.length + aliases.length + Number(requestId !== undefined) !==
+      1 ||
+    id?.trim() === ""
   )
     throw new Error(
-      `Usage: taube sessions ${command} (ID | --request-id NAME)${command === "send" ? " [--prompt TEXT | --prompt-file FILE]" : ""}`,
+      `Usage: taube sessions ${command} (ID | --request-id NAME${command === "compact" ? "" : " | --alias NAME"})${command === "send" ? " [--prompt TEXT | --prompt-file FILE]" : ""}`,
     );
   const source = promptSource(values.prompt, values["prompt-file"]);
-  const dispatcher = sessionScope(values);
-  const session = await resolveSession(dispatcher, id, requestId);
+  if (alias === undefined) rejectCallerOptions(values);
+  const session =
+    alias === undefined
+      ? await resolveSession(
+          sessionScope(values),
+          id,
+          requestId,
+          undefined,
+          values,
+          command === "compact" ? command : undefined,
+        )
+      : (await resolveAliases(aliases, values, command !== "send"))[0];
   if (session.status !== "running")
-    throw new Error(`Session ${requestId ?? id} is ${session.status}.`);
+    throw new Error(
+      `Session ${alias ?? requestId ?? id} is ${session.status}.`,
+    );
   if (command === "stop") {
     await stopSession(session.id);
     console.log(JSON.stringify({ sessionId: session.id, status: "stopping" }));
@@ -509,6 +638,7 @@ async function showTurns(args: string[], help: string) {
     options: {
       ...scopeOptions,
       ...callerOptions,
+      alias: { type: "string", multiple: true },
       "request-id": { type: "string", multiple: true },
       watch: { type: "boolean" },
       help: { type: "boolean", short: "h" },
@@ -520,20 +650,26 @@ async function showTurns(args: string[], help: string) {
   }
   const [id] = positionals;
   const requestIds = values["request-id"] ?? [];
+  const aliases = values.alias ?? [];
   if (
-    positionals.length + requestIds.length !== 1 ||
+    positionals.length + requestIds.length + aliases.length !== 1 ||
     (id !== undefined && !id.trim())
   )
     throw new Error(
-      "Usage: taube sessions turns (ID | --request-id NAME) [--watch] [--dispatcher ID | --mine | --all | --caller-harness NAME --caller-session-id ID]",
+      "Usage: taube sessions turns (ID | --request-id NAME | --alias NAME) [--watch] [--dispatcher ID | --mine | --all] [--caller-harness NAME --caller-session-id ID]",
     );
-  const { dispatcher, matchesCaller } = readScope(values);
-  const session = await resolveSession(
-    dispatcher,
-    id,
-    requestIds[0],
-    matchesCaller,
-  );
+  const { dispatcher, matchesCaller } = aliases.length
+    ? { dispatcher: null }
+    : readScope(values);
+  const session = aliases.length
+    ? (await resolveAliases(aliases, values))[0]
+    : await resolveSession(
+        dispatcher,
+        id,
+        requestIds[0],
+        matchesCaller,
+        values,
+      );
   const { turnHistory } = await import("./turn-history.ts");
   return streamJson((signal) =>
     turnHistory(session, { watch: !!values.watch, signal, matchesCaller }),
@@ -546,6 +682,8 @@ async function waitSessions(args: string[], help: string) {
     allowPositionals: true,
     options: {
       ...scopeOptions,
+      ...callerOptions,
+      alias: { type: "string", multiple: true },
       "request-id": { type: "string", multiple: true },
       "timeout-ms": { type: "string" },
       any: { type: "boolean" },
@@ -560,10 +698,21 @@ async function waitSessions(args: string[], help: string) {
     return 0;
   }
   const { waitForSessions } = await import("./sessions-wait.ts");
+  const aliases = values.alias ?? [];
+  const requestIds = values["request-id"] ?? [];
+  if (!aliases.length) rejectCallerOptions(values);
+  const dispatcher =
+    aliases.length && !positionals.length && !requestIds.length
+      ? null
+      : sessionScope(values);
   const result = await waitForSessions({
     ids: positionals,
-    requestIds: values["request-id"] ?? [],
-    dispatcher: sessionScope(values),
+    requestIds,
+    dispatcher,
+    aliasIds: aliases.length
+      ? (await resolveAliases(aliases, values)).map(({ id }) => id)
+      : [],
+    onMissingRequest: requestIds.length ? requestAliasHint(values) : undefined,
     timeout: values["timeout-ms"],
     any: values.any,
     includeResult: values["include-result"],
@@ -678,24 +827,30 @@ export async function showSessions(args: string[], help: string) {
   const sessionArgs = watching || args[0] === "list" ? args.slice(1) : args;
   const options = {
     ...scopeOptions,
+    ...callerOptions,
+    alias: { type: "string", multiple: true },
     status: { type: "string" },
     id: { type: "string" },
     "request-id": { type: "string" },
     once: { type: "boolean" },
     help: { type: "boolean", short: "h" },
   } as const;
-  const { values } = watching
-    ? parseArgs({ args: sessionArgs, options })
-    : parseArgs({
-        args: sessionArgs,
-        options: { ...options, ...callerOptions },
-      });
+  const { values } = parseArgs({ args: sessionArgs, options });
   if (values.help) {
     console.log(help);
     return 0;
   }
+  const aliases = values.alias ?? [];
+  if (aliases.length && !watching)
+    throw new Error(
+      "Use --alias with sessions turns, wait, stop, send or watch.",
+    );
+  if (watching && !aliases.length) rejectCallerOptions(values);
   const { dispatcher, matchesCaller } = watching
-    ? { dispatcher: sessionScope(values), matchesCaller: undefined }
+    ? {
+        dispatcher: aliases.length ? null : sessionScope(values),
+        matchesCaller: undefined,
+      }
     : readScope(values);
   const statuses = [
     "running",
@@ -709,14 +864,30 @@ export async function showSessions(args: string[], help: string) {
     throw new Error(`Choose a --status: ${statuses.join(", ")}.`);
   const requestId = values["request-id"];
   if (watching) {
-    if (values.id !== undefined && requestId !== undefined)
-      throw new Error("Choose one of --id ID or --request-id NAME.");
+    if (
+      Number(values.id !== undefined) +
+        Number(requestId !== undefined) +
+        aliases.length >
+      1
+    )
+      throw new Error(
+        "Choose one of --id ID, --request-id NAME or --alias NAME.",
+      );
     if (values.id !== undefined && !values.id.trim())
       throw new Error("--id needs a Taube session ID.");
-    const id =
-      requestId === undefined
+    const id = aliases.length
+      ? (await resolveAliases(aliases, values))[0].id
+      : requestId === undefined
         ? values.id
-        : (await resolveSession(dispatcher, undefined, requestId)).id;
+        : (
+            await resolveSession(
+              dispatcher,
+              undefined,
+              requestId,
+              undefined,
+              values,
+            )
+          ).id;
     return streamJson((signal) =>
       watchSessions({ dispatcher, status, id, once: values.once, signal }),
     );

@@ -40,14 +40,15 @@ const help = `Usage:
   taube sessions [list] ${readScopeUsage} [--status STATUS]
   taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]
   taube sessions turns (ID | --request-id NAME) [--watch] ${readScopeUsage}
-  taube sessions wait [ID ...] [--request-id NAME ...] [--dispatcher ID | --mine | --all] [--any] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result]
-  taube sessions watch [--id ID | --request-id NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS]
+  taube sessions turns --alias NAME [--watch] [--dispatcher ID | --mine | --all] ${fallbackUsage}
+  taube sessions wait [ID ...] [--request-id NAME ...] [--alias NAME ...] [--dispatcher ID | --mine | --all] [--any] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result] [${callerPair}]
+  taube sessions watch [--id ID | --request-id NAME | --alias NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS] [${callerPair}]
   taube sessions permissions ID [--wait] [--include-action] [--dispatcher ID] ${fallbackUsage}
   taube sessions permission ID REQUEST_ID (--option OPTION_ID | --cancel) [--dispatcher ID] ${fallbackUsage}
-  taube sessions send (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--dispatcher ID | --mine | --all]
+  taube sessions send (ID | --request-id NAME | --alias NAME) [--prompt TEXT | --prompt-file FILE] [--dispatcher ID | --mine | --all] [${callerPair}]
   taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}
   taube sessions continue (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}
-  taube sessions stop (ID | --request-id NAME) [--dispatcher ID | --mine | --all]
+  taube sessions stop (ID | --request-id NAME | --alias NAME) [--dispatcher ID | --mine | --all] [${callerPair}]
   taube sessions compact (ID | --request-id NAME) [--dispatcher ID | --mine | --all]
   taube dispatch --session ID [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}
   taube dispatch [<target>] --alias NAME [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}
@@ -78,7 +79,8 @@ unanswered permission requests exit nonzero.
   --prompt-file FILE  Read the instruction from a UTF-8 text file.
   --output FORMAT Stream text (default) or emit one JSON result when dispatch ends.
   --session ID    Send a follow-up to an existing Taube conversation.
-  --alias NAME    Reuse an alias in this caller conversation and project or start it with a target.
+  --alias NAME    Select the latest linked run in this caller conversation and project.
+                  Dispatch can start a new alias with a target. Repeat with sessions wait.
   --detach        Print a JSON registration receipt and run the dispatch in the background.
   --models        Query the selected adapters for models, efforts and other ACP session options in DIR.
   --model ID      Select a model advertised by the adapter.
@@ -90,7 +92,7 @@ unanswered permission requests exit nonzero.
   --dispatcher ID  Group dispatches and scope request IDs and session lookups.
   --caller-harness NAME --caller-session-id ID
                    Read-only scope for sessions list and sessions turns. Selects the recorded caller across dispatchers.
-                   Caller fallback for dispatch, resume, continue and permission commands.
+                   Caller fallback for dispatch, resume, continue, permission commands and alias selectors.
                    Try without these flags first. If detection fails, supply the calling harness and conversation ID.
   --mine           Select sessions started by the current dispatcher (default).
   --all            Include sessions from all dispatchers.

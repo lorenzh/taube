@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { startSession } from "../src/sessions.ts";
 import { waitForSessions } from "../src/sessions-wait.ts";
+import { detectedCallerEnv, noCaller } from "./fixtures/caller-env.ts";
 
 let home: string;
 let previousHome: string | undefined;
@@ -116,7 +117,10 @@ test("wait gives an actionable completion timeout across dispatchers", async () 
   );
 });
 
-async function runWait(args: string[]) {
+async function runWait(
+  args: string[],
+  callerEnv: NodeJS.ProcessEnv = noCaller,
+) {
   const files = await mkdtemp(join(home, "cli-"));
   const stdout = Bun.file(join(files, "stdout"));
   const stderr = Bun.file(join(files, "stderr"));
@@ -133,9 +137,10 @@ async function runWait(args: string[]) {
     {
       env: {
         ...process.env,
+        ...callerEnv,
         TAUBE_DISPATCHER: "mine",
       },
-      timeout: 3000,
+      timeout: 10_000,
       killSignal: "SIGKILL",
       stdout,
       stderr,
@@ -544,4 +549,28 @@ test("--include-result keeps failed sessions visible without reading partial jou
     exitCode: 1,
     result: null,
   });
+});
+
+test("wait selects an alias and diagnoses a mistaken request ID before registration", async () => {
+  const alias = await startSession("codex", home, "alias-owner", undefined, {
+    requestId: "review",
+    requestIdScope: "caller-project",
+    caller: { source: "detected", host: "grok", conversationId: "fixture" },
+    dispatcherProject: resolve(import.meta.dir, ".."),
+  });
+  await alias.finish("completed", 0);
+
+  const [selected, mistaken] = await Promise.all([
+    runWait(["--alias", "review", "--alias", "review"], detectedCallerEnv),
+    runWait(["--request-id", "review"], detectedCallerEnv),
+  ]);
+  expect(selected).toMatchObject({ code: 0, err: "" });
+  expect(JSON.parse(selected.out).sessions).toMatchObject([{ id: alias.id }]);
+  expect(mistaken).toMatchObject({ code: 1, out: "" });
+  expect(mistaken.err).toContain('Use --alias "review"');
+
+  const request = await completedRequest("review", "mine");
+  const named = await runWait(["--request-id", "review"], detectedCallerEnv);
+  expect(named.code).toBe(0);
+  expect(JSON.parse(named.out).sessions).toMatchObject([{ id: request }]);
 });

@@ -127,6 +127,17 @@ export function sessionRecordPath(session: SessionRecordKey) {
   return join(sessionsDirectory(), sessionRecordName(session));
 }
 
+export function matchesAliasScope(
+  entry: SessionRecord,
+  provenance: DispatchProvenance,
+) {
+  return (
+    entry.caller?.host === provenance.caller.host &&
+    entry.caller.conversationId === provenance.caller.conversationId &&
+    entry.dispatcherProject === provenance.dispatcherProject
+  );
+}
+
 export function findSessionByRequestId(
   sessions: SessionRecord[],
   requestId: string,

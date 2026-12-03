@@ -31,7 +31,7 @@ For a failed or interrupted run, read the saved `error` in `sessions list`, `ses
 
 ## Which follow-up command applies?
 
-For a new prompt in an existing conversation, see [dispatch by Taube ID or alias](references/cli.md#send-a-prompt-to-an-existing-conversation). A turn is one prompt and its response. A Taube run has its own journal, and a resume starts a new run in the same ACP conversation.
+For a new prompt in an existing conversation, see [dispatch by Taube ID or alias](references/cli.md#send-a-prompt-to-an-existing-conversation). Use `sessions turns --alias NAME` to check delivery after an alias follow-up. The `wait`, `watch`, `send`, and `stop` commands also accept `--alias NAME`. A turn is one prompt and its response. A Taube run has its own journal, and a resume starts a new run in the same ACP conversation.
 
 Use the explicit session commands when the caller wants a specific operation.
 

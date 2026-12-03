@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SessionRecord as Session } from "../src/sessions.ts";
-import { noCaller } from "./fixtures/caller-env.ts";
+import { detectedCallerEnv, noCaller } from "./fixtures/caller-env.ts";
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const peer = resolve(import.meta.dir, "../fixtures/agent.ts");
@@ -578,4 +578,37 @@ test("a launcher failure before ACP startup remains visible to --all", async () 
       exitCode: 1,
     }),
   ]);
+});
+
+test("watch selects an alias and rejects competing selectors", async () => {
+  const env = {
+    GROK_SESSION_ID: detectedCallerEnv.GROK_SESSION_ID,
+    TAUBE_DISPATCHER: "owner",
+  };
+  const dispatched = await runCli(
+    [
+      ...dispatch(),
+      "--alias",
+      "review",
+      "--prompt",
+      "review",
+      "--output",
+      "json",
+    ],
+    "",
+    env,
+  );
+  expect(dispatched).toMatchObject({ status: 0, err: "" });
+  const id = JSON.parse(dispatched.out).sessionId;
+
+  const args = ["sessions", "watch", "--alias", "review", "--once"];
+  const watched = await runCli(args, "", env);
+  expect(watched).toMatchObject({ status: 0, err: "" });
+  expect(JSON.parse(watched.out.trim().split("\n")[0])).toMatchObject({
+    type: "status",
+    session: { id },
+  });
+  const conflict = await runCli([...args, "--id", id], "", env);
+  expect(conflict.status).toBe(1);
+  expect(conflict.err).toContain("Choose one of");
 });

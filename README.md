@@ -54,13 +54,17 @@ taube dispatch claude --detach --request-id review --prompt 'Review the changes 
 taube sessions wait --request-id implementation --request-id review --include-result
 ```
 
+Use `taube sessions turns --alias NAME` to read an alias dispatch. The
+`wait`, `watch`, `send`, and `stop` subcommands also accept `--alias NAME`
+and select the latest linked run in the calling conversation and project.
+
 For failed or interrupted runs, use `sessions wait`, `sessions list`, or `sessions watch` to read the session record’s `error` when present. Follow-ups on a running session use the adapter’s current model and effort, including changes made in the conversation.
 
 Open [Taube Monitor](https://github.com/lorenzh/taube-monitor) to follow sessions and inspect their conversations in a terminal.
 
 ## Follow up or stop a session
 
-Send another prompt to an existing conversation with `taube dispatch --session ID` or `taube dispatch --alias NAME`. An alias is scoped to the calling conversation and project. Supply a target when the alias is new. A running conversation returns a queue receipt. A finished run loads its ACP conversation for the new prompt. Follow-ups to an existing conversation cannot use launch options such as `--detach`, `--cwd`, `--model`, `--effort`, `--accept-edits`, `--permission-mode` or `--request-id`.
+Send another prompt to an existing conversation with `taube dispatch --session ID` or `taube dispatch --alias NAME`. An alias is scoped to the calling conversation and project. Supply a target when the alias is new. A running conversation returns a queue receipt. A finished run loads its ACP conversation for the new prompt. Follow-ups to an existing conversation cannot use launch options such as `--detach`, `--cwd`, `--model`, `--effort`, `--accept-edits` or `--request-id`. `--permission-mode` overrides the inherited mode when the follow-up starts a new run.
 
 Stop a running dispatch with `taube sessions stop ID` or `taube sessions stop --request-id NAME`. An accepted stop prints a stopping receipt. The interrupted foreground dispatch exits 130 and keeps its partial output.
 

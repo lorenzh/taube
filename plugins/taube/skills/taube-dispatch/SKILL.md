@@ -67,7 +67,7 @@ Done when the foreground dispatch returns, the detached wait has started, or Tau
 
 Run `taube sessions` or `npx --yes @losoft/taube@latest sessions` to see the current dispatcher’s jobs. Use `--dispatcher ID` if the dispatch used a different dispatcher. Add `--status running` for active work or `--status finished` for all terminal outcomes. Read each record’s `status` and `exitCode` before reporting success. Use `--all` when the user asks for an overview across dispatchers. For a read-only request about existing results, collect from the original dispatcher and leave its jobs running.
 
-For a new instruction in an existing conversation, use `taube dispatch --session ID --prompt TEXT` or `taube dispatch --alias NAME --prompt TEXT` when the installed CLI supports it. A new alias also needs a target. Alias lookup uses the caller conversation and invocation project.
+For a new instruction in an existing conversation, use `taube dispatch --session ID --prompt TEXT` or `taube dispatch --alias NAME --prompt TEXT` when the installed CLI supports it. A new alias also needs a target. Alias lookup uses the caller conversation and invocation project. Check delivery with `taube sessions turns --alias NAME`.
 
 A running adapter returns a queue receipt. A finished run loads its ACP conversation and returns the new run ID. If delivery is unknown, report it and retry only after checking the turn history.
 
