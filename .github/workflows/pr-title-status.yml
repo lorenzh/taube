@@ -13,11 +13,13 @@ permissions: {}
 jobs:
   report:
     if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event.workflow_run.event == 'pull_request_target' &&
-       github.event.workflow_run.path == '.github/workflows/pr-title.yml')
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.path == '.github/workflows/pr-title.yml'))
     concurrency:
-      group: pr-title-status-${{ inputs.head_sha || github.event.workflow_run.display_title }}
+      group: pr-title-status-${{ inputs.head_sha || github.event.workflow_run.head_sha }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
@@ -25,7 +27,8 @@ jobs:
       pull-requests: read
       statuses: write
     env:
-      HEAD_SHA: ${{ inputs.head_sha || github.event.workflow_run.display_title }}
+      # Use the same GitHub-provided head SHA as the CI guard for automatic runs.
+      HEAD_SHA: ${{ inputs.head_sha || github.event.workflow_run.head_sha }}
     steps:
       - name: Mark the head pending before reading titles
         env:
@@ -36,6 +39,7 @@ jobs:
             -f context="Conventional PR title" -f state=pending --silent
       - uses: actions/checkout@v4
         with:
+          # Both accepted triggers check out the main commit that started this reporter.
           ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: .github/scripts
