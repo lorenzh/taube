@@ -123,7 +123,12 @@ export async function* watchSessions({
           before?.status === session.status &&
           (once ||
             (before.contextWindow?.used === session.contextWindow?.used &&
-              before.contextWindow?.size === session.contextWindow?.size))
+              before.contextWindow?.size === session.contextWindow?.size &&
+              before.selection?.confirmed?.model ===
+                session.selection?.confirmed?.model &&
+              before.selection?.confirmed?.effort ===
+                session.selection?.confirmed?.effort &&
+              before.reportedModel === session.reportedModel))
         )
           continue;
         if (once) close();

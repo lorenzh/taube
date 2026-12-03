@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SessionRecord } from "../src/sessions.ts";
@@ -139,6 +139,78 @@ test("watch --once emits the registered terminal session and enforces dispatcher
     expect(status).not.toBe(0);
     expect(out).toBe("");
   }
+}, 25_000);
+
+test("continuous watch emits metadata-only model and effort changes", async () => {
+  const session = {
+    id: crypto.randomUUID(),
+    acpSessionId: "fixture",
+    target: "codex",
+    cwd: workspace,
+    dispatcher: "owner",
+    status: "running",
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    exitCode: null,
+    contextWindow: { used: 12, size: 256 },
+    selection: { requested: { model: null, effort: null } },
+  };
+  const directory = join(home, "state", "sessions");
+  const path = join(directory, `${session.id}.json`);
+  const temporary = `${path}.tmp`;
+  await mkdir(directory, { recursive: true });
+  await writeFile(path, JSON.stringify({ session }));
+
+  const watching = await startCli(watch, "owner");
+  const snapshot = { type: "snapshot", sessions: [session] };
+  const initial = await waitForOutput(watching, (out) => out.includes("\n"));
+  expect(JSON.parse(initial)).toEqual(snapshot);
+  const once = await startCli(
+    [...watch, "--once", "--id", session.id],
+    "owner",
+  );
+
+  const withModel = {
+    ...session,
+    selection: { ...session.selection, confirmed: { model: "alternate" } },
+  };
+  const withEffort = {
+    ...withModel,
+    selection: {
+      ...withModel.selection,
+      confirmed: { ...withModel.selection.confirmed, effort: "low" },
+    },
+  };
+  const withReportedModel = { ...withEffort, reportedModel: "actual-model" };
+  const expected: unknown[] = [snapshot];
+  for (const updated of [withModel, withEffort, withReportedModel]) {
+    await writeFile(temporary, JSON.stringify({ session: updated }));
+    await rename(temporary, path);
+    expected.push({ type: "status", session: updated });
+    const output = await waitForOutput(
+      watching,
+      (out) => out.split("\n").length > expected.length,
+    );
+    expect(lines(output).map((line) => JSON.parse(line))).toEqual(expected);
+  }
+
+  const completed = {
+    ...withReportedModel,
+    status: "completed",
+    finishedAt: new Date().toISOString(),
+    exitCode: 0,
+  };
+  await writeFile(temporary, JSON.stringify({ session: completed }));
+  await rename(temporary, path);
+  const terminal = await result(once);
+  expect({ status: terminal.status, err: terminal.err }).toEqual({
+    status: 0,
+    err: "",
+  });
+  expect(JSON.parse(terminal.out)).toEqual({
+    type: "status",
+    session: completed,
+  });
 }, 25_000);
 
 test("ACP context usage reaches live list and watch records and the final wait result", async () => {
