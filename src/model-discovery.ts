@@ -9,7 +9,7 @@ import {
   advertisedEffort,
   advertisedModeIds,
   advertisedModelIds,
-  openSession,
+  GenericAcpClient,
 } from "./direct-session.ts";
 import type { Target } from "./targets.ts";
 
@@ -19,6 +19,7 @@ async function probeSession(
   adapter: Adapter,
   cwd: string,
   failure: PromiseWithResolvers<never>,
+  extended: boolean,
 ) {
   const child = spawn(adapter.command, adapter.args, {
     cwd,
@@ -57,12 +58,12 @@ async function probeSession(
       );
     try {
       const session = await Promise.race([
-        openSession(connection.agent, cwd),
+        new GenericAcpClient(connection.agent).openSession(cwd),
         failure.promise,
       ]);
       sessionId = session.sessionId;
       let commandNames = earlyCommands.get(sessionId) ?? null;
-      if (commandNames === null && adapter.source === "user-config")
+      if (commandNames === null && extended)
         commandNames = await Promise.race([
           announced.promise,
           delay(250, null, { ref: false }),
@@ -87,7 +88,7 @@ function sessionSurfaces(
   { session, commandNames }: Awaited<ReturnType<typeof probeSession>>,
 ) {
   const modeIds = advertisedModeIds(session);
-  return target.argv
+  return !target.effortOption
     ? {
         modeIds: modeIds ?? null,
         configOptions: session.configOptions ?? null,
@@ -124,8 +125,19 @@ export async function discoverModels(
     ]);
     source = adapter.source;
     signal?.throwIfAborted();
+    if (source === "pinned-npx")
+      return {
+        source,
+        modelIds: null,
+        modelError: `Model discovery requires a local adapter. Run taube install ${target.id} npx or configure literal argv.`,
+      };
     modelError = "Could not open an ACP session to discover model IDs.";
-    const probe = await probeSession(adapter, directory, failure);
+    const probe = await probeSession(
+      adapter,
+      directory,
+      failure,
+      !target.effortOption,
+    );
     details = sessionSurfaces(target, probe);
     const { session } = probe;
     modelError = "The adapter returned invalid model metadata.";
@@ -141,14 +153,19 @@ export async function discoverModels(
   } catch (error) {
     if (signal?.aborted) modelError = "Model discovery was interrupted.";
     else if (error === timeoutError) modelError = timeoutError.message;
-    else if (target.argv && error instanceof RequestError)
+    else if (!target.effortOption && error instanceof RequestError)
       modelError = `ACP error ${error.code}: ${error.message}`;
     else if (error instanceof RequestError && error.code === -32000)
       modelError = `Authentication required. Sign in to ${target.id}.`;
     else if ((error as NodeJS.ErrnoException)?.code === "ENOENT")
       modelError =
         "Could not start the adapter. Check the launcher and working directory.";
-    else if ((target.argv || target.configError) && error instanceof Error)
+    else if (
+      (!target.effortOption ||
+        target.configError ||
+        source === "unavailable") &&
+      error instanceof Error
+    )
       modelError = error.message;
     return { source, ...details, modelIds: null, modelError };
   } finally {

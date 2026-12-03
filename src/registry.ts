@@ -1,0 +1,177 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { taubeHome } from "./home.ts";
+
+const index =
+  "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
+const cacheTtlMs = 60 * 60 * 1000;
+
+export type Manifest = {
+  id: string;
+  version: string;
+  name: string;
+  description: string;
+  distribution: Record<string, unknown>;
+};
+
+export function object(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function isManifest(entry: unknown): entry is Manifest {
+  return (
+    object(entry) &&
+    typeof entry.id === "string" &&
+    /^[a-z][a-z0-9-]*$/.test(entry.id) &&
+    typeof entry.name === "string" &&
+    typeof entry.description === "string" &&
+    typeof entry.version === "string" &&
+    /^\d+\.\d+\.\d+$/.test(entry.version) &&
+    object(entry.distribution)
+  );
+}
+
+function parseIndex(text: string): Manifest[] {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error("Malformed ACP registry JSON.");
+  }
+  if (!object(data) || data.version !== "1.0.0" || !Array.isArray(data.agents))
+    throw new Error("Unsupported ACP registry index.");
+  const ids = new Set<string>();
+  for (const entry of data.agents) {
+    if (!isManifest(entry) || ids.has(entry.id))
+      throw new Error("Invalid ACP registry entry.");
+    ids.add(entry.id);
+  }
+  return data.agents;
+}
+
+type Catalog = { agents: Manifest[]; warning?: string };
+export async function catalog(): Promise<Catalog> {
+  const path = join(taubeHome(), "registry-v1.json");
+  const local = process.env.TAUBE_REGISTRY_FILE;
+  let cached: Manifest[] | undefined;
+  try {
+    if (local) return { agents: parseIndex(await readFile(local, "utf8")) };
+    try {
+      const file = await open(path, "r");
+      try {
+        cached = parseIndex(await file.readFile("utf8"));
+        if (Date.now() - (await file.stat()).mtimeMs < cacheTtlMs)
+          return { agents: cached };
+      } finally {
+        await file.close();
+      }
+    } catch {
+      /* Refresh a missing or invalid cache. */
+    }
+    if (process.env.TAUBE_OFFLINE === "1") throw new Error("Offline mode.");
+    const response = await fetch(index, { signal: AbortSignal.timeout(3000) });
+    if (!response.ok) throw new Error(`Registry HTTP ${response.status}`);
+    const text = await response.text();
+    const agents = parseIndex(text);
+    try {
+      await mkdir(taubeHome(), { recursive: true });
+      const tmp = `${path}.${randomUUID()}`;
+      try {
+        await writeFile(tmp, text, { mode: 0o600, flag: "wx" });
+        await rename(tmp, path);
+      } finally {
+        await rm(tmp, { force: true });
+      }
+    } catch {
+      return { agents, warning: "Could not cache the ACP registry." };
+    }
+    return { agents };
+  } catch (error) {
+    return {
+      agents: cached ?? [],
+      warning:
+        (cached ? "Using stale registry. " : "Registry unavailable. ") +
+        (error as Error).message,
+    };
+  }
+}
+
+let platform: string;
+export function platformKey() {
+  if (platform) return platform;
+  const os = process.platform === "win32" ? "windows" : process.platform;
+  const arch =
+    process.arch === "x64"
+      ? "x86_64"
+      : process.arch === "arm64"
+        ? "aarch64"
+        : process.arch;
+  const header =
+    process.platform === "linux"
+      ? (
+          process.report.getReport() as {
+            header: { glibcVersionRuntime?: string };
+          }
+        ).header
+      : undefined;
+  platform = [
+    os,
+    arch,
+    ...(header && !header.glibcVersionRuntime ? ["musl"] : []),
+  ].join("-");
+  return platform;
+}
+
+export function distribution(entry: Manifest, kind: string) {
+  const group = entry.distribution[kind];
+  const value =
+    kind === "binary" && object(group) ? group[platformKey()] : group;
+  if (!object(value))
+    throw new Error(
+      `No ${kind} distribution for ${entry.id} on ${platformKey()}.`,
+    );
+  const { args = [], env = {} } = value;
+  if (
+    !Array.isArray(args) ||
+    !args.every((x) => typeof x === "string" && !x.includes("\0")) ||
+    !object(env) ||
+    Object.entries(env).some(
+      ([k, v]) =>
+        !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) ||
+        typeof v !== "string" ||
+        v.includes("\0"),
+    )
+  )
+    throw new Error("Invalid registry arguments or environment.");
+  return { value, args: args as string[], env: env as Record<string, string> };
+}
+
+export function binaryMember(cmd: unknown) {
+  if (typeof cmd !== "string") throw new Error("Missing binary cmd.");
+  const path = cmd.replace(/^\.\//, "");
+  if (!path.split("/").every((p) => /^[A-Za-z0-9_+-][A-Za-z0-9._+-]*$/.test(p)))
+    throw new Error("Invalid binary cmd.");
+  return path;
+}
+
+export function registryPackage(entry: Manifest, kind: "npx" | "uvx") {
+  const { value } = distribution(entry, kind);
+  const pkg = value.package;
+  const match =
+    typeof pkg === "string" &&
+    (kind === "npx"
+      ? /^((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)(?:@(\d+\.\d+\.\d+))?$/
+      : /^([a-z0-9][a-z0-9._-]*)(?:(?:==|@)(\d+\.\d+\.\d+))?$/i
+    ).exec(pkg);
+  if (!match)
+    throw new Error("Registry package must pin the exact advertised version.");
+  return { name: match[1], spec: pkg as string, version: match[2] };
+}
+
+export function pinnedPackage(entry: Manifest, kind: "npx" | "uvx") {
+  const pkg = registryPackage(entry, kind);
+  if (pkg.version !== entry.version)
+    throw new Error("Registry package must pin the exact advertised version.");
+  return pkg;
+}

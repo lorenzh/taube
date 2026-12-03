@@ -9,13 +9,8 @@ import {
   resolve,
 } from "node:path";
 import { taubeChildEnv } from "./home.ts";
+import { distribution } from "./registry.ts";
 import type { Target } from "./targets.ts";
-
-// Pinned fallback releases for adapters missing from PATH.
-const packages = {
-  codex: "@agentclientprotocol/codex-acp@1.13.1",
-  claude: "@agentclientprotocol/claude-agent-acp@0.95.0",
-} as const;
 
 export function executableOnPath(command: string, configured = false) {
   const extensions =
@@ -87,7 +82,7 @@ function requiresWindowsShell(command: string) {
 }
 
 async function packageLauncher(spec: string, launcher: string) {
-  const npx = executableOnPath("npx");
+  const npx = executableOnPath("npx", true);
   if (!npx) throw new Error(`Install ${launcher} or put npx on PATH.`);
 
   const args = ["--yes", "--package", spec, "--", launcher];
@@ -107,10 +102,16 @@ async function packageLauncher(spec: string, launcher: string) {
 }
 
 export type Adapter = {
-  source: "user-config" | "worktree-override" | "path" | "pinned-npx";
+  source:
+    | "user-config"
+    | "worktree-override"
+    | "path"
+    | "registry-install"
+    | "pinned-npx";
   command: string;
   args: string[];
   env: NodeJS.ProcessEnv;
+  installedVersion?: string;
 };
 
 export async function resolveAdapter(
@@ -119,9 +120,9 @@ export async function resolveAdapter(
 ): Promise<Adapter> {
   const codexPath =
     target.id === "codex" && process.env.CODEX_PATH === undefined
-      ? executableOnPath("codex")
+      ? executableOnPath("codex", true)
       : undefined;
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...taubeChildEnv(),
     ...(codexPath && { CODEX_PATH: codexPath }),
   };
@@ -155,22 +156,65 @@ export async function resolveAdapter(
     };
   }
 
-  const command = executableOnPath(target.launcher);
-  if (target.id === "codex" || target.id === "claude") {
-    if (command && !requiresWindowsShell(command))
-      return { source: "path", command, args: [], env };
+  const installed = target.installation;
+  if (installed) {
+    if (
+      !isAbsolute(installed.command) ||
+      !executableOnPath(installed.command, true) ||
+      requiresWindowsShell(installed.command)
+    )
+      throw new Error(
+        "Installed adapter is unavailable. Repeat the install command.",
+      );
     return {
-      source: "pinned-npx",
-      ...(await packageLauncher(packages[target.id], target.launcher)),
-      env,
+      source: "registry-install",
+      command: installed.command,
+      args: installed.args,
+      env: {
+        ...env,
+        ...(installed.binDirectory && {
+          PATH: [installed.binDirectory, env.PATH]
+            .filter(Boolean)
+            .join(delimiter),
+        }),
+        ...installed.env,
+      },
+      installedVersion: installed.version,
     };
   }
-  if (!command)
-    throw new Error(`Install ${target.launcher} and put it on PATH.`);
-  if (requiresWindowsShell(command))
+  if (target.detected) {
+    const { command, args, env: defaults, installedVersion } = target.detected;
+    return {
+      source: "path",
+      command,
+      args,
+      env: { ...env, ...defaults },
+      installedVersion,
+    };
+  }
+  if (!target.pathArgs)
     throw new Error(
-      `Install ${target.launcher} as a native Windows executable.`,
+      `No matching PATH installation for ${target.id}. Configure literal argv or run taube install ${target.id} <npx|binary>.`,
     );
-
-  return { source: "path", command, args: ["agent", "stdio"], env };
+  const command = executableOnPath(target.launcher, true);
+  if (!command || requiresWindowsShell(command)) {
+    if (target.legacyNpx)
+      return {
+        source: "pinned-npx",
+        ...(await packageLauncher(target.legacyNpx, target.launcher)),
+        env,
+      };
+    throw new Error(
+      `Install ${target.launcher} on PATH, configure literal argv, or run taube install ${target.registryId ?? target.id} <npx|binary>.`,
+    );
+  }
+  const local = target.manifest?.distribution.npx
+    ? distribution(target.manifest, "npx")
+    : undefined;
+  return {
+    source: "path",
+    command,
+    args: local?.args.length ? local.args : [...target.pathArgs],
+    env: { ...env, ...local?.env },
+  };
 }

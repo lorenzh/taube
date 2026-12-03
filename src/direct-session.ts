@@ -1,4 +1,5 @@
 import {
+  type AgentCapabilities,
   type ClientContext,
   type NewSessionResponse,
   PROTOCOL_VERSION,
@@ -34,45 +35,57 @@ type LegacyModels = {
 };
 type ModelMetadata = LegacyModels & Pick<NewSessionResponse, "configOptions">;
 
-export async function openSession(
-  agent: ClientContext,
-  cwd: string,
-  acpSessionId?: string,
-) {
-  const init = await agent.request("initialize", {
-    protocolVersion: PROTOCOL_VERSION,
-    clientCapabilities: {},
-  });
-  if (init?.protocolVersion !== PROTOCOL_VERSION)
-    throw new Error(
-      `Unsupported ACP protocol version: ${init?.protocolVersion}.`,
-    );
-  if (acpSessionId !== undefined) {
-    const capabilities = init.agentCapabilities;
-    const method =
-      capabilities?.loadSession === true ? "session/load" : "session/resume";
-    if (
-      method === "session/resume" &&
-      !capabilities?.sessionCapabilities?.resume
-    )
-      throw new Error(
-        "The adapter does not support session/load or session/resume.",
-      );
-    const loaded = await agent.request(method, {
-      cwd,
-      mcpServers: [],
-      sessionId: acpSessionId,
-    });
-    return {
-      ...loaded,
-      sessionId: acpSessionId,
-      agentCapabilities: init.agentCapabilities,
-    };
+export interface AcpClient {
+  openSession(
+    cwd: string,
+    acpSessionId?: string,
+  ): Promise<
+    NewSessionResponse &
+      LegacyModels & { agentCapabilities?: AgentCapabilities | null }
+  >;
+}
+export class GenericAcpClient implements AcpClient {
+  private agent: ClientContext;
+  constructor(agent: ClientContext) {
+    this.agent = agent;
   }
-  const session = await agent.request("session/new", { cwd, mcpServers: [] });
-  if (typeof session?.sessionId !== "string" || !session.sessionId)
-    throw new Error("The adapter did not return an ACP session ID.");
-  return { ...session, agentCapabilities: init.agentCapabilities };
+  async openSession(cwd: string, acpSessionId?: string) {
+    const agent = this.agent;
+    const init = await agent.request("initialize", {
+      protocolVersion: PROTOCOL_VERSION,
+      clientCapabilities: {},
+    });
+    if (init?.protocolVersion !== PROTOCOL_VERSION)
+      throw new Error(
+        `Unsupported ACP protocol version: ${init?.protocolVersion}.`,
+      );
+    if (acpSessionId !== undefined) {
+      const capabilities = init.agentCapabilities;
+      const method =
+        capabilities?.loadSession === true ? "session/load" : "session/resume";
+      if (
+        method === "session/resume" &&
+        !capabilities?.sessionCapabilities?.resume
+      )
+        throw new Error(
+          "The adapter does not support session/load or session/resume.",
+        );
+      const loaded = await agent.request(method, {
+        cwd,
+        mcpServers: [],
+        sessionId: acpSessionId,
+      });
+      return {
+        ...loaded,
+        sessionId: acpSessionId,
+        agentCapabilities: init.agentCapabilities,
+      };
+    }
+    const session = await agent.request("session/new", { cwd, mcpServers: [] });
+    if (typeof session?.sessionId !== "string" || !session.sessionId)
+      throw new Error("The adapter did not return an ACP session ID.");
+    return { ...session, agentCapabilities: init.agentCapabilities };
+  }
 }
 
 function modelSelector(options: SessionConfigOption[]) {
@@ -86,12 +99,12 @@ function effortSelector(options: SessionConfigOption[], target: Target) {
   return (
     options.find((option) => option.id === target.effortOption) ??
     options.find((option) => option.category === "thought_level") ??
-    (target.argv &&
-      options.find(
-        (option) =>
-          option.category == null &&
-          (option.id === "reasoning_effort" || option.id === "effort"),
-      ))
+    options.find(
+      (option) =>
+        !target.effortOption &&
+        option.category == null &&
+        (option.id === "reasoning_effort" || option.id === "effort"),
+    )
   );
 }
 

@@ -1,3 +1,4 @@
+import "./fixtures/offline-registry.ts";
 import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -53,7 +54,7 @@ test("workspace launcher overrides preserve argv and reject invalid shapes", asy
 });
 
 test.skipIf(process.platform === "win32")(
-  "local adapter launches and exact npm fallbacks preserve argv",
+  "legacy aliases keep their exact npx pins and prefer an installed adapter",
   async () => {
     const cwd = await mkdtemp(join(tmpdir(), "taube-adapter-"));
     const { PATH, CODEX_PATH } = process.env;
@@ -64,6 +65,7 @@ test.skipIf(process.platform === "win32")(
         await writeFile(join(cwd, name), "", { mode: 0o755 });
       }
       expect(await resolveAdapter(codex, cwd)).toMatchObject({
+        source: "pinned-npx",
         command: join(cwd, "npx"),
         args: [
           "--yes",
@@ -75,6 +77,7 @@ test.skipIf(process.platform === "win32")(
         env: { CODEX_PATH: join(cwd, "codex") },
       });
       expect(await resolveAdapter(claude, cwd)).toMatchObject({
+        source: "pinned-npx",
         command: join(cwd, "npx"),
         args: [
           "--yes",

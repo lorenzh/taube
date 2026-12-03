@@ -1,3 +1,4 @@
+import "./fixtures/offline-registry.ts";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   mkdir,
@@ -236,7 +237,7 @@ test("model discovery distinguishes empty advertisements, missing metadata and u
     ...grok,
     launcher: { ...grok.launcher, source: "unavailable" },
     modelIds: null,
-    modelError: expect.stringMatching(/launcher/i),
+    modelError: expect.stringMatching(/taube install/i),
   });
 }, 15_000);
 

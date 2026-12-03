@@ -29,7 +29,11 @@ BRIEF
 
 ## Add an ACP target
 
-With OpenCode installed, save this as `config.json` in the directory printed by `taube --print-home` (normally `~/.taube`).
+Run `taube surfaces` to discover local adapters, including registry launchers already on PATH. Listing inspects files without starting candidates. For example, an installed OpenCode can be probed directly with `taube surfaces opencode --models`.
+
+Run `taube surfaces --registry` to browse the full stable ACP Registry. Run `taube adapters add opencode` to save its current entry and launcher arguments. The saved entry remains available offline. If you also need the executable, run `taube install opencode binary`. For an npm distribution, use a command such as `taube install pi-acp npx`. For `dispatch codex` and `dispatch claude`, Taube can run the deployed pinned adapter through npx when there is no local launcher or registration.
+
+To override a registry launcher or add an unlisted adapter, save a literal argument array like this in `config.json` in the directory printed by `taube --print-home` (normally `~/.taube`).
 
 ```json
 {"agents":{"opencode":{"argv":["opencode","acp"]}}}

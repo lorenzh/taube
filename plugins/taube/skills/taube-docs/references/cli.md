@@ -2,9 +2,12 @@
 
 | Command | What it does |
 | --- | --- |
-| `npx @losoft/taube surfaces` | Lists targets, launchers, and the last authentication check as JSON. |
+| `npx @losoft/taube surfaces` | Lists detected PATH adapters, private installs, configured targets and legacy aliases with their launchers and last authentication check. |
+| `taube surfaces --registry` | Prints stable registry metadata. |
+| `taube adapters add ID` | Saves one registry entry and its launcher metadata in the Taube home. |
+| `taube install TARGET npx\|binary` | Installs one explicitly selected registry distribution under the Taube home. |
 | `npx @losoft/taube surfaces --caller` | Prints the caller detected in the current environment. Reads no session or authentication data and starts no adapter. |
-| `npx @losoft/taube surfaces [TARGET] --models [--cwd DIR]` | Queries the selected adapter, or every adapter when TARGET is omitted, for model IDs you can pass to `dispatch --model`. |
+| `npx @losoft/taube surfaces [TARGET] --models [--cwd DIR]` | Queries the selected adapter, or all local targets when TARGET is omitted, for model IDs you can pass to `dispatch --model`. |
 | `npx @losoft/taube dispatch <target> [options]` | Sends an instruction from stdin, `--prompt`, or `--prompt-file` to a fresh target session. |
 | `npx @losoft/taube dispatch --session ID --prompt TEXT` | Sends a follow-up to an existing conversation by Taube ID. |
 | `npx @losoft/taube dispatch [<target>] --alias NAME --prompt TEXT` | Finds or starts a conversation by alias in the calling conversation and project. |
@@ -259,9 +262,9 @@ The queue lives in the dispatch process and accepts up to 16 waiting messages of
 | `claude` | Claude Code | `claude-agent-acp` | `claude` | `effort` |
 | `grok` | Grok Build | `grok agent stdio` | `grok-build` | `reasoning_effort` |
 
-If the Codex or Claude launcher is unavailable, Taube runs a pinned npm adapter through `npx`. Grok Build needs `grok` on `PATH`. An explicit local launcher takes precedence over both.
+The three IDs above retain local launcher support offline. When an unregistered `codex` or `claude` target lacks its ACP launcher, dispatch uses the deployed pinned adapter through npx. The first use can require an npm download. For additional targets, browse `taube surfaces --registry` and select one with `taube adapters add ID`. If an adapter is missing, use `taube install TARGET npx` or `taube install TARGET binary` for a distribution declared by the registry.
 
-For the effective launch method and native mode IDs, see [Surface discovery](discovery-notes.md). Each `surfaces` entry includes the target ID, launcher profile, and built-in launcher command. `launcher.onPath` reports whether that executable is on `PATH`. `effortOption` names the adapter setting. Taube checks model IDs and effort values against the options the adapter advertises for the session. A confirmed model such as `opus` identifies the selected adapter option. When Claude supplies a single concrete model ID in the completed turn’s structured ACP usage metadata, `reportedModel` records it separately. The foreground JSON and session record expose the last completed turn’s value, and `sessions turns` retains each turn’s value. Other adapters, older records and ambiguous model attribution omit this optional field.
+For the effective launch method and native mode IDs, see [Surface discovery](discovery-notes.md). Each `surfaces` entry includes the target ID, launcher profile, and launcher command. `launcher.onPath` reports whether that executable is on `PATH`. `effortOption` names the adapter setting. Taube checks model IDs and effort values against the options the adapter advertises for the session. A confirmed model such as `opus` identifies the selected adapter option. When Claude supplies a single concrete model ID in the completed turn’s structured ACP usage metadata, `reportedModel` records it separately. The foreground JSON and session record expose the last completed turn’s value, and `sessions turns` retains each turn’s value. Other adapters, older records and ambiguous model attribution omit this optional field.
 
 To see which models each target advertises for a workspace, run:
 
@@ -269,7 +272,7 @@ To see which models each target advertises for a workspace, run:
 npx @losoft/taube surfaces --models --cwd "$PWD"
 ```
 
-With `--models`, Taube starts each adapter and opens an ACP session to read its model options. It sends no prompt and creates no Taube dispatch record. Each adapter has up to 15 seconds to report its models. The working directory and launcher overrides follow the same rules as `dispatch`. Copy an ID from the target’s `modelIds` array into `dispatch <target> --model ID`. An empty array means the adapter advertised an empty list. A `null` value comes with a `modelError` explaining why the list is unavailable. The other targets still return their results.
+With `--models`, Taube opens an ACP session for each available local launcher to read its model options. To probe a single target, use `taube surfaces ID --models`. Both forms skip the pinned npx fallback. It sends no prompt and creates no Taube dispatch record. Each adapter has up to 15 seconds to report its models. The working directory and launcher overrides follow the same rules as `dispatch`. Copy an ID from the target’s `modelIds` array into `dispatch <target> --model ID`. An empty array means the adapter advertised an empty list. A `null` value comes with a `modelError` explaining why the list is unavailable. The other targets still return their results.
 
 ## Authentication and permissions
 
@@ -323,7 +326,7 @@ Add an `agents` object to `config.json` under `taube --print-home`. Each key is 
 
 The `argv` array uses acpx’s structured launcher format. Supply an absolute executable path or an executable in an absolute directory on `PATH`. Each subsequent string becomes one literal argument, including empty strings. Use absolute paths for adapter scripts. Taube runs the process in the dispatch working directory. Raw command strings and legacy `command` entries are unsupported. [acpx custom agent configuration](https://github.com/openclaw/acpx/blob/main/docs/CLI.md#config-command)
 
-A configured ID always uses its user entry. Worktree files can override the existing built-in profiles only. Malformed JSON, invalid IDs and reserved IDs produce configuration errors when reading the registry. A malformed launcher entry or missing executable fails that target alone. Taube has no automatic installation fallback for configured targets.
+A configured ID always uses its user entry. Worktree files can override legacy profiles and registry targets. Malformed JSON, invalid IDs and reserved IDs produce configuration errors when reading the registry. A malformed launcher entry or missing executable fails that target alone. Taube has no automatic installation fallback for configured targets.
 
 `taube surfaces ID --models` queries the configured adapter and returns its model IDs, mode IDs, effort selector and values, session configuration options, initialization capabilities and command names from ACP session updates. When the initial response arrives before the command list, the probe waits up to another 250 ms for that notification. An empty array records an explicitly empty catalog. A missing or null field means the value was unavailable. ACP request errors include the adapter's error code and message. A scoped resume resolves the saved target ID against the current user configuration and uses the advertised `session/load` or `session/resume` method. Keep the ID associated with the same adapter to reuse its sessions. Explicit `auth check` commands are available for the three built-in CLIs.
 
@@ -362,6 +365,6 @@ Some adapters put provider errors in the answer and report a complete turn.
 | `130` | The adapter cancelled the turn or the process received `SIGINT`. |
 | Other nonzero status | An adapter exited with an error or the process received another signal. Taube reports signal exits as `128` plus the signal number. |
 
-If Taube reports an empty instruction, send a non-empty brief on stdin. If the adapter rejects a model or effort value, select a value it advertises. If a launcher fails to start, check `PATH` and the local launcher override. For a missing Codex or Claude adapter, also check that `npx` is available.
+If Taube reports an empty instruction, send a non-empty brief on stdin. If the adapter rejects a model or effort value, select a value it advertises. If a launcher fails to start, check `PATH` and the local launcher override. For a missing Codex or Claude adapter, run `taube install codex npx` or `taube install claude npx`.
 
 [Installation](installation.md)
