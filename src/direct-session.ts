@@ -6,7 +6,7 @@ import {
   RequestError,
   type SessionConfigOption,
 } from "@agentclientprotocol/sdk";
-import { ModeError } from "./permission.ts";
+import { ModeError, type PermissionMode } from "./permission.ts";
 import type { DispatchProvenance, Selection } from "./sessions.ts";
 import type { Target } from "./targets.ts";
 
@@ -18,7 +18,7 @@ export type DirectOptions = DispatchProvenance & {
   model?: string;
   effort?: string;
   acceptEdits?: boolean;
-  permissionMode?: "deny" | "caller";
+  permissionMode?: PermissionMode;
   dispatcher?: string | null;
   requestId?: string;
   requestIdScope?: "caller-project";

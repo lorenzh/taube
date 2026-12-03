@@ -10,6 +10,11 @@ import {
   resolveCaller,
 } from "./caller.ts";
 import { taubeChildEnv } from "./home.ts";
+import {
+  type PermissionMode,
+  parsePermissionMode,
+  permissionModeOptions,
+} from "./permission.ts";
 import { promptSource, readPrompt } from "./prompt.ts";
 import {
   compactSession,
@@ -176,6 +181,7 @@ async function runResumedSession(
   output: "text" | "json",
   dispatcher: string | null,
   provenance: DispatchProvenance,
+  permissionMode?: PermissionMode,
   selectedTarget?: Target,
 ) {
   if (source.status === "running")
@@ -192,6 +198,7 @@ async function runResumedSession(
     output,
     cwd: source.cwd,
     dispatcher,
+    permissionMode: permissionMode ?? source.permissionMode,
     ...provenance,
     resume: {
       sourceId: source.id,
@@ -364,8 +371,11 @@ export async function dispatchToSession(
   output: "text" | "json",
   dispatcher: string | null,
   provenance: DispatchProvenance,
-  target?: Target,
-  byAlias = false,
+  {
+    target,
+    byAlias,
+    permissionMode,
+  }: { target?: Target; byAlias: boolean; permissionMode?: PermissionMode },
 ) {
   try {
     if (dispatcher === null && !byAlias)
@@ -392,6 +402,13 @@ export async function dispatchToSession(
       aliasScope,
     );
     if (source.status === "running") {
+      if (
+        permissionMode !== undefined &&
+        permissionMode !== (source.permissionMode ?? "deny")
+      )
+        throw new Error(
+          "Cannot change --permission-mode for a running session.",
+        );
       try {
         const messageId = await sendSessionMessage(source.id, prompt);
         console.log(
@@ -418,6 +435,7 @@ export async function dispatchToSession(
       output,
       dispatcher,
       provenance,
+      permissionMode,
       target,
     );
   } catch (error) {
@@ -442,6 +460,7 @@ async function resumeSession(
       prompt: { type: "string" },
       "prompt-file": { type: "string" },
       output: { type: "string" },
+      ...permissionModeOptions,
       help: { type: "boolean", short: "h" },
     },
   });
@@ -453,6 +472,7 @@ async function resumeSession(
   if (output !== "text" && output !== "json")
     throw new Error("--output must be text or json.");
   try {
+    const permissionMode = parsePermissionMode(values["permission-mode"]);
     const ids = values["request-id"] ?? [];
     if (positionals.length + ids.length !== 1 || positionals[0]?.trim() === "")
       throw new Error(
@@ -493,6 +513,7 @@ async function resumeSession(
       output,
       dispatcher,
       await dispatchProvenance(caller),
+      permissionMode,
     );
   } catch (error) {
     if (output === "json") printPreflightFailure(error);

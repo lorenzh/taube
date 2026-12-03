@@ -35,6 +35,6 @@ Taube starts a fresh adapter for the original target in the original working dir
 
 ACP loads the adapter’s latest state. An earlier Taube ID cannot restore a historical checkpoint. Taube checks its local records and rejects a superseded source. A failed load leaves the source eligible for another attempt. If a run fails after loading the session, use `sessions continue` with that failed run’s Taube ID. A load error ends the attempt without starting a fresh conversation.
 
-Both commands use the native session state supplied by the adapter. Model and permission settings after loading depend on that adapter.
+Both commands use the native session state supplied by the adapter. Model and native permission settings after loading depend on that adapter. Taube inherits its ACP permission policy from the source run and defaults to `deny` for older records without a saved mode. Use `--permission-mode deny` or `--permission-mode caller` to override it for the new run.
 
 Each Taube home permits one resume or continue operation at a time for a target and native session ID. The operating system releases the lock when the runner exits, including after a crash. This lock requires a filesystem that supports SQLite locking.
