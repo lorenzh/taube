@@ -228,8 +228,14 @@ function latestFollowUpSource(
     const attached = children.filter(
       (entry) => entry.acpSessionId === parent.acpSessionId,
     );
-    // An attached retry supersedes failed loads from the same parent.
+    const loading = aliasScope
+      ? children.find(
+          (entry) => entry.acpSessionId === null && entry.status === "running",
+        )
+      : undefined;
+    // A live load can accept messages, and an attached retry supersedes failed loads.
     const next =
+      loading ??
       attached[0] ??
       (includeUnattached
         ? children.find((entry) => entry.acpSessionId === null)

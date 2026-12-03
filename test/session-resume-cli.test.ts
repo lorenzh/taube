@@ -61,6 +61,7 @@ function start(
   input = "",
   env: NodeJS.ProcessEnv = {},
   cwd?: string,
+  timeout = 10000,
 ) {
   const stdout = Bun.file(join(home, `stdout-${children.length}`));
   const stderr = Bun.file(join(home, `stderr-${children.length}`));
@@ -70,7 +71,7 @@ function start(
     stdin: new Blob([input]),
     stdout,
     stderr,
-    timeout: 10000,
+    timeout,
   });
   children.push(child);
   const result = child.exited.then(async (code) => ({
@@ -120,8 +121,12 @@ async function trace() {
     .split("\n")
     .map((line) => JSON.parse(line));
 }
-async function waitFor(method: string, lastDispatcher?: string) {
-  const until = Date.now() + 5000;
+async function waitFor(
+  method: string,
+  lastDispatcher?: string,
+  timeout = 5000,
+) {
+  const until = Date.now() + timeout;
   while (Date.now() < until) {
     const event = (await trace()).find(
       (e) => e.method === method && e.dispatcher !== lastDispatcher,
@@ -659,6 +664,53 @@ test("dispatch creates a missing alias and follows its latest native run", async
   ]).result;
   expect(missing.code).toBe(1);
   expect(missing.err).toContain("Supply a target");
+});
+
+test("send by alias queues on a continuation while its adapter loads", async () => {
+  const selector = ["--alias", "review"];
+  const parent = await json([
+    "dispatch",
+    "claude",
+    ...selector,
+    "--prompt",
+    "first",
+    "--output",
+    "json",
+  ]);
+  expect(parent.status).toBe("completed");
+
+  await configure("hold-load");
+  const held = start(
+    ["dispatch", ...selector, "--prompt", "hold"],
+    "",
+    {},
+    workspace,
+    45_000,
+  );
+  await waitFor("session/load", undefined, 15_000);
+  const inProject = (args: string[]) =>
+    start(["sessions", ...args], "", cliEnv(true), workspace).result;
+  const running = await inProject(["list", "--status", "running"]);
+  expect(running.code, running.err).toBe(0);
+  const [continuation] = JSON.parse(running.out).sessions;
+  expect(continuation).toMatchObject({
+    resumedFromSessionId: parent.sessionId,
+    acpSessionId: null,
+  });
+
+  const queued = await inProject([
+    "send",
+    ...selector,
+    "--prompt",
+    "follow-up",
+  ]);
+  expect(queued.code, queued.err).toBe(0);
+  expect(JSON.parse(queued.out)).toMatchObject({
+    sessionId: continuation.id,
+    status: "queued",
+  });
+  held.child.kill("SIGKILL");
+  await held.result;
 });
 
 test.each(["alias", "parent ID"])(
