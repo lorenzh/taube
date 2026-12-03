@@ -662,6 +662,7 @@ test("dispatch creates a missing alias and follows its latest native run", async
 });
 
 test("the same alias can start separate conversations by caller and project", async () => {
+  await configure("unique");
   const args = [
     "dispatch",
     "claude",
@@ -695,7 +696,10 @@ test("the same alias can start separate conversations by caller and project", as
       env,
       cwd,
     ).result;
-    expect(followUp.code).toBe(0);
+    expect({ code: followUp.code, err: followUp.err }).toEqual({
+      code: 0,
+      err: "",
+    });
     expect(JSON.parse(followUp.out).resumedFromSessionId).toBe(ids[index]);
   }
 });
