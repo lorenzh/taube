@@ -661,6 +661,55 @@ test("dispatch creates a missing alias and follows its latest native run", async
   expect(missing.err).toContain("Supply a target");
 });
 
+test.each(["alias", "parent ID"])(
+  "alias recovery after a failed load retried by %s",
+  async (retryBy) => {
+    const followUp = (selector: string[], prompt: string) =>
+      json(["dispatch", ...selector, "--prompt", prompt, "--output", "json"]);
+    const alias = ["--alias", "review"];
+    const parent = await followUp(["claude", ...alias], "first");
+    expect(parent.status).toBe("completed");
+
+    await configure("missing");
+    const failed = await followUp(alias, "failed load");
+    expect(failed).toMatchObject({
+      status: "failed",
+      resumedFromSessionId: parent.sessionId,
+    });
+    const readAlias = async () => {
+      const { code, out, err } = await start(
+        ["sessions", "wait", ...alias],
+        "",
+        cliEnv(true),
+        workspace,
+      ).result;
+      expect(code, err).toBe(0);
+      return JSON.parse(out);
+    };
+    expect((await readAlias()).sessions).toMatchObject([
+      { id: failed.sessionId, status: "failed", acpSessionId: null },
+    ]);
+
+    await configure();
+    const retry = await followUp(
+      retryBy === "alias" ? alias : ["--session", parent.sessionId],
+      "retry",
+    );
+    expect(retry).toMatchObject({
+      status: "completed",
+      resumedFromSessionId: parent.sessionId,
+      acpSessionId: parent.acpSessionId,
+    });
+    expect((await readAlias()).sessions).toMatchObject([
+      { id: retry.sessionId, status: "completed" },
+    ]);
+    expect(await followUp(alias, "after retry")).toMatchObject({
+      status: "completed",
+      resumedFromSessionId: retry.sessionId,
+    });
+  },
+);
+
 test("the same alias can start separate conversations by caller and project", async () => {
   await configure("unique");
   const args = [

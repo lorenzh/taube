@@ -206,6 +206,7 @@ function latestFollowUpSource(
   dispatcher: string | null,
   id: string,
   aliasScope?: DispatchProvenance,
+  includeUnattached = false,
 ) {
   let source = sessions.find(
     (entry) =>
@@ -222,13 +223,19 @@ function latestFollowUpSource(
     const children = sessions.filter(
       (entry) =>
         entry.resumedFromSessionId === parent.id &&
-        entry.target === parent.target &&
-        (entry.acpSessionId === parent.acpSessionId ||
-          (aliasScope && entry.acpSessionId === null)),
+        entry.target === parent.target,
     );
-    if (!children.length) break;
-    const next = children[0];
-    if (children.length !== 1 || seen.has(next.id))
+    const attached = children.filter(
+      (entry) => entry.acpSessionId === parent.acpSessionId,
+    );
+    // An attached retry supersedes failed loads from the same parent.
+    const next =
+      attached[0] ??
+      (includeUnattached
+        ? children.find((entry) => entry.acpSessionId === null)
+        : undefined);
+    if (!next) break;
+    if (attached.length > 1 || seen.has(next.id))
       throw new Error("Cannot identify the latest run of this conversation.");
     if (
       next.dispatcher !== dispatcher ||
@@ -273,6 +280,7 @@ export async function findDispatchAlias(
 async function resolveAliases(
   aliases: string[],
   flags: DispatcherFlags & CallerFlags,
+  includeUnattached = true,
 ) {
   if (aliases.some((alias) => !alias.trim()))
     throw new Error("--alias needs a non-empty name.");
@@ -294,6 +302,7 @@ async function resolveAliases(
       source.dispatcher,
       source.id,
       provenance,
+      includeUnattached,
     );
   });
 }
@@ -539,7 +548,7 @@ async function controlSession(
           values,
           command === "compact" ? command : undefined,
         )
-      : (await resolveAliases(aliases, values))[0];
+      : (await resolveAliases(aliases, values, command !== "send"))[0];
   if (session.status !== "running")
     throw new Error(
       `Session ${alias ?? requestId ?? id} is ${session.status}.`,
