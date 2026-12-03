@@ -98,7 +98,12 @@ for await (const line of createInterface({ input: process.stdin })) {
         method: "session/request_permission",
         params: {
           sessionId: native,
-          toolCall: { toolCallId: "edit", kind: "edit", title: "Edit file" },
+          toolCall: {
+            toolCallId: "edit",
+            kind: "edit",
+            title: "Edit file",
+            locations: [{ path: `${process.cwd()}/file.txt` }],
+          },
           options: [{ optionId: "once", kind: "allow_once", name: "Allow" }],
         },
       });
