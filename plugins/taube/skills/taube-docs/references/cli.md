@@ -23,7 +23,7 @@
 | `npx @losoft/taube sessions stop (ID \| --request-id NAME \| --alias NAME) [options]` | Requests graceful cancellation of a running dispatch. |
 | `npx @losoft/taube sessions wait [IDs...] [options]` | Returns terminal session records. By default it waits for all selected dispatches. Use `--any` to return as soon as one finishes. |
 | `npx @losoft/taube sessions turns [ID] [--watch] [options]` | Reads the ordered conversation by session ID, `--request-id NAME`, or `--alias NAME`. |
-| `npx @losoft/taube sessions watch [options]` | Streams status and context window changes as newline-delimited JSON. |
+| `npx @losoft/taube sessions watch [options]` | Streams session changes as newline-delimited JSON. |
 | `npx @losoft/taube auth check <target>` | Checks a target’s login status over ACP and saves the result. |
 | `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
 | `npx @losoft/taube --print-home` | Prints the absolute Taube home path on one line. |
@@ -102,16 +102,19 @@ A session is `running` until the dispatch ends. The `finished` filter matches `c
 
 ### Read sessions by caller
 
-Use the caller pair with `sessions list` and `sessions turns` to read work for one conversation across dispatchers in the selected Taube home. Taube Monitor uses this scope for its list and transcript reads.
+Use the caller pair with `sessions list`, `sessions turns`, and `sessions wait`. The pair selects work for one conversation across dispatchers in the selected Taube home. Taube Monitor uses this scope for its list and transcript reads.
 
 ```sh
 taube sessions list --caller-harness claude --caller-session-id "$conversation_id"
 taube sessions turns "$session_id" --caller-harness claude --caller-session-id "$conversation_id"
+taube sessions wait "$session_id" --caller-harness claude --caller-session-id "$conversation_id"
 ```
 
 Taube matches the exact stored host and conversation ID from a `detected` or `provided` caller. For an older record with no `caller` field, Taube matches only the exact dispatcher `NAME:ID`, such as `claude:CONVERSATION_ID`. A null, unknown, incomplete, or different caller cannot match through the dispatcher. The query uses the supplied pair regardless of the invoking shell's caller or dispatcher.
 
 Supply both flags exactly once and omit `--mine`, `--dispatcher`, and `--all`. Combine the caller scope with `--status` for lists or `--watch` for turn history. If a request ID is shared by several matching sessions, use the Taube session ID. Caller filtering uses the same local file permissions as dispatcher filtering.
+
+With caller scope, `sessions wait` accepts an existing Taube session ID or request ID. Use a dispatcher scope to wait for a request ID to register.
 
 ### Choose the dispatcher
 
@@ -228,9 +231,21 @@ taube sessions prune --dispatcher review --older-than 30d --apply
 
 The first command previews the finished sessions eligible for removal. The second removes the selected local session records and their recorded conversations. The default scope is the caller’s dispatcher. Use `--all` to include other dispatchers. Age is measured from the recorded finish time. Sessions still running or without a reliable finish time are skipped. The working directories shown in Flugbuch are outside the scope of pruning.
 
+With `--apply`, Taube also removes permission descriptors for workers it can confirm have stopped in the selected dispatcher scope. This cleanup applies at any session age.
+
 ## Watch sessions
 
-`taube sessions watch` keeps a single command open. By default it watches your own dispatches. It first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. In the continuous watch, a change in status, context window, confirmed model, confirmed effort, or reported model triggers an update. With `--once`, the command returns on the next matching status event. After records are pruned, the watch sends a replacement snapshot. Listing, watching and waiting need only read access. When the observer cannot verify a worker’s process identity, it preserves the recorded state.
+`taube sessions watch` keeps a single command open. By default it watches your own dispatches. It first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. In the continuous watch, a change in status, `acpSessionId`, context window, confirmed model, confirmed effort, or reported model triggers an update. With `--once`, the command returns on the next matching status event. After records are pruned, the watch sends a replacement snapshot. Listing, watching and waiting need only read access. When the observer cannot verify a worker’s process identity, it preserves the recorded state.
+
+With Claude ACP 0.114.0, `/effort` changes the effort inside the running Claude session, but the adapter does not report that change over ACP. The watch and session record keep the last effort the adapter confirmed.
+
+To check this, start `taube sessions watch --dispatcher effort-check` in one terminal. Then run the following command in another terminal using the same Taube home.
+
+```sh
+taube dispatch claude --dispatcher effort-check --effort low --prompt '/effort high'
+```
+
+Claude confirms the change to `high`. In the watch output, the completed session still shows `"effort":"low"` under `session.selection.confirmed`.
 
 Session records from `list`, `watch`, and `wait` include `contextWindow` once an adapter reports valid ACP context usage. The `used` and `size` fields give the current usage and total capacity in tokens. Finished records keep the last reported values.
 
@@ -243,7 +258,9 @@ taube sessions watch --request-id tests --once  # Select a registered job by nam
 
 With `--once`, the command waits silently, prints one matching status event, and exits. With `--id`, a session that already finished returns its outcome immediately. Use the Taube `id` from `sessions`. The usual `--dispatcher ID`, `--all`, and `--status` filters also apply. Read `session.status` and `session.exitCode` for the dispatch outcome. The watch command’s own exit code reports whether it delivered the event successfully.
 
-A shell tool that returns output only when a command exits can use `--once`. A tool that consumes streaming stdout can use the continuous form. The watcher reports the latest observed state, so a short dispatch may first appear as finished. Stop a continuous watch with Ctrl-C.
+When the selected session finishes, a continuous watch with `--id` exits with code 0. Only if the final record matches `--status` does the watch print it. A matching final record appears in the initial snapshot or a status event.
+
+A shell tool that returns output only when a command exits can use `--once`. A tool that consumes streaming stdout can use the continuous form. The watcher reports the latest observed state, so a short dispatch may first appear as finished. Press Ctrl-C to stop a watch early.
 
 ## Inspect a conversation
 
@@ -281,7 +298,7 @@ The queue lives in the dispatch process and accepts up to 16 waiting messages of
 | `amp` | `amp-acp` |
 | `mistral` | `mistral-vibe` |
 
-Dispatch accepts any registry ID or alias. Target IDs match `^[a-z0-9][a-z0-9_-]*$`.
+Dispatch and install accept registry IDs and aliases. Install hints use registry IDs. For Grok, run `taube install grok-build npx`. Target IDs match `^[a-z0-9][a-z0-9_-]*$`.
 
 1. Use an exact full user overlay entry with `x-taube.argv` or an exact legacy `config.json` agent.
 2. Resolve a registry alias, or use the supplied registry ID.
@@ -317,6 +334,8 @@ When you pin a partial entry, Taube saves its distribution overrides under `x-ta
 A configured `x-taube.argv` supplies the launcher. Otherwise Taube checks `.acpxrc.json` in the working directory, then an install receipt, PATH and off-PATH user directories, then the registry distribution.
 
 When no local launcher is available for an npm distribution, the first dispatch, auth check or model probe runs npm and writes a receipt under `~/.taube/adapters/ID`. Later launches execute the installed bin directly from the version directory. The install prints a short progress line on stderr. On Windows Taube uses `npx --yes --package SPEC -- BIN` with the registry arguments. For Python distributions Taube uses `uvx --from NAME==VERSION TOOL` with the registry arguments and requires uvx on PATH. Binary-only distributions require an explicit `taube install ID binary`.
+
+If Taube cannot resolve a launcher, dispatch exits with an error before writing a session record.
 
 Taube keeps the receipt’s version across registry updates and overlay edits. Run `taube install ID npx` to install the selected version. New session records store their resolved launcher so follow-ups continue with the same command and arguments after an update. Records without a launcher use the current target resolution. Taube keeps the historical `codex`, `claude` and `grok` IDs in records and auth caches.
 
@@ -380,7 +399,11 @@ taube dispatch codex --detach --permission-mode caller --prompt "Review the samp
 taube sessions permissions "$session_id" --wait
 ```
 
-Use the Taube `sessionId` from the registration receipt. For a foreground dispatch, a second command can find the ID with `sessions list` and the caller or dispatcher scope. Use the same caller host, conversation ID, dispatcher and Taube home for each command. Repeat any explicit dispatcher or caller flags from dispatch. The local OS account controls access to the channel credentials.
+For a detached dispatch, use the Taube `sessionId` from the registration receipt. A foreground dispatch prints `taube sessions permissions ID` to stderr once per pending request. In JSON mode, stdout still carries a single result.
+
+While a request awaits a decision, the `sessions list`, `sessions watch` and `sessions turns` views show `permissionPending: true`. When no requests remain, Taube omits the field.
+
+Use the same caller host, conversation ID, dispatcher and Taube home for each command. Repeat any explicit dispatcher or caller flags from dispatch. The local OS account controls access to the channel credentials.
 
 Without `--wait`, the list returns immediately. With `--wait`, it returns a pending request list or an empty list after 15 seconds. Each entry contains an opaque `requestId`, the offered option IDs and kinds, `toolTitle`, `toolKind`, and a human-readable `description`. The description includes the tool title and kind, then the command and directory for shell requests, paths for edits, deletes, and moves, the URL for fetches, or a sanitized input summary when structured details are unavailable. Additional shell inputs, including sandbox overrides, appear on an `Input:` line. Unrecognized kinds use `other`. The summary escapes terminal control characters and redacts values under credential-like field names. Oversized details carry a `[truncated]` marker. If Taube cannot identify a subject, it cancels the request and fails the dispatch with `permission_required`.
 
@@ -406,6 +429,12 @@ A successful decision prints `{"accepted":true}`. Each request accepts one decis
 If the caller selects a `reject_once` or `reject_always` option and the adapter ends that turn with `cancelled`, Taube records `failed` with exit code 1, `failure.code: "permission_rejected"`, and any available `failure.toolKind` and `failure.toolTitle`. If the adapter continues the turn, it can finish normally. An explicit `taube sessions stop` records `interrupted` with exit code 130.
 
 The runner keeps pending requests in memory. An aborted or finished dispatch cannot accept a decision. Older runners and dispatches in deny mode have no permission channel.
+
+If a permission descriptor remains after the worker stops, Taube reports that the worker is no longer running when it can confirm this.
+
+Permission commands report invalid session IDs and unavailable channels. They also report unknown or expired requests and options the request did not offer.
+
+If the permission channel is unavailable, `taube sessions permissions ID --report-finished` checks the job record. Taube prints `{"finished":true}` for a finished job in the same caller and dispatcher scope. Claude Code uses this result to tell you the job is finished.
 
 ## Configured targets
 

@@ -1035,6 +1035,71 @@ await writeFile(join(root, "entry"),
 }
 
 test.skipIf(process.platform === "win32")(
+  "missing Grok launchers report an install hint without registering a session",
+  async () => {
+    const grok = snapshot.agents.find(({ id }) => id === "grok-build");
+    if (!grok) throw new Error("Missing Grok snapshot");
+    await index(grok);
+    process.env.PATH = dir;
+    const dispatch = [
+      "dispatch",
+      "grok",
+      "--model",
+      "grok-4.7",
+      "--prompt",
+      "never sent",
+    ];
+    const missing = await runCli(...dispatch, "--output", "json");
+    expect(missing.status).toBe(1);
+    expect(await invoke("sessions", "list", "--all")).toEqual({ sessions: [] });
+    expect(JSON.parse(missing.out)).toMatchObject({
+      sessionId: null,
+      acpSessionId: null,
+      error: expect.stringContaining("npm is required on PATH"),
+    });
+    const hint = "taube install grok-build npx";
+    expect(missing.err).toContain(hint);
+
+    const adapterDir = join(dir, "adapters", grok.id);
+    await mkdir(adapterDir, { recursive: true });
+    const receipt = join(adapterDir, "active.json");
+    await writeFile(
+      receipt,
+      JSON.stringify({
+        command: join(dir, "missing-grok"),
+        args: [],
+        env: {},
+        version: grok.version,
+        binDirectory: join(dir, "missing-bin"),
+      }),
+    );
+    const stale = await runCli(...dispatch, "--detach");
+    expect(stale.status).toBe(1);
+    expect(stale.out).toBe("");
+    expect(stale.err).toContain(hint);
+
+    await rm(receipt);
+    await index({ ...grok, distribution: {} });
+    const noDistribution = await runCli(...dispatch);
+    expect(noDistribution.status).toBe(1);
+    expect(noDistribution.err).toContain(
+      "taube install grok-build <npx|binary>",
+    );
+    expect(await invoke("sessions", "list", "--all")).toEqual({ sessions: [] });
+
+    await index(grok);
+    const calls = await stubNpm();
+    expect(await invoke("install", "grok-build", "npx")).toEqual({
+      id: grok.id,
+      version: grok.version,
+      distribution: "npx",
+    });
+    expect(await calls()).toEqual([pinnedPackage(grok, "npx").spec]);
+  },
+  60_000,
+);
+
+test.skipIf(process.platform === "win32")(
   "concurrent dispatches materialize once, keep the receipt pinned, and resume with the recorded launcher",
   async () => {
     const codex = {

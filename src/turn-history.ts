@@ -269,6 +269,7 @@ class TurnJournal {
     });
     return {
       sessionId: session.id,
+      ...(session.permissionPending ? { permissionPending: true } : {}),
       available: this.available,
       turns,
       ...(messages.length ? { messages } : {}),
@@ -353,6 +354,7 @@ export async function* turnHistory(
       resume = undefined;
       if (signal.aborted) return;
       pending = false;
+      const permissionPending = session.permissionPending;
       if (checkSession) {
         checkSession = false;
         session = await readCurrentSession(metadata);
@@ -367,7 +369,13 @@ export async function* turnHistory(
       const changed = await journal.drain(path);
       if (signal.aborted) return;
       const terminal = session.status !== "running";
-      if (first || changed || terminal) yield journal.snapshot(session);
+      if (
+        first ||
+        changed ||
+        terminal ||
+        permissionPending !== session.permissionPending
+      )
+        yield journal.snapshot(session);
       if (terminal) return;
       first = false;
     }

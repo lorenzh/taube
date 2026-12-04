@@ -14,7 +14,11 @@ import {
   spawnAdapter,
   stopAdapter,
 } from "./acp-process.ts";
-import { PathInitializationError, resolveAdapter } from "./adapter.ts";
+import {
+  type Adapter,
+  PathInitializationError,
+  resolveAdapter,
+} from "./adapter.ts";
 import { recordAuth } from "./auth-state.ts";
 import { adapterCallerBaseline } from "./caller.ts";
 import { CallerPermissions, permissionAction } from "./caller-permissions.ts";
@@ -146,6 +150,11 @@ export async function runDirectAcp(
         options.resume,
       );
     }
+    const adapter = await resolveAdapter(target, cwd, {
+      signal: controller.signal,
+      recorded: options.resume?.launcher,
+    });
+    controller.signal.throwIfAborted();
     const id = randomUUID();
     try {
       channel = await openSessionChannel(id, async (request, messageId) => {
@@ -199,6 +208,7 @@ export async function runDirectAcp(
     }
     outcome = await runAdapter(
       target,
+      adapter,
       instruction,
       cwd,
       record,
@@ -207,6 +217,7 @@ export async function runDirectAcp(
       followUps,
       journal,
       options,
+      !onRegistered,
       permissions,
     );
   } catch (error) {
@@ -298,6 +309,7 @@ export async function runDirectAcp(
 
 async function runAdapter(
   target: Target,
+  adapter: Adapter,
   instruction: string,
   cwd: string,
   record: SessionHandle,
@@ -306,13 +318,10 @@ async function runAdapter(
   followUps: FollowUpQueue,
   journal: TurnJournal,
   { acceptEdits, resume }: Pick<DirectOptions, "acceptEdits" | "resume">,
+  foreground: boolean,
   permissions?: CallerPermissions,
 ): Promise<Outcome> {
   signal.throwIfAborted();
-  const adapter = await resolveAdapter(target, cwd, {
-    signal,
-    recorded: resume?.launcher,
-  });
   await record.setLauncher(adapter.launcher);
   signal.throwIfAborted();
   const { child, finishStderr } = spawnAdapter(adapter, cwd, {
@@ -484,7 +493,7 @@ async function runAdapter(
           !signal.aborted &&
           !permissionDenied
         ) {
-          const optionId = await permissions.request(
+          const decision = permissions.request(
             tools.describe(
               params.sessionId,
               params.toolCall,
@@ -497,19 +506,30 @@ async function runAdapter(
               claudeShellInput,
             ),
           );
-          if (
-            optionId !== undefined &&
-            !finished &&
-            !signal.aborted &&
-            !requestSignal.aborted &&
-            !permissionDenied
-          ) {
-            const kind = params.options.find(
-              (option) => option.optionId === optionId,
-            )?.kind;
-            if (kind === "reject_once" || kind === "reject_always")
-              permissionRejected = summary;
-            return { outcome: { outcome: "selected", optionId } };
+          if (decision) {
+            if (foreground)
+              console.error(
+                `taube: permission pending. Run: taube sessions permissions ${record.id}`,
+              );
+            const pending = record.setPermissionPending(true);
+            if (pending) persist(pending);
+            const optionId = await decision;
+            const settled = record.setPermissionPending(permissions.hasPending);
+            if (settled) persist(settled);
+            if (
+              optionId !== undefined &&
+              !finished &&
+              !signal.aborted &&
+              !requestSignal.aborted &&
+              !permissionDenied
+            ) {
+              const kind = params.options.find(
+                (option) => option.optionId === optionId,
+              )?.kind;
+              if (kind === "reject_once" || kind === "reject_always")
+                permissionRejected = summary;
+              return { outcome: { outcome: "selected", optionId } };
+            }
           }
         }
         permissionDenied ??= summary;
