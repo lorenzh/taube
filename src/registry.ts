@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { taubeHome } from "./home.ts";
 
 const index =
   "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 const cacheTtlMs = 60 * 60 * 1000;
+const retryDelayMs = 5 * 60 * 1000;
 
 export type Manifest = {
   id: string;
@@ -50,39 +51,67 @@ function parseIndex(text: string): Manifest[] {
   return data.agents;
 }
 
+export async function fetchRegistry() {
+  const response = await fetch(index, { signal: AbortSignal.timeout(3000) });
+  if (!response.ok) throw new Error(`Registry HTTP ${response.status}`);
+  const text = await response.text();
+  return { text, agents: parseIndex(text) };
+}
+
+async function readTimedFile(path: string) {
+  const file = await open(path, "r");
+  try {
+    const text = await file.readFile("utf8");
+    const age = Date.now() - (await file.stat()).mtimeMs;
+    return { text, age };
+  } finally {
+    await file.close();
+  }
+}
+
+async function writeCacheFile(path: string, text: string) {
+  await mkdir(dirname(path), { recursive: true });
+  const tmp = `${path}.${randomUUID()}`;
+  try {
+    await writeFile(tmp, text, { mode: 0o600, flag: "wx" });
+    await rename(tmp, path);
+  } finally {
+    await rm(tmp, { force: true });
+  }
+}
+
 type Catalog = { agents: Manifest[]; warning?: string };
-export async function catalog(): Promise<Catalog> {
+export async function catalog({ forDispatch = false } = {}): Promise<Catalog> {
   const path = join(taubeHome(), "registry-v1.json");
   const local = process.env.TAUBE_REGISTRY_FILE;
   let cached: Manifest[] | undefined;
   try {
     if (local) return { agents: parseIndex(await readFile(local, "utf8")) };
     try {
-      const file = await open(path, "r");
-      try {
-        cached = parseIndex(await file.readFile("utf8"));
-        if (Date.now() - (await file.stat()).mtimeMs < cacheTtlMs)
-          return { agents: cached };
-      } finally {
-        await file.close();
-      }
+      const { text, age } = await readTimedFile(path);
+      cached = parseIndex(text);
+      if (forDispatch || age < cacheTtlMs) return { agents: cached };
     } catch {
       /* Refresh a missing or invalid cache. */
     }
+    if (forDispatch) {
+      const { default: snapshot } = await import("./registry-snapshot.json", {
+        with: { type: "json" },
+      });
+      return { agents: snapshot.agents };
+    }
     if (process.env.TAUBE_OFFLINE === "1") throw new Error("Offline mode.");
-    const response = await fetch(index, { signal: AbortSignal.timeout(3000) });
-    if (!response.ok) throw new Error(`Registry HTTP ${response.status}`);
-    const text = await response.text();
-    const agents = parseIndex(text);
+    const failurePath = `${path}.error`;
+    const failure = await readTimedFile(failurePath).catch(() => undefined);
+    if (failure && failure.age < retryDelayMs) throw new Error(failure.text);
+    const { text, agents } = await fetchRegistry().catch(
+      async (error: Error) => {
+        await writeCacheFile(failurePath, error.message).catch(() => {});
+        throw error;
+      },
+    );
     try {
-      await mkdir(taubeHome(), { recursive: true });
-      const tmp = `${path}.${randomUUID()}`;
-      try {
-        await writeFile(tmp, text, { mode: 0o600, flag: "wx" });
-        await rename(tmp, path);
-      } finally {
-        await rm(tmp, { force: true });
-      }
+      await writeCacheFile(path, text);
     } catch {
       return { agents, warning: "Could not cache the ACP registry." };
     }
