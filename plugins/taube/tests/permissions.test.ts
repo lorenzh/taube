@@ -32,6 +32,7 @@ const legacyError = `Exit code 1\n${unsupportedFlag}. To specify a positional ar
 for (const scenario of [
   "user allows",
   "legacy CLI",
+  "user allows after a slow approval",
   "user allows Claude Bash",
   "user rejects edit",
   "user rejects unknown tool",
@@ -56,7 +57,12 @@ for (const scenario of [
     const commands: string[] = [];
     const checks: unknown[] = [];
     const gates: unknown[] = [];
-    const logged: string[] = [];
+    const logged = Promise.withResolvers<string>();
+    const approvalStarted = Promise.withResolvers<void>();
+    const releaseApproval =
+      scenario === "user allows after a slow approval"
+        ? Promise.withResolvers<void>()
+        : undefined;
     const legacy = scenario === "legacy CLI";
     const polls = legacy ? [list, legacyList, legacyList] : [list, list];
     const command = scenario === "auto denies PR" ? pr : push;
@@ -131,12 +137,16 @@ for (const scenario of [
       return { value: { isPlaced: true } };
     });
     on("ui.log", (_$, e) => {
-      logged.push(e.text);
+      logged.resolve(e.text);
       return { value: undefined };
     });
     on("agent.call", async (_$, e) => {
       if (e.tool === "mcp__taube__grant_once") {
         gates.push(e.input);
+        if (releaseApproval) {
+          approvalStarted.resolve();
+          await releaseApproval.promise;
+        }
         if (scenario === "grant tool refuses") return { deny: "policy" };
         if (scenario === "wrong receipt")
           return { value: { result: "invented receipt" } };
@@ -211,16 +221,37 @@ for (const scenario of [
         expect(
           await ui.find({ key: `${requestId}:custom-code` }),
         ).toBeUndefined();
-      await ui.press({
+      const press = ui.press({
         key: cancel
           ? `cancel-${requestId}`
           : `${requestId}:${preview ? "no" : refuse ? "other-no" : "custom-code"}`,
       });
+      if (releaseApproval) {
+        await approvalStarted.promise;
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        const returnedWhilePending = await Promise.race([
+          press.then(() => true),
+          new Promise<false>((resolve) => {
+            timeout = setTimeout(() => resolve(false), 2000);
+          }),
+        ]).finally(() => {
+          clearTimeout(timeout);
+          releaseApproval.resolve();
+        });
+        await press;
+        await logged.promise;
+        expect(returnedWhilePending).toBe(true);
+      } else {
+        await press;
+      }
+      const message = await logged.promise;
       await ui.unmount();
-      expect(logged[0]).toMatch(
+      expect(message).toMatch(
         scenario === "expired" || scenario === "transport refuses"
           ? /No confirmation/
-          : /accepted/,
+          : releaseApproval
+            ? /One-time grant accepted by Taube/
+            : /accepted/,
       );
     }
     const blocked =

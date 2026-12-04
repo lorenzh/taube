@@ -424,7 +424,9 @@ export const register: Register = (on) => {
           key: `cancel-${request.requestId}`,
           label: "Cancel request",
           autoFocus: true,
-          onPress: () => select(),
+          onPress: () => {
+            void select();
+          },
         }),
         ...request.options.map((option) =>
           option.kind.endsWith("_always") ||
@@ -437,7 +439,9 @@ export const register: Register = (on) => {
             : Button({
                 key: `${request.requestId}:${option.optionId}`,
                 label: `${option.kind} (option ID: ${option.optionId})`,
-                onPress: () => select(option),
+                onPress: () => {
+                  void select(option);
+                },
               }),
         ),
       ],
