@@ -122,6 +122,8 @@ taube dispatch local-script --prompt 'Hello'
 
 Each ACP session starts at the first step. Each step matches the full prompt text. A mismatch or an extra prompt returns an ACP invalid-parameters error and leaves the step index unchanged. Each step uses one of `text`, `chunks`, or `error`. Text and chunks end the turn normally. The optional integer `delayMs` waits 0 to 10,000 milliseconds before the reply or error. Cancellation ends an active turn and consumes its matched step.
 
+Unknown properties in the scenario, a step, or a step's `error` object are rejected.
+
 Sessions live in memory. Each new Taube dispatch starts a fresh session. Use an ACP client to send several prompts to the same session.
 
 For an in-process ACP test, import `createTestAgent` from `@losoft/taube/test-acp`. Pass a scenario to the factory or omit it for echo. The factory returns an SDK agent for one connection. Call `.connect(...)` to start it.

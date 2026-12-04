@@ -23,16 +23,43 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function rejectUnknownKeys(
+  value: Record<string, unknown>,
+  allowed: readonly string[],
+  label: string,
+) {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) {
+      throw new Error(`${label} has unknown property ${JSON.stringify(key)}.`);
+    }
+  }
+}
+
 function readSteps(scenario: unknown) {
-  if (!isObject(scenario) || !Array.isArray(scenario.steps)) {
+  if (!isObject(scenario)) {
+    throw new Error("A scenario must contain a steps array.");
+  }
+  rejectUnknownKeys(scenario, ["steps"], "Scenario");
+  if (!Array.isArray(scenario.steps)) {
     throw new Error("A scenario must contain a steps array.");
   }
   return Array.from(scenario.steps, (step: unknown, index) => {
     const label = `Scenario step ${index + 1}`;
-    if (!isObject(step) || typeof step.prompt !== "string") {
+    if (!isObject(step)) {
       throw new Error(`${label} needs a prompt string.`);
     }
+    rejectUnknownKeys(
+      step,
+      ["prompt", "text", "chunks", "error", "delayMs"],
+      label,
+    );
     const { prompt, text, chunks, error, delayMs = 0 } = step;
+    if (typeof prompt !== "string") {
+      throw new Error(`${label} needs a prompt string.`);
+    }
+    if (isObject(error)) {
+      rejectUnknownKeys(error, ["code", "message"], `${label} error`);
+    }
     if (
       typeof delayMs !== "number" ||
       !Number.isInteger(delayMs) ||

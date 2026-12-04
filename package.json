@@ -16,6 +16,7 @@
     "taube-test-acp": "dist/taube-test-acp.js"
   },
   "exports": {
+    "./package.json": "./package.json",
     "./test-acp": {
       "types": "./dist/test-acp.d.ts",
       "default": "./dist/test-acp.js"
