@@ -7,15 +7,18 @@ description: Collect results and check progress for existing Taube jobs. Use whe
 
 **Return every selected job that has already finished. If all selected jobs are running, wait for the first completion.**
 
-Use the Taube CLI to read existing jobs. Preserve the Taube home, dispatcher and selected IDs between listing and waiting.
+Use the Taube CLI to read existing jobs. Preserve the Taube home, scope and selected IDs between listing and waiting.
 
 ## Select the jobs
 
 1. Locate the CLI with `command -v taube`. Check `taube --version` and read `taube sessions wait --help`. Look for both `--any` and `--include-result`. The 0.1.8 release added these flags. Some development links report 0.1.7 and already support both. If the CLI is missing or lacks either flag, check `npx --yes @losoft/taube@latest sessions wait --help`. Use the compatible invocation throughout. If neither works, report the CLI error or missing flags.
-2. Use the same Taube home as the original dispatch for every call. For a custom store, set `LOSOFT_TAUBE_HOME` to its absolute path. Use `taube --print-home` to confirm the path when available. Run `taube sessions --mine` with the compatible invocation. If the dispatch used a different dispatcher, use its recorded `--dispatcher ID` in place of `--mine` on every call. This includes `NAME:ID` when the strict caller fallback supplied the dispatcher. If the registration receipt shows a null dispatcher, use `--all` with the known Taube session IDs for wait and turns. If the scope is unknown, ask for the dispatcher or session IDs from the original dispatch.
-3. If you have the Taube session IDs, use those directly. Otherwise read the `sessions` array. If the caller specifies a batch or names jobs, select those jobs. Otherwise select this dispatcher’s jobs. Match request names against `requestId` and use the matching Taube `id` values. On “collect the next one”, use the previous pending jobs and exclude results already reported for that batch. If the list is empty or no jobs match, report that and stop.
+2. Use the same Taube home as the original dispatch for every call. For a custom store, set `LOSOFT_TAUBE_HOME` to its absolute path. Use `taube --print-home` to confirm the path when available. Select a scope before listing jobs.
+   - For the current dispatcher, run `taube sessions list --mine`. For another dispatcher, use its recorded `--dispatcher ID`. This includes `NAME:ID` when the strict caller fallback supplied the dispatcher.
+   - To collect one conversation across dispatchers, use `--caller-harness NAME --caller-session-id ID` on `sessions list`, `sessions wait`, and `sessions turns`. Use dispatcher scope when waiting for a request ID to register.
+   - If the registration receipt shows a null dispatcher, use `--all` with the known Taube session IDs for wait and turns. If the scope is unknown, ask for the dispatcher or session IDs from the original dispatch.
+3. If you have the Taube session IDs, use those directly. Otherwise read the `sessions` array. If the caller specifies a batch or names jobs, select those jobs. Otherwise select jobs in the current scope. Match request names against `requestId` and use the matching Taube `id` values. On “collect the next one”, use the previous pending jobs and exclude results already reported for that batch. If the list is empty or no jobs match, report that and stop.
 
-Done when the selected Taube IDs and dispatcher are known, or the CLI reports why they cannot be resolved.
+Done when the selected Taube IDs and scope are known, or the CLI reports why they cannot be resolved.
 
 ## Collect one batch of results
 

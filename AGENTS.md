@@ -14,8 +14,8 @@ Require the `CI guard` and `Conventional PR title` statuses.
 
 ## Release pull request
 
-Leave versions and `CHANGELOG.md` to the release workflow. Each push to `main`
-refreshes the same bot-owned PR from `release/next` and dispatches CI and title
+Leave versions and `CHANGELOG.md` to the release workflow. Ordinary pushes to
+`main` refresh the bot-owned PR from `release/next` and dispatch CI and title
 checks. The PR contains the next version and notes for every change since the
 last published release. A PR with an empty release range stays a draft.
 
@@ -32,15 +32,16 @@ old automatic version bump.
 ## Publishing
 
 Merge the release PR when the notes and required statuses are ready.
-`prepare-patch.yml` packs and smoke-tests the exact release commit, publishes
-`@losoft/taube`, verifies its SHA-512 integrity, and creates the GitHub
-Release with the changelog text from that commit. It then opens the next
-patch PR. Wait for successful publication before preparing a second release.
+`prepare-patch.yml` packs and smoke-tests the exact release commit and publishes
+the stable version of `@losoft/taube` to `latest`. After verifying the tarball's
+SHA-512 integrity on npm, it creates the GitHub Release with the approved
+changelog text. It then opens the next patch PR. Wait for successful publication
+before preparing a second release.
 
-Every other push to `main` publishes the same smoke-tested tarball as
-`X.Y.Z-next.N` under the `next` dist-tag, where `X.Y.Z` is the next patch and
-`N` is the workflow run number. `latest` and the GitHub Release stay with the
-release PR. Install the current `main` with `@losoft/taube@next`.
+Ordinary pushes to `main` attempt to publish a smoke-tested `X.Y.Z-next.N`
+build to `next`. `X.Y.Z` is the next patch and `N` is the workflow run number.
+Install `@losoft/taube@next` for the last successfully published build from
+`main` or `@losoft/taube@latest` for the stable version.
 
 Keep `prepare-patch.yml` configured as the npm trusted publisher workflow,
 with direct publish permission and no environment name. Only the npm publish

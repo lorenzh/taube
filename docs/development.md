@@ -28,8 +28,10 @@ Contributions go through pull requests. CI checks the build, types, formatting, 
 
 Use a Conventional Commits title such as `fix(cli): handle empty input`. The scope is optional. Add `!` before the colon for a breaking change. Squash-merge each pull request with its title as the commit subject.
 
-After CI verifies the npm version, it generates GitHub release notes from squash commit subjects since the previous release. It groups changes by type and marks breaking changes.
+The bot prepares the release notes in its release PR before publication. It groups squash commit subjects since the previous release by type and marks breaking changes.
 
-When a merge changes the npm package, CI publishes a new npm version. For this check, CI ignores the root README, version numbers, and development metadata. [Contributor instructions](../AGENTS.md)
+Ordinary pushes to `main` attempt to publish `X.Y.Z-next.N` to `next`. The workflow selects this path when `CHANGELOG.md` is unchanged. Merging the bot's release PR publishes the stable version to `latest`. The workflow creates the GitHub Release from the approved notes after verifying the published tarball's integrity on npm.
+
+Install `@losoft/taube@next` for the last successfully published build from `main` or `@losoft/taube@latest` for the stable version. [Contributor instructions](../AGENTS.md)
 
 [Taube README](../README.md) · [Installation](installation.md) · [CLI reference](cli.md)
