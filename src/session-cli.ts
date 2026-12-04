@@ -16,6 +16,7 @@ import {
   permissionModeOptions,
 } from "./permission.ts";
 import { promptSource, readPrompt } from "./prompt.ts";
+import { canonical } from "./registry-overlay.ts";
 import {
   compactSession,
   FollowUpNotAccepted,
@@ -31,7 +32,7 @@ import {
   matchesStatus,
   type SessionRecord,
 } from "./sessions.ts";
-import { findTarget, type Target } from "./targets.ts";
+import { findTarget, sessionTargetAliases, type Target } from "./targets.ts";
 
 function findDispatcherProject(cwd: string): Promise<string> {
   const env = taubeChildEnv();
@@ -190,7 +191,17 @@ async function runResumedSession(
     throw new Error("The source has no ACP session ID.");
   if (!isAbsolute(source.cwd))
     throw new Error("The source has no absolute working directory.");
-  const target = selectedTarget ?? (await findTarget(source.target));
+  let target = selectedTarget ?? (await findTarget(source.target));
+  if (
+    !target ||
+    (!selectedTarget &&
+      source.targetId &&
+      (target.registryId ?? target.id) !== source.targetId)
+  ) {
+    const id =
+      source.targetId ?? canonical(source.target, await sessionTargetAliases());
+    if (id !== source.target) target = await findTarget(id);
+  }
   if (!target) throw new Error(`Unknown source target: ${source.target}.`);
   const { runDirectAcp } = await import("./direct-acp.ts");
   return runDirectAcp(target, {
@@ -202,6 +213,7 @@ async function runResumedSession(
     ...provenance,
     resume: {
       sourceId: source.id,
+      sourceTarget: source.target,
       acpSessionId: source.acpSessionId,
       sourceStatus: source.status,
     },
@@ -210,6 +222,7 @@ async function runResumedSession(
 
 function latestFollowUpSource(
   sessions: SessionRecord[],
+  targetAliases: ReadonlyMap<string, string>,
   dispatcher: string | null,
   id: string,
   aliasScope?: DispatchProvenance,
@@ -230,7 +243,8 @@ function latestFollowUpSource(
     const children = sessions.filter(
       (entry) =>
         entry.resumedFromSessionId === parent.id &&
-        entry.target === parent.target,
+        (entry.targetId ?? canonical(entry.target, targetAliases)) ===
+          (parent.targetId ?? canonical(parent.target, targetAliases)),
     );
     const attached = children.filter(
       (entry) => entry.acpSessionId === parent.acpSessionId,
@@ -303,7 +317,10 @@ async function resolveAliases(
       ? sessionScope(flags, caller)
       : null;
   const provenance = await dispatchProvenance(caller);
-  const sessions = await listSessions();
+  const [sessions, targetAliases] = await Promise.all([
+    listSessions(),
+    sessionTargetAliases(),
+  ]);
   return aliases.map((alias) => {
     const source = findAlias(sessions, alias, provenance);
     if (!source || (dispatcher !== null && source.dispatcher !== dispatcher))
@@ -312,6 +329,7 @@ async function resolveAliases(
       );
     return latestFollowUpSource(
       sessions,
+      targetAliases,
       source.dispatcher,
       source.id,
       provenance,
@@ -383,13 +401,19 @@ export async function dispatchToSession(
         "Could not identify the current dispatcher. Use --dispatcher ID.",
       );
     const aliasScope = byAlias ? provenance : undefined;
+    const aliases = await sessionTargetAliases();
     let source = latestFollowUpSource(
       await listSessions(),
+      aliases,
       dispatcher,
       id,
       aliasScope,
     );
-    if (target !== undefined && source.target !== target.id)
+    if (
+      target !== undefined &&
+      (source.targetId ?? canonical(source.target, aliases)) !==
+        (target.registryId ?? target.id)
+    )
       throw new Error(
         `Session ${id} uses ${source.target}, expected ${target.id}.`,
       );
@@ -397,6 +421,7 @@ export async function dispatchToSession(
     // The run can finish or be resumed while the caller writes to stdin.
     source = latestFollowUpSource(
       await listSessions(),
+      aliases,
       dispatcher,
       source.id,
       aliasScope,
@@ -421,6 +446,7 @@ export async function dispatchToSession(
         if (!(error instanceof FollowUpNotAccepted)) throw error;
         const ended = latestFollowUpSource(
           await listSessions(),
+          aliases,
           dispatcher,
           source.id,
           aliasScope,

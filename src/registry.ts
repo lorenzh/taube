@@ -80,6 +80,14 @@ async function writeCacheFile(path: string, text: string) {
   }
 }
 
+export async function withSnapshot(agents: Manifest[]): Promise<Manifest[]> {
+  const { default: snapshot } = await import("./registry-snapshot.json", {
+    with: { type: "json" },
+  });
+  const ids = new Set(agents.map(({ id }) => id));
+  return [...agents, ...snapshot.agents.filter(({ id }) => !ids.has(id))];
+}
+
 type Catalog = { agents: Manifest[]; warning?: string };
 export async function catalog({ forDispatch = false } = {}): Promise<Catalog> {
   const path = join(taubeHome(), "registry-v1.json");
@@ -90,16 +98,11 @@ export async function catalog({ forDispatch = false } = {}): Promise<Catalog> {
     try {
       const { text, age } = await readTimedFile(path);
       cached = parseIndex(text);
-      if (forDispatch || age < cacheTtlMs) return { agents: cached };
+      if (!forDispatch && age < cacheTtlMs) return { agents: cached };
     } catch {
       /* Refresh a missing or invalid cache. */
     }
-    if (forDispatch) {
-      const { default: snapshot } = await import("./registry-snapshot.json", {
-        with: { type: "json" },
-      });
-      return { agents: snapshot.agents };
-    }
+    if (forDispatch) return { agents: await withSnapshot(cached ?? []) };
     if (process.env.TAUBE_OFFLINE === "1") throw new Error("Offline mode.");
     const failurePath = `${path}.error`;
     const failure = await readTimedFile(failurePath).catch(() => undefined);

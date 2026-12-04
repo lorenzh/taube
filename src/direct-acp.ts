@@ -131,7 +131,7 @@ export async function runDirectAcp(
     if (options.resume) {
       const { acquireResume } = await import("./session-resume.ts");
       resumeLock = await acquireResume(
-        target.id,
+        target.registryId ?? target.id,
         cwd,
         options.dispatcher ?? null,
         options.resume,
@@ -163,6 +163,7 @@ export async function runDirectAcp(
       options.dispatcher ?? null,
       id,
       {
+        targetId: target.registryId,
         requestId: options.requestId,
         requestIdScope: options.requestIdScope,
         resumedFromSessionId: options.resume?.sourceId,

@@ -66,6 +66,7 @@ export interface SessionRecord extends Partial<DispatcherLocation> {
   contextWindow?: ContextWindow;
   reportedModel?: string;
   target: string;
+  targetId?: string;
   cwd: string;
   dispatcher: string | null;
   status: "running" | FinishedStatus;
@@ -272,6 +273,7 @@ export async function startSession(
   dispatcher: string | null,
   id: string = randomUUID(),
   {
+    targetId,
     requestId,
     requestIdScope,
     resumedFromSessionId,
@@ -282,6 +284,7 @@ export async function startSession(
     dispatcherProject,
   }: Partial<DispatcherLocation> & {
     caller?: Caller;
+    targetId?: string;
     requestId?: string;
     requestIdScope?: SessionRecord["requestIdScope"];
     resumedFromSessionId?: string;
@@ -308,6 +311,7 @@ export async function startSession(
     acpSessionId: null,
     selection,
     target,
+    targetId,
     cwd,
     dispatcher,
     caller,

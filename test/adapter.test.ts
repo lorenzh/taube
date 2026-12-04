@@ -123,7 +123,7 @@ test("user registry rejects invalid and reserved IDs while built-ins remain reso
       await expect(findTarget("lab")).rejects.toThrow(
         /Invalid target ID|reserved/,
       );
-      expect(await findTarget("codex")).toBe(codex);
+      expect(await findTarget("codex")).toMatchObject(codex);
     }
     await writeFile(
       join(home, "config.json"),

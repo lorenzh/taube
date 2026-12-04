@@ -6,14 +6,17 @@ import type { Target } from "./targets.ts";
 
 export async function readAuth(
   target: Target["id"],
+  registryId?: string,
 ): Promise<{ authenticated: boolean; checkedAt: string | null }> {
   const path = join(taubeHome(), "auth", `${target}.json`);
   let contents: string;
   try {
     contents = await readFile(path, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      if (registryId && registryId !== target) return readAuth(registryId);
       return { authenticated: false, checkedAt: null };
+    }
     throw error;
   }
   try {

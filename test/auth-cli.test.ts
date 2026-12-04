@@ -129,7 +129,7 @@ test("auth check caches definitive results and surfaces only reads the cache", a
   expect(initial.find(({ id }) => id === "codex")?.launcher.onPath).toBe(true);
   for (const target of initial) expect(target).toMatchObject(unchecked);
 
-  const signedIn = await runCli(authCheck, "", {
+  const signedIn = await runCli(["auth", "check", "codex-acp"], "", {
     TAUBE_TEST_AUTH_MODE: "signed-in",
     LOSOFT_TABE_HOME: join(temporary, "another-home"),
   });

@@ -129,17 +129,23 @@ export async function resolveAdapter(
 
   if (target.configError) throw new Error(target.configError);
   const path = join(cwd, ".acpxrc.json");
-  const agents = target.argv ? undefined : await readAgentConfig(path);
-  const override =
-    target.argv ??
-    (agents && Object.hasOwn(agents, target.profile)
-      ? parseArgv(agents[target.profile], target.profile, path)
-      : undefined);
+  const agents =
+    target.argv && !target.registryId ? undefined : await readAgentConfig(path);
+  const profile =
+    agents &&
+    [
+      target.typedId ?? target.id,
+      ...(target.profiles ?? []),
+      target.registryId ?? target.id,
+    ].find((id) => Object.hasOwn(agents, id));
+  const worktree =
+    agents && profile !== undefined
+      ? parseArgv(agents[profile], profile, path)
+      : undefined;
+  const override = worktree ?? target.argv;
   if (override) {
     const [executable, ...args] = override;
-    const command = target.argv
-      ? executableOnPath(executable, true)
-      : executable;
+    const command = worktree ? executable : executableOnPath(executable, true);
     if (!command)
       throw new Error(
         `Cannot find an executable for configured target ${target.id}. Check agents.${target.id}.argv and PATH.`,
@@ -149,7 +155,7 @@ export async function resolveAdapter(
         "On Windows, set the adapter command to a native executable or an interpreter.",
       );
     return {
-      source: target.argv ? "user-config" : "worktree-override",
+      source: worktree ? "worktree-override" : "user-config",
       command,
       args,
       env,
