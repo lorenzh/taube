@@ -212,6 +212,144 @@ test("successful resume only forwards adapter stderr in debug mode", async () =>
   expect(debug.err.trim()).toBe("fixture adapter diagnostic");
 }, 30_000);
 
+const savedSelection = { model: "fixture/v1", effort: "deep thought" };
+const selectionFlags = [
+  "--model",
+  savedSelection.model,
+  "--effort",
+  savedSelection.effort,
+];
+
+test.each(["--session", "--alias", "resume", "continue"])(
+  "%s restores confirmed selection before the next prompt",
+  async (form) => {
+    await configure(form === "continue" ? "selection-fail-turn" : "selection");
+    const source = await dispatch(
+      ...selectionFlags,
+      ...(form === "--alias" ? ["--alias", "review"] : []),
+    );
+    expect(source.status).toBe(form === "continue" ? "failed" : "completed");
+    expect(source.selection.confirmed).toEqual(savedSelection);
+    const loadMethod = form === "resume" ? "session/resume" : "session/load";
+    await configure(form === "resume" ? "selection-resume-only" : "selection");
+    const prompt = ["--prompt", "next"];
+    const id = source.sessionId;
+    const result = await json(
+      form === "resume"
+        ? resume(id, ...prompt)
+        : form === "continue"
+          ? continueRun(id, ...prompt)
+          : [
+              "dispatch",
+              form,
+              form === "--alias" ? "review" : id,
+              "--output",
+              "json",
+              ...prompt,
+            ],
+    );
+    expect(result).toMatchObject({
+      status: "completed",
+      acpSessionId: source.acpSessionId,
+      resumedFromSessionId: id,
+      selection: { requested: savedSelection, confirmed: savedSelection },
+    });
+    const calls = await trace();
+    const load = calls.findIndex((event) => event.method === loadMethod);
+    expect(load).toBeGreaterThan(-1);
+    expect(
+      calls.slice(load).map((event) => [event.method, event.params.configId]),
+    ).toEqual([
+      [loadMethod, undefined],
+      ["session/set_config_option", "engine"],
+      ["session/set_config_option", "depth"],
+      ["session/prompt", undefined],
+    ]);
+  },
+  30_000,
+);
+
+test.each(["unsupported", "unconfirmed"])(
+  "resume reports %s effort restoration without prompting",
+  async (failure) => {
+    await configure("selection");
+    const source = await dispatch(...selectionFlags);
+    await configure(`selection-${failure}`);
+    const result = await json(resume(source.sessionId, "--prompt", "next"));
+    expect(result).toMatchObject({
+      status: "failed",
+      text: "",
+      selection: {
+        requested: savedSelection,
+        confirmed:
+          failure === "unsupported"
+            ? { model: savedSelection.model, effort: "low" }
+            : { model: null, effort: null },
+      },
+    });
+    expect(result.error).toContain("Could not restore");
+    expect(result.error).toContain("effort");
+    const calls = await trace();
+    expect(
+      calls.filter((event) => event.method === "session/prompt"),
+    ).toHaveLength(1);
+    expect(
+      JSON.parse(await record(result.sessionId)).session.selection,
+    ).toEqual(result.selection);
+  },
+  30_000,
+);
+
+test("resume uses the latest confirmed settings and leaves matching settings in place", async () => {
+  await configure("selection-change");
+  const source = await dispatch(
+    "--model",
+    "fixture/default",
+    "--effort",
+    "low",
+  );
+  expect(source.selection).toEqual({
+    requested: { model: "fixture/default", effort: "low" },
+    confirmed: savedSelection,
+  });
+  await configure("selection-retained");
+  const result = await json(resume(source.sessionId, "--prompt", "next"));
+  expect(result).toMatchObject({
+    status: "completed",
+    selection: { requested: savedSelection, confirmed: savedSelection },
+  });
+  const calls = await trace();
+  const load = calls.findIndex((event) => event.method === "session/load");
+  expect(calls.slice(load).map((event) => event.method)).toEqual([
+    "session/load",
+    "session/prompt",
+  ]);
+}, 30_000);
+
+test("resume of a legacy record accepts the loaded selection", async () => {
+  const source = await dispatch();
+  const legacy = JSON.parse(await record(source.sessionId));
+  delete legacy.session.selection;
+  await writeFile(
+    join(state, "sessions", `${source.sessionId}.json`),
+    JSON.stringify(legacy),
+  );
+  await configure("selection");
+  const result = await json(resume(source.sessionId, "--prompt", "next"));
+  expect(result).toMatchObject({
+    status: "completed",
+    selection: {
+      requested: { model: null, effort: null },
+      confirmed: { model: "fixture/default", effort: "low" },
+    },
+  });
+  expect(
+    (await trace()).some(
+      (event) => event.method === "session/set_config_option",
+    ),
+  ).toBe(false);
+}, 30_000);
+
 test.each(["--session", "--alias", "resume", "continue"])(
   "%s inherits the source permission mode and records an explicit override",
   async (form) => {

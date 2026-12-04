@@ -6,6 +6,7 @@ import {
   client,
   ndJsonStream,
   RequestError,
+  type SessionConfigOption,
   type StopReason,
 } from "@agentclientprotocol/sdk";
 import {
@@ -341,6 +342,7 @@ async function runAdapter(
   let sessionId: string | undefined;
   // session/new can advertise commands before we know which session it opened.
   const earlyCompact = new Set<string>();
+  let loadedOptions: SessionConfigOption[] | undefined;
   let capture: FinalResponseCapture | undefined;
   const usageModels = new Set<string>();
   let configuration: ReturnType<typeof sessionConfiguration> | undefined;
@@ -440,6 +442,13 @@ async function runAdapter(
         else if (available) earlyCompact.add(params.sessionId);
         else earlyCompact.delete(params.sessionId);
         return;
+      }
+      if (
+        sessionId === undefined &&
+        params.sessionId === resume?.acpSessionId &&
+        update.sessionUpdate === "config_option_update"
+      ) {
+        loadedOptions = update.configOptions;
       }
       if (sessionId === undefined) return;
       if (update.sessionUpdate === "current_mode_update") {
@@ -607,21 +616,34 @@ async function runAdapter(
     sessionId = session.sessionId;
     followUps.compactAvailable = earlyCompact.has(sessionId);
     earlyCompact.clear();
-    configuration = sessionConfiguration(session, target);
+    configuration = sessionConfiguration(
+      { ...session, configOptions: session.configOptions ?? loadedOptions },
+      target,
+    );
     saving = record.attach(sessionId, configuration.initial);
     await saving;
     const agentName = session.agentInfo?.name;
     if (permissions && !claudeShellInput && typeof agentName === "string")
       claudeShellInput = await agentInfoHasQuirk(agentName, shellInputQuirk);
     if (finished || signal.aborted || permissionDenied) return;
-    await configuration.configure(agent, record.selection.requested, report);
+    const restore = resume !== undefined;
+    try {
+      await configuration.configure(agent, record.selection, report, restore);
+    } catch (error) {
+      if (!restore || (error instanceof RequestError && error.code === -32000))
+        throw error;
+      throw new Error(
+        `Could not restore the source selection: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
     if (acceptEdits && !finished && !signal.aborted && !permissionDenied)
       await configuration.configureAcceptEdits(agent, report);
     if (finished || signal.aborted || permissionDenied) return;
     let prompt = instruction;
     let messageId: string | undefined;
     try {
-      verifySelection(record.selection);
+      verifySelection(record.selection, restore);
       for (;;) {
         if (acceptEdits) configuration.verifyAcceptEdits();
         const turnCapture = new FinalResponseCapture();

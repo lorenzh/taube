@@ -225,6 +225,8 @@ async function runResumedSession(
     output,
     cwd: source.cwd,
     dispatcher,
+    model: source.selection?.confirmed?.model ?? undefined,
+    effort: source.selection?.confirmed?.effort ?? undefined,
     permissionMode: permissionMode ?? source.permissionMode,
     ...provenance,
     resume: {

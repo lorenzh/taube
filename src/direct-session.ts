@@ -199,16 +199,29 @@ function verifyValue(
   flag: "model" | "effort",
   requested: string | null,
   confirmed: string | null,
+  restore = false,
 ) {
+  if (restore && requested !== null && confirmed !== requested) {
+    const observed =
+      confirmed === null
+        ? "did not confirm a value"
+        : `confirmed ${JSON.stringify(confirmed)}`;
+    throw new Error(
+      `The adapter ${observed} while restoring the source ${flag} ${JSON.stringify(requested)}.`,
+    );
+  }
   if (requested !== null && confirmed !== null && confirmed !== requested)
     throw new Error(
       `Requested --${flag} ${requested}, but the adapter confirmed ${confirmed}.`,
     );
 }
 
-export function verifySelection({ requested, confirmed }: Selection) {
-  verifyValue("model", requested.model, confirmed.model);
-  verifyValue("effort", requested.effort, confirmed.effort);
+export function verifySelection(
+  { requested, confirmed }: Selection,
+  restore = false,
+) {
+  verifyValue("model", requested.model, confirmed.model, restore);
+  verifyValue("effort", requested.effort, confirmed.effort, restore);
 }
 
 export function sessionConfiguration(
@@ -323,10 +336,12 @@ export function sessionConfiguration(
     },
     async configure(
       agent: ClientContext,
-      { model, effort }: Selection["requested"],
+      { requested: { model, effort }, confirmed: loaded }: Selection,
       report: (confirmed: Selection["confirmed"]) => Promise<void>,
+      restore = false,
     ) {
-      if (model !== null) {
+      let confirmed = loaded;
+      if (model !== null && (!restore || confirmed.model !== model)) {
         const ids = advertisedModelIds({
           configOptions: options,
           models: session.models,
@@ -340,18 +355,19 @@ export function sessionConfiguration(
           );
         }
         const selector = modelSelector(options);
-        const confirmed = selector
+        confirmed = selector
           ? await selectOption(agent, selector, model)
           : await selectLegacyModel(agent, model);
         await report(confirmed);
-        verifyValue("model", model, confirmed.model);
+        verifyValue("model", model, confirmed.model, restore);
       }
-      if (effort !== null) {
+      if (effort !== null && (!restore || confirmed.effort !== effort)) {
         const selector = effortSelector(options);
         if (!selector || !optionValues(selector)?.includes(effort))
           throw new Error(`The adapter does not advertise --effort ${effort}.`);
         const confirmed = await selectOption(agent, selector, effort);
         await report(confirmed);
+        if (restore) verifyValue("effort", effort, confirmed.effort, restore);
       }
     },
   };
