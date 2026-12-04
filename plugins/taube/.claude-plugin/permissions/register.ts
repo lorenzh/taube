@@ -302,14 +302,15 @@ export const register: Register = (on) => {
     menu = undefined;
     $.ui.invalidate("ui.render");
     try {
-      const command = `taube sessions permissions ${session} --wait --include-action ${scope}`;
+      const command = `taube sessions permissions ${session} --wait --include-action --report-finished ${scope}`;
       while (!signal.aborted) {
         const response = await $.agent.call(
           { tool: "Bash", input: { command, timeout: 25000 } },
           { signal },
         );
         if (signal.aborted) return {};
-        const { requests } = readOutput(response);
+        const { requests, finished } = readOutput(response);
+        if (finished === true) return { text: "The Taube job has finished." };
         if (!Array.isArray(requests) || !requests.every(validRequest))
           throw new Error();
         const request = requests[0];
@@ -347,7 +348,7 @@ export const register: Register = (on) => {
     } catch {
       if (signal.aborted) return {};
       return {
-        text: "Could not read the live permission channel. Check the job, caller scope, and Bash permission.",
+        text: "Could not read the live permission channel. Check the caller scope and Bash permission.",
       };
     } finally {
       if (wait === current) wait = undefined;

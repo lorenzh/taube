@@ -369,16 +369,25 @@ export class CallerPermissions {
         ),
       };
     }
-    const entry = this.pending.get(command.requestId);
-    if (!entry) return;
-    if (command.action === "cancel" && fields === 2) entry.finish();
-    else if (
-      command.action === "select" &&
-      fields === 3 &&
-      entry.view.options.some((option) => option.optionId === command.optionId)
+    if (
+      !(
+        (command.action === "cancel" && fields === 2) ||
+        (command.action === "select" && fields === 3)
+      )
     )
+      return;
+    const entry = this.pending.get(command.requestId);
+    if (!entry) return { error: "unknown_request" } as const;
+    if (command.action === "cancel") entry.finish();
+    else {
+      if (
+        !entry.view.options.some(
+          (option) => option.optionId === command.optionId,
+        )
+      )
+        return { error: "option_not_offered" } as const;
       entry.finish(command.optionId);
-    else return;
+    }
     return { accepted: true };
   }
 

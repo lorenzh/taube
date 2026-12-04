@@ -407,6 +407,10 @@ If the caller selects a `reject_once` or `reject_always` option and the adapter 
 
 The runner keeps pending requests in memory. An aborted or finished dispatch cannot accept a decision. Older runners and dispatches in deny mode have no permission channel.
 
+Permission commands report invalid session IDs and unavailable channels. They also report unknown or expired requests and options the request did not offer.
+
+If the permission channel is unavailable, `taube sessions permissions ID --report-finished` checks the job record. Taube prints `{"finished":true}` for a finished job in the same caller and dispatcher scope. Claude Code uses this result to tell you the job is finished.
+
 ## Configured targets
 
 Register a local launcher with an absolute executable path or an executable in an absolute directory on PATH.

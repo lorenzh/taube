@@ -54,7 +54,7 @@ const help = `Usage:
   taube sessions turns --alias NAME [--watch] [--dispatcher ID | --mine | --all] ${fallbackUsage}
   taube sessions wait [ID ...] [--request-id NAME ...] [--alias NAME ...] [--dispatcher ID | --mine | --all] [--any] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result] [${callerPair}]
   taube sessions watch [--id ID | --request-id NAME | --alias NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS] [${callerPair}]
-  taube sessions permissions ID [--wait] [--include-action] [--dispatcher ID] ${fallbackUsage}
+  taube sessions permissions ID [--wait] [--include-action] [--report-finished] [--dispatcher ID] ${fallbackUsage}
   taube sessions permission ID REQUEST_ID (--option OPTION_ID | --cancel) [--dispatcher ID] ${fallbackUsage}
   taube sessions send (ID | --request-id NAME | --alias NAME) [--prompt TEXT | --prompt-file FILE] [--dispatcher ID | --mine | --all] [${callerPair}]
   taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}
@@ -81,6 +81,7 @@ sessions stop prints a stopping receipt when the runner accepts cancellation. Th
 sessions permissions --wait returns pending requests as soon as one arrives, or an empty list after 15s.
 Every pending request includes a description of what needs approval.
 --include-action also includes a structured shell or edit payload when supported.
+--report-finished returns {"finished":true} when the channel has closed and the job is known to have finished in this scope.
 sessions compact queues the adapter's advertised /compact command. Match the receipt's messageId to its turn in sessions turns output to check completion.
 dispatch starts a conversation or sends a follow-up with --session or --alias.
 Assistant text streams to stdout. Diagnostics go to stderr. Partial turns and

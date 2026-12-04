@@ -24,7 +24,7 @@ const pr = "gh pr create --draft --title Fixture --body Fixture";
 const cwd = "/fixture";
 const dispatcher = "editor's queue";
 const scope = `--caller-harness claude --caller-session-id ${caller} --dispatcher='editor'\\''s queue'`;
-const list = `taube sessions permissions ${session} --wait --include-action ${scope}`;
+const list = `taube sessions permissions ${session} --wait --include-action --report-finished ${scope}`;
 
 for (const scenario of [
   "user allows",
@@ -261,6 +261,38 @@ test("a headless caller cannot open or answer a request", async ($, on) => {
   });
   expect(answer.text).toMatch(/calling Claude Code terminal/);
 });
+
+for (const scenario of ["finished", "scope mismatch", "Bash denied"] as const) {
+  test(`permission list reports ${scenario}`, async ($, on) => {
+    on("session.surfaces", () => ({ value: ["terminal"] }));
+    on("session.id", () => ({ value: caller }));
+    on("agent.call", (_$, e) => {
+      expect(e.tool).toBe("Bash");
+      expect(e.input.command).toBe(list);
+      if (scenario === "Bash denied") return { deny: "Bash refused" };
+      return {
+        value:
+          scenario === "finished"
+            ? { result: { stdout: '{"finished":true}' } }
+            : {
+                isError: true,
+                result: { stdout: "", stderr: "fixture details" },
+              },
+      };
+    });
+    const answer = await $.command.run({
+      command: "taube-permissions",
+      args: `${session} ${dispatcher}`,
+      origin: { kind: "composer" },
+      presentation: { isFullscreen: true, columns: 100 },
+    });
+    expect(answer.text).toBe(
+      scenario === "finished"
+        ? "The Taube job has finished."
+        : "Could not read the live permission channel. Check the caller scope and Bash permission.",
+    );
+  });
+}
 
 test("calling the grant tool alone cannot authorize an ACP request", async ($) => {
   const response = await $.tool.run({
