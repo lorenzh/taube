@@ -212,6 +212,327 @@ test("successful resume only forwards adapter stderr in debug mode", async () =>
   expect(debug.err.trim()).toBe("fixture adapter diagnostic");
 }, 30_000);
 
+const savedSelection = { model: "fixture/v1", effort: "deep thought" };
+const selectionFlags = [
+  "--model",
+  savedSelection.model,
+  "--effort",
+  savedSelection.effort,
+];
+
+test.each(["--session", "--alias", "resume", "continue"])(
+  "%s restores confirmed selection before the next prompt",
+  async (form) => {
+    await configure(form === "continue" ? "selection-fail-turn" : "selection");
+    const source = await dispatch(
+      ...selectionFlags,
+      ...(form === "--alias" ? ["--alias", "review"] : []),
+    );
+    expect(source.status).toBe(form === "continue" ? "failed" : "completed");
+    expect(source.selection.confirmed).toEqual(savedSelection);
+    const loadMethod = form === "resume" ? "session/resume" : "session/load";
+    await configure(form === "resume" ? "selection-resume-only" : "selection");
+    const prompt = ["--prompt", "next"];
+    const id = source.sessionId;
+    const result = await json(
+      form === "resume"
+        ? resume(id, ...prompt)
+        : form === "continue"
+          ? continueRun(id, ...prompt)
+          : [
+              "dispatch",
+              form,
+              form === "--alias" ? "review" : id,
+              "--output",
+              "json",
+              ...prompt,
+            ],
+    );
+    expect(result).toMatchObject({
+      status: "completed",
+      acpSessionId: source.acpSessionId,
+      resumedFromSessionId: id,
+      selection: { requested: savedSelection, confirmed: savedSelection },
+    });
+    const calls = await trace();
+    const load = calls.findIndex((event) => event.method === loadMethod);
+    expect(load).toBeGreaterThan(-1);
+    expect(
+      calls.slice(load).map((event) => [event.method, event.params.configId]),
+    ).toEqual([
+      [loadMethod, undefined],
+      ["session/set_config_option", "engine"],
+      ["session/set_config_option", "depth"],
+      ["session/prompt", undefined],
+    ]);
+  },
+  30_000,
+);
+
+test.each(["unsupported", "unconfirmed"])(
+  "resume reports %s effort restoration without prompting",
+  async (failure) => {
+    await configure("selection");
+    const source = await dispatch(...selectionFlags);
+    await configure(`selection-${failure}`);
+    const result = await json(resume(source.sessionId, "--prompt", "next"));
+    expect(result).toMatchObject({
+      status: "failed",
+      text: "",
+      selection: {
+        requested: savedSelection,
+        confirmed:
+          failure === "unsupported"
+            ? { model: savedSelection.model, effort: "low" }
+            : { model: null, effort: null },
+      },
+    });
+    expect(result.error).toContain("Could not restore");
+    expect(result.error).toContain("effort");
+    const calls = await trace();
+    expect(
+      calls.filter((event) => event.method === "session/prompt"),
+    ).toHaveLength(1);
+    expect(
+      JSON.parse(await record(result.sessionId)).session.selection,
+    ).toEqual(result.selection);
+  },
+  30_000,
+);
+
+test.each(["unsupported", "unconfirmed", "auth", "model-drift"])(
+  "retry preserves the restore goal after %s",
+  async (mode) => {
+    await configure("selection");
+    const source = await dispatch(...selectionFlags);
+    await configure(`selection-${mode}`);
+    const first = await json(
+      resume(source.sessionId, "--prompt", "first retry"),
+    );
+    expect(first.status).toBe("failed");
+    expect(first.selection.confirmed).not.toEqual(savedSelection);
+    expect(
+      JSON.parse(await record(first.sessionId)).session.restoreFailed,
+    ).toBe(true);
+    await configure("selection-unsupported");
+    const again = await json(
+      continueRun(first.sessionId, "--prompt", "second retry"),
+    );
+    expect(again.status).toBe("failed");
+    expect(again.selection).toEqual({
+      requested: savedSelection,
+      confirmed: { model: savedSelection.model, effort: "low" },
+    });
+    await configure("selection");
+    const last = await json([
+      "dispatch",
+      "--session",
+      source.sessionId,
+      "--prompt",
+      "recovered",
+      "--output",
+      "json",
+    ]);
+    expect(last.resumedFromSessionId).toBe(again.sessionId);
+    expect(last.status).toBe("completed");
+    expect(last.selection.confirmed).toEqual(savedSelection);
+    expect(
+      JSON.parse(await record(last.sessionId)).session.restoreFailed,
+    ).toBeUndefined();
+    expect(
+      (await trace())
+        .filter((e) => e.method === "session/prompt")
+        .map((e) => e.params.prompt[0].text),
+    ).toEqual(["first", "recovered"]);
+  },
+  30_000,
+);
+
+test.each(["no saved selector", "bare setter acknowledgement"])(
+  "metadata-free load fails before prompting with %s",
+  async (scenario) => {
+    await configure("selection");
+    const source = await dispatch(...selectionFlags);
+    if (scenario === "no saved selector") {
+      const legacy = JSON.parse(await record(source.sessionId));
+      delete legacy.session.selectionConfigIds;
+      await writeFile(
+        join(state, "sessions", `${source.sessionId}.json`),
+        JSON.stringify(legacy),
+      );
+    }
+    await configure("selection-no-metadata");
+    const next = await json(resume(source.sessionId, "--prompt", "next"));
+    expect(next.status).toBe("failed");
+    expect(next.error).toContain("Could not restore");
+    expect(next.selection).toEqual({
+      requested: savedSelection,
+      confirmed: { model: null, effort: null },
+    });
+    const calls = (await trace()).map((e) => e.method);
+    expect(calls.slice(calls.indexOf("session/load"))).toEqual(
+      scenario === "no saved selector"
+        ? ["session/load"]
+        : ["session/load", "session/set_config_option"],
+    );
+  },
+  30_000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "continue retries the restore goal after SIGTERM interrupts effort restoration",
+  async () => {
+    await configure("selection");
+    const source = await dispatch(...selectionFlags);
+    expect(source.selection.confirmed).toEqual(savedSelection);
+
+    await configure("selection-hang-effort");
+    const { child, result } = start(
+      resume(source.sessionId, "--prompt", "interrupted restore"),
+    );
+    const deadline = Date.now() + 10_000;
+    let effortRequest: unknown;
+    while (Date.now() < deadline) {
+      effortRequest = (await trace()).find(
+        (event) =>
+          event.dispatcher !== source.sessionId &&
+          event.method === "session/set_config_option" &&
+          event.params.configId === "depth",
+      );
+      if (effortRequest) break;
+      await Bun.sleep(15);
+    }
+    expect(effortRequest).toMatchObject({
+      params: { value: savedSelection.effort },
+    });
+    child.kill("SIGTERM");
+    const { code, out } = await result;
+    const interrupted = JSON.parse(out);
+    expect(code).toBe(143);
+    const interruptedSelection = {
+      requested: savedSelection,
+      confirmed: { model: savedSelection.model, effort: "low" },
+    };
+    expect(interrupted).toMatchObject({
+      status: "interrupted",
+      exitCode: 143,
+      text: "",
+      selection: interruptedSelection,
+    });
+
+    await configure("selection");
+    const next = await json(
+      continueRun(interrupted.sessionId, "--prompt", "after interrupt"),
+    );
+    expect(next).toMatchObject({
+      status: "completed",
+      resumedFromSessionId: interrupted.sessionId,
+      selection: { requested: savedSelection, confirmed: savedSelection },
+    });
+    expect(
+      JSON.parse(await record(interrupted.sessionId)).session,
+    ).toMatchObject({
+      status: "interrupted",
+      selection: interruptedSelection,
+      restoreFailed: true,
+    });
+    const calls = await trace();
+    expect(
+      calls
+        .filter((event) => event.method === "session/prompt")
+        .map((event) => event.params.prompt[0].text),
+    ).toEqual(["first", "after interrupt"]);
+    expect(
+      calls
+        .filter((event) => event.dispatcher === next.sessionId)
+        .map((event) => [event.method, event.params?.configId]),
+    ).toEqual([
+      ["initialize", undefined],
+      ["session/load", undefined],
+      ["session/set_config_option", "engine"],
+      ["session/set_config_option", "depth"],
+      ["session/prompt", undefined],
+    ]);
+  },
+  25_000,
+);
+
+test("continue after a resumed turn fails uses its mid-turn selection", async () => {
+  await configure("selection");
+  const source = await dispatch();
+  await configure("selection-change-fail-turn");
+  const turn = await json(
+    resume(source.sessionId, "--prompt", "change settings"),
+  );
+  expect(turn.status).toBe("failed");
+  expect(turn.selection).toEqual({
+    requested: { model: "fixture/default", effort: "low" },
+    confirmed: savedSelection,
+  });
+  expect(
+    JSON.parse(await record(turn.sessionId)).session.restoreFailed,
+  ).toBeUndefined();
+  await configure("selection");
+  const next = await json(
+    continueRun(turn.sessionId, "--prompt", "retry turn"),
+  );
+  expect(next.status).toBe("completed");
+  expect(next.selection).toEqual({
+    requested: savedSelection,
+    confirmed: savedSelection,
+  });
+}, 30_000);
+
+test("resume uses the latest confirmed settings and leaves matching settings in place", async () => {
+  await configure("selection-change");
+  const source = await dispatch(
+    "--model",
+    "fixture/default",
+    "--effort",
+    "low",
+  );
+  expect(source.selection).toEqual({
+    requested: { model: "fixture/default", effort: "low" },
+    confirmed: savedSelection,
+  });
+  await configure("selection-retained");
+  const result = await json(resume(source.sessionId, "--prompt", "next"));
+  expect(result).toMatchObject({
+    status: "completed",
+    selection: { requested: savedSelection, confirmed: savedSelection },
+  });
+  const calls = await trace();
+  const load = calls.findIndex((event) => event.method === "session/load");
+  expect(calls.slice(load).map((event) => event.method)).toEqual([
+    "session/load",
+    "session/prompt",
+  ]);
+}, 30_000);
+
+test("resume of a legacy record accepts the loaded selection", async () => {
+  const source = await dispatch();
+  const legacy = JSON.parse(await record(source.sessionId));
+  delete legacy.session.selection;
+  await writeFile(
+    join(state, "sessions", `${source.sessionId}.json`),
+    JSON.stringify(legacy),
+  );
+  await configure("selection");
+  const result = await json(resume(source.sessionId, "--prompt", "next"));
+  expect(result).toMatchObject({
+    status: "completed",
+    selection: {
+      requested: { model: null, effort: null },
+      confirmed: { model: "fixture/default", effort: "low" },
+    },
+  });
+  expect(
+    (await trace()).some(
+      (event) => event.method === "session/set_config_option",
+    ),
+  ).toBe(false);
+}, 30_000);
+
 test.each(["--session", "--alias", "resume", "continue"])(
   "%s inherits the source permission mode and records an explicit override",
   async (form) => {
@@ -1092,7 +1413,15 @@ test("user target probes, dispatches and loads the native session in scope", asy
     text: "next",
   });
   const calls = await trace();
-  expect(calls.filter((e) => e.method === "session/load")).toHaveLength(1);
+  expect(next.selection.confirmed).toEqual(savedSelection);
+  const loaded = calls.findIndex((e) => e.method === "session/load");
+  expect(calls.slice(loaded).map((e) => [e.method, e.params.configId])).toEqual(
+    [
+      ["session/load", undefined],
+      ["session/set_config_option", "engine"],
+      ["session/prompt", undefined],
+    ],
+  );
   expect(
     calls.every(
       (e) =>
