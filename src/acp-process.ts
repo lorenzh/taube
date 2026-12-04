@@ -1,9 +1,19 @@
-import { type ChildProcess, execFile } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
+import type { Adapter } from "./adapter.ts";
 import { taubeChildEnv } from "./home.ts";
 
 export const shutdownGrace = 300;
+
+export function spawnAdapter(adapter: Adapter, cwd: string, env = adapter.env) {
+  return spawn(adapter.command, adapter.args, {
+    cwd,
+    env,
+    detached: process.platform !== "win32",
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+}
 
 export async function stopAdapter(
   child: ChildProcess,

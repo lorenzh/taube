@@ -1,140 +1,172 @@
-import { execFile } from "node:child_process";
-import { stripVTControlCharacters } from "node:util";
+import { Writable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
+import { client, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
+import {
+  adapterOutput,
+  shutdownGrace,
+  spawnAdapter,
+  stopAdapter,
+} from "./acp-process.ts";
+import { type Adapter, resolveAdapter } from "./adapter.ts";
 import { recordAuth } from "./auth-state.ts";
-import { taubeChildEnv } from "./home.ts";
-import type { BuiltinId } from "./targets.ts";
+import { GenericAcpClient } from "./direct-session.ts";
+import { findTarget } from "./targets.ts";
 
 export const DEFAULT_AUTH_PROBE_TIMEOUT_MS = 30_000;
 
-function probe(
-  target: BuiltinId,
-  command: string,
-  args: string[],
-  timeoutMs: number,
-) {
-  return new Promise<{ code: number; stdout: string; stderr: string }>(
-    (resolve, reject) => {
-      const child = execFile(
-        command,
-        args,
-        {
-          encoding: "utf8",
-          killSignal: "SIGKILL",
-          maxBuffer: 128 * 1024,
-          windowsHide: true,
-          env: { ...taubeChildEnv(), NO_COLOR: "1" },
-        },
-        (error, stdout, stderr) => {
-          clearTimeout(deadline);
-          if (error && (error.killed || error.signal || error.code !== 1)) {
-            const reason =
-              error.code === "ENOENT"
-                ? "CLI not found"
-                : "status command did not complete";
-            reject(
-              new Error(`Could not check ${target} authentication: ${reason}.`),
-            );
-          } else {
-            resolve({ code: error ? 1 : 0, stdout, stderr });
-          }
-        },
-      );
-      const deadline = setTimeout(() => {
-        const invocation = [command, ...args].join(" ");
-        reject(
-          new Error(
-            `Could not check ${target} authentication: \`${invocation}\` did not finish within ${timeoutMs / 1000} s.`,
-          ),
-        );
-        child.kill("SIGKILL");
-        // Descendants can keep these pipes open after the direct child exits.
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-      }, timeoutMs);
-      child.stdin?.end();
-    },
-  );
-}
-
-function jsonObject(output: string): Record<string, unknown> | undefined {
-  try {
-    const value = JSON.parse(output);
-    if (value !== null && typeof value === "object" && !Array.isArray(value))
-      return value;
-  } catch {
-    // An unrecognized response leaves the last observation intact.
-  }
-}
-
-function authenticated(
-  target: BuiltinId,
-  code: number,
-  stdout: string,
-  stderr: string,
-) {
-  if (target === "claude") {
-    const loggedIn = jsonObject(stdout)?.loggedIn;
-    if (loggedIn === false || (code === 0 && loggedIn === true))
-      return loggedIn;
-    return;
-  }
-  const lines = stripVTControlCharacters(`${stdout}\n${stderr}`)
-    .split(/\r?\n/)
-    .map((line) => line.trim().replace(/^[✔✓✗✘×]\s*/u, ""));
-  if (target === "grok") {
-    // Grok 1.0.97 can report that plan usage is unavailable. Neither that
-    // diagnostic nor an unrecognized usage payload establishes a login.
-    const report = jsonObject(stdout);
-    if (
-      code === 0 &&
-      report &&
-      !("error" in report) &&
-      typeof report.authenticated === "boolean"
-    )
-      return report.authenticated;
-    if (
-      code === 1 &&
-      lines.some((line) =>
-        /^(?:error:\s*)?(?:unauthenticated|unauthorized|authentication required|not (?:logged in|authenticated))\b/i.test(
-          line,
-        ),
-      )
-    )
-      return false;
-    return;
-  }
+function finalState(reply: unknown) {
+  const state =
+    reply && typeof reply === "object" && "state" in reply
+      ? reply.state
+      : undefined;
   if (
-    lines.some((line) =>
-      /^(?:not (?:logged in|authenticated)|you are not logged in)\b/i.test(
-        line,
-      ),
-    )
+    state === "authenticated" ||
+    state === "unauthenticated" ||
+    state === "not_required"
   )
-    return false;
-  if (code !== 0) return;
-  if (lines.some((line) => /^logged in using\s+/i.test(line))) return true;
+    return state;
+}
+
+async function probeAdapter(
+  id: string,
+  adapter: Adapter,
+  cwd: string,
+  failure: PromiseWithResolvers<never>,
+) {
+  const child = spawnAdapter(adapter, cwd);
+  const exitError = (status: number) =>
+    new Error(
+      `Could not check ${id} authentication: adapter exited with status ${status}.`,
+    );
+  const exited = new Promise<void>((done) => {
+    child.once("exit", (status) => {
+      done();
+      if (status !== null)
+        void delay(shutdownGrace, undefined, { ref: false }).then(() =>
+          failure.reject(exitError(status)),
+        );
+    });
+    child.once("error", (error) => {
+      failure.reject(error);
+      done();
+    });
+  });
+  child.stdin.on("error", failure.reject);
+  child.stdout.on("error", failure.reject);
+  try {
+    const updated =
+      Promise.withResolvers<NonNullable<ReturnType<typeof finalState>>>();
+    let queryingStatus = false;
+    const onStatus = ({ params }: { params: unknown }) => {
+      const state = finalState(params);
+      if (queryingStatus && state) updated.resolve(state);
+    };
+    const connection = client()
+      .onNotification("auth/status_update", (params) => params, onStatus)
+      .onNotification("_auth/status_update", (params) => params, onStatus)
+      .connect(
+        ndJsonStream(Writable.toWeb(child.stdin), adapterOutput(child.stdout)),
+      );
+    const acp = new GenericAcpClient(connection.agent);
+    const observe = async () => {
+      const { agentCapabilities } = await acp.initialize();
+      const auth = agentCapabilities?.auth;
+      // SDK 1.9.0 does not type this preview capability or method.
+      if (
+        auth &&
+        typeof auth === "object" &&
+        "status" in auth &&
+        auth.status != null
+      ) {
+        queryingStatus = true;
+        const reply = await connection.agent.request("auth/status", {});
+        const state =
+          finalState(reply) ??
+          (await Promise.race([
+            updated.promise,
+            delay(5000, undefined, { ref: false }),
+            connection.closed.then(() => {
+              throw new Error(
+                "The adapter closed before reporting its authentication status.",
+              );
+            }),
+            failure.promise,
+          ]));
+        if (state) return { state, method: "auth/status" } as const;
+      }
+      let sessionId: string;
+      try {
+        ({ sessionId } = await acp.newSession(cwd));
+      } catch (error) {
+        if (error instanceof RequestError && error.code === -32000)
+          return { state: "unauthenticated", method: "session/new" } as const;
+        throw error;
+      }
+      if (agentCapabilities?.sessionCapabilities?.close) {
+        await connection.agent
+          .request("session/close", { sessionId })
+          .catch(() => {
+            // The session opened. Process teardown still runs if close fails.
+          });
+      }
+      return { state: "unknown", method: "session/new" } as const;
+    };
+    try {
+      return await Promise.race([observe(), failure.promise]);
+    } catch (error) {
+      // The pipe can close before Node reports the child's exit status.
+      await Promise.race([exited, delay(shutdownGrace)]);
+      if (child.exitCode !== null) throw exitError(child.exitCode);
+      throw error;
+    } finally {
+      connection.close();
+    }
+  } finally {
+    try {
+      await stopAdapter(child, exited);
+    } finally {
+      child.stdin.destroy();
+      child.stdout.destroy();
+    }
+  }
 }
 
 export async function checkAuth(
-  target: BuiltinId,
+  id: string,
   timeoutMs = DEFAULT_AUTH_PROBE_TIMEOUT_MS,
 ) {
-  const commands: Record<BuiltinId, [string, ...string[]]> = {
-    codex: [process.env.CODEX_PATH ?? "codex", "login", "status"],
-    claude: ["claude", "auth", "status", "--json"],
-    grok: ["grok", "usage", "--json"],
-  };
-  const [command, ...args] = commands[target];
-  const { code, stdout, stderr } = await probe(
-    target,
-    command,
-    args,
-    timeoutMs,
-  );
-  const result = authenticated(target, code, stdout, stderr);
-  if (result === undefined)
-    throw new Error(
-      `Could not determine ${target} authentication from its status command.`,
+  const cwd = process.cwd();
+  const failure = Promise.withResolvers<never>();
+  let invocation = "ACP adapter resolution";
+  const deadline = setTimeout(() => {
+    failure.reject(
+      new Error(
+        `Could not check ${id} authentication: \`${invocation}\` did not finish within ${timeoutMs / 1000} s.`,
+      ),
     );
-  return { target, ...(await recordAuth(target, result)) };
+  }, timeoutMs);
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  const onSignal = (signal: NodeJS.Signals) =>
+    failure.reject(new Error(`Interrupted (${signal}).`));
+  for (const signal of signals) process.on(signal, onSignal);
+  try {
+    const target = await Promise.race([findTarget(id), failure.promise]);
+    if (!target)
+      throw new Error(
+        `Unknown target ${JSON.stringify(id)}. See taube surfaces.`,
+      );
+    const adapter = await Promise.race([
+      resolveAdapter(target, cwd),
+      failure.promise,
+    ]);
+    invocation = [adapter.command, ...adapter.args].join(" ");
+    const { state, method } = await probeAdapter(id, adapter, cwd, failure);
+    return {
+      target: target.id,
+      ...(await recordAuth(target.id, state, method)),
+    };
+  } finally {
+    clearTimeout(deadline);
+    for (const signal of signals) process.off(signal, onSignal);
+  }
 }
