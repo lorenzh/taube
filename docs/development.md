@@ -32,6 +32,6 @@ The bot prepares the release notes in its release PR before publication. It grou
 
 Ordinary pushes to `main` attempt to publish `X.Y.Z-next.N` to `next`. The workflow selects this path when `CHANGELOG.md` is unchanged. Merging the bot's release PR publishes the stable version to `latest`. The workflow creates the GitHub Release from the approved notes after verifying the published tarball's integrity on npm.
 
-Install `@losoft/taube@next` for the last successfully published build from `main` or `@losoft/taube@latest` for the stable version. [Contributor instructions](../AGENTS.md)
+`@losoft/taube@next` points to the last successfully published prerelease from an ordinary push to `main`. Install `@losoft/taube@latest` for the stable version. [Contributor instructions](../AGENTS.md)
 
 [Taube README](../README.md) · [Installation](installation.md) · [CLI reference](cli.md)

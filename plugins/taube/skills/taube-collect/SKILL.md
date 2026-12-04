@@ -28,6 +28,8 @@ Pass **all selected IDs**, including finished jobs, to a single wait. For exampl
 taube sessions wait --mine --any --include-result "$first_id" "$second_id"
 ```
 
+For caller-scoped collection, replace `--mine` in the example with `--caller-harness NAME --caller-session-id ID`.
+
 The wait reads the current state on entry. If a job finished between listing and waiting, it returns immediately. Otherwise leave the wait open until a selected job finishes. Return all records in that snapshot. Keep `pendingSessionIds` and any `pendingRequestIds` for the caller’s next collection.
 
 Done when the wait returns a snapshot or a concrete error.

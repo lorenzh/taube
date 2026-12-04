@@ -40,8 +40,8 @@ before preparing a second release.
 
 Ordinary pushes to `main` attempt to publish a smoke-tested `X.Y.Z-next.N`
 build to `next`. `X.Y.Z` is the next patch and `N` is the workflow run number.
-Install `@losoft/taube@next` for the last successfully published build from
-`main` or `@losoft/taube@latest` for the stable version.
+`@losoft/taube@next` points to the last successfully published prerelease from
+an ordinary push to `main`. Install `@losoft/taube@latest` for the stable version.
 
 Keep `prepare-patch.yml` configured as the npm trusted publisher workflow,
 with direct publish permission and no environment name. Only the npm publish
