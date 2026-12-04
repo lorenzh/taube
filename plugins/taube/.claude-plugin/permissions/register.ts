@@ -5,6 +5,8 @@ const pane = "taube-acp-permission";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const token = /^[a-zA-Z0-9][a-zA-Z0-9.:_-]{0,95}$/;
 const kinds = ["allow_once", "allow_always", "reject_once", "reject_always"];
+const unsupportedReportFinished =
+  /^Exit code 1\r?\ntaube: Unknown option '--report-finished'(?:\. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--report-finished"'?)?$/;
 
 type Option = { optionId: string; kind: string };
 type Action =
@@ -302,13 +304,32 @@ export const register: Register = (on) => {
     menu = undefined;
     $.ui.invalidate("ui.render");
     try {
-      const command = `taube sessions permissions ${session} --wait --include-action --report-finished ${scope}`;
+      const command = `taube sessions permissions ${session} --wait --include-action`;
+      let reportFinished = true;
       while (!signal.aborted) {
         const response = await $.agent.call(
-          { tool: "Bash", input: { command, timeout: 25000 } },
+          {
+            tool: "Bash",
+            input: {
+              command: `${command}${reportFinished ? " --report-finished" : ""} ${scope}`,
+              timeout: 25000,
+            },
+          },
           { signal },
         );
         if (signal.aborted) return {};
+        // The plugin and CLI are installed separately. Retry only the CLI's
+        // parse error, through the same Bash permission path.
+        if (
+          reportFinished &&
+          response.deny === undefined &&
+          response.isError === true &&
+          typeof response.text === "string" &&
+          unsupportedReportFinished.test(response.text.trim())
+        ) {
+          reportFinished = false;
+          continue;
+        }
         const { requests, finished } = readOutput(response);
         if (finished === true) return { text: "The Taube job has finished." };
         if (!Array.isArray(requests) || !requests.every(validRequest))
