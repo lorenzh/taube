@@ -1,0 +1,171 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout } from "node:timers/promises";
+import {
+  type AgentApp,
+  agent,
+  PROTOCOL_VERSION,
+  RequestError,
+} from "@agentclientprotocol/sdk";
+import manifest from "../package.json" with { type: "json" };
+
+type Reply =
+  | { text: string; chunks?: never; error?: never }
+  | { text?: never; chunks: readonly string[]; error?: never }
+  | { text?: never; chunks?: never; error: { code: number; message: string } };
+
+export type TestScenario = {
+  steps: readonly (Reply & { prompt: string; delayMs?: number })[];
+};
+
+const maxDelayMs = 10_000;
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function readSteps(scenario: unknown) {
+  if (!isObject(scenario) || !Array.isArray(scenario.steps)) {
+    throw new Error("A scenario must contain a steps array.");
+  }
+  return Array.from(scenario.steps, (step: unknown, index) => {
+    const label = `Scenario step ${index + 1}`;
+    if (!isObject(step) || typeof step.prompt !== "string") {
+      throw new Error(`${label} needs a prompt string.`);
+    }
+    const { prompt, text, chunks, error, delayMs = 0 } = step;
+    if (
+      typeof delayMs !== "number" ||
+      !Number.isInteger(delayMs) ||
+      delayMs < 0 ||
+      delayMs > maxDelayMs
+    ) {
+      throw new Error(
+        `${label} needs an integer delayMs from 0 to ${maxDelayMs}.`,
+      );
+    }
+    if (
+      typeof text === "string" &&
+      chunks === undefined &&
+      error === undefined
+    ) {
+      return { prompt, delayMs, chunks: [text] };
+    }
+    const output = Array.isArray(chunks)
+      ? Array.from<unknown>(chunks)
+      : undefined;
+    if (
+      text === undefined &&
+      error === undefined &&
+      output?.every((chunk) => typeof chunk === "string")
+    ) {
+      return { prompt, delayMs, chunks: output };
+    }
+    if (
+      text === undefined &&
+      chunks === undefined &&
+      isObject(error) &&
+      typeof error.code === "number" &&
+      Number.isSafeInteger(error.code) &&
+      typeof error.message === "string"
+    ) {
+      return {
+        prompt,
+        delayMs,
+        error: { code: error.code, message: error.message },
+      };
+    }
+    throw new Error(`${label} needs exactly one of text, chunks, or error.`);
+  });
+}
+
+/** Create a local ACP agent for one connection. Call connect() to start it. */
+export function createTestAgent(scenario?: TestScenario): AgentApp {
+  const steps = scenario === undefined ? undefined : readSteps(scenario);
+  const sessions = new Map<
+    string,
+    { next: number; active?: AbortController }
+  >();
+
+  return agent({ name: "test-acp" })
+    .onRequest("initialize", () => ({
+      protocolVersion: PROTOCOL_VERSION,
+      agentInfo: { name: "test-acp", version: manifest.version },
+    }))
+    .onRequest("session/new", () => {
+      const sessionId = randomUUID();
+      sessions.set(sessionId, { next: 0 });
+      return { sessionId };
+    })
+    .onNotification("session/cancel", ({ params: { sessionId } }) => {
+      sessions.get(sessionId)?.active?.abort();
+    })
+    .onRequest(
+      "session/prompt",
+      async ({ client, signal, params: { sessionId, prompt } }) => {
+        const session = sessions.get(sessionId);
+        if (!session) {
+          throw RequestError.invalidParams(
+            undefined,
+            "Unknown test-acp session.",
+          );
+        }
+        if (session.active) {
+          throw RequestError.invalidParams(
+            undefined,
+            "A prompt is already active.",
+          );
+        }
+        const text = prompt
+          .filter((block) => block.type === "text")
+          .map((block) => block.text)
+          .join("\n");
+        const step = steps?.[session.next];
+        if (steps !== undefined) {
+          if (!step) {
+            throw RequestError.invalidParams(
+              undefined,
+              "The scenario has no more steps.",
+            );
+          }
+          if (step.prompt !== text) {
+            throw RequestError.invalidParams(
+              undefined,
+              `Prompt does not match scenario step ${session.next + 1}.`,
+            );
+          }
+          session.next += 1;
+        }
+
+        const active = new AbortController();
+        session.active = active;
+        const turnSignal = AbortSignal.any([signal, active.signal]);
+        try {
+          if (step?.delayMs) {
+            await setTimeout(step.delayMs, undefined, { signal: turnSignal });
+          }
+          turnSignal.throwIfAborted();
+          if (step?.error) {
+            throw new RequestError(step.error.code, step.error.message);
+          }
+          const messageId = randomUUID();
+          for (const chunk of step?.chunks ?? [`test-acp: ${text}`]) {
+            turnSignal.throwIfAborted();
+            await client.notify("session/update", {
+              sessionId,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                messageId,
+                content: { type: "text", text: chunk },
+              },
+            });
+          }
+          return { stopReason: turnSignal.aborted ? "cancelled" : "end_turn" };
+        } catch (error) {
+          if (turnSignal.aborted) return { stopReason: "cancelled" };
+          throw error;
+        } finally {
+          session.active = undefined;
+        }
+      },
+    );
+}
