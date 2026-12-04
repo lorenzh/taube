@@ -45,7 +45,7 @@ Resume and continue need a recorded ACP session ID and an adapter that can load 
 
 ## Check the local CLI
 
-`taube auth check <target>` gives the target CLI’s status command 30 seconds. On timeout, Taube reports the command and time limit on stderr.
+`taube auth check <target>` checks authentication over ACP without sending a prompt. It has a 30-second deadline. A session that opens without confirming login results in `authenticated: null`, a note on stderr and exit code 0.
 
 Use `command -v taube` and `taube --version` to identify a local install. Check the command and flags in `taube --help`. For example, a development symlink reporting 0.1.7 can support `sessions wait --any --include-result` yet lack `sessions continue`. If a command or flag is missing, check `npx --yes @losoft/taube@latest --help` when npm is available. For an offline question, describe the feature from the bundled guide and identify any local limitation.
 

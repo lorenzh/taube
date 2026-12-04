@@ -4,9 +4,16 @@ import { join } from "node:path";
 import { taubeHome } from "./home.ts";
 import type { Target } from "./targets.ts";
 
+type AuthState =
+  | "authenticated"
+  | "unauthenticated"
+  | "not_required"
+  | "unknown";
+type AuthMethod = "auth/status" | "session/new" | "dispatch";
+
 export async function readAuth(
   target: Target["id"],
-): Promise<{ authenticated: boolean; checkedAt: string | null }> {
+): Promise<{ authenticated: boolean | null; checkedAt: string | null }> {
   const path = join(taubeHome(), "auth", `${target}.json`);
   let contents: string;
   try {
@@ -19,7 +26,7 @@ export async function readAuth(
   try {
     const { authenticated, checkedAt } = JSON.parse(contents);
     if (
-      typeof authenticated === "boolean" &&
+      (typeof authenticated === "boolean" || authenticated === null) &&
       typeof checkedAt === "string" &&
       Number.isFinite(Date.parse(checkedAt))
     )
@@ -30,10 +37,19 @@ export async function readAuth(
   throw new Error(`Invalid authentication cache for ${target}.`);
 }
 
-export async function recordAuth(target: Target["id"], authenticated: boolean) {
+export async function recordAuth(
+  target: Target["id"],
+  state: AuthState,
+  method: AuthMethod,
+) {
   const directory = join(taubeHome(), "auth");
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const result = { authenticated, checkedAt: new Date().toISOString() };
+  const result = {
+    authenticated: state === "unknown" ? null : state !== "unauthenticated",
+    state,
+    method,
+    checkedAt: new Date().toISOString(),
+  };
   const path = join(directory, `${target}.json`);
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {

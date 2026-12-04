@@ -31,7 +31,7 @@ BRIEF
 
 `surfaces` lists the available targets. A foreground dispatch streams the assistant’s answer to standard output. If Taube cannot detect your caller, see [how to supply a caller identity](plugins/taube/skills/taube-docs/references/cli.md#identify-the-calling-conversation).
 
-Run `taube auth check claude` to refresh Claude’s login status. Authentication checks give the target CLI 30 seconds to respond and report a timeout on stderr.
+Run `taube auth check <target>` for any target Taube can dispatch to, for example `taube auth check claude`. The check uses ACP without sending a prompt and has a 30-second deadline. It exits 1 if authentication is required. If the adapter opens a session but login remains unverified, it reports `authenticated: null`, prints a note on stderr and exits 0.
 
 ## Add an ACP target
 
