@@ -9,7 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { normalizePayload } from "../.github/scripts/normalize-payload";
-import { publishTag } from "../.github/scripts/publish-npm";
+import { publishedNextHead, publishTag } from "../.github/scripts/publish-npm";
 import { prereleaseVersion } from "../.github/scripts/release-pr";
 
 test("the npm package excludes TypeScript test files", () => {
@@ -106,7 +106,7 @@ test("verifies retries and preserves latest when backfilling an older version", 
   expect(publishTag("0.2.0", "sha512-other", pkg)).toBe("latest");
 });
 
-test("publishes merged pull requests under next without moving latest", () => {
+test("publishes prereleases under next without moving latest", () => {
   expect(prereleaseVersion("0.1.10", "42")).toBe("0.1.11-next.42");
   expect(() => prereleaseVersion("0.1.10", "")).toThrow("run number");
   expect(() => prereleaseVersion("0.1.10", "07")).toThrow("run number");
@@ -123,4 +123,31 @@ test("publishes merged pull requests under next without moving latest", () => {
   expect(() => publishTag("0.1.11-rc.1", "sha512-next", pkg)).toThrow(
     "stable or next",
   );
+});
+
+test("reads the source commit of the build currently tagged next", async () => {
+  const next = "1.2.11-next.42";
+  const dist = { integrity: "sha512-test" };
+  const versions = {
+    "1.2.10": { dist, gitHead: "stable-source" },
+    [next]: { dist, gitHead: "next-source" },
+  };
+  expect(
+    await publishedNextHead(async () => ({
+      versions,
+      "dist-tags": { latest: "1.2.10", next },
+    })),
+  ).toBe("next-source");
+  expect(
+    await publishedNextHead(async () => ({
+      versions: { [next]: { dist } },
+      "dist-tags": { next },
+    })),
+  ).toBeUndefined();
+  expect(
+    await publishedNextHead(async () => ({
+      versions,
+      "dist-tags": { latest: "1.2.10" },
+    })),
+  ).toBeUndefined();
 });

@@ -3,8 +3,14 @@ name: Release
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: "17 2 * * *"
   workflow_dispatch:
     inputs:
+      publish_next:
+        description: Publish a build from main to npm next
+        type: boolean
+        default: false
       bump:
         description: Bump for the next release
         type: choice
@@ -18,7 +24,9 @@ concurrency:
 
 jobs:
   classify:
-    if: github.event_name == 'push'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'schedule' || inputs.publish_next)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -34,11 +42,16 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
-      - name: Identify a merged release
+      - name: Select a stable release or next build
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bun .github/scripts/release-pr.ts classify "$GITHUB_SHA"
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            bun .github/scripts/release-pr.ts classify "$GITHUB_SHA"
+          else
+            bun .github/scripts/release-pr.ts classify-next "$GITHUB_SHA"
+          fi
 
   pack:
     needs: classify
@@ -68,7 +81,8 @@ jobs:
         run: |
           if [[ -n "$PRERELEASE" ]]; then
             # Stamp the next build version into the manifest before the build.
-            jq --arg v "$PRERELEASE" '.version = $v' package.json > "$RUNNER_TEMP/package.json"
+            jq --arg v "$PRERELEASE" --arg sha "$GITHUB_SHA" \
+              '.version = $v | .gitHead = $sha' package.json > "$RUNNER_TEMP/package.json"
             mv "$RUNNER_TEMP/package.json" package.json
             VERSION=$PRERELEASE
           fi
@@ -167,8 +181,8 @@ jobs:
     needs: [classify, release]
     if: >-
       ${{ !cancelled() && github.ref == 'refs/heads/main' &&
-        (github.event_name == 'workflow_dispatch' ||
-        (needs.classify.result == 'success' &&
+        ((github.event_name == 'workflow_dispatch' && !inputs.publish_next) ||
+        (github.event_name == 'push' && needs.classify.result == 'success' &&
         (needs.classify.outputs.version == '' || needs.release.result == 'success'))) }}
     runs-on: ubuntu-latest
     permissions:

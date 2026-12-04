@@ -10,8 +10,8 @@ export const prerelease =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-next\.(0|[1-9]\d*)$/;
 
 interface RegistryPackage {
-  versions: Record<string, { dist: { integrity: string } }>;
-  "dist-tags": { latest?: string };
+  versions: Record<string, { dist: { integrity: string }; gitHead?: string }>;
+  "dist-tags": { latest?: string; next?: string };
 }
 
 export function publishTag(
@@ -36,6 +36,12 @@ export function publishTag(
   return latest && version.localeCompare(latest, "en", { numeric: true }) < 0
     ? "backfill"
     : "latest";
+}
+
+export async function publishedNextHead(lookup = registryPackage) {
+  const pkg = await lookup();
+  const next = pkg?.["dist-tags"].next;
+  return next ? pkg.versions[next]?.gitHead : undefined;
 }
 
 async function registryPackage(): Promise<RegistryPackage | undefined> {
