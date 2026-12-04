@@ -25,6 +25,7 @@ jobs:
       pull-requests: read
     outputs:
       version: ${{ steps.release.outputs.version }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,13 +42,13 @@ jobs:
 
   pack:
     needs: classify
-    if: needs.classify.outputs.version != ''
+    if: needs.classify.outputs.version != '' || needs.classify.outputs.prerelease != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
       integrity: ${{ steps.pack.outputs.integrity }}
-      version: ${{ needs.classify.outputs.version }}
+      version: ${{ needs.classify.outputs.version || needs.classify.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,7 +63,14 @@ jobs:
         id: pack
         env:
           VERSION: ${{ needs.classify.outputs.version }}
+          PRERELEASE: ${{ needs.classify.outputs.prerelease }}
         run: |
+          if [[ -n "$PRERELEASE" ]]; then
+            # Stamp the next build version into the manifest before the build.
+            jq --arg v "$PRERELEASE" '.version = $v' package.json > "$RUNNER_TEMP/package.json"
+            mv "$RUNNER_TEMP/package.json" package.json
+            VERSION=$PRERELEASE
+          fi
           [[ "$(jq -er .version package.json)" == "$VERSION" ]]
           out="$RUNNER_TEMP/release"
           mkdir "$out"
@@ -114,7 +122,7 @@ jobs:
 
   release:
     needs: [classify, publish]
-    if: needs.publish.result == 'success'
+    if: needs.publish.result == 'success' && needs.classify.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write

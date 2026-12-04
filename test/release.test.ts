@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { normalizePayload } from "../.github/scripts/normalize-payload";
 import { publishTag } from "../.github/scripts/publish-npm";
+import { prereleaseVersion } from "../.github/scripts/release-pr";
 
 test("the npm package excludes TypeScript test files", () => {
   const cache = mkdtempSync(join(tmpdir(), "taube-npm-pack-"));
@@ -103,4 +104,23 @@ test("verifies retries and preserves latest when backfilling an older version", 
   );
   expect(publishTag("0.1.9", "sha512-other", pkg)).toBe("backfill");
   expect(publishTag("0.2.0", "sha512-other", pkg)).toBe("latest");
+});
+
+test("publishes merged pull requests under next without moving latest", () => {
+  expect(prereleaseVersion("0.1.10", "42")).toBe("0.1.11-next.42");
+  expect(() => prereleaseVersion("0.1.10", "")).toThrow("run number");
+  expect(() => prereleaseVersion("0.1.10", "07")).toThrow("run number");
+  const pkg = {
+    versions: { "0.1.11-next.42": { dist: { integrity: "sha512-next" } } },
+    "dist-tags": { latest: "0.1.10" },
+  };
+  expect(publishTag("0.1.11-next.43", "sha512-next", pkg)).toBe("next");
+  expect(publishTag("0.1.11-next.43", "sha512-next", undefined)).toBe("next");
+  expect(publishTag("0.1.11-next.42", "sha512-next", pkg)).toBeUndefined();
+  expect(() => publishTag("0.1.11-next.42", "sha512-other", pkg)).toThrow(
+    "different integrity",
+  );
+  expect(() => publishTag("0.1.11-rc.1", "sha512-next", pkg)).toThrow(
+    "stable or next",
+  );
 });
