@@ -1,7 +1,12 @@
 import { Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { client, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
-import { adapterOutput, spawnAdapter, stopAdapter } from "./acp-process.ts";
+import {
+  adapterOutput,
+  shutdownGrace,
+  spawnAdapter,
+  stopAdapter,
+} from "./acp-process.ts";
 import { type Adapter, resolveAdapter } from "./adapter.ts";
 import { recordAuth } from "./auth-state.ts";
 import { GenericAcpClient } from "./direct-session.ts";
@@ -23,13 +28,24 @@ function finalState(reply: unknown) {
 }
 
 async function probeAdapter(
+  id: string,
   adapter: Adapter,
   cwd: string,
   failure: PromiseWithResolvers<never>,
 ) {
   const child = spawnAdapter(adapter, cwd);
+  const exitError = (status: number) =>
+    new Error(
+      `Could not check ${id} authentication: adapter exited with status ${status}.`,
+    );
   const exited = new Promise<void>((done) => {
-    child.once("exit", () => done());
+    child.once("exit", (status) => {
+      done();
+      if (status !== null)
+        void delay(shutdownGrace, undefined, { ref: false }).then(() =>
+          failure.reject(exitError(status)),
+        );
+    });
     child.once("error", (error) => {
       failure.reject(error);
       done();
@@ -97,6 +113,11 @@ async function probeAdapter(
     };
     try {
       return await Promise.race([observe(), failure.promise]);
+    } catch (error) {
+      // The pipe can close before Node reports the child's exit status.
+      await Promise.race([exited, delay(shutdownGrace)]);
+      if (child.exitCode !== null) throw exitError(child.exitCode);
+      throw error;
     } finally {
       connection.close();
     }
@@ -139,7 +160,7 @@ export async function checkAuth(
       failure.promise,
     ]);
     invocation = [adapter.command, ...adapter.args].join(" ");
-    const { state, method } = await probeAdapter(adapter, cwd, failure);
+    const { state, method } = await probeAdapter(id, adapter, cwd, failure);
     return {
       target: target.id,
       ...(await recordAuth(target.id, state, method)),

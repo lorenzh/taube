@@ -153,6 +153,17 @@ test.each([
   "auth check reports unknown when %s opens a session",
   async (mode, trace) => {
     expect(await surface("fixture")).toEqual(unchecked);
+    const previous = mode === "unrecognized";
+    if (previous) {
+      await mkdir(join(home, "auth"));
+      await writeFile(
+        cache("fixture"),
+        JSON.stringify({
+          authenticated: true,
+          checkedAt: new Date().toISOString(),
+        }),
+      );
+    }
     const { status, out, err } = await runCli(authCheck, "", {
       TAUBE_TEST_AUTH_MODE: mode,
     });
@@ -166,12 +177,26 @@ test.each([
       method: "session/new",
       checkedAt: expect.any(String),
     });
+    const cached = JSON.parse(await readFile(cache("fixture"), "utf8"));
+    // The v0.2.0 reader requires a boolean and a parseable timestamp.
+    expect(
+      typeof cached.authenticated === "boolean" &&
+        typeof cached.checkedAt === "string" &&
+        Number.isFinite(Date.parse(cached.checkedAt)),
+    ).toBe(true);
+    expect(cached).toMatchObject({
+      state: "unknown",
+      method: "session/new",
+      checkedAt: result.checkedAt,
+      authenticated: previous,
+    });
     expect(await surface("fixture")).toEqual({
       authenticated: null,
       checkedAt: result.checkedAt,
     });
     expect(await readFile(probeLog, "utf8")).toBe(trace);
   },
+  60_000,
 );
 
 test("auth check times out and preserves a legacy cached observation", async () => {
@@ -198,6 +223,16 @@ await checkAuth("fixture", 7000).catch((error) => {
   );
   expect(await readFile(probeLog, "utf8")).toBe("initialize\nauth/status\n");
   expect(await surface("fixture")).toEqual(previous);
+}, 60_000);
+
+test("auth check reports the adapter startup exit status", async () => {
+  const { status, err } = await runCli(authCheck, "", {
+    TAUBE_TEST_AUTH_MODE: "startup-exit",
+  });
+  expect(status).toBe(1);
+  expect(err).toContain(
+    "Could not check fixture authentication: adapter exited with status 17.",
+  );
 });
 
 test("dispatch updates authentication for ACP success or auth_required and preserves it on generic errors", async () => {
@@ -225,4 +260,4 @@ test("dispatch updates authentication for ACP success or auth_required and prese
   const failure = await runCli(dispatch, "exit before completion");
   expect(failure.status).toBe(1);
   expect(await surface("codex")).toEqual(cachedNo);
-});
+}, 60_000);

@@ -11,9 +11,11 @@ type AuthState =
   | "unknown";
 type AuthMethod = "auth/status" | "session/new" | "dispatch";
 
-export async function readAuth(
-  target: Target["id"],
-): Promise<{ authenticated: boolean | null; checkedAt: string | null }> {
+async function readCachedAuth(target: Target["id"]): Promise<{
+  authenticated: boolean | null;
+  checkedAt: string | null;
+  state?: string;
+}> {
   const path = join(taubeHome(), "auth", `${target}.json`);
   let contents: string;
   try {
@@ -24,17 +26,25 @@ export async function readAuth(
     throw error;
   }
   try {
-    const { authenticated, checkedAt } = JSON.parse(contents);
+    const { authenticated, checkedAt, state } = JSON.parse(contents);
     if (
       (typeof authenticated === "boolean" || authenticated === null) &&
       typeof checkedAt === "string" &&
       Number.isFinite(Date.parse(checkedAt))
     )
-      return { authenticated, checkedAt };
+      return { authenticated, checkedAt, state };
   } catch {
     // Report cache damage without printing its contents.
   }
   throw new Error(`Invalid authentication cache for ${target}.`);
+}
+
+export async function readAuth(target: Target["id"]) {
+  const { authenticated, checkedAt, state } = await readCachedAuth(target);
+  return {
+    authenticated: state === "unknown" ? null : authenticated,
+    checkedAt,
+  };
 }
 
 export async function recordAuth(
@@ -53,7 +63,12 @@ export async function recordAuth(
   const path = join(directory, `${target}.json`);
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temporary, JSON.stringify(result), {
+    // Older readers require a boolean and default to false without a cache.
+    const authenticated =
+      result.authenticated ??
+      (await readCachedAuth(target)).authenticated ??
+      false;
+    await writeFile(temporary, JSON.stringify({ ...result, authenticated }), {
       mode: 0o600,
       flag: "wx",
     });
