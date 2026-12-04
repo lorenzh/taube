@@ -38,10 +38,20 @@ SHA-512 integrity on npm, it creates the GitHub Release with the approved
 changelog text. It then opens the next patch PR. Wait for successful publication
 before preparing a second release.
 
-Ordinary pushes to `main` attempt to publish a smoke-tested `X.Y.Z-next.N`
-build to `next`. `X.Y.Z` is the next patch and `N` is the workflow run number.
-`@losoft/taube@next` points to the last successfully published prerelease from
-an ordinary push to `main`. Install `@losoft/taube@latest` for the stable version.
+The **Release** workflow runs a nightly build at 02:17 UTC. It publishes
+`X.Y.Z-next.N` to `@losoft/taube@next` when `main` has a new source commit.
+`X.Y.Z` is the next patch and `N` is the workflow run number. The workflow
+skips a commit already on `next` and a commit that publishes a stable release.
+
+To publish `next` early, run **Release** from `main` with `publish_next`
+selected, or run this command:
+
+```sh
+gh workflow run prepare-patch.yml --ref main -f publish_next=true
+```
+
+This mode leaves the release PR and npm `latest` tag alone. To change the
+release PR version, leave `publish_next` cleared and select a `bump`.
 
 Keep `prepare-patch.yml` configured as the npm trusted publisher workflow,
 with direct publish permission and no environment name. Only the npm publish

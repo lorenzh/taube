@@ -30,8 +30,8 @@ Use a Conventional Commits title such as `fix(cli): handle empty input`. The sco
 
 The bot prepares the release notes in its release PR before publication. It groups squash commit subjects since the previous release by type and marks breaking changes.
 
-Ordinary pushes to `main` attempt to publish `X.Y.Z-next.N` to `next`. The workflow selects this path when `CHANGELOG.md` is unchanged. Merging the bot's release PR publishes the stable version to `latest`. The workflow creates the GitHub Release from the approved notes after verifying the published tarball's integrity on npm.
+The nightly **Release** workflow runs at 02:17 UTC and publishes new builds of `main` to `@losoft/taube@next`. For an earlier build, run **Release** from `main` with `publish_next` selected. See the [release instructions](../AGENTS.md#publishing) for the command.
 
-`@losoft/taube@next` points to the last successfully published prerelease from an ordinary push to `main`. Install `@losoft/taube@latest` for the stable version. [Contributor instructions](../AGENTS.md)
+Merging the bot's release PR publishes the stable package to `@losoft/taube@latest`. The workflow verifies the tarball's integrity on npm and creates the GitHub Release from the approved notes.
 
 [Taube README](../README.md) · [Installation](installation.md) · [CLI reference](cli.md)

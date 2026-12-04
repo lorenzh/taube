@@ -10,6 +10,7 @@ import {
   requiredVersionFiles,
 } from "../../scripts/version";
 import { bootstrap, notes } from "./github-release";
+import { publishedNextHead } from "./publish-npm";
 
 const branch = "release/next";
 const changelog = "CHANGELOG.md";
@@ -325,22 +326,27 @@ export function prereleaseVersion(current: string, run: string) {
   return `${nextVersion(current, "patch")}-next.${run}`;
 }
 
+async function classifyNext(head: string) {
+  if (!shaPattern.test(head)) throw new Error("Expected a main commit SHA");
+  if (readChangelog(head) !== readChangelog(`${head}^`)) return;
+  const repo = process.env.GITHUB_REPOSITORY;
+  const { sha: main } = api<{ sha: string }>(`repos/${repo}/commits/main`);
+  if (main !== head || (await publishedNextHead()) === head) return;
+  const version = prereleaseVersion(
+    sourceVersion(head),
+    process.env.GITHUB_RUN_NUMBER ?? "",
+  );
+  appendFileSync(
+    process.env.GITHUB_OUTPUT as string,
+    `prerelease=${version}\n`,
+  );
+}
+
 function classify(head: string) {
   if (!shaPattern.test(head)) throw new Error("Expected a main commit SHA");
   const parent = git("rev-parse", `${head}^`).trim();
   const mergedChangelog = readChangelog(head);
-  if (mergedChangelog === readChangelog(parent)) {
-    // Any other merge to main ships a build under the next dist-tag.
-    const version = prereleaseVersion(
-      sourceVersion(head),
-      process.env.GITHUB_RUN_NUMBER ?? "",
-    );
-    appendFileSync(
-      process.env.GITHUB_OUTPUT as string,
-      `prerelease=${version}\n`,
-    );
-    return;
-  }
+  if (mergedChangelog === readChangelog(parent)) return;
   const { version } = verifyRelease(parent, head);
   const repo = process.env.GITHUB_REPOSITORY;
   const pulls = api<
@@ -373,10 +379,12 @@ if (import.meta.main) {
   if (mode === "sync") syncRelease(base ?? "");
   else if (mode === "verify") verifyChange(base, head, kind === "release");
   else if (mode === "classify") classify(base);
+  else if (mode === "classify-next") await classifyNext(base);
   else if (mode === "notes") {
     const result = verifyRelease(git("rev-parse", `${base}^`).trim(), base);
     console.log(
       `${result.changes}\n\n<!-- taube-release ${result.previous}..${base} -->`,
     );
-  } else throw new Error("Expected sync, verify, classify, or notes");
+  } else
+    throw new Error("Expected sync, verify, classify, classify-next, or notes");
 }
