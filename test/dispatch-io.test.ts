@@ -6,6 +6,10 @@ import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const peer = resolve(import.meta.dir, "../fixtures/agent.ts");
+const selectionAgent = resolve(
+  import.meta.dir,
+  "../fixtures/selection-agent.ts",
+);
 const node = Bun.which("node") ?? "node";
 const dispatch = ["dispatch", "codex"];
 const jsonDispatch = [...dispatch, "--output", "json"];
@@ -93,6 +97,15 @@ async function result({
   const status = await child.exited;
   const [out, err] = await Promise.all([stdout.text(), stderr.text()]);
   return { status, out, err };
+}
+
+function selectionAdapterArgv(replies: readonly unknown[], exitCode = 0) {
+  return [
+    process.execPath,
+    selectionAgent,
+    JSON.stringify(replies),
+    String(exitCode),
+  ];
 }
 
 test("dispatch takes --prompt verbatim without waiting for stdin", async () => {
@@ -205,6 +218,35 @@ test("dispatch --output json reports runtime failures and preserves partial assi
     });
   }
 }, 12_000);
+
+test.each([0, 1, 4])(
+  "dispatch keeps the sign-in hint when the adapter exits with status %i",
+  async (adapterExitCode) => {
+    const replies = [
+      { rpcError: { code: -32000, message: "Authentication required" } },
+    ];
+    await writeFile(
+      join(workspace, ".acpxrc.json"),
+      JSON.stringify({
+        agents: {
+          codex: { argv: selectionAdapterArgv(replies, adapterExitCode) },
+        },
+      }),
+    );
+    const { status, out } = await result(
+      await startCli([...jsonDispatch, "--prompt", "test"]),
+    );
+    expect(status).toBe(adapterExitCode || 1);
+    expect(JSON.parse(out)).toMatchObject({
+      status: "failed",
+      exitCode: status,
+      error: "Authentication required. Sign in to codex before dispatching.",
+    });
+    expect(
+      await Bun.file(join(home, "state", "auth", "codex.json")).json(),
+    ).toMatchObject({ authenticated: false, method: "dispatch" });
+  },
+);
 
 test.each([
   { stage: "at startup", script: "process.exit(3)" },
@@ -517,19 +559,11 @@ test.each([
     error,
     adapterExitCode = 0,
   }) => {
-    const adapter = resolve(import.meta.dir, "../fixtures/selection-agent.ts");
     await writeFile(
       join(workspace, ".acpxrc.json"),
       JSON.stringify({
         agents: {
-          codex: {
-            argv: [
-              process.execPath,
-              adapter,
-              JSON.stringify(replies),
-              String(adapterExitCode),
-            ],
-          },
+          codex: { argv: selectionAdapterArgv(replies, adapterExitCode) },
         },
       }),
     );
@@ -634,6 +668,13 @@ test.each([
     code: "mode_unconfirmed",
   },
   {
+    name: "setter rejection followed by adapter exit status 1",
+    initial: modes("default"),
+    reply: { rpcError: { code: -32602, message: "PRIVATE_ERROR" } },
+    code: "mode_unconfirmed",
+    adapterExitCode: 1,
+  },
+  {
     name: "conflicting effective mode reports",
     initial: modes("default"),
     reply: { ...changed("acp", "bypassPermissions"), ...modes("acceptEdits") },
@@ -670,8 +711,7 @@ test.each([
   },
 ])(
   "--accept-edits on a custom target requires exact advertisement and confirmation: $name",
-  async ({ initial, reply, code }) => {
-    const adapter = resolve(import.meta.dir, "../fixtures/selection-agent.ts");
+  async ({ initial, reply, code, adapterExitCode = 0 }) => {
     const replies = [{ sessionId: "acp", ...initial }, reply];
     await mkdir(join(home, "state"));
     await writeFile(
@@ -679,7 +719,7 @@ test.each([
       JSON.stringify({
         agents: {
           custom: {
-            argv: [process.execPath, adapter, JSON.stringify(replies)],
+            argv: selectionAdapterArgv(replies, adapterExitCode),
           },
         },
       }),
@@ -695,15 +735,20 @@ test.each([
         "test",
       ]),
     );
-    expect(run.status).toBe(code ? 1 : 0);
+    expect(run.status).toBe(adapterExitCode || (code ? 1 : 0));
     const envelope = JSON.parse(run.out);
+    expect(envelope.exitCode).toBe(run.status);
     expect(envelope.failure?.code).toBe(code);
     if (code === "mode_unavailable")
       expect(envelope.error).toContain(
         "does not advertise the acceptEdits mode",
       );
+    if (code === "mode_unconfirmed")
+      expect(envelope.error).toBe(
+        "The adapter did not confirm the acceptEdits mode.",
+      );
     if (reply && "rpcError" in reply) {
-      expect(envelope.failure.acpErrorCode).toBe(-32602);
+      expect(envelope.failure).toEqual({ code, acpErrorCode: -32602 });
       expect(run.out + run.err).not.toContain("PRIVATE_ERROR");
     }
     const trace = (await Bun.file(join(workspace, "methods")).text())

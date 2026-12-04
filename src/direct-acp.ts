@@ -812,10 +812,11 @@ async function runAdapter(
   const failedExitCode = status !== null && status > 0 ? status : undefined;
   if (failure instanceof RequestError && failure.code === -32000) {
     await rememberAuth(target, false);
-    if (failedExitCode === undefined)
-      throw new Error(
-        `Authentication required. Sign in to ${target.id} before dispatching.`,
-      );
+    return {
+      status: "failed",
+      exitCode: failedExitCode ?? 1,
+      error: `Authentication required. Sign in to ${target.id} before dispatching.`,
+    };
   }
   if (failedExitCode !== undefined) {
     // Restore errors wrap the original cause. The SDK's EOF error is also
