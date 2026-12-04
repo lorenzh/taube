@@ -14,6 +14,8 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { ownerIsDead } from "../src/sessions.ts";
 import { noCaller } from "./fixtures/caller-env.ts";
 
 const root = resolve(import.meta.dir, "..");
@@ -618,6 +620,64 @@ test.each(["allow_once", "deny", "cancel", "abort"])(
     expect(await readdir(join(home, "permissions"))).toEqual([]);
   },
   20_000,
+);
+
+test.skipIf(process.platform !== "linux")(
+  "SIGKILL reports a stopped permission worker and apply prunes its descriptor",
+  async () => {
+    await adapter(peer);
+    const { sessionId } = await json([
+      ...dispatch,
+      "--request-id",
+      randomUUID(),
+      "--permission-mode",
+      "caller",
+      "--prompt",
+      "caller permission",
+    ]);
+    const [name] = await readdir(join(home, "sessions"));
+    const record = Bun.file(join(home, "sessions", name));
+    const { owner, session } = await record.json();
+    expect(session.id).toBe(sessionId);
+    expect(await realpath(`/proc/${owner.pid}/cwd`)).toBe(home);
+    const list = ["sessions", "permissions", sessionId];
+    const prune = ["sessions", "prune", "--mine", "--older-than", "1d"];
+    const descriptors = join(home, "permissions");
+    try {
+      expect((await json([...list, "--wait"])).requests).toHaveLength(1);
+      await json([...prune, "--apply"]);
+      expect(await readdir(descriptors)).toHaveLength(1);
+    } finally {
+      if (!(await ownerIsDead(owner))) process.kill(owner.pid, "SIGKILL");
+    }
+    const deadline = Date.now() + 5000;
+    while (!(await ownerIsDead(owner)) && Date.now() < deadline)
+      await delay(25);
+    expect(await ownerIsDead(owner)).toBe(true);
+
+    // Older caller-permission workers wrote the same descriptor without
+    // saving permissionMode in the session record.
+    const stored = await record.json();
+    delete stored.session.permissionMode;
+    await Bun.write(record, JSON.stringify(stored));
+
+    await json(prune);
+    await json([
+      ...prune.slice(0, 2),
+      "--dispatcher",
+      "other",
+      ...prune.slice(3),
+      "--apply",
+    ]);
+    expect(await readdir(descriptors)).toHaveLength(1);
+    const reply = await run(list);
+    expect(reply.code).toBe(1);
+    expect(reply.err).toBe("taube: The session worker is no longer running.\n");
+    expect((await json([...prune, "--apply"])).deletedCount).toBe(0);
+    expect(await readdir(descriptors)).toEqual([]);
+    expect(await readdir(join(home, "sessions"))).toContain(name);
+  },
+  45_000,
 );
 
 test.each(["cancel", "deny_always", "deny"])(

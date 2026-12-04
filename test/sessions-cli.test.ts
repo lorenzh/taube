@@ -480,9 +480,9 @@ test("two conversations share a dispatcher and its request namespace", async () 
   expect(duplicate.err).toContain("already exists for this dispatcher");
 }, 60_000);
 
-test("caller filter flags are paired and exclusive on list and turns", async () => {
+test("caller filter flags are paired and exclusive on list, turns and wait", async () => {
   const pair = ["--caller-harness", "claude", "--caller-session-id", "alpha"];
-  for (const command of [["list"], ["turns", "session"]]) {
+  for (const command of [["list"], ["turns", "session"], ["wait", "session"]]) {
     for (const [flags, error] of [
       [["--caller-harness", "claude"], "together"],
       [["--caller-session-id", "alpha"], "together"],
@@ -504,7 +504,6 @@ test("caller filter flags are paired and exclusive on list and turns", async () 
   }
   for (const command of [
     ["watch", "--once"],
-    ["wait", "session"],
     ["send", "session", "--prompt", "text"],
     ["prune", "--older-than", "30d"],
   ]) {
