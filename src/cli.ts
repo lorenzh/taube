@@ -52,7 +52,7 @@ const help = `Usage:
   taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]
   taube sessions turns (ID | --request-id NAME) [--watch] ${readScopeUsage}
   taube sessions turns --alias NAME [--watch] [--dispatcher ID | --mine | --all] ${fallbackUsage}
-  taube sessions wait [ID ...] [--request-id NAME ...] [--alias NAME ...] [--dispatcher ID | --mine | --all] [--any] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result] [${callerPair}]
+  taube sessions wait [ID ...] [--request-id NAME ...] [--alias NAME ...] ${readScopeUsage} [--any] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result]
   taube sessions watch [--id ID | --request-id NAME | --alias NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS] [${callerPair}]
   taube sessions permissions ID [--wait] [--include-action] [--dispatcher ID] ${fallbackUsage}
   taube sessions permission ID REQUEST_ID (--option OPTION_ID | --cancel) [--dispatcher ID] ${fallbackUsage}
@@ -103,7 +103,7 @@ unanswered permission requests exit nonzero.
   --accept-edits  Request the agent's advertised acceptEdits mode before sending the prompt.
   --dispatcher ID  Group dispatches and scope request IDs and session lookups.
   --caller-harness NAME --caller-session-id ID
-                   Read-only scope for sessions list and sessions turns. Selects the recorded caller across dispatchers.
+                   Read-only scope for sessions list, turns and wait. Selects the recorded caller across dispatchers.
                    Caller fallback for dispatch, resume, continue, permission commands and alias selectors.
                    Try without these flags first. If detection fails, supply the calling harness and conversation ID.
   --mine           Select sessions started by the current dispatcher (default).

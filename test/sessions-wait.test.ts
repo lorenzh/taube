@@ -150,6 +150,37 @@ async function runWait(
   return { code, out: await stdout.text(), err: await stderr.text() };
 }
 
+test("wait selects session IDs and request IDs by the recorded caller", async () => {
+  const caller = {
+    source: "provided" as const,
+    host: "claude",
+    conversationId: "fixture-owner",
+  };
+  const own = await startSession("codex", home, "project", undefined, {
+    caller,
+    requestId: "review",
+  });
+  const foreign = await completedRequest("review", "mine");
+  await own.finish("completed", 0);
+
+  const pair = [
+    "--caller-harness",
+    caller.host,
+    "--caller-session-id",
+    caller.conversationId,
+  ];
+  const [byId, byRequest, excluded] = await Promise.all([
+    runWait([own.id, ...pair]),
+    runWait(["--request-id", "review", ...pair]),
+    runWait([foreign, ...pair]),
+  ]);
+  expect(byId).toMatchObject({ code: 0, err: "" });
+  expect(JSON.parse(byId.out).sessions).toMatchObject([{ id: own.id }]);
+  expect(byRequest).toEqual(byId);
+  expect(excluded).toMatchObject({ code: 1, out: "" });
+  expect(excluded.err).toContain("not found in the selected scope");
+});
+
 test("the CLI prints one JSON result and reports scope, selector and timeout errors", async () => {
   const done = await completedRequest("ready", "mine");
   const [success, conflict, empty, unknown, invalidTimeout, timedOut] =
