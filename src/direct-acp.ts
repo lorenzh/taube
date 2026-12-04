@@ -217,6 +217,7 @@ export async function runDirectAcp(
       followUps,
       journal,
       options,
+      !onRegistered,
       permissions,
     );
   } catch (error) {
@@ -317,6 +318,7 @@ async function runAdapter(
   followUps: FollowUpQueue,
   journal: TurnJournal,
   { acceptEdits, resume }: Pick<DirectOptions, "acceptEdits" | "resume">,
+  foreground: boolean,
   permissions?: CallerPermissions,
 ): Promise<Outcome> {
   signal.throwIfAborted();
@@ -491,7 +493,7 @@ async function runAdapter(
           !signal.aborted &&
           !permissionDenied
         ) {
-          const optionId = await permissions.request(
+          const decision = permissions.request(
             tools.describe(
               params.sessionId,
               params.toolCall,
@@ -504,19 +506,30 @@ async function runAdapter(
               claudeShellInput,
             ),
           );
-          if (
-            optionId !== undefined &&
-            !finished &&
-            !signal.aborted &&
-            !requestSignal.aborted &&
-            !permissionDenied
-          ) {
-            const kind = params.options.find(
-              (option) => option.optionId === optionId,
-            )?.kind;
-            if (kind === "reject_once" || kind === "reject_always")
-              permissionRejected = summary;
-            return { outcome: { outcome: "selected", optionId } };
+          if (decision) {
+            if (foreground)
+              console.error(
+                `taube: permission pending. Run: taube sessions permissions ${record.id}`,
+              );
+            const pending = record.setPermissionPending(true);
+            if (pending) persist(pending);
+            const optionId = await decision;
+            const settled = record.setPermissionPending(permissions.hasPending);
+            if (settled) persist(settled);
+            if (
+              optionId !== undefined &&
+              !finished &&
+              !signal.aborted &&
+              !requestSignal.aborted &&
+              !permissionDenied
+            ) {
+              const kind = params.options.find(
+                (option) => option.optionId === optionId,
+              )?.kind;
+              if (kind === "reject_once" || kind === "reject_always")
+                permissionRejected = summary;
+              return { outcome: { outcome: "selected", optionId } };
+            }
           }
         }
         permissionDenied ??= summary;
