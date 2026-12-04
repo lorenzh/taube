@@ -932,7 +932,14 @@ export async function showSessions(args: string[], help: string) {
             )
           ).id;
     return streamJson((signal) =>
-      watchSessions({ dispatcher, status, id, once: values.once, signal }),
+      watchSessions({
+        dispatcher,
+        status,
+        id,
+        once: values.once,
+        signal,
+        exitOnFinish: values.id !== undefined,
+      }),
     );
   }
   if (requestId !== undefined)

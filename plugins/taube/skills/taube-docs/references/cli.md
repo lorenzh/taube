@@ -243,7 +243,9 @@ taube sessions watch --request-id tests --once  # Select a registered job by nam
 
 With `--once`, the command waits silently, prints one matching status event, and exits. With `--id`, a session that already finished returns its outcome immediately. Use the Taube `id` from `sessions`. The usual `--dispatcher ID`, `--all`, and `--status` filters also apply. Read `session.status` and `session.exitCode` for the dispatch outcome. The watch command’s own exit code reports whether it delivered the event successfully.
 
-A shell tool that returns output only when a command exits can use `--once`. A tool that consumes streaming stdout can use the continuous form. The watcher reports the latest observed state, so a short dispatch may first appear as finished. Stop a continuous watch with Ctrl-C.
+When the selected session finishes, a continuous watch with `--id` exits with code 0. Only if the final record matches `--status` does the watch print it. A matching final record appears in the initial snapshot or a status event.
+
+A shell tool that returns output only when a command exits can use `--once`. A tool that consumes streaming stdout can use the continuous form. The watcher reports the latest observed state, so a short dispatch may first appear as finished. Press Ctrl-C to stop a watch early.
 
 ## Inspect a conversation
 

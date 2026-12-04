@@ -141,6 +141,57 @@ test("watch --once emits the registered terminal session and enforces dispatcher
   }
 }, 25_000);
 
+test.each(["completed", "running"] as const)(
+  "continuous watch --id exits when the session starts %s",
+  async (status) => {
+    const finishedAt = "2026-01-01T00:00:01.000Z";
+    const session: SessionRecord = {
+      id: crypto.randomUUID(),
+      acpSessionId: "fixture",
+      target: "codex",
+      cwd: workspace,
+      dispatcher: "owner",
+      status,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      finishedAt: status === "completed" ? finishedAt : null,
+      exitCode: status === "completed" ? 0 : null,
+      selection: {
+        requested: { model: null, effort: null },
+        confirmed: { model: null, effort: null },
+      },
+    };
+    const directory = join(home, "state", "sessions");
+    const path = join(directory, `${session.id}.json`);
+    await mkdir(directory, { recursive: true });
+    await writeFile(path, JSON.stringify({ session }));
+
+    const watching = await startCli([...watch, "--id", session.id], "owner");
+    const snapshot = { type: "snapshot", sessions: [session] };
+    const expected: unknown[] = [snapshot];
+    if (status === "running") {
+      const initial = await waitForOutput(watching, (out) =>
+        out.includes("\n"),
+      );
+      expect(JSON.parse(initial)).toEqual(snapshot);
+      const completed = {
+        ...session,
+        status: "completed",
+        finishedAt,
+        exitCode: 0,
+      };
+      const temporary = `${path}.tmp`;
+      await writeFile(temporary, JSON.stringify({ session: completed }));
+      await rename(temporary, path);
+      expected.push({ type: "status", session: completed });
+    }
+
+    const { status: code, out, err } = await result(watching);
+    expect(lines(out).map((line) => JSON.parse(line))).toEqual(expected);
+    expect({ code, err }).toEqual({ code: 0, err: "" });
+  },
+  25_000,
+);
+
 test("continuous watch emits metadata-only changes including the ACP session ID", async () => {
   const session = {
     id: crypto.randomUUID(),
