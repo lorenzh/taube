@@ -24,6 +24,7 @@ import {
   distribution,
   isManifest,
   type Manifest,
+  object,
   pinnedPackage,
 } from "./registry.ts";
 
@@ -173,7 +174,7 @@ export async function registrations() {
       .filter(
         (entry) => entry.isDirectory() && /^[a-z][a-z0-9-]*$/.test(entry.name),
       )
-      .map((entry) => registration(entry.name)),
+      .map((entry) => registrationForListing(entry.name)),
   );
   return records.filter((record) => record !== undefined);
 }
@@ -188,36 +189,79 @@ export type Registration = {
   id: string;
   manifest?: Manifest;
   installation?: Installation;
+  configError?: string;
 };
 
-export async function registration(
+function isInstallation(value: unknown): value is Installation {
+  if (!object(value)) return false;
+  const { command, args, env, version, binDirectory } = value;
+  return (
+    typeof command === "string" &&
+    isAbsolute(command) &&
+    !command.includes("\0") &&
+    Array.isArray(args) &&
+    args.every((arg) => typeof arg === "string" && !arg.includes("\0")) &&
+    object(env) &&
+    Object.entries(env).every(
+      ([key, val]) =>
+        key &&
+        !/[=\0]/.test(key) &&
+        typeof val === "string" &&
+        !val.includes("\0"),
+    ) &&
+    typeof version === "string" &&
+    (binDirectory === undefined ||
+      (typeof binDirectory === "string" && !binDirectory.includes("\0")))
+  );
+}
+
+export async function registrationForListing(
   id: string,
 ): Promise<Registration | undefined> {
+  let source: string;
   try {
-    const record = JSON.parse(await readFile(receiptPath(id), "utf8"));
-    if (isManifest(record?.manifest) && record.manifest.id === id)
+    source = await readFile(receiptPath(id), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    return {
+      id,
+      configError: `Could not read adapter registration for ${id}.`,
+    };
+  }
+  const invalid = {
+    id,
+    configError: `Invalid adapter registration for ${id}.`,
+  };
+  let record: unknown;
+  try {
+    record = JSON.parse(source);
+  } catch {
+    return invalid;
+  }
+  if (object(record)) {
+    if (isManifest(record.manifest) && record.manifest.id === id) {
+      if (
+        record.installation !== undefined &&
+        !isInstallation(record.installation)
+      )
+        return { ...invalid, manifest: record.manifest };
       return {
         id,
         manifest: record.manifest,
         installation: record.installation,
       };
+    }
     // Early private installs saved just their resolved launcher.
-    if (
-      record &&
-      !record.manifest &&
-      typeof record.command === "string" &&
-      isAbsolute(record.command) &&
-      typeof record.version === "string" &&
-      Array.isArray(record.args) &&
-      record.args.every((arg: unknown) => typeof arg === "string") &&
-      record.env &&
-      typeof record.env === "object"
-    )
+    if (!record.manifest && isInstallation(record))
       return { id, installation: record };
-    throw new Error(`Invalid adapter registration for ${id}.`);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
+  return invalid;
+}
+
+export async function registration(id: string) {
+  const record = await registrationForListing(id);
+  if (record?.configError) throw new Error(record.configError);
+  return record;
 }
 async function saveRegistration(record: {
   manifest: Manifest;
@@ -235,8 +279,8 @@ async function saveRegistration(record: {
 }
 
 export async function addAdapter(manifest: Manifest) {
-  const current = await registration(manifest.id);
-  if (!isDeepStrictEqual(current?.manifest, manifest)) {
+  const current = await registrationForListing(manifest.id);
+  if (current?.configError || !isDeepStrictEqual(current?.manifest, manifest)) {
     const sameLauncher =
       current?.manifest?.version === manifest.version &&
       isDeepStrictEqual(current.manifest.distribution, manifest.distribution);

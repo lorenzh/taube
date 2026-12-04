@@ -151,7 +151,7 @@ async function showSurfaces(args: string[]) {
     console.log(JSON.stringify({ caller: probeCaller(process.env) }));
     return 0;
   }
-  const target = await findTarget(positionals[0]);
+  const target = await findTarget(positionals[0], { forListing: true });
   if (positionals.length === 1 && values.models && !target)
     throw new Error(
       "Unknown local target. Browse taube surfaces --registry, then run taube adapters add <id>.",
@@ -234,8 +234,12 @@ async function main([command, targetId, ...args]: string[]) {
       throw new Error("Invalid registry ID.");
     const id =
       builtinTargets.find((t) => t.id === requested)?.registryId ?? requested;
-    const { registration, addAdapter, install } = await import("./install.ts");
-    let entry = adding ? undefined : (await registration(id))?.manifest;
+    const { registrationForListing, addAdapter, install } = await import(
+      "./install.ts"
+    );
+    let entry = adding
+      ? undefined
+      : (await registrationForListing(id))?.manifest;
     if (!entry) {
       const { catalog } = await import("./registry.ts");
       const index = await catalog();

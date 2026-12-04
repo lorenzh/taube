@@ -279,6 +279,8 @@ The three IDs above retain local launcher support offline. When an unregistered 
 
 For the effective launch method and native mode IDs, see [Surface discovery](discovery-notes.md). Each `surfaces` entry includes the target ID, launcher profile, and launcher command. `launcher.onPath` reports whether that executable is on `PATH`. `effortOption` names the adapter setting. Taube checks model IDs and effort values against the options the adapter advertises for the session. A confirmed model such as `opus` identifies the selected adapter option. When Claude supplies a single concrete model ID in the completed turn’s structured ACP usage metadata, `reportedModel` records it separately. The foreground JSON and session record expose the last completed turn’s value, and `sessions turns` retains each turn’s value. Other adapters, older records and ambiguous model attribution omit this optional field.
 
+If an adapter receipt is malformed, the target entry reports `launcher.source` as `"unavailable"` and includes `configError` with a diagnostic such as `Invalid adapter registration for example-acp.` The listing still exits with code 0. With `--models`, the affected entry also includes `modelIds: null` and the same diagnostic in `modelError`.
+
 To see which models each target advertises for a workspace, run:
 
 ```sh

@@ -37,6 +37,8 @@ Run `taube auth check claude` to refresh Claude’s login status. Authentication
 
 Run `taube surfaces` to discover local adapters, including registry launchers already on PATH. Listing inspects files without starting candidates. For example, an installed OpenCode can be probed directly with `taube surfaces opencode --models`.
 
+If an adapter receipt is malformed, `surfaces` and `surfaces --models` still list the targets and exit successfully. The affected entry has `launcher.source` set to `"unavailable"` and a `configError` describing the receipt problem.
+
 Run `taube surfaces --registry` to browse the full stable ACP Registry. Run `taube adapters add opencode` to save its current entry and launcher arguments. The saved entry remains available offline. If you also need the executable, run `taube install opencode binary`. For an npm distribution, use a command such as `taube install pi-acp npx`. For `dispatch codex` and `dispatch claude`, Taube can run the deployed pinned adapter through npx when there is no local launcher or registration.
 
 To override a registry launcher or add an unlisted adapter, save a literal argument array like this in `config.json` in the directory printed by `taube --print-home` (normally `~/.taube`).
