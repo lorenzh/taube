@@ -603,6 +603,91 @@ test("pinning and refreshing keep the configured launcher and alias", async () =
   });
 });
 
+test.skipIf(process.platform === "win32")(
+  "pinning and refreshing keep UVX overrides and update catalog defaults",
+  async () => {
+    const runner = join(dir, "uvx");
+    await symlink(process.execPath, runner);
+    process.env.PATH = dir;
+
+    const first = {
+      ...fixture,
+      distribution: {
+        uvx: {
+          package: "example-acp==1.2.3",
+          args: ["--catalog"],
+          env: { CATALOG: "old", OVERRIDE: "catalog" },
+        },
+      },
+    };
+    await index(first);
+    await userOverlay({
+      id: first.id,
+      distribution: {
+        uvx: { args: ["--configured", ""], env: { OVERRIDE: "custom" } },
+      },
+    });
+
+    async function expectLaunch(version: string, catalogEnv: string) {
+      const target = await findTarget(first.id, { required: true });
+      if (!target) throw new Error("Missing pinned target");
+      const { source, command, args, launcher } = await resolveAdapter(
+        target,
+        dir,
+      );
+      expect({ source, command, args, defaults: launcher.defaults }).toEqual({
+        source: "uvx",
+        command: runner,
+        args: [
+          "--from",
+          `example-acp==${version}`,
+          "example-acp",
+          "--configured",
+          "",
+        ],
+        defaults: { CATALOG: catalogEnv, OVERRIDE: "custom" },
+      });
+    }
+
+    await expectLaunch("1.2.3", "old");
+    await invoke("registry", "add", first.id);
+    await expectLaunch("1.2.3", "old");
+
+    await index({
+      ...first,
+      version: "2.0.0",
+      distribution: {
+        uvx: {
+          package: "example-acp==2.0.0",
+          args: ["--updated"],
+          env: { CATALOG: "new", OVERRIDE: "updated" },
+        },
+      },
+    });
+    await expectLaunch("1.2.3", "old");
+    expect(await invoke("adapters", "add", first.id)).toEqual({
+      id: first.id,
+      version: "2.0.0",
+    });
+    await expectLaunch("2.0.0", "new");
+  },
+);
+
+test("refreshing keeps an explicitly overridden package version", async () => {
+  const distribution = { npx: { package: "example-acp@1.2.2" } };
+  await userOverlay({ id: fixture.id, version: "1.2.2", distribution });
+
+  for (const agent of [fixture, nextRelease]) {
+    await index(agent);
+    expect(await invoke("registry", "add", fixture.id)).toEqual({
+      id: fixture.id,
+      version: "1.2.2",
+    });
+    const target = await findTarget(fixture.id);
+    expect(target?.manifest?.distribution.npx).toMatchObject(distribution.npx);
+  }
+});
+
 test.each(["manifest only", "installed", "add then remove"])(
   "registry remove clears a v0.2.0 receipt pin (%s)",
   async (kind) => {

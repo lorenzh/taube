@@ -39,6 +39,11 @@ function literalArgv(value: unknown): value is [string, ...string[]] {
   );
 }
 
+type PinOverrides = {
+  distribution: Manifest["distribution"];
+  version?: string;
+};
+
 type TaubeFields = {
   aliases?: string[];
   profiles?: string[];
@@ -47,6 +52,7 @@ type TaubeFields = {
   agentInfoNames?: string[];
   paths?: string[];
   argv?: [string, ...string[]];
+  pinOverrides?: PinOverrides;
 };
 
 export type RegistryEntry = Manifest & { "x-taube"?: TaubeFields };
@@ -87,7 +93,7 @@ function stringMap(value: unknown) {
 
 function validTaubeFields(value: unknown): value is TaubeFields {
   if (!object(value)) return false;
-  const { aliases, argv, envFromPath, paths } = value;
+  const { aliases, argv, envFromPath, paths, pinOverrides } = value;
   return (
     (aliases === undefined ||
       (strings(aliases) &&
@@ -98,6 +104,14 @@ function validTaubeFields(value: unknown): value is TaubeFields {
       (strings(paths) &&
         paths.every((path) => isAbsolute(path) || /^~[/\\]./.test(path)))) &&
     (envFromPath === undefined || stringMap(envFromPath)) &&
+    (pinOverrides === undefined ||
+      (object(pinOverrides) &&
+        Object.keys(pinOverrides).every(
+          (key) => key === "distribution" || key === "version",
+        ) &&
+        object(pinOverrides.distribution) &&
+        (pinOverrides.version === undefined ||
+          typeof pinOverrides.version === "string"))) &&
     ["profiles", "quirks", "agentInfoNames"].every(
       (key) => value[key] === undefined || strings(value[key]),
     )
@@ -212,6 +226,31 @@ function applyPatch(
   const entry = mergeFields(base, patch) as RegistryEntry;
   if (full) entry.distribution = patch.distribution as Manifest["distribution"];
   return entry;
+}
+
+function refreshPin(
+  entry: RegistryEntry,
+  fields: TaubeFields | undefined,
+  partial: Record<string, unknown> | undefined,
+): RegistryEntry {
+  const distribution = partial?.distribution;
+  // Keep the explicit patch so a later refresh can replace inherited values.
+  const overrides =
+    fields?.pinOverrides ??
+    (object(distribution)
+      ? {
+          distribution,
+          ...(typeof partial?.version === "string" && {
+            version: partial.version,
+          }),
+        }
+      : undefined);
+  if (overrides)
+    return {
+      ...applyPatch(entry, overrides),
+      "x-taube": { ...fields, pinOverrides: overrides },
+    };
+  return fields ? { ...entry, "x-taube": fields } : entry;
 }
 
 function applyBundled(manifest: Manifest, official: boolean): RegistryEntry {
@@ -370,6 +409,7 @@ function mergeRegistry(
     errors,
     userEntries,
     official,
+    patches,
     registered(manifest: Manifest) {
       const userPatch = patches.get(manifest.id);
       const base = applyBundled(
@@ -490,15 +530,20 @@ export async function editRegistry(
       const { unknownTarget } = await import("./targets.ts");
       throw await unknownTarget(requested, index);
     }
-    const fields = local ? undefined : index.agents.get(id)?.["x-taube"];
-    const pin = fields ? { ...entry, "x-taube": fields } : entry;
+    const pin =
+      local ??
+      refreshPin(
+        entry,
+        index.agents.get(id)?.["x-taube"],
+        index.userEntries.has(id) ? undefined : index.patches.get(id),
+      );
     if (!isFullEntry(pin)) throw new Error(`Invalid registry entry for ${id}.`);
     next.push(pin);
     const effective = mergeRegistry(base, next);
     const error = effective.errors.get(id);
     if (error) throw new Error(error);
     await save(next, id, effective.aliases);
-    return { id, version: entry.version };
+    return { id, version: pin.version };
   });
 
   async function save(
