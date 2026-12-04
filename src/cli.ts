@@ -57,7 +57,7 @@ const help = `Usage:
   taube sessions wait (ID ... [--request-id NAME ...] | --request-id NAME ...) [--alias NAME ...] ${readScopeUsage} ${waitOptionsUsage}
   taube sessions wait --alias NAME [--alias NAME ...] [--dispatcher ID | --mine | --all] ${fallbackUsage} ${waitOptionsUsage}
   taube sessions watch [--id ID | --request-id NAME | --alias NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS] [${callerPair}]
-  taube sessions permissions ID [--wait] [--include-action] [--dispatcher ID] ${fallbackUsage}
+  taube sessions permissions ID [--wait] [--include-action] [--report-finished] [--dispatcher ID] ${fallbackUsage}
   taube sessions permission ID REQUEST_ID (--option OPTION_ID | --cancel) [--dispatcher ID] ${fallbackUsage}
   taube sessions send (ID | --request-id NAME | --alias NAME) [--prompt TEXT | --prompt-file FILE] [--dispatcher ID | --mine | --all] [${callerPair}]
   taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}
@@ -75,7 +75,7 @@ install prepares one registry distribution for future dispatches.
 surfaces --caller prints the caller detected in this shell, or an unknown caller.
 auth check queries one ACP adapter and records its login status.
 sessions lists the current dispatcher's sessions and their recorded callers as JSON.
-sessions prune previews terminal sessions by recorded finish time. With --apply, it deletes their local records and transcripts.
+sessions prune previews terminal sessions by recorded finish time. With --apply, it deletes their local records and transcripts. It also removes stale permission descriptors in the selected dispatcher scope.
 sessions turns prints one session's prompts and responses. With --watch, it streams snapshots until the session finishes.
 sessions wait prints a single JSON result after all selected sessions finish by default.
 sessions resume loads a completed run for a follow-up prompt.
@@ -84,6 +84,7 @@ sessions stop prints a stopping receipt when the runner accepts cancellation. Th
 sessions permissions --wait returns pending requests as soon as one arrives, or an empty list after 15s.
 Every pending request includes a description of what needs approval.
 --include-action also includes a structured shell or edit payload when supported.
+--report-finished returns {"finished":true} when the channel has closed and the job is known to have finished in this scope.
 sessions compact queues the adapter's advertised /compact command. Match the receipt's messageId to its turn in sessions turns output to check completion.
 dispatch starts a conversation or sends a follow-up with --session or --alias.
 Assistant text streams to stdout. Diagnostics go to stderr. Partial turns and

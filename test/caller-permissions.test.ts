@@ -32,7 +32,7 @@ test("unanswered permission expires and rejects late selection", async () => {
       requestId: entry.requestId,
       optionId: "yes",
     }),
-  ).toBeUndefined();
+  ).toEqual({ error: "unknown_request" });
   expect(broker.handle({ action: "list" })).toEqual({ requests: [] });
 });
 
