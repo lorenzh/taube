@@ -37,7 +37,9 @@ Run `taube auth check <target>` for any target Taube can dispatch to, for exampl
 
 Run `taube surfaces` to discover local adapters. Taube checks PATH, then `~/.<bin>/bin/<bin>`, `~/.local/bin/<bin>` and any absolute or home-relative paths in the registry entry's `x-taube.paths` array. The standard user-directory candidates use `.exe` on Windows. If registry entries share an executable, only the registry ID that matches its name can auto-detect it. Listing inspects files without starting candidates. For example, an installed OpenCode can be probed directly with `taube surfaces opencode --models`.
 
-Each local surface reports `availability` and, when known, `registryVersion` and `installedVersion`. The values are `installed` for a usable local launcher, `npx` or `uvx` when an npm or uvx distribution can run with tools on PATH, `install-required` when a local install or runner is needed, and `unsupported-platform` when the entry has no distribution for the host. `launcher.verified` is false for off-PATH discoveries and standalone executables matched to an npm bin name. If a candidate fails ACP initialization, Taube reports its path and the launcher override settings.
+Each local surface reports `availability` and, when known, `registryVersion` and `installedVersion`. With `installed`, Taube selected a local launcher. An explicit worktree override can name a missing executable. Check `modelError` after a model probe. Resolution errors happen before dispatch registers a session. A launcher that resolves and then fails to spawn can leave a failed record.
+
+The other availability values are `npx` or `uvx` when the required runner is on PATH, `install-required` when a local install or runner is needed, and `unsupported-platform` when the entry has no distribution for the host. `launcher.verified` is false for off-PATH discoveries and standalone executables matched to an npm bin name. If a PATH candidate fails ACP initialization, Taube reports its path and the launcher override settings.
 
 If an adapter receipt is malformed, `surfaces` and `surfaces --models` still list the targets and exit successfully. The affected entry has `launcher.source` set to `"unavailable"` and a `configError` describing the receipt problem.
 
@@ -179,6 +181,8 @@ This path requires Claude Code terminal mods (tested with 2.1.335). Codex expose
 
 If the caller selects a reject option and the adapter ends that turn with `cancelled`, Taube records a failed run with exit code 1 and `failure.code: "permission_rejected"`. An adapter can also continue after a rejection and finish normally. An explicit `taube sessions stop` still records an interruption with exit code 130.
 
+Taube writes its own notices to stderr and buffers adapter stderr separately. On adapter failures, it can print the last 8 KiB. It discards buffered adapter output when it denies a permission request or interrupts a dispatch. Set `TAUBE_DEBUG=1` to stream adapter stderr live during foreground dispatch and auth checks.
+
 ## Documentation
 
 | Guide | What it covers |
@@ -186,6 +190,6 @@ If the caller selects a reject option and the adapter ends that turn with `cance
 | [Installation](plugins/taube/skills/taube-docs/references/installation.md) | npm, GitHub, native host plugins and standalone skills |
 | [CLI reference](plugins/taube/skills/taube-docs/references/cli.md) | Commands and flags, streams and structured output, authentication, permissions, and exit codes |
 | [Session coordination](plugins/taube/skills/taube-docs/references/cli.md#coordinate-parallel-dispatches) | Detached jobs, dispatcher scopes, follow-ups, and waiting for results |
-| [Development](docs/development.md) | Local checks, plugin integration tests, and releases |
+| [Development](https://github.com/lorenzh/taube/blob/main/docs/development.md) | Local checks, plugin integration tests, and releases |
 
 [MIT license](LICENSE)

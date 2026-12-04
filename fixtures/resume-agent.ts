@@ -37,6 +37,30 @@ const options = [
     options: [{ value: "deep thought", name: "Deep" }],
   },
 ];
+const selectionFixture = mode?.startsWith("selection");
+let model = "fixture/default";
+let effort = "low";
+function selectionOptions() {
+  const effortValues =
+    model === "fixture/v1" && mode !== "selection-unsupported"
+      ? ["low", "deep thought"]
+      : ["low"];
+  return [
+    {
+      ...options[0],
+      currentValue: model,
+      options: [
+        { value: "fixture/default", name: "Default" },
+        ...options[0].options,
+      ],
+    },
+    {
+      ...options[1],
+      currentValue: effort,
+      options: effortValues.map((value) => ({ value, name: value })),
+    },
+  ];
+}
 function send(message: object) {
   console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
 }
@@ -64,13 +88,18 @@ for await (const line of createInterface({ input: process.stdin })) {
       result: {
         protocolVersion: 1,
         agentCapabilities:
-          mode === "resume-only"
+          mode === "resume-only" || mode === "selection-resume-only"
             ? { sessionCapabilities: { resume: {} } }
             : { loadSession: mode !== "unsupported" },
       },
     });
   } else if (method === "session/new") {
-    if (mode === "catalog") {
+    if (selectionFixture) {
+      send({
+        id,
+        result: { sessionId: native, configOptions: selectionOptions() },
+      });
+    } else if (mode === "catalog") {
       send({
         method: "session/update",
         params: {
@@ -83,6 +112,35 @@ for await (const line of createInterface({ input: process.stdin })) {
       });
       send({ id, result: { sessionId: native, configOptions: options } });
     } else send({ id, result: { sessionId: native } });
+  } else if (method === "session/set_config_option" && selectionFixture) {
+    const option = selectionOptions().find(
+      (option) => option.id === params.configId,
+    );
+    if (!option?.options.some((choice) => choice.value === params.value))
+      throw new Error("unexpected selection");
+    if (params.configId === "engine") {
+      model = params.value;
+      effort = "low";
+    } else {
+      if (mode === "selection-hang-effort") continue;
+      if (mode === "selection-auth") {
+        send({
+          id,
+          error: { code: -32000, message: "Authentication required" },
+        });
+        continue;
+      }
+      effort = params.value;
+      if (mode === "selection-model-drift") model = "fixture/default";
+    }
+    send({
+      id,
+      result:
+        mode === "selection-no-metadata" ||
+        (mode === "selection-unconfirmed" && params.configId === "depth")
+          ? {}
+          : { configOptions: selectionOptions() },
+    });
   } else if (method === "session/set_config_option" && mode === "catalog") {
     const option = options.find((option) => option.id === params.configId);
     if (!option || params.value !== option.currentValue)
@@ -100,10 +158,40 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else {
       native = params.sessionId;
       chunk("REPLAY");
-      if (mode !== "hold-load") send({ id, result: {} });
+      if (mode === "selection-retained") {
+        model = "fixture/v1";
+        effort = "deep thought";
+        send({
+          method: "session/update",
+          params: {
+            sessionId: native,
+            update: {
+              sessionUpdate: "config_option_update",
+              configOptions: selectionOptions(),
+            },
+          },
+        });
+        send({ id, result: {} });
+      } else if (selectionFixture && mode !== "selection-no-metadata") {
+        send({ id, result: { configOptions: selectionOptions() } });
+      } else if (mode !== "hold-load") send({ id, result: {} });
     }
   } else if (method === "session/prompt") {
     chunk(params.prompt[0].text);
+    if (mode === "selection-change" || mode === "selection-change-fail-turn") {
+      model = "fixture/v1";
+      effort = "deep thought";
+      send({
+        method: "session/update",
+        params: {
+          sessionId: native,
+          update: {
+            sessionUpdate: "config_option_update",
+            configOptions: selectionOptions(),
+          },
+        },
+      });
+    }
     if (params.prompt[0].text === "request permission") {
       permissionPromptId = id;
       send({
@@ -124,7 +212,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       send({
         id,
         result: {
-          stopReason: mode === "fail-turn" ? "max_tokens" : "end_turn",
+          stopReason:
+            mode === "fail-turn" ||
+            mode === "selection-fail-turn" ||
+            mode === "selection-change-fail-turn"
+              ? "max_tokens"
+              : "end_turn",
         },
       });
   } else if (id === "fixture-permission") {

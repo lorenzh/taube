@@ -56,7 +56,8 @@ const help = `Usage:
   taube sessions turns --alias NAME [--watch] [--dispatcher ID | --mine | --all] ${fallbackUsage}
   taube sessions wait (ID ... [--request-id NAME ...] | --request-id NAME ...) [--alias NAME ...] ${readScopeUsage} ${waitOptionsUsage}
   taube sessions wait --alias NAME [--alias NAME ...] [--dispatcher ID | --mine | --all] ${fallbackUsage} ${waitOptionsUsage}
-  taube sessions watch [--id ID | --request-id NAME | --alias NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS] [${callerPair}]
+  taube sessions watch [--id ID | --request-id NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS]
+  taube sessions watch --alias NAME [--once] [--dispatcher ID | --mine | --all] [--status STATUS] ${fallbackUsage}
   taube sessions permissions ID [--wait] [--include-action] [--report-finished] [--dispatcher ID] ${fallbackUsage}
   taube sessions permission ID REQUEST_ID (--option OPTION_ID | --cancel) [--dispatcher ID] ${fallbackUsage}
   taube sessions send (ID | --request-id NAME | --alias NAME) [--prompt TEXT | --prompt-file FILE] [--dispatcher ID | --mine | --all] [${callerPair}]
@@ -78,6 +79,7 @@ sessions lists the current dispatcher's sessions and their recorded callers as J
 sessions prune previews terminal sessions by recorded finish time. With --apply, it deletes their local records and transcripts. It also removes stale permission descriptors in the selected dispatcher scope.
 sessions turns prints one session's prompts and responses. With --watch, it streams snapshots until the session finishes.
 sessions wait prints a single JSON result after all selected sessions finish by default.
+sessions watch --id ID streams live metadata and exits when that run finishes. Use sessions wait --include-result to collect the result.
 sessions resume loads a completed run for a follow-up prompt.
 sessions continue loads a failed or interrupted run. With no prompt or nonblank stdin, it asks the agent to check partial work and finish the task.
 sessions stop prints a stopping receipt when the runner accepts cancellation. The interrupted foreground dispatch exits 130. For a detached job, read status and exitCode from sessions wait or watch.
@@ -87,8 +89,10 @@ Every pending request includes a description of what needs approval.
 --report-finished returns {"finished":true} when the channel has closed and the job is known to have finished in this scope.
 sessions compact queues the adapter's advertised /compact command. Match the receipt's messageId to its turn in sessions turns output to check completion.
 dispatch starts a conversation or sends a follow-up with --session or --alias.
-Assistant text streams to stdout. Foreground adapter failures print recent stderr. Set TAUBE_DEBUG=1 to stream adapter stderr live. Partial turns and
-unanswered permission requests exit nonzero.
+Assistant text streams to stdout. Taube writes its own notices to stderr.
+Foreground adapter failures can print buffered adapter stderr. Permission denials and interruptions discard the buffer.
+Set TAUBE_DEBUG=1 to stream adapter stderr live during foreground dispatch and auth checks.
+Partial turns and unanswered permission requests exit nonzero.
 
   --cwd DIR       Run the adapter in DIR (default: current directory).
   --prompt TEXT   Use TEXT as the instruction. With no input flag, read stdin to EOF (sessions continue skips terminal input).

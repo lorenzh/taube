@@ -10,6 +10,8 @@ npx @losoft/taube surfaces
 
 In scripts, use `npx --yes @losoft/taube` to skip the npm install prompt. See the [CLI reference](cli.md) for dispatch examples and options.
 
+`@losoft/taube@latest` is the stable version. `@losoft/taube@next` points to the last successfully published prerelease from an ordinary push to `main`. Ordinary pushes to `main` attempt to publish `X.Y.Z-next.N` to `next`. Merging the bot's release PR publishes to `latest`. The workflow creates the GitHub Release from the approved notes after verifying the published tarball's integrity on npm.
+
 ## Install standalone skills
 
 Choose `taube-dispatch` to send tasks, `taube-collect` to retrieve results, or `taube-docs` for offline help. List the available skills or install one by name.

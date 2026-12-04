@@ -212,7 +212,11 @@ When a foreground or detached runner records a failure or interruption, the save
 
 Use `--include-final-response` with either wait mode to receive `finalResponse` separately. It contains the final assistant text of the latest successfully completed turn when the adapter supplies a final-answer marker or identifiable assistant messages. Older journals, incomplete turns and adapters without usable message boundaries return `null`. Combine it with `--include-response` when you need both the full streamed reply and the final message. `sessions turns` retains the full conversation.
 
-The dispatch JSON reports `selection.requested` for the caller’s model and effort and `selection.confirmed` for the values the adapter reported. A null value means the corresponding setting was omitted or unreported. This identifies the adapter’s selection, which can be a model alias. Taube verifies requested settings before the first turn of each run. Later turns use the adapter’s current settings, and updates such as an in-session `/model` change are saved in `selection.confirmed`.
+## Choose a model and effort
+
+The dispatch JSON reports `selection.requested` for the requested model and effort and `selection.confirmed` for the values the adapter reported. A null value means the corresponding setting was omitted or unreported. This identifies the adapter’s selection, which can be a model alias. Taube verifies requested settings before the first turn of each run. Later turns use the adapter’s current settings, and updates such as an in-session `/model` change are saved in `selection.confirmed`.
+
+When `sessions resume`, `sessions continue`, or a follow-up to a finished run via `dispatch --session` or `dispatch --alias` loads a native session, Taube uses the source’s last confirmed model and effort as `selection.requested`. It restores the model before the effort and checks the adapter’s reported values before sending the prompt. If it cannot restore and confirm a saved value, the follow-up fails with an error. When Taube records a failed or interrupted restoration, `sessions continue` retries the original requested values. For any setting without a prior confirmation, Taube uses the adapter’s loaded setting.
 
 ## Compact the context of a running session
 
@@ -235,7 +239,9 @@ With `--apply`, Taube also removes permission descriptors for workers it can con
 
 ## Watch sessions
 
-`taube sessions watch` keeps a single command open. By default it watches your own dispatches. It first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. In the continuous watch, a change in status, `acpSessionId`, context window, confirmed model, confirmed effort, or reported model triggers an update. With `--once`, the command returns on the next matching status event. After records are pruned, the watch sends a replacement snapshot. Listing, watching and waiting need only read access. When the observer cannot verify a worker’s process identity, it preserves the recorded state.
+Use `taube sessions wait ID --include-result` to collect the result. Use continuous `taube sessions watch --id ID` for live metadata. It exits when that run finishes.
+
+`taube sessions watch` watches your own dispatches by default. It first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. A continuous watch emits updates for changes to status, `acpSessionId`, `permissionPending`, context window, confirmed model, confirmed effort, or reported model. After records are pruned, the watch sends a replacement snapshot. Listing, watching and waiting need only read access. When the observer cannot verify a worker’s process identity, it preserves the recorded state.
 
 With Claude ACP 0.114.0, `/effort` changes the effort inside the running Claude session, but the adapter does not report that change over ACP. The watch and session record keep the last effort the adapter confirmed.
 
@@ -256,7 +262,7 @@ taube sessions watch --id "$session_id" --once  # Wait for one known Taube sessi
 taube sessions watch --request-id tests --once  # Select a registered job by name
 ```
 
-With `--once`, the command waits silently, prints one matching status event, and exits. With `--id`, a session that already finished returns its outcome immediately. Use the Taube `id` from `sessions`. The usual `--dispatcher ID`, `--all`, and `--status` filters also apply. Read `session.status` and `session.exitCode` for the dispatch outcome. The watch command’s own exit code reports whether it delivered the event successfully.
+With `--once`, the command waits silently, prints one matching status event, and exits. With `--id`, a finished session returns immediately when it matches the filter. If its terminal status cannot match the filter, the command exits with an error. Use the Taube `id` from `sessions`. The usual `--dispatcher ID`, `--all`, and `--status` filters also apply. The caller pair is available only for `--alias` lookup. Read `session.status` and `session.exitCode` for the dispatch outcome. The watch command’s own exit code reports whether it delivered the event successfully.
 
 When the selected session finishes, a continuous watch with `--id` exits with code 0. Only if the final record matches `--status` does the watch print it. A matching final record appears in the initial snapshot or a status event.
 
@@ -335,7 +341,7 @@ A configured `x-taube.argv` supplies the launcher. Otherwise Taube checks `.acpx
 
 When no local launcher is available for an npm distribution, the first dispatch, auth check or model probe runs npm and writes a receipt under `~/.taube/adapters/ID`. Later launches execute the installed bin directly from the version directory. The install prints a short progress line on stderr. On Windows Taube uses `npx --yes --package SPEC -- BIN` with the registry arguments. For Python distributions Taube uses `uvx --from NAME==VERSION TOOL` with the registry arguments and requires uvx on PATH. Binary-only distributions require an explicit `taube install ID binary`.
 
-If Taube cannot resolve a launcher, dispatch exits with an error before writing a session record.
+If Taube cannot resolve a launcher, dispatch exits with an error before writing a session record. A launcher that resolves and then fails to spawn can leave a failed record.
 
 Taube keeps the receipt’s version across registry updates and overlay edits. Run `taube install ID npx` to install the selected version. New session records store their resolved launcher so follow-ups continue with the same command and arguments after an update. Records without a launcher use the current target resolution. Taube keeps the historical `codex`, `claude` and `grok` IDs in records and auth caches.
 
@@ -349,7 +355,7 @@ Each target includes an `availability` value. `registryVersion` is the current r
 
 | Availability | Meaning |
 | --- | --- |
-| `installed` | A local launcher was resolved. |
+| `installed` | Taube selected a local launcher. An explicit worktree override can name a missing executable. |
 | `npx` or `uvx` | The necessary tool is on PATH. Taube uses npm on Linux and macOS, npx on Windows, and uvx for Python packages. |
 | `install-required` | An adapter or its runner needs to be installed or configured. |
 | `unsupported-platform` | The entry has no distribution for this platform. |
@@ -366,7 +372,7 @@ To see which models each target advertises for a workspace, run:
 npx @losoft/taube surfaces --models --cwd "$PWD"
 ```
 
-With `--models`, Taube resolves the same launcher as dispatch, including first-use installation, and opens an ACP session to read its model options. To probe a single target, use `taube surfaces ID --models`. Model probes send no prompt and create no Taube dispatch record. Each adapter has up to 15 seconds after launcher resolution to report its models. The working directory and launcher overrides follow the same rules as `dispatch`. Copy an ID from the target’s `modelIds` array into `dispatch <target> --model ID`. An empty array means the adapter advertised an empty list. A `null` value comes with a `modelError` explaining why the list is unavailable. The other targets still return their results.
+With `--models`, Taube resolves the same launcher as dispatch, including first-use installation, and opens an ACP session to read its model options. To probe a single target, use `taube surfaces ID --models`. Model probes send no prompt and create no Taube dispatch record. Each adapter has up to 15 seconds after launcher resolution to report its models. The working directory and launcher overrides follow the same rules as `dispatch`. Copy an ID from the target’s `modelIds` array into `dispatch <target> --model ID`. An empty array means the adapter advertised an empty list. If `modelIds` is `null`, check `modelError` for the reason. The other targets still return their results.
 
 ## Authentication and permissions
 
@@ -399,11 +405,11 @@ taube dispatch codex --detach --permission-mode caller --prompt "Review the samp
 taube sessions permissions "$session_id" --wait
 ```
 
-For a detached dispatch, use the Taube `sessionId` from the registration receipt. A foreground dispatch prints `taube sessions permissions ID` to stderr once per pending request. In JSON mode, stdout still carries a single result.
+A foreground dispatch prints `taube sessions permissions ID` to stderr once per pending request. Treat the printed command as shorthand. Reuse the original Taube home, caller host, conversation ID and dispatcher for each permission command. Repeat any explicit dispatcher or caller flags from dispatch. The local OS account controls access to the channel credentials. In JSON mode, stdout still carries a single result.
+
+For a detached dispatch, use the Taube `sessionId` from the registration receipt. Watch for `permissionPending: true` with `taube sessions watch --id ID` or poll with `taube sessions permissions ID --wait`.
 
 While a request awaits a decision, the `sessions list`, `sessions watch` and `sessions turns` views show `permissionPending: true`. When no requests remain, Taube omits the field.
-
-Use the same caller host, conversation ID, dispatcher and Taube home for each command. Repeat any explicit dispatcher or caller flags from dispatch. The local OS account controls access to the channel credentials.
 
 Without `--wait`, the list returns immediately. With `--wait`, it returns a pending request list or an empty list after 15 seconds. Each entry contains an opaque `requestId`, the offered option IDs and kinds, `toolTitle`, `toolKind`, and a human-readable `description`. The description includes the tool title and kind, then the command and directory for shell requests, paths for edits, deletes, and moves, the URL for fetches, or a sanitized input summary when structured details are unavailable. Additional shell inputs, including sandbox overrides, appear on an `Input:` line. Unrecognized kinds use `other`. The summary escapes terminal control characters and redacts values under credential-like field names. Oversized details carry a `[truncated]` marker. If Taube cannot identify a subject, it cancels the request and fails the dispatch with `permission_required`.
 
@@ -468,7 +474,9 @@ Taube accepts only the `argv` key in the selected launcher profile. Taube uses t
 
 ## Output and exit status
 
-Taube sends the prompt as one ACP text block in `session/prompt`. For example, `taube dispatch claude --prompt-file task.md` and `taube dispatch claude < task.md` both send the full file contents. Taube preserves line breaks and sends text only. `--prompt` accepts a short instruction directly. By default, Taube streams the target’s answer to stdout and writes its own diagnostics to stderr. If the adapter exits abnormally or the ACP exchange fails, a foreground run also prints the last 8 KiB of adapter stderr. Set `TAUBE_DEBUG=1` to stream all adapter stderr live during a foreground run. A calling agent receives stdout through its shell tool, which determines when the agent sees the output.
+Taube sends the prompt as one ACP text block in `session/prompt`. For example, `taube dispatch claude --prompt-file task.md` and `taube dispatch claude < task.md` both send the full file contents. Taube preserves line breaks and sends text only. `--prompt` accepts a short instruction directly. By default, Taube streams the target’s answer to stdout. The caller’s shell tool determines when the caller sees that output.
+
+Taube writes its own notices and errors to stderr and buffers adapter stderr separately. If the adapter exits abnormally or the ACP exchange fails, a foreground dispatch can print the last 8 KiB of adapter stderr. Taube discards the buffer when it denies a permission request or interrupts the dispatch. An auth check prints buffered adapter stderr on probe failure. Set `TAUBE_DEBUG=1` to stream adapter stderr live during foreground dispatch and auth checks.
 
 ```sh
 taube dispatch claude --prompt 'List the changed files.' --output json

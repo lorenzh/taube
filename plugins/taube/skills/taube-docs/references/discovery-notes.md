@@ -15,7 +15,9 @@ The `launcher.source` field shows how dispatch selects its launcher for the dire
 | `uvx` | Dispatch runs the pinned Python tool through uvx. |
 | `unavailable` | Dispatch could not resolve a launcher. Check the launcher installation and the local `.acpxrc.json`. |
 
-Launcher selection alone cannot confirm that an adapter will start. The `authenticated` and `checkedAt` fields report the cached authentication check.
+`availability: "installed"` means Taube selected a local launcher. An explicit worktree override can name a missing executable. Check `modelError` after a model probe. Resolution errors happen before dispatch registers a session. A launcher that resolves and then fails to spawn can leave a failed record.
+
+The `authenticated` and `checkedAt` fields report the cached authentication check.
 
 To probe only Claude for a worktree, run this command.
 
