@@ -976,6 +976,69 @@ test.skipIf(process.platform === "win32")(
 );
 
 test.skipIf(process.platform === "win32")(
+  "install repairs malformed installation using the saved manifest offline",
+  async () => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        new Response(
+          `#!${process.execPath}\nimport ${JSON.stringify(peer)};\n`,
+        ),
+    });
+    try {
+      const manifest = {
+        ...fixture,
+        distribution: {
+          binary: {
+            [platformKey()]: {
+              cmd: "./example-acp",
+              archive: new URL("example-acp", server.url).href,
+              args: ["catalog"],
+            },
+          },
+        },
+      };
+      const receipt = join(dir, "adapters", manifest.id, "active.json");
+      await addAdapter(manifest);
+      const broken = JSON.stringify({
+        manifest,
+        installation: {
+          command: process.execPath,
+          args: 123,
+          env: {},
+          version: manifest.version,
+        },
+      });
+      await writeFile(receipt, broken);
+      await rm(file);
+      const failed = await runCli(
+        "dispatch",
+        manifest.id,
+        "--prompt",
+        "fixture",
+      );
+      expect(failed.status).toBe(1);
+      expect(failed.err.trim()).toBe(
+        `taube: Invalid adapter registration for ${manifest.id}.`,
+      );
+      await invoke("install", manifest.id, "binary");
+      expect(await registration(manifest.id)).toMatchObject({
+        manifest,
+        installation: { args: ["catalog"], version: manifest.version },
+      });
+
+      await writeFile(receipt, broken);
+      await index(manifest);
+      await invoke("adapters", "add", manifest.id);
+      expect((await registration(manifest.id))?.installation).toBeUndefined();
+    } finally {
+      server.stop(true);
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
   "binary install streams only the named regular file and preserves a good installation on failure",
   async () => {
     const source = join(dir, "opencode");

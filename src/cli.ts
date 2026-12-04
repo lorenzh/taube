@@ -234,8 +234,12 @@ async function main([command, targetId, ...args]: string[]) {
       throw new Error("Invalid registry ID.");
     const id =
       builtinTargets.find((t) => t.id === requested)?.registryId ?? requested;
-    const { registration, addAdapter, install } = await import("./install.ts");
-    let entry = adding ? undefined : (await registration(id))?.manifest;
+    const { registrationForListing, addAdapter, install } = await import(
+      "./install.ts"
+    );
+    let entry = adding
+      ? undefined
+      : (await registrationForListing(id))?.manifest;
     if (!entry) {
       const { catalog } = await import("./registry.ts");
       const index = await catalog();

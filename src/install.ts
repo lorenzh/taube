@@ -239,16 +239,18 @@ export async function registrationForListing(
     return invalid;
   }
   if (object(record)) {
-    if (
-      isManifest(record.manifest) &&
-      record.manifest.id === id &&
-      (record.installation === undefined || isInstallation(record.installation))
-    )
+    if (isManifest(record.manifest) && record.manifest.id === id) {
+      if (
+        record.installation !== undefined &&
+        !isInstallation(record.installation)
+      )
+        return { ...invalid, manifest: record.manifest };
       return {
         id,
         manifest: record.manifest,
         installation: record.installation,
       };
+    }
     // Early private installs saved just their resolved launcher.
     if (!record.manifest && isInstallation(record))
       return { id, installation: record };
@@ -277,8 +279,8 @@ async function saveRegistration(record: {
 }
 
 export async function addAdapter(manifest: Manifest) {
-  const current = await registration(manifest.id);
-  if (!isDeepStrictEqual(current?.manifest, manifest)) {
+  const current = await registrationForListing(manifest.id);
+  if (current?.configError || !isDeepStrictEqual(current?.manifest, manifest)) {
     const sameLauncher =
       current?.manifest?.version === manifest.version &&
       isDeepStrictEqual(current.manifest.distribution, manifest.distribution);
