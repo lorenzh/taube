@@ -191,7 +191,14 @@ async function runResumedSession(
     throw new Error("The source has no ACP session ID.");
   if (!isAbsolute(source.cwd))
     throw new Error("The source has no absolute working directory.");
-  let target = selectedTarget ?? (await findTarget(source.target));
+  async function sourceTarget(id: string) {
+    try {
+      return await findTarget(id);
+    } catch (error) {
+      if (!source.launcher) throw error;
+    }
+  }
+  let target = selectedTarget ?? (await sourceTarget(source.target));
   if (
     !target ||
     (!selectedTarget &&
@@ -200,7 +207,16 @@ async function runResumedSession(
   ) {
     const id =
       source.targetId ?? canonical(source.target, await sessionTargetAliases());
-    if (id !== source.target) target = await findTarget(id);
+    if (id !== source.target) target = await sourceTarget(id);
+  }
+  if (!target && source.launcher) {
+    target = {
+      id: source.target,
+      registryId:
+        source.targetId ??
+        canonical(source.target, await sessionTargetAliases()),
+      launcher: source.launcher.command,
+    };
   }
   if (!target) throw new Error(`Unknown source target: ${source.target}.`);
   const { runDirectAcp } = await import("./direct-acp.ts");
@@ -216,6 +232,7 @@ async function runResumedSession(
       sourceTarget: source.target,
       acpSessionId: source.acpSessionId,
       sourceStatus: source.status,
+      launcher: source.launcher,
     },
   });
 }

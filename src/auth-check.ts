@@ -144,17 +144,23 @@ export async function checkAuth(
 ) {
   const cwd = process.cwd();
   const failure = Promise.withResolvers<never>();
+  const controller = new AbortController();
   let invocation = "ACP adapter resolution";
-  const deadline = setTimeout(() => {
-    failure.reject(
-      new Error(
-        `Could not check ${id} authentication: \`${invocation}\` did not finish within ${timeoutMs / 1000} s.`,
-      ),
-    );
-  }, timeoutMs);
+  const timeout = () =>
+    setTimeout(() => {
+      failure.reject(
+        new Error(
+          `Could not check ${id} authentication: \`${invocation}\` did not finish within ${timeoutMs / 1000} s.`,
+        ),
+      );
+    }, timeoutMs);
+  let deadline = timeout();
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-  const onSignal = (signal: NodeJS.Signals) =>
-    failure.reject(new Error(`Interrupted (${signal}).`));
+  const onSignal = (signal: NodeJS.Signals) => {
+    const error = new Error(`Interrupted (${signal}).`);
+    controller.abort(error);
+    failure.reject(error);
+  };
   for (const signal of signals) process.on(signal, onSignal);
   try {
     const target = await Promise.race([
@@ -165,11 +171,13 @@ export async function checkAuth(
       throw new Error(
         `Unknown target ${JSON.stringify(id)}. See taube surfaces.`,
       );
-    const adapter = await Promise.race([
-      resolveAdapter(target, cwd),
-      failure.promise,
-    ]);
+    clearTimeout(deadline);
+    const adapter = await resolveAdapter(target, cwd, {
+      signal: controller.signal,
+    });
+    controller.signal.throwIfAborted();
     invocation = [adapter.command, ...adapter.args].join(" ");
+    deadline = timeout();
     const { state, method } = await probeAdapter(target, adapter, cwd, failure);
     return {
       target: target.id,

@@ -7,7 +7,11 @@ import {
   type SessionConfigOption,
 } from "@agentclientprotocol/sdk";
 import { ModeError, type PermissionMode } from "./permission.ts";
-import type { DispatchProvenance, Selection } from "./sessions.ts";
+import type {
+  DispatchProvenance,
+  Selection,
+  SessionRecord,
+} from "./sessions.ts";
 import type { Target } from "./targets.ts";
 
 export type DirectOptions = DispatchProvenance & {
@@ -27,6 +31,7 @@ export type DirectOptions = DispatchProvenance & {
     sourceTarget: string;
     acpSessionId: string;
     sourceStatus: "completed" | "failed" | "interrupted";
+    launcher?: SessionRecord["launcher"];
   };
 };
 

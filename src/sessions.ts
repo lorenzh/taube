@@ -11,6 +11,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import type { SessionLauncher } from "./adapter.ts";
 import {
   type Caller,
   type CallerIdentity,
@@ -67,6 +68,7 @@ export interface SessionRecord extends Partial<DispatcherLocation> {
   reportedModel?: string;
   target: string;
   targetId?: string;
+  launcher?: SessionLauncher;
   cwd: string;
   dispatcher: string | null;
   status: "running" | FinishedStatus;
@@ -357,6 +359,8 @@ export async function startSession(
     get selection() {
       return session.selection;
     },
+    setLauncher: (launcher: NonNullable<SessionRecord["launcher"]>) =>
+      update({ launcher }),
     attach: (acpSessionId: string, confirmed = session.selection.confirmed) =>
       update({ acpSessionId, selection: { ...session.selection, confirmed } }),
     confirm: (confirmed: SelectionValues) =>

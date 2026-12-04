@@ -1,6 +1,6 @@
 import "./fixtures/offline-registry.ts";
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveAdapter } from "../src/adapter.ts";
@@ -54,7 +54,7 @@ test("workspace launcher overrides preserve argv and reject invalid shapes", asy
 });
 
 test.skipIf(process.platform === "win32")(
-  "legacy aliases keep their exact npx pins and prefer an installed adapter",
+  "legacy aliases keep their exact npx pins",
   async () => {
     const cwd = await mkdtemp(join(tmpdir(), "taube-adapter-"));
     const { PATH, CODEX_PATH } = process.env;
@@ -64,7 +64,7 @@ test.skipIf(process.platform === "win32")(
       for (const name of ["codex", "npx", "grok"]) {
         await writeFile(join(cwd, name), "", { mode: 0o755 });
       }
-      expect(await resolveAdapter(codex, cwd)).toMatchObject({
+      expect(await resolveAdapter(codex, cwd, { legacy: true })).toMatchObject({
         source: "pinned-npx",
         command: join(cwd, "npx"),
         args: [
@@ -76,17 +76,19 @@ test.skipIf(process.platform === "win32")(
         ],
         env: { CODEX_PATH: join(cwd, "codex") },
       });
-      expect(await resolveAdapter(claude, cwd)).toMatchObject({
-        source: "pinned-npx",
-        command: join(cwd, "npx"),
-        args: [
-          "--yes",
-          "--package",
-          "@agentclientprotocol/claude-agent-acp@0.95.0",
-          "--",
-          "claude-agent-acp",
-        ],
-      });
+      expect(await resolveAdapter(claude, cwd, { legacy: true })).toMatchObject(
+        {
+          source: "pinned-npx",
+          command: join(cwd, "npx"),
+          args: [
+            "--yes",
+            "--package",
+            "@agentclientprotocol/claude-agent-acp@0.95.0",
+            "--",
+            "claude-agent-acp",
+          ],
+        },
+      );
       expect(await resolveAdapter(grok, cwd)).toMatchObject({
         command: join(cwd, "grok"),
         args: ["agent", "stdio"],
@@ -105,6 +107,62 @@ test.skipIf(process.platform === "win32")(
       else process.env.PATH = PATH;
       if (CODEX_PATH === undefined) delete process.env.CODEX_PATH;
       else process.env.CODEX_PATH = CODEX_PATH;
+      await rm(cwd, { force: true, recursive: true });
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "Windows registry npx uses the npm bin map and invokes npm's npx CLI without a shell",
+  async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "taube-windows-launch-"));
+    const platform = process.platform;
+    const { PATH, PATHEXT } = process.env;
+    try {
+      const npmBin = join(cwd, "node_modules", "npm", "bin");
+      const npx = join(npmBin, "npx-cli.js");
+      await mkdir(npmBin, { recursive: true });
+      await writeFile(npx, "");
+      await writeFile(join(cwd, "npx.CMD"), "", { mode: 0o755 });
+      process.env.PATH = cwd;
+      process.env.PATHEXT = ".CMD";
+      Object.defineProperty(process, "platform", { value: "win32" });
+      const entry = {
+        id: "gemini",
+        name: "Gemini",
+        description: "Fixture",
+        version: "0.72.0",
+        distribution: {
+          npx: {
+            package: "@google/gemini-cli@0.72.0",
+            args: ["--stdio"],
+          },
+        },
+      };
+      expect(
+        await resolveAdapter(
+          { id: entry.id, launcher: entry.id, manifest: entry },
+          cwd,
+        ),
+      ).toMatchObject({
+        source: "npx",
+        command: process.execPath,
+        args: [
+          npx,
+          "--yes",
+          "--package",
+          entry.distribution.npx.package,
+          "--",
+          "gemini",
+          "--stdio",
+        ],
+      });
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+      if (PATH === undefined) delete process.env.PATH;
+      else process.env.PATH = PATH;
+      if (PATHEXT === undefined) delete process.env.PATHEXT;
+      else process.env.PATHEXT = PATHEXT;
       await rm(cwd, { force: true, recursive: true });
     }
   },

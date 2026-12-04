@@ -309,7 +309,12 @@ async function runAdapter(
   permissions?: CallerPermissions,
 ): Promise<Outcome> {
   signal.throwIfAborted();
-  const adapter = await resolveAdapter(target, cwd);
+  const adapter = await resolveAdapter(target, cwd, {
+    signal,
+    recorded: resume?.launcher,
+    legacy: !!resume && target.pathArgs !== undefined,
+  });
+  await record.setLauncher(adapter.launcher);
   signal.throwIfAborted();
   const child = spawnAdapter(adapter, cwd, {
     ...adapter.env,

@@ -247,9 +247,9 @@ async function main([command, targetId, ...args]: string[]) {
     const registered = adding
       ? undefined
       : (await registrationForListing(id))?.manifest;
-    const entry = registered
-      ? index.registered(registered)
-      : index.agents.get(id);
+    const entry =
+      (adding || args[0] === "npx" ? index.agents.get(id) : undefined) ??
+      (registered ? index.registered(registered) : index.agents.get(id));
     if (!entry) throw new Error(index.warning ?? "Unknown registry ID.");
     const { "x-taube": _metadata, ...manifest } = entry;
     console.log(

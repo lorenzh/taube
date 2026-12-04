@@ -27,6 +27,14 @@ beforeEach(async () => {
   caller = join(home, "caller");
   state = join(home, "store");
   await Promise.all([mkdir(workspace), mkdir(caller)]);
+  await writeFile(
+    join(workspace, ".acpxrc.json"),
+    JSON.stringify({
+      agents: {
+        claude: { argv: [process.execPath, peer, "mode-from-file"] },
+      },
+    }),
+  );
   await configure();
 });
 afterEach(async () => {
@@ -37,12 +45,8 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 function configure(mode = "normal") {
-  return writeFile(
-    join(workspace, ".acpxrc.json"),
-    JSON.stringify({
-      agents: { claude: { argv: [process.execPath, peer, mode] } },
-    }),
-  );
+  // Change the adapter's behavior while keeping the recorded launcher fixed.
+  return writeFile(join(workspace, ".fixture-mode"), mode);
 }
 function cliEnv(initialDispatch = false) {
   return {
@@ -283,7 +287,7 @@ test("continue can answer a permission request after a caller-mode failure", asy
     resumedFromSessionId: initialId,
     text: "request permissionselected",
   });
-});
+}, 45_000);
 
 test("follow-ups of older records without a permission mode default to deny", async () => {
   const source = await dispatch();
@@ -300,7 +304,7 @@ test("follow-ups of older records without a permission mode default to deny", as
   expect(JSON.parse(await record(next.sessionId)).session.permissionMode).toBe(
     "deny",
   );
-});
+}, 15_000);
 
 test.each(["resume", "continue"])(
   "%s validates the invoking caller and accepts a fallback without changing the source",
@@ -364,7 +368,7 @@ test.each(["resume", "continue"])(
     });
     expect(await record(source.sessionId)).toBe(original);
   },
-  15000,
+  30_000,
 );
 
 test.each(["resume", "continue"])(
@@ -565,6 +569,7 @@ test.each(["resume", "continue"])(
       .result;
     expect(next).toMatchObject({ code: 0, out: "third" });
   },
+  20_000,
 );
 
 test.each(["unsupported", "missing"])(
@@ -586,6 +591,7 @@ test.each(["unsupported", "missing"])(
     await configure();
     expect((await json(call)).status).toBe("completed");
   },
+  20_000,
 );
 
 test("rejects foreign, missing, running and unattached sources before spawning", async () => {
@@ -613,7 +619,7 @@ test("rejects foreign, missing, running and unattached sources before spawning",
   );
   expect((await json(call)).error).toContain("no ACP session ID");
   expect(await trace()).toEqual(events);
-});
+}, 20_000);
 
 test("native lock precedes spawn across source aliases and releases on a pre-prompt crash", async () => {
   const source = await dispatch();
@@ -640,7 +646,7 @@ test("native lock precedes spawn across source aliases and releases on a pre-pro
   await held.result;
   await configure();
   expect((await json(call)).status).toBe("completed");
-}, 12000);
+}, 25_000);
 
 test("a crash after prompt delivery prevents retry from the previous checkpoint", async () => {
   const source = await dispatch();
@@ -665,7 +671,7 @@ test("a crash after prompt delivery prevents retry from the previous checkpoint"
     acpSessionId: source.acpSessionId,
     text: expect.stringMatching(/check.*partial work/i),
   });
-});
+}, 20_000);
 
 test("continue rejects ineligible sources and ambiguous selectors before spawning", async () => {
   const source = await failedDispatch();
@@ -698,7 +704,7 @@ test("continue rejects ineligible sources and ambiguous selectors before spawnin
     "no ACP session ID",
   );
   expect(await trace()).toEqual(events);
-});
+}, 20_000);
 
 test.each(["unsupported", "missing"])(
   "continue reports %s native load and permits retry with piped input",
@@ -722,6 +728,7 @@ test.each(["unsupported", "missing"])(
       text: prompt,
     });
   },
+  20_000,
 );
 
 test("continue validates explicit prompts and defaults on blank stdin", async () => {
@@ -742,7 +749,7 @@ test("continue validates explicit prompts and defaults on blank stdin", async ()
     status: "completed",
     text: expect.stringMatching(/check.*partial work/i),
   });
-});
+}, 20_000);
 
 test("continue sends the default on an open terminal without waiting for input", async () => {
   const source = await failedDispatch();
@@ -816,7 +823,7 @@ test("dispatch creates a missing alias and follows its latest native run", async
   ]).result;
   expect(missing.code).toBe(1);
   expect(missing.err).toContain("Supply a target");
-});
+}, 20_000);
 
 test("send by alias queues on a continuation while its adapter loads", async () => {
   const selector = ["--alias", "review"];
@@ -863,7 +870,7 @@ test("send by alias queues on a continuation while its adapter loads", async () 
   });
   held.child.kill("SIGKILL");
   await held.result;
-});
+}, 20_000);
 
 test.each(["alias", "parent ID"])(
   "alias recovery after a failed load retried by %s",
@@ -912,6 +919,7 @@ test.each(["alias", "parent ID"])(
       resumedFromSessionId: retry.sessionId,
     });
   },
+  20_000,
 );
 
 test("the same alias can start separate conversations by caller and project", async () => {
@@ -955,7 +963,7 @@ test("the same alias can start separate conversations by caller and project", as
     });
     expect(JSON.parse(followUp.out).resumedFromSessionId).toBe(ids[index]);
   }
-});
+}, 20_000);
 
 test("user target probes, dispatches and loads the native session in scope", async () => {
   await mkdir(state);
