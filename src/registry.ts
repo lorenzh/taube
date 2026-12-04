@@ -113,6 +113,8 @@ export async function catalog({ forDispatch = false } = {}): Promise<Catalog> {
         throw error;
       },
     );
+    const { npmBins } = await import("./npm-bins.ts");
+    await npmBins(agents, true);
     try {
       await writeCacheFile(path, text);
     } catch {

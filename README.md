@@ -45,7 +45,7 @@ Run `taube surfaces --registry` to browse the full stable ACP Registry. Run `tau
 
 Registry listings and commands that select an entry refresh the local registry cache after one hour. On refresh failure, Taube reuses any stale cache and waits five minutes before trying again. `taube surfaces --registry` includes the refresh warning in its output. Dispatch and session follow-ups use cached entries at any age and fill missing IDs from the bundled snapshot. These lookups work offline.
 
-Listing uses the published npm manifest to identify each exact package version's default executable. It fetches missing bin maps with a short deadline and caches successful results indefinitely in `cache/npm-bins.json` under the Taube home. Dispatch uses the bundled and cached bin maps for pinned npm distributions. A local npm manifest can verify ownership and provide the installed version.
+Listing uses the published npm manifest to identify each exact package version's default executable. It fetches missing bin maps with a short deadline and caches successful results indefinitely in `cache/npm-bins.json` under the Taube home. Dispatch uses the bundled and cached bin maps for pinned npm distributions. A local npm manifest can verify ownership and provide the installed version. When an exact map is missing, Taube can verify an npm install using its local manifest and uses the newest known bin map for standalone discovery.
 
 To update the bundled registry, run `bun run registry:snapshot` and include both `src/registry-snapshot.json` and `src/npm-bins.json` in the change. The script downloads the registry and its pinned npm bin maps together. `bun run build` embeds the checked-in data and overlay and works offline.
 

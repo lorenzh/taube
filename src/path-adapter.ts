@@ -11,6 +11,7 @@ import {
   sep,
 } from "node:path";
 import { executableOnPath } from "./adapter.ts";
+import { latestNpmBins } from "./npm-bins.ts";
 import {
   binaryMember,
   distribution,
@@ -291,11 +292,17 @@ export async function detectPathAdapters(
   if (entry.distribution.npx) {
     try {
       const { name, version } = registryPackage(entry, "npx");
-      const bin = version
-        ? packageBin(name, bins[`${name}@${version}`])?.name
-        : undefined;
+      const exact = version ? bins[`${name}@${version}`] : undefined;
+      const publishedBin = packageBin(name, exact)?.name;
       const owned =
-        !version || bin ? await npmLauncher(entry, lookup, bin) : undefined;
+        exact === undefined || publishedBin
+          ? await npmLauncher(entry, lookup, publishedBin)
+          : undefined;
+      const bin =
+        publishedBin ??
+        (exact === undefined
+          ? packageBin(name, latestNpmBins(name, bins))?.name
+          : undefined);
       if (owned) onPath.push(owned);
       const launch = distribution(entry, "npx");
       if (bin && bin !== owned?.name) {

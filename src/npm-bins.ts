@@ -49,6 +49,18 @@ export async function fetchNpmBins(name: string, version: string) {
   throw new Error(`Invalid npm bin map for ${name}@${version}.`);
 }
 
+export function latestNpmBins(name: string, bins: Record<string, unknown>) {
+  const prefix = `${name}@`;
+  const latest = Object.keys(bins)
+    .filter(
+      (key) =>
+        key.startsWith(prefix) &&
+        /^\d+\.\d+\.\d+$/.test(key.slice(prefix.length)),
+    )
+    .sort((a, b) => b.localeCompare(a, "en", { numeric: true }))[0];
+  return latest ? bins[latest] : undefined;
+}
+
 export async function npmBins(
   entries: Iterable<Manifest>,
   forListing: boolean,

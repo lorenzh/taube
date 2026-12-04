@@ -14,7 +14,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
-import { resolveAdapter } from "../src/adapter.ts";
+import { PathInitializationError, resolveAdapter } from "../src/adapter.ts";
 import { addAdapter, install, registration } from "../src/install.ts";
 import {
   catalog,
@@ -211,7 +211,21 @@ test("registry access reuses a fresh cache and replaces an hour-old index only a
     .mockResolvedValueOnce(
       Response.json({ version: "1.0.0", agents: [fixture] }),
     )
+    .mockResolvedValueOnce(
+      Response.json({
+        name: fixture.id,
+        version: fixture.version,
+        bin: "entry",
+      }),
+    )
     .mockResolvedValueOnce(Response.json({ version: "1.0.0", agents: [newer] }))
+    .mockResolvedValueOnce(
+      Response.json({
+        name: newer.id,
+        version: newer.version,
+        bin: "new-entry",
+      }),
+    )
     .mockResolvedValueOnce(new Response("invalid"))
     .mockRejectedValue(new Error("network unavailable"));
   try {
@@ -219,12 +233,18 @@ test("registry access reuses a fresh cache and replaces an hour-old index only a
     const lastFetch = now / 1000 - 3599;
     await utimes(cache, lastFetch, lastFetch);
     expect(await catalog()).toEqual({ agents: [fixture] });
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
 
     clock.mockReturnValue(now + 2000);
     expect(await catalog()).toEqual({ agents: [newer] });
     expect(await catalog()).toEqual({ agents: [newer] });
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(
+      JSON.parse(await readFile(join(dir, "cache", "npm-bins.json"), "utf8")),
+    ).toEqual({
+      "example-acp@1.2.3": { "example-acp": "entry" },
+      "example-acp@2.0.0": { "example-acp": "new-entry" },
+    });
     const validText = await readFile(cache, "utf8");
     expect(JSON.parse(validText).agents).toEqual([newer]);
     await utimes(cache, now / 1000 - 3601, now / 1000 - 3601);
@@ -235,7 +255,7 @@ test("registry access reuses a fresh cache and replaces an hour-old index only a
     const failureTime = (await stat(`${cache}.error`)).mtimeMs;
     clock.mockReturnValue(failureTime + 299_999);
     expect(await catalog()).toEqual(failed);
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledTimes(5);
 
     clock.mockReturnValue(failureTime + 300_000);
     for (const warning of ["network unavailable", "Offline mode"]) {
@@ -247,7 +267,7 @@ test("registry access reuses a fresh cache and replaces an hour-old index only a
       expect(await readFile(cache, "utf8")).toBe(validText);
       expect((await stat(cache)).mtimeMs).toBe(validTime);
     }
-    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(fetch).toHaveBeenCalledTimes(6);
   } finally {
     fetch.mockRestore();
     clock.mockRestore();
@@ -325,6 +345,7 @@ test("an expired catalog refresh leaves registered and installed adapters pinned
     expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
       "http://127.0.0.1/fixture.exe",
       "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
+      "https://registry.npmjs.org/example-acp/2.0.0",
       "https://registry.npmjs.org/example-acp/1.2.3",
     ]);
   } finally {
@@ -1655,6 +1676,31 @@ test.skipIf(process.platform === "win32")(
         verified: true,
       });
       await surfaces();
+      await index({
+        ...entry,
+        version: "1.2.4",
+        distribution: {
+          npx: {
+            ...entry.distribution.npx,
+            package: "@fixture/different@1.2.4",
+          },
+        },
+      });
+      // With no exact map, verification uses the installed package's own bin.
+      await writeFile(
+        join(root, "package.json"),
+        JSON.stringify({
+          name: "@fixture/different",
+          version: "1.0.0",
+          bin: { "installed-bin": "entry" },
+        }),
+      );
+      await symlink(join(root, "entry"), join(bin, "installed-bin"));
+      expect((await findTarget(entry.id))?.detected).toMatchObject({
+        command: join(bin, "installed-bin"),
+        installedVersion: "1.0.0",
+        verified: true,
+      });
       expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
         "https://registry.npmjs.org/%40fixture%2Fdifferent/1.2.3",
       ]);
@@ -1682,7 +1728,24 @@ test.skipIf(process.platform === "win32")(
       ["tilde-tool", "my-tools/tilde"],
       ["absolute-tool", "my-tools/absolute"],
     ];
-    await index(grok, ...commands.slice(1).map(([id]) => binary(id)));
+    await index(
+      {
+        ...grok,
+        version: "1.0.104",
+        distribution: {
+          npx: {
+            ...grok.distribution.npx,
+            package: "@xai-official/grok@1.0.104",
+          },
+        },
+      },
+      ...commands.slice(1).map(([id]) => binary(id)),
+    );
+    await mkdir(join(dir, "cache"));
+    await writeFile(
+      join(dir, "cache", "npm-bins.json"),
+      JSON.stringify({ "@xai-official/grok@1.0.99": { "old-grok": "entry" } }),
+    );
     await userOverlay(
       { id: "tilde-tool", "x-taube": { paths: ["~/my-tools/tilde"] } },
       {
@@ -1719,6 +1782,17 @@ test.skipIf(process.platform === "win32")(
         verified: false,
       });
     }
+    const grokTarget = await findTarget("grok");
+    if (!grokTarget) throw new Error("Missing Grok target");
+    const error = new PathInitializationError(
+      await resolveAdapter(grokTarget, dir),
+      grokTarget,
+      new Error("Connection closed"),
+    );
+    expect(error.message).toContain(
+      "Connection closed. Configure agents.grok.argv",
+    );
+    expect(error.message).not.toContain("x-taube.argv");
     await writeFile(join(dir, "grok"), "", { mode: 0o755 });
     expect((await findTarget("grok"))?.detected).toMatchObject({
       command: join(dir, "grok"),

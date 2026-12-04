@@ -10,6 +10,7 @@ import {
 } from "node:path";
 import { taubeChildEnv } from "./home.ts";
 import { distribution } from "./registry.ts";
+import { reservedTargetId } from "./registry-overlay.ts";
 import type { Target } from "./targets.ts";
 
 export function executableOnPath(command: string, configured = false) {
@@ -120,8 +121,13 @@ export type Adapter = {
 
 export class PathInitializationError extends Error {
   constructor(adapter: Adapter, target: Target, cause: unknown) {
+    const id = target.registryId ?? target.id;
+    const overlay = reservedTargetId(id)
+      ? ""
+      : ` or x-taube.argv in the registry overlay for ${id}`;
+    const detail = cause instanceof Error ? cause.message : String(cause);
     super(
-      `ACP initialize failed for ${adapter.command}: ${cause instanceof Error ? cause.message : String(cause)} Configure agents.${target.typedId ?? target.id}.argv in .acpxrc.json or x-taube.argv in the registry overlay for ${target.registryId ?? target.id}.`,
+      `ACP initialize failed for ${adapter.command}: ${detail.trimEnd().replace(/\.$/, "")}. Configure agents.${target.typedId ?? target.id}.argv in .acpxrc.json${overlay}.`,
       { cause },
     );
   }
