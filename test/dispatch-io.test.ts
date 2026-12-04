@@ -281,6 +281,61 @@ test.each([
     error: /taube surfaces codex --models/,
   },
   {
+    name: "an unsupported effort reports the advertised values from groups",
+    flags: ["--effort", "max"],
+    replies: [
+      {
+        ...modern,
+        configOptions: [
+          modern.configOptions[0],
+          {
+            ...modern.configOptions[1],
+            options: [
+              {
+                group: "effort-levels",
+                name: "Effort levels",
+                options: modern.configOptions[1].options,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    methods: [],
+    requested: { model: null, effort: "max" },
+    confirmed: { model: "standard", effort: "low" },
+    error:
+      'The adapter does not advertise --effort "max". Advertised efforts: "low", "high".',
+  },
+  {
+    name: "an unsupported effort with no option points to targeted discovery",
+    flags: ["--effort", "max"],
+    replies: [{ ...modern, configOptions: modern.configOptions.slice(0, 1) }],
+    methods: [],
+    requested: { model: null, effort: "max" },
+    confirmed: { model: "standard", effort: null },
+    error:
+      'The adapter does not advertise --effort "max". The adapter advertises no effort option. Run taube surfaces codex --models in the dispatch working directory.',
+  },
+  {
+    name: "an unsupported effort reports an option with no values",
+    flags: ["--effort", "max"],
+    replies: [
+      {
+        ...modern,
+        configOptions: [
+          modern.configOptions[0],
+          { ...modern.configOptions[1], options: [] },
+        ],
+      },
+    ],
+    methods: [],
+    requested: { model: null, effort: "max" },
+    confirmed: { model: "standard", effort: "low" },
+    error:
+      'The adapter does not advertise --effort "max". The effort option advertises no values.',
+  },
+  {
     name: "model and effort are both confirmed after the model enables an effort selector",
     flags: ["--model", "fast", "--effort", "high"],
     replies: [
@@ -465,7 +520,8 @@ test.each([
     expect(status).toBe(error ? 1 : 0);
     const envelope = JSON.parse(out);
     expect(envelope.selection).toEqual({ requested, confirmed });
-    if (error) expect(envelope.error).toMatch(error);
+    if (typeof error === "string") expect(envelope.error).toBe(error);
+    else if (error) expect(envelope.error).toMatch(error);
     const stored = await Bun.file(
       join(home, "state", "sessions", `${envelope.sessionId}.json`),
     ).json();
