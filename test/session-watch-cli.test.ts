@@ -192,10 +192,10 @@ test.each(["completed", "running"] as const)(
   25_000,
 );
 
-test("continuous watch emits metadata-only model and effort changes", async () => {
+test("continuous watch emits metadata-only changes including the ACP session ID", async () => {
   const session = {
     id: crypto.randomUUID(),
-    acpSessionId: "fixture",
+    acpSessionId: null,
     target: "codex",
     cwd: workspace,
     dispatcher: "owner",
@@ -233,8 +233,16 @@ test("continuous watch emits metadata-only model and effort changes", async () =
     },
   };
   const withReportedModel = { ...withEffort, reportedModel: "actual-model" };
+  const withAcpId = { ...withReportedModel, acpSessionId: "fixture" };
+  const withChangedAcpId = { ...withAcpId, acpSessionId: "fixture-updated" };
   const expected: unknown[] = [snapshot];
-  for (const updated of [withModel, withEffort, withReportedModel]) {
+  for (const updated of [
+    withModel,
+    withEffort,
+    withReportedModel,
+    withAcpId,
+    withChangedAcpId,
+  ]) {
     await writeFile(temporary, JSON.stringify({ session: updated }));
     await rename(temporary, path);
     expected.push({ type: "status", session: updated });
@@ -246,7 +254,7 @@ test("continuous watch emits metadata-only model and effort changes", async () =
   }
 
   const completed = {
-    ...withReportedModel,
+    ...withChangedAcpId,
     status: "completed",
     finishedAt: new Date().toISOString(),
     exitCode: 0,

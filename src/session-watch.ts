@@ -127,7 +127,8 @@ export async function* watchSessions({
         if (
           before?.status === session.status &&
           (once ||
-            (before.contextWindow?.used === session.contextWindow?.used &&
+            (before.acpSessionId === session.acpSessionId &&
+              before.contextWindow?.used === session.contextWindow?.used &&
               before.contextWindow?.size === session.contextWindow?.size &&
               before.selection?.confirmed?.model ===
                 session.selection?.confirmed?.model &&
