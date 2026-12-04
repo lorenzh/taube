@@ -5,6 +5,9 @@ import { appendFileSync, readFileSync } from "node:fs";
 const name = "@losoft/taube";
 const registry = "https://registry.npmjs.org";
 const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+// Builds from merged pull requests, published under the next dist-tag.
+export const prerelease =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-next\.(0|[1-9]\d*)$/;
 
 interface RegistryPackage {
   versions: Record<string, { dist: { integrity: string } }>;
@@ -16,8 +19,9 @@ export function publishTag(
   integrity: string,
   pkg: RegistryPackage | undefined,
 ) {
-  if (!stable.test(version))
-    throw new Error("Expected a stable package version");
+  const next = prerelease.test(version);
+  if (!next && !stable.test(version))
+    throw new Error("Expected a stable or next package version");
   const published = pkg?.versions[version];
   if (published) {
     if (published.dist.integrity !== integrity) {
@@ -25,6 +29,7 @@ export function publishTag(
     }
     return undefined;
   }
+  if (next) return "next";
   const latest = pkg?.["dist-tags"].latest;
   if (latest && !stable.test(latest))
     throw new Error(`Unexpected latest tag: ${latest}`);
