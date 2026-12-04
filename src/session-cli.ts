@@ -122,9 +122,9 @@ function sessionScope(values: DispatcherFlags, caller?: ResolvedCaller) {
   return dispatcher;
 }
 
-function readScope(values: DispatcherFlags & CallerFlags, aliasOnly = false) {
+function readScope(values: DispatcherFlags & CallerFlags) {
   const identity = parseCallerFlags(values);
-  if (!identity) return { dispatcher: aliasOnly ? null : sessionScope(values) };
+  if (!identity) return { dispatcher: sessionScope(values) };
   if (values.mine || values.all || values.dispatcher !== undefined)
     throw new Error(
       "Choose one scope: the caller pair, --mine, --dispatcher ID or --all.",
@@ -743,10 +743,10 @@ async function waitSessions(args: string[], help: string) {
   const { waitForSessions } = await import("./sessions-wait.ts");
   const aliases = values.alias ?? [];
   const requestIds = values["request-id"] ?? [];
-  const { dispatcher, matchesCaller } = readScope(
-    values,
-    aliases.length > 0 && !positionals.length && !requestIds.length,
-  );
+  const { dispatcher, matchesCaller } =
+    aliases.length && !positionals.length && !requestIds.length
+      ? { dispatcher: null }
+      : readScope(values);
   const result = await waitForSessions({
     ids: positionals,
     requestIds,

@@ -35,6 +35,8 @@ import {
 const callerPair = "--caller-harness NAME --caller-session-id ID";
 const fallbackUsage = `[${callerPair}]`;
 const readScopeUsage = `[--dispatcher ID | --mine | --all | ${callerPair}]`;
+const waitOptionsUsage =
+  "[--any] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result]";
 const permissionModeUsage = "[--permission-mode deny|caller]";
 const help = `Usage:
   taube --version
@@ -52,7 +54,8 @@ const help = `Usage:
   taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]
   taube sessions turns (ID | --request-id NAME) [--watch] ${readScopeUsage}
   taube sessions turns --alias NAME [--watch] [--dispatcher ID | --mine | --all] ${fallbackUsage}
-  taube sessions wait [ID ...] [--request-id NAME ...] [--alias NAME ...] ${readScopeUsage} [--any] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result]
+  taube sessions wait (ID ... [--request-id NAME ...] | --request-id NAME ...) [--alias NAME ...] ${readScopeUsage} ${waitOptionsUsage}
+  taube sessions wait --alias NAME [--alias NAME ...] [--dispatcher ID | --mine | --all] ${fallbackUsage} ${waitOptionsUsage}
   taube sessions watch [--id ID | --request-id NAME | --alias NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS] [${callerPair}]
   taube sessions permissions ID [--wait] [--include-action] [--dispatcher ID] ${fallbackUsage}
   taube sessions permission ID REQUEST_ID (--option OPTION_ID | --cancel) [--dispatcher ID] ${fallbackUsage}

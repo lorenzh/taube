@@ -137,8 +137,8 @@ async function runWait(
     {
       env: {
         ...process.env,
-        ...callerEnv,
         TAUBE_DISPATCHER: "mine",
+        ...callerEnv,
       },
       timeout: 10_000,
       killSignal: "SIGKILL",
@@ -179,6 +179,21 @@ test("wait selects session IDs and request IDs by the recorded caller", async ()
   expect(byRequest).toEqual(byId);
   expect(excluded).toMatchObject({ code: 1, out: "" });
   expect(excluded.err).toContain("not found in the selected scope");
+
+  const conflicts = await Promise.all(
+    [[own.id], ["--request-id", "review"]].flatMap((selector) =>
+      [["--mine"], ["--all"], ["--dispatcher", "project"]].map((scope) =>
+        runWait([...selector, ...pair, ...scope]),
+      ),
+    ),
+  );
+  for (const result of conflicts) {
+    expect(result).toEqual({
+      code: 1,
+      out: "",
+      err: "taube: Choose one scope: the caller pair, --mine, --dispatcher ID or --all.\n",
+    });
+  }
 });
 
 test("the CLI prints one JSON result and reports scope, selector and timeout errors", async () => {
@@ -605,3 +620,44 @@ test("wait selects an alias and diagnoses a mistaken request ID before registrat
   expect(named.code).toBe(0);
   expect(JSON.parse(named.out).sessions).toMatchObject([{ id: request }]);
 });
+
+test.each([
+  ["--dispatcher", ["--dispatcher", "claude:fallback"]],
+  ["--mine", ["--mine"]],
+] as const)(
+  "alias-only wait accepts caller fallback with %s",
+  async (_option, scope) => {
+    const alias = await startSession(
+      "codex",
+      home,
+      "claude:fallback",
+      undefined,
+      {
+        requestId: "review",
+        requestIdScope: "caller-project",
+        caller: {
+          source: "provided",
+          host: "claude",
+          conversationId: "fallback",
+        },
+        dispatcherProject: resolve(import.meta.dir, ".."),
+      },
+    );
+    await alias.finish("completed", 0);
+
+    const result = await runWait(
+      [
+        "--alias",
+        "review",
+        "--caller-harness",
+        "claude",
+        "--caller-session-id",
+        "fallback",
+        ...scope,
+      ],
+      { ...noCaller, TAUBE_DISPATCHER: undefined },
+    );
+    expect(result).toMatchObject({ code: 0, err: "" });
+    expect(JSON.parse(result.out).sessions).toMatchObject([{ id: alias.id }]);
+  },
+);
