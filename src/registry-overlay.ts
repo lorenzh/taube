@@ -9,6 +9,7 @@ import {
   withSnapshot,
 } from "./registry.ts";
 import bundled from "./registry-overlay.json" with { type: "json" };
+import type { Target } from "./targets.ts";
 
 export const targetIdPattern = /^[a-z0-9][a-z0-9_-]*$/;
 const legacyAliases = new Map([
@@ -42,9 +43,30 @@ type TaubeFields = {
 export type RegistryEntry = Manifest & { "x-taube"?: TaubeFields };
 const bundledById = new Map(bundled.map((patch) => [patch.id, patch]));
 
+function bundledTaubeFields(id: string): TaubeFields | undefined {
+  return bundledById.get(id)?.["x-taube"];
+}
+
 export function bundledProfiles(id: string) {
-  const fields: TaubeFields | undefined = bundledById.get(id)?.["x-taube"];
-  return fields?.profiles;
+  return bundledTaubeFields(id)?.profiles;
+}
+
+export function targetTaubeFields({ manifest, registryId }: Target) {
+  // Legacy launchers can resolve even when their registry entry is unavailable.
+  return (
+    manifest?.["x-taube"] ??
+    (registryId === undefined ? undefined : bundledTaubeFields(registryId))
+  );
+}
+
+export async function agentInfoHasQuirk(name: string, quirk: string) {
+  const { agents } = await registryIndex();
+  const matches = (fields: TaubeFields | undefined) =>
+    fields?.quirks?.includes(quirk) && fields.agentInfoNames?.includes(name);
+  return (
+    [...agents.values()].some((entry) => matches(entry["x-taube"])) ||
+    bundled.some((patch) => !agents.has(patch.id) && matches(patch["x-taube"]))
+  );
 }
 
 function strings(value: unknown): value is string[] {

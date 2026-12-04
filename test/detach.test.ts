@@ -844,6 +844,71 @@ test.each([
   20_000,
 );
 
+test.each(["overlay flag", "agent info name", "neither"])(
+  "Bash shell input under a different target ID uses the overlay quirk: %s",
+  async (source) => {
+    const argv = [process.execPath, peer, "claude"];
+    if (source === "agent info name")
+      argv.push("@agentclientprotocol/claude-agent-acp");
+    if (source === "overlay flag") {
+      await writeFile(
+        join(home, "registry.json"),
+        JSON.stringify([
+          {
+            id: "custom-acp",
+            name: "Custom ACP",
+            version: "1.0.0",
+            description: "Local ACP fixture",
+            license_url: "https://example.com/license",
+            distribution: { npx: { package: "custom-acp@1.0.0" } },
+            "x-taube": { argv, quirks: ["claude-shell-input"] },
+          },
+        ]),
+      );
+    } else {
+      await writeFile(
+        join(home, "config.json"),
+        JSON.stringify({ agents: { "custom-acp": { argv } } }),
+      );
+    }
+    const { sessionId } = await json([
+      "dispatch",
+      "custom-acp",
+      "--detach",
+      "--cwd",
+      project,
+      "--permission-mode",
+      "caller",
+      "--prompt",
+      "bash with cwd",
+    ]);
+    try {
+      const {
+        requests: [request],
+      } = await json([
+        "sessions",
+        "permissions",
+        sessionId,
+        "--wait",
+        "--include-action",
+      ]);
+      expect(request.action).toEqual(
+        source === "neither"
+          ? undefined
+          : {
+              command: "echo fixture",
+              cwd: project,
+              title: "echo fixture",
+              description: "Publish fixture branch",
+            },
+      );
+    } finally {
+      await run(["sessions", "stop", sessionId]);
+    }
+  },
+  20_000,
+);
+
 // Opt-in because this exercises a real terminal and the installed host binary.
 test.skipIf(process.env.TAUBE_TEST_CLAUDE_TUI !== "1").each([
   {

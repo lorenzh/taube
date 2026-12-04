@@ -92,10 +92,15 @@ export class GenericAcpClient implements AcpClient {
         ...loaded,
         sessionId: acpSessionId,
         agentCapabilities: init.agentCapabilities,
+        agentInfo: init.agentInfo,
       };
     }
     const session = await this.newSession(cwd);
-    return { ...session, agentCapabilities: init.agentCapabilities };
+    return {
+      ...session,
+      agentCapabilities: init.agentCapabilities,
+      agentInfo: init.agentInfo,
+    };
   }
 }
 
@@ -106,13 +111,11 @@ function modelSelector(options: SessionConfigOption[]) {
   );
 }
 
-function effortSelector(options: SessionConfigOption[], target: Target) {
+function effortSelector(options: SessionConfigOption[]) {
   return (
-    options.find((option) => option.id === target.effortOption) ??
     options.find((option) => option.category === "thought_level") ??
     options.find(
       (option) =>
-        !target.effortOption &&
         option.category == null &&
         (option.id === "reasoning_effort" || option.id === "effort"),
     )
@@ -145,12 +148,15 @@ function optionValues(option: SessionConfigOption) {
   );
 }
 
-export function advertisedEffort(session: NewSessionResponse, target: Target) {
-  const selector = effortSelector(session.configOptions ?? [], target);
-  return {
-    effortOption: selector?.id,
-    effortIds: selector ? optionValues(selector) : null,
-  };
+export function advertisedEffort(session: NewSessionResponse) {
+  try {
+    const selector = effortSelector(session.configOptions ?? []);
+    if (selector)
+      return { effortOption: selector.id, effortIds: optionValues(selector) };
+  } catch {
+    // Malformed effort metadata must not hide valid models.
+  }
+  return { effortIds: null };
 }
 
 export function advertisedModelIds(session: ModelMetadata) {
@@ -219,7 +225,7 @@ export function sessionConfiguration(
     else if (currentModelId !== undefined) legacyModel = currentModelId;
     return {
       model: currentValue(selector) ?? currentModelId ?? legacyModel,
-      effort: currentValue(effortSelector(options, target)),
+      effort: currentValue(effortSelector(options)),
     };
   }
   async function selectOption(
@@ -270,7 +276,6 @@ export function sessionConfiguration(
       const modeId = "acceptEdits";
       const selector = modeSelector(options);
       if (
-        target.id !== "claude" ||
         !(selector
           ? optionValues(selector)?.includes(modeId)
           : session.modes?.availableModes?.some((mode) => mode.id === modeId))
@@ -335,7 +340,7 @@ export function sessionConfiguration(
         verifyValue("model", model, confirmed.model);
       }
       if (effort !== null) {
-        const selector = effortSelector(options, target);
+        const selector = effortSelector(options);
         if (!selector || !optionValues(selector)?.includes(effort))
           throw new Error(`The adapter does not advertise --effort ${effort}.`);
         const confirmed = await selectOption(agent, selector, effort);

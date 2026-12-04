@@ -32,6 +32,7 @@ import {
 } from "./permission.ts";
 import { openPermissionChannel } from "./permission-channel.ts";
 import { readPrompt } from "./prompt.ts";
+import { agentInfoHasQuirk, targetTaubeFields } from "./registry-overlay.ts";
 import { type FollowUp, openSessionChannel } from "./session-channel.ts";
 import { initialSelection, type Selection, startSession } from "./sessions.ts";
 import type { Target } from "./targets.ts";
@@ -338,6 +339,9 @@ async function runAdapter(
     }
   };
   const tools = new PermissionTools(!!permissions);
+  const shellInputQuirk = "claude-shell-input";
+  let claudeShellInput =
+    targetTaubeFields(target)?.quirks?.includes(shellInputQuirk) ?? false;
   let permissionDenied: ReturnType<PermissionTools["denied"]> | undefined;
   let permissionRejected: ReturnType<PermissionTools["denied"]> | undefined;
   const permissionError = permissions
@@ -433,7 +437,6 @@ async function runAdapter(
         const model = update._meta?.["_claude/model"];
         if (
           capture &&
-          target.id === "claude" &&
           typeof model === "string" &&
           /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}$/u.test(model) &&
           usageModels.size < 2
@@ -487,7 +490,7 @@ async function runAdapter(
             requestSignal,
             permissionAction(
               { ...params.toolCall, kind: summary.toolKind },
-              target.id === "claude",
+              claudeShellInput,
             ),
           );
           if (
@@ -584,6 +587,9 @@ async function runAdapter(
     configuration = sessionConfiguration(session, target);
     saving = record.attach(sessionId, configuration.initial);
     await saving;
+    const agentName = session.agentInfo?.name;
+    if (permissions && !claudeShellInput && typeof agentName === "string")
+      claudeShellInput = await agentInfoHasQuirk(agentName, shellInputQuirk);
     if (finished || signal.aborted || permissionDenied) return;
     await configuration.configure(agent, record.selection.requested, report);
     if (acceptEdits && !finished && !signal.aborted && !permissionDenied)

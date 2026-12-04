@@ -1359,6 +1359,44 @@ test("user argv takes precedence over worktree profiles and config IDs can shado
   expect(JSON.parse(await readFile(path, "utf8"))).toEqual(config);
 });
 
+test.skipIf(process.platform === "win32")(
+  "envFromPath follows the resolved registry entry and preserves a set variable",
+  async () => {
+    const executable = join(dir, "fixture-tool");
+    const variable = "TAUBE_FIXTURE_TOOL_PATH";
+    const original = process.env[variable];
+    process.env.PATH = dir;
+    delete process.env[variable];
+    try {
+      await userOverlay({
+        id: fixture.id,
+        "x-taube": {
+          aliases: ["tool-alias"],
+          envFromPath: { [variable]: "fixture-tool" },
+        },
+      });
+      await writeFile(
+        join(dir, ".acpxrc.json"),
+        JSON.stringify({
+          agents: { [fixture.id]: { argv: [process.execPath] } },
+        }),
+      );
+      const target = await findTarget("tool-alias");
+      if (!target) throw new Error("Missing registry target");
+      expect((await resolveAdapter(target, dir)).env[variable]).toBeUndefined();
+      await writeFile(executable, "", { mode: 0o755 });
+      expect((await resolveAdapter(target, dir)).env[variable]).toBe(
+        executable,
+      );
+      process.env[variable] = "";
+      expect((await resolveAdapter(target, dir)).env[variable]).toBe("");
+    } finally {
+      if (original === undefined) delete process.env[variable];
+      else process.env[variable] = original;
+    }
+  },
+);
+
 test("malformed overlay entries are isolated and unreadable files produce a listing warning", async () => {
   await userOverlay(
     { id: fixture.id, distribution: { npx: { args: "not-an-array" } } },

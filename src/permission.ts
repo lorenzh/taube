@@ -36,8 +36,8 @@ export class ModeError extends Error {
   ) {
     super(
       code === "mode_unavailable"
-        ? "Claude does not advertise the acceptEdits mode."
-        : "Claude did not confirm the acceptEdits mode.",
+        ? "The adapter does not advertise the acceptEdits mode."
+        : "The adapter did not confirm the acceptEdits mode.",
     );
     this.failure = {
       code,

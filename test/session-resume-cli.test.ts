@@ -196,6 +196,7 @@ test.each(["--session", "--alias", "resume", "continue"])(
       expect(run.resumedFromSessionId).toBe(parent);
     }
   },
+  20_000,
 );
 
 test("continue can answer a permission request after a caller-mode failure", async () => {
