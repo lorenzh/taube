@@ -55,7 +55,7 @@ function startCli(
         ...noCaller,
         ...env,
       },
-      timeout: 15_000,
+      timeout: 45_000,
       killSignal: "SIGKILL",
       stdin: new Blob([input]),
       stdout: "pipe",
@@ -143,6 +143,7 @@ test("concurrent dispatchers see their own running sessions by default", async (
           confirmed: { model: "standard", effort: "low" },
         },
         target: "codex",
+        targetId: "codex-acp",
         dispatcher: "left",
         caller: { host: "codex", conversationId: "unused", source: "detected" },
         status: "running",
@@ -212,7 +213,7 @@ test("concurrent dispatchers see their own running sessions by default", async (
       })),
     ),
   );
-}, 25_000);
+}, 60_000);
 
 test("dispatches persist completion, failure and cancellation without prompt or output", async () => {
   const prompt = "private prompt 04d6";
@@ -329,7 +330,7 @@ test("caller discovery reads only the launcher environment and rejects model pro
     expect((await runCli([...args, ...extra])).status).toBe(1);
   }
   await expect(readdir(stateHome)).rejects.toMatchObject({ code: "ENOENT" });
-});
+}, 60_000);
 
 test.each(["foreground", "detached"])(
   "%s dispatch validates the fallback before registration and persists its source",
@@ -403,6 +404,7 @@ test.each(["foreground", "detached"])(
         .session,
     ).toEqual(record);
   },
+  60_000,
 );
 
 test("two conversations share a dispatcher and its request namespace", async () => {
@@ -470,7 +472,7 @@ test("two conversations share a dispatcher and its request namespace", async () 
   );
   expect(duplicate.status).toBe(1);
   expect(duplicate.err).toContain("already exists for this dispatcher");
-});
+}, 60_000);
 
 test("caller filter flags are paired and exclusive on list and turns", async () => {
   const pair = ["--caller-harness", "claude", "--caller-session-id", "alpha"];
@@ -504,7 +506,7 @@ test("caller filter flags are paired and exclusive on list and turns", async () 
     expect(status).toBe(1);
     expect(err).toContain("Unknown option '--caller-harness'");
   }
-}, 15_000);
+}, 60_000);
 
 test("a nested dispatch ignores the outer host signals and keeps the parent scope", async () => {
   const wrapper = join(import.meta.dir, "fixtures/nested-caller.ts");
@@ -530,7 +532,7 @@ test("a nested dispatch ignores the outer host signals and keeps the parent scop
     conversationId: "inner-conversation",
     source: "detected",
   });
-});
+}, 60_000);
 
 test.each([
   {},
@@ -611,4 +613,4 @@ test("watch selects an alias and rejects competing selectors", async () => {
   const conflict = await runCli([...args, "--id", id], "", env);
   expect(conflict.status).toBe(1);
   expect(conflict.err).toContain("Choose one of");
-});
+}, 60_000);

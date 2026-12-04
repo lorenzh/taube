@@ -269,15 +269,44 @@ The queue lives in the dispatch process and accepts up to 16 waiting messages of
 
 ## Targets and launchers
 
-| Target ID | Agent | ACP launcher | Launcher profile | Effort option |
-| --- | --- | --- | --- | --- |
-| `codex` | Codex | `codex-acp` | `codex` | `reasoning_effort` |
-| `claude` | Claude Code | `claude-agent-acp` | `claude` | `effort` |
-| `grok` | Grok Build | `grok agent stdio` | `grok-build` | `reasoning_effort` |
+| Alias | Registry ID |
+| --- | --- |
+| `codex` | `codex-acp` |
+| `claude` | `claude-acp` |
+| `grok` | `grok-build` |
+| `copilot` | `github-copilot-cli` |
+| `droid` | `factory-droid` |
+| `qwen` | `qwen-code` |
+| `amp` | `amp-acp` |
+| `mistral` | `mistral-vibe` |
 
-The three IDs above retain local launcher support offline. When an unregistered `codex` or `claude` target lacks its ACP launcher, dispatch uses the deployed pinned adapter through npx. The first use can require an npm download. For additional targets, browse `taube surfaces --registry` and select one with `taube adapters add ID`. If an adapter is missing, use `taube install TARGET npx` or `taube install TARGET binary` for a distribution declared by the registry.
+Dispatch accepts an alias or a registry ID. Target IDs match `^[a-z0-9][a-z0-9_-]*$`. Taube tries an exact full user overlay entry with `x-taube.argv`, then an exact `config.json` agent, then a registry alias, then a registry ID.
 
-`surfaces`, `surfaces --registry`, `adapters add`, and `install` refresh the official index when they need it and the local `registry-v1.json` cache is missing or at least an hour old. A failed refresh produces a warning and uses the stale cache if available. The next refresh can run after five minutes. Dispatch and session follow-ups use any valid cache, or the bundled snapshot if none is available, without contacting the registry.
+Save user overrides in `registry.json` under `taube --print-home`, normally `~/.taube`. The file is an array of entries keyed by `id`. A partial entry patches an existing registry agent. A full entry adds an agent and must follow the ACP agent schema, including `id`, `name`, `version`, `description`, `distribution` and the schema’s license requirements. User fields override bundled fields, which override the official entry. Objects merge by field and arrays replace earlier values. Taube-specific fields go under `x-taube`.
+
+```json
+[
+  { "id": "codex-acp", "x-taube": { "profiles": ["codex-work", "codex"] } },
+  {
+    "id": "private-acp",
+    "name": "Private ACP",
+    "version": "1.0.0",
+    "description": "Internal ACP adapter",
+    "license_url": "https://example.com/license",
+    "distribution": { "npx": { "package": "@example/private-acp@1.0.0" } },
+    "x-taube": {
+      "aliases": ["private"],
+      "argv": ["/absolute/path/to/private-acp", "--stdio"]
+    }
+  }
+]
+```
+
+Use a literal argument array for `x-taube.argv`. Its first entry must be an absolute executable path or a command on `PATH`. The legacy aliases `codex`, `claude` and `grok` always resolve. An overlay entry ID cannot match an alias. An exact `config.json` agent ID can shadow an alias. A configured `argv` takes precedence over worktree launcher profiles. Taube reserves `codex`, `claude`, `grok` and `grok-build` in user launcher settings. Invalid overlay entries with a valid ID show a `configError` in `taube surfaces`. File-level errors and entries without a usable ID appear in `registryWarning`.
+
+Codex, Claude and Grok retain local launcher support offline. When an unregistered `codex` or `claude` target lacks its ACP launcher, dispatch uses the deployed pinned adapter through npx. The first use can require an npm download. For additional targets, browse `taube surfaces --registry` and select one with `taube adapters add ID`. If an adapter is missing, use `taube install TARGET npx` or `taube install TARGET binary` for a distribution declared by the registry.
+
+`surfaces`, `surfaces --registry`, `adapters add`, and `install` refresh the official index when they need it and the local `registry-v1.json` cache is missing or at least an hour old. A failed refresh produces a warning and uses the stale cache if available. The next refresh can run after five minutes. Dispatch and session follow-ups use cached entries at any age and fill missing IDs from the bundled snapshot without contacting the registry.
 
 For the effective launch method and native mode IDs, see [Surface discovery](discovery-notes.md). Each `surfaces` entry includes the target ID, launcher profile, and launcher command. `launcher.onPath` reports whether that executable is on `PATH`. `effortOption` names the adapter setting. Taube checks model IDs and effort values against the options the adapter advertises for the session. A confirmed model such as `opus` identifies the selected adapter option. When Claude supplies a single concrete model ID in the completed turn’s structured ACP usage metadata, `reportedModel` records it separately. The foreground JSON and session record expose the last completed turn’s value, and `sessions turns` retains each turn’s value. Other adapters, older records and ambiguous model attribution omit this optional field.
 
@@ -365,7 +394,7 @@ A configured ID always uses its user entry. Worktree files can override legacy p
 
 ## Local launcher override
 
-For built-in targets, Taube reads `.acpxrc.json` directly in the working directory set by `--cwd`. It uses `agents[profile].argv` to set the launcher for the selected target. The first array item is the executable. The remaining items are arguments. Taube starts the executable directly, with no shell expansion.
+For registry targets, Taube reads `.acpxrc.json` directly in the working directory set by `--cwd`. The first matching key in `agents` supplies the launcher. Taube checks the typed ID, then each `x-taube.profiles` key in order, then the registry ID. Agents with configured `argv` use that launcher. The first array item is the executable. The remaining items are arguments. Taube starts the executable directly, with no shell expansion.
 
 ```json
 {

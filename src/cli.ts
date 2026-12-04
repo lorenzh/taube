@@ -12,6 +12,7 @@ import type { DirectOptions } from "./direct-session.ts";
 import { taubeHome } from "./home.ts";
 import { parsePermissionMode, permissionModeOptions } from "./permission.ts";
 import { promptSource } from "./prompt.ts";
+import { registryIndex, targetIdPattern } from "./registry-overlay.ts";
 import {
   currentDispatcher,
   dispatchProvenance,
@@ -20,7 +21,12 @@ import {
   printPreflightFailure,
   showSessions,
 } from "./session-cli.ts";
-import { builtinTargets, findTarget, surfaces } from "./targets.ts";
+import {
+  builtinTargets,
+  findTarget,
+  resolvedRegistryId,
+  surfaces,
+} from "./targets.ts";
 
 const builtinIds = builtinTargets.map(({ id }) => id);
 const callerPair = "--caller-harness NAME --caller-session-id ID";
@@ -151,11 +157,10 @@ async function showSurfaces(args: string[]) {
     console.log(JSON.stringify({ caller: probeCaller(process.env) }));
     return 0;
   }
-  const target = await findTarget(positionals[0], { forListing: true });
-  if (positionals.length === 1 && values.models && !target)
-    throw new Error(
-      "Unknown local target. Browse taube surfaces --registry, then run taube adapters add <id>.",
-    );
+  const target = await findTarget(positionals[0], {
+    forListing: true,
+    required: positionals.length === 1 && Boolean(values.models),
+  });
   if (
     positionals.length &&
     (positionals.length !== 1 || !target || !values.models)
@@ -230,25 +235,26 @@ async function main([command, targetId, ...args]: string[]) {
     )
       throw new Error("Usage: taube install <target> <npx|binary>");
     const requested = adding ? args[0] : targetId;
-    if (!requested || !/^[a-z][a-z0-9-]*$/.test(requested))
+    if (!requested || !targetIdPattern.test(requested))
       throw new Error("Invalid registry ID.");
-    const id =
-      builtinTargets.find((t) => t.id === requested)?.registryId ?? requested;
+    const index = await registryIndex({ forDispatch: false });
+    const id = resolvedRegistryId(requested, index);
+    const error = index.errors.get(id);
+    if (error) throw new Error(error);
     const { registrationForListing, addAdapter, install } = await import(
       "./install.ts"
     );
-    let entry = adding
+    const registered = adding
       ? undefined
       : (await registrationForListing(id))?.manifest;
-    if (!entry) {
-      const { catalog } = await import("./registry.ts");
-      const index = await catalog();
-      entry = index.agents.find((e) => e.id === id);
-      if (!entry) throw new Error(index.warning ?? "Unknown registry ID.");
-    }
+    const entry = registered
+      ? index.registered(registered)
+      : index.agents.get(id);
+    if (!entry) throw new Error(index.warning ?? "Unknown registry ID.");
+    const { "x-taube": _metadata, ...manifest } = entry;
     console.log(
       JSON.stringify(
-        adding ? await addAdapter(entry) : await install(entry, args[0]),
+        adding ? await addAdapter(manifest) : await install(manifest, args[0]),
       ),
     );
     return 0;
@@ -275,11 +281,7 @@ async function main([command, targetId, ...args]: string[]) {
       "Expected surfaces, auth, sessions or dispatch. See taube --help.",
     );
   const targetArg = targetId?.startsWith("-") ? undefined : targetId;
-  const target = await findTarget(targetArg);
-  if (targetArg !== undefined && !target)
-    throw new Error(
-      `Choose one target: ${builtinIds.join(", ")}, or a locally selected target. Browse taube surfaces --registry and select one with taube adapters add <id>.`,
-    );
+  const target = await findTarget(targetArg, { required: true });
   const { values, tokens } = parseArgs({
     args:
       targetArg === undefined && targetId !== undefined

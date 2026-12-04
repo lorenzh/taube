@@ -24,6 +24,7 @@ export type DirectOptions = DispatchProvenance & {
   requestIdScope?: "caller-project";
   resume?: {
     sourceId: string;
+    sourceTarget: string;
     acpSessionId: string;
     sourceStatus: "completed" | "failed" | "interrupted";
   };

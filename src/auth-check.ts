@@ -150,7 +150,10 @@ export async function checkAuth(
     failure.reject(new Error(`Interrupted (${signal}).`));
   for (const signal of signals) process.on(signal, onSignal);
   try {
-    const target = await Promise.race([findTarget(id), failure.promise]);
+    const target = await Promise.race([
+      findTarget(id, { required: true }),
+      failure.promise,
+    ]);
     if (!target)
       throw new Error(
         `Unknown target ${JSON.stringify(id)}. See taube surfaces.`,
@@ -163,7 +166,7 @@ export async function checkAuth(
     const { state, method } = await probeAdapter(id, adapter, cwd, failure);
     return {
       target: target.id,
-      ...(await recordAuth(target.id, state, method)),
+      ...(await recordAuth(target.id, state, method, target.registryId)),
     };
   } finally {
     clearTimeout(deadline);

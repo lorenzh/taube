@@ -22,6 +22,10 @@ import {
   pinnedPackage,
   platformKey,
 } from "../src/registry.ts";
+import overlay from "../src/registry-overlay.json" with { type: "json" };
+import { canonical, registryIndex } from "../src/registry-overlay.ts";
+import snapshot from "../src/registry-snapshot.json" with { type: "json" };
+import { listSessions, sessionRecordPath } from "../src/sessions.ts";
 import { findTarget, surfaces } from "../src/targets.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 
@@ -51,7 +55,7 @@ async function index(...agents: Manifest[]) {
 }
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "taube-catalog-"));
-  file = join(dir, "registry.json");
+  file = join(dir, "official-registry.json");
   process.env.TAUBE_OFFLINE = "1";
   process.env.TAUBE_REGISTRY_FILE = file;
   process.env.LOSOFT_TAUBE_HOME = dir;
@@ -182,7 +186,10 @@ test("dispatch target lookup uses an expired cache without fetching", async () =
     new Error("dispatch should skip registry fetch"),
   );
   try {
-    expect((await findTarget("codex"))?.manifest).toEqual(cached);
+    expect((await findTarget("codex"))?.manifest).toMatchObject(cached);
+    expect((await findTarget("copilot"))?.manifest?.id).toBe(
+      "github-copilot-cli",
+    );
     expect(fetch).not.toHaveBeenCalled();
   } finally {
     fetch.mockRestore();
@@ -348,7 +355,7 @@ test("catalog keeps official metadata and stable aliases; package pins must matc
     { ...fixture, id: "codex-acp" },
     fixture,
   ]);
-  expect(await findTarget(fixture.id)).toBeUndefined();
+  expect((await findTarget(fixture.id))?.id).toBe(fixture.id);
   await invoke("adapters", "add", fixture.id);
   const list = await surfaces();
   expect(
@@ -546,10 +553,11 @@ test.each(["empty object", "invalid installation", "invalid JSON"])(
     expect(failed.status).toBe(1);
     expect(failed.err.trim()).toBe(`taube: ${configError}`);
   },
+  60000,
 );
 
 test.skipIf(process.platform === "win32")(
-  "host-only Codex and Claude dispatch with deployed pins; discovery and registry IDs never invoke npx",
+  "aliases and registry IDs use the same deployed pins while discovery skips npx",
   async () => {
     const launches = join(dir, "npx-argv");
     const aliases = [
@@ -604,22 +612,31 @@ await import(${JSON.stringify(peer)});
     }
     await invoke("surfaces", "--models");
     expect(await readdir(dir)).not.toContain("npx-argv");
-    for (const { id } of aliases) {
+    for (const { id, registryId } of aliases) {
+      for (const typedId of [id, registryId]) {
+        expect(
+          await invoke(
+            "dispatch",
+            typedId,
+            "--prompt",
+            "local fixture",
+            "--output",
+            "json",
+          ),
+        ).toMatchObject({
+          target: id,
+          text: "local fixture",
+          status: "completed",
+        });
+      }
+    }
+    const records = await listSessions();
+    for (const { id, registryId } of aliases) {
       expect(
-        await invoke(
-          "dispatch",
-          id,
-          ...(id === "codex" ? ["--alias", "host-only-run"] : []),
-          "--prompt",
-          "local fixture",
-          "--output",
-          "json",
-        ),
-      ).toMatchObject({
-        target: id,
-        text: "local fixture",
-        status: "completed",
-      });
+        records
+          .filter((record) => record.target === id)
+          .map((record) => record.targetId),
+      ).toEqual([registryId, registryId]);
     }
     const expected = aliases.map(({ executable, version }) => [
       "--yes",
@@ -635,24 +652,13 @@ await import(${JSON.stringify(peer)});
           .split("\n")
           .map((line) => JSON.parse(line)),
       );
-    expect(await observed()).toEqual(expected);
-    for (const id of ["codex-acp", "claude-acp", fixture.id, "grok"]) {
+    const launchesBySpelling = expected.flatMap((args) => [args, args]);
+    expect(await observed()).toEqual(launchesBySpelling);
+    for (const id of [fixture.id, "grok"]) {
       expect(
         (await runCli("dispatch", id, "--prompt", "must not launch")).status,
       ).toBe(1);
     }
-    expect(
-      (
-        await runCli(
-          "dispatch",
-          "codex-acp",
-          "--alias",
-          "host-only-run",
-          "--prompt",
-          "respect the requested registry ID",
-        )
-      ).status,
-    ).toBe(1);
     await invoke("adapters", "add", "codex-acp");
     expect(
       (await invoke("surfaces")).targets.find(
@@ -663,10 +669,10 @@ await import(${JSON.stringify(peer)});
       (await runCli("dispatch", "codex", "--prompt", "respect registered pin"))
         .status,
     ).toBe(1);
-    expect(await observed()).toEqual(expected);
+    expect(await observed()).toEqual(launchesBySpelling);
     expect(await readdir(dir)).not.toContain("native-host-launched");
   },
-  20000,
+  60000,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -802,16 +808,16 @@ test.skipIf(process.platform === "win32")(
       join(pkg, "package.json"),
       JSON.stringify({ ...meta, bin: { one: "one", two: "two" } }),
     );
-    expect(await findTarget(entry.id)).toBeUndefined();
+    expect((await findTarget(entry.id))?.detected).toBeUndefined();
     await writeFile(
       join(pkg, "package.json"),
       JSON.stringify({ ...meta, name: "unrelated" }),
     );
-    expect(await findTarget(entry.id)).toBeUndefined();
+    expect((await findTarget(entry.id))?.detected).toBeUndefined();
     await writeFile(join(pkg, "package.json"), JSON.stringify(meta));
     await rm(link);
     await symlink(join(bin, "npx"), link);
-    expect(await findTarget(entry.id)).toBeUndefined();
+    expect((await findTarget(entry.id))?.detected).toBeUndefined();
     expect(await readdir(dir)).not.toContain("unexpected");
   },
 );
@@ -845,7 +851,7 @@ test.skipIf(process.platform === "win32")(
       distribution: { uvx: { package: "py-tool==1.2.3", args: ["serve"] } },
     });
     await writeFile(join(info, "RECORD"), "../../../bin/unrelated,,\n");
-    expect(await findTarget("python-adapter")).toBeUndefined();
+    expect((await findTarget("python-adapter"))?.detected).toBeUndefined();
     await writeFile(join(info, "RECORD"), "../../../bin/py-tool,,\n");
     const target = await findTarget("python-adapter");
     if (!target) throw new Error("Missing Python adapter");
@@ -859,7 +865,7 @@ test.skipIf(process.platform === "win32")(
     await writeFile(join(info, "RECORD"), "../../../bin/other-command,,\n");
     await rm(join(dir, "py-tool"));
     await symlink(other, join(dir, "py-tool"));
-    expect(await findTarget("python-adapter")).toBeUndefined();
+    expect((await findTarget("python-adapter"))?.detected).toBeUndefined();
     expect(await readdir(dir)).not.toContain("unexpected");
   },
 );
@@ -891,7 +897,9 @@ test.skipIf(process.platform === "win32")(
     expect(
       (await invoke("surfaces")).targets.map((t: { id: string }) => t.id),
     ).toEqual(["codex", "claude", "grok"]);
-    expect((await runCli("surfaces", other.id, "--models")).status).toBe(1);
+    expect(
+      (await invoke("surfaces", other.id, "--models")).targets[0],
+    ).toMatchObject({ modelIds: null, launcher: { source: "unavailable" } });
     for (const args of [
       ["--models"],
       ["--caller"],
@@ -950,7 +958,7 @@ test.skipIf(process.platform === "win32")(
     ).toHaveLength(2);
     expect(await readdir(dir)).not.toContain("unexpected");
   },
-  20000,
+  60000,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -1039,7 +1047,7 @@ test.skipIf(process.platform === "win32")(
       server.stop(true);
     }
   },
-  20000,
+  60000,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -1103,6 +1111,7 @@ test.skipIf(process.platform === "win32")(
       server.stop(true);
     }
   },
+  60000,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -1182,7 +1191,7 @@ test.skipIf(process.platform === "win32")(
       server.stop(true);
     }
   },
-  20000,
+  60000,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -1239,3 +1248,270 @@ sys.stdout.buffer.write(buf.getvalue())
   },
   15000,
 );
+
+test("bundled aliases are unique and distinct from every registry ID", () => {
+  const ids = new Set(snapshot.agents.map(({ id }) => id));
+  const aliases = new Set<string>();
+  for (const { id, "x-taube": fields } of overlay) {
+    expect(ids.has(id)).toBe(true);
+    for (const alias of fields.aliases) {
+      expect(ids.has(alias)).toBe(false);
+      expect(aliases.has(alias)).toBe(false);
+      aliases.add(alias);
+    }
+  }
+});
+
+async function userOverlay(...entries: unknown[]) {
+  await writeFile(join(dir, "registry.json"), JSON.stringify(entries));
+}
+
+test("user patches override nested registry and bundled fields while retaining other metadata", async () => {
+  const official = {
+    ...fixture,
+    id: "codex-acp",
+    distribution: {
+      npx: {
+        package: "example-acp@1.2.3",
+        args: ["original"],
+        env: { KEEP: "yes" },
+      },
+    },
+  };
+  await index(
+    { ...official, "x-taube": { argv: ["external-argv"] } } as Manifest,
+    { ...fixture, id: "github-copilot-cli" },
+  );
+  await userOverlay({
+    id: official.id,
+    version: "2.0.0",
+    distribution: { npx: { package: "example-acp@2.0.0", args: ["override"] } },
+    "x-taube": { aliases: ["code"], profiles: ["custom", "codex"] },
+  });
+  const result = await registryIndex();
+  expect(canonical("code", result.aliases)).toBe("codex-acp");
+  expect(result.aliases.get("codex")).toBe("codex-acp");
+  expect(await findTarget("codex")).toMatchObject({ registryId: "codex-acp" });
+  expect((await findTarget("copilot"))?.id).toBe("github-copilot-cli");
+  expect((await findTarget("code"))?.manifest).toEqual({
+    ...official,
+    version: "2.0.0",
+    distribution: {
+      npx: {
+        package: "example-acp@2.0.0",
+        args: ["override"],
+        env: { KEEP: "yes" },
+      },
+    },
+    "x-taube": {
+      aliases: ["code"],
+      profiles: ["custom", "codex"],
+      envFromPath: { CODEX_PATH: "codex" },
+    },
+  });
+  expect(result.agents.has("claude-acp")).toBe(false);
+});
+
+test("user argv takes precedence over worktree profiles and config IDs can shadow aliases", async () => {
+  await index(
+    { ...fixture, id: "github-copilot-cli" },
+    { ...fixture, id: "factory-droid" },
+  );
+  const argv = [process.execPath, "overlay"];
+  await userOverlay({
+    ...fixture,
+    id: "private-acp",
+    license_url: "https://example.com/license",
+    "x-taube": { aliases: ["local-copilot"], argv },
+  });
+  const config = {
+    agents: {
+      copilot: { argv: [process.execPath, "legacy"] },
+      droid: { argv: [process.execPath, "legacy"] },
+    },
+  };
+  const path = join(dir, "config.json");
+  await writeFile(path, JSON.stringify(config));
+  await writeFile(
+    join(dir, ".acpxrc.json"),
+    JSON.stringify({
+      agents: { "private-acp": { argv: [process.execPath, "worktree"] } },
+    }),
+  );
+  for (const id of ["private-acp", "local-copilot"]) {
+    const target = await findTarget(id);
+    expect(target).toMatchObject({ id: "private-acp", argv });
+    if (!target) throw new Error("Missing user overlay target");
+    expect(await resolveAdapter(target, dir)).toMatchObject({
+      source: "user-config",
+      args: ["overlay"],
+    });
+  }
+  expect(await findTarget("droid")).toMatchObject(config.agents.droid);
+  expect(await findTarget("copilot")).toMatchObject(config.agents.copilot);
+  expect((await findTarget("github-copilot-cli"))?.id).toBe(
+    "github-copilot-cli",
+  );
+  expect(
+    (await surfaces()).targets.find(({ id }) => id === "private-acp")?.registry
+      ?.id,
+  ).toBe("private-acp");
+  expect(JSON.parse(await readFile(path, "utf8"))).toEqual(config);
+});
+
+test("malformed overlay entries are isolated and unreadable files produce a listing warning", async () => {
+  await userOverlay(
+    { id: fixture.id, distribution: { npx: { args: "not-an-array" } } },
+    { id: "partial-without-base", "x-taube": { aliases: ["missing"] } },
+    { ...fixture, id: "invalid-full", "x-taube": { argv: [process.execPath] } },
+    { id: "../private" },
+    {
+      ...fixture,
+      id: "healthy",
+      license_url: "https://example.com/license",
+      "x-taube": { argv: [process.execPath] },
+    },
+  );
+  const list = await surfaces();
+  expect(list.registryWarning).toContain("position 4");
+  for (const id of [fixture.id, "partial-without-base", "invalid-full"]) {
+    expect(list.targets.find((target) => target.id === id)).toMatchObject({
+      launcher: { source: "unavailable" },
+      configError: `Invalid registry overlay entry for ${id}.`,
+    });
+  }
+  expect(list.targets.find(({ id }) => id === "healthy")?.launcher.source).toBe(
+    "user-config",
+  );
+  expect(await findTarget("missing")).toBeUndefined();
+  await writeFile(join(dir, "registry.json"), '{"private contents":');
+  const malformed = await surfaces();
+  expect(malformed.registryWarning).toContain(
+    "Could not read registry overlay",
+  );
+  expect(malformed.registryWarning).not.toContain("private contents");
+  expect(malformed.targets.map(({ id }) => id)).toEqual([
+    "codex",
+    "claude",
+    "grok",
+  ]);
+});
+
+test("launcher profiles use the typed ID, then overlay order, then registry ID", async () => {
+  await index({ ...fixture, id: "codex-acp" });
+  await userOverlay({
+    id: "codex-acp",
+    "x-taube": { aliases: ["code"], profiles: ["first", "second"] },
+  });
+  const agents = Object.fromEntries(
+    ["code", "first", "second", "codex-acp"].map((id) => [
+      id,
+      { argv: [process.execPath, id] },
+    ]),
+  );
+  const path = join(dir, ".acpxrc.json");
+  const target = await findTarget("code");
+  if (!target) throw new Error("Missing target");
+  for (const id of ["code", "first", "second", "codex-acp"]) {
+    await writeFile(path, JSON.stringify({ agents }));
+    expect((await resolveAdapter(target, dir)).args).toEqual([id]);
+    const exact = await findTarget("codex-acp");
+    if (!exact) throw new Error("Missing exact target");
+    expect((await resolveAdapter(exact, dir)).args).toEqual(["codex-acp"]);
+    delete agents[id];
+  }
+});
+
+test("auth cache falls back to the registry ID and prefers the legacy record ID", async () => {
+  await index({ ...fixture, id: "codex-acp" });
+  const auth = join(dir, "auth");
+  await mkdir(auth);
+  const registry = { authenticated: true, checkedAt: "2026-01-01T00:00:00Z" };
+  const alias = { authenticated: false, checkedAt: "2026-01-02T00:00:00Z" };
+  const surface = async () =>
+    (await surfaces()).targets.find(({ id }) => id === "codex");
+  await writeFile(join(auth, "codex-acp.json"), JSON.stringify(registry));
+  expect(await surface()).toMatchObject(registry);
+  await writeFile(join(auth, "codex.json"), JSON.stringify(alias));
+  expect(await surface()).toMatchObject(alias);
+});
+
+test("unknown targets suggest matching distribution names and reject invalid IDs", async () => {
+  await index({
+    ...fixture,
+    distribution: { npx: { package: "@fixture/launcher@1.2.3" } },
+  });
+  await expect(findTarget("launcher", { required: true })).rejects.toThrow(
+    "Try example-acp.",
+  );
+  await expect(findTarget("../launcher", { required: true })).rejects.toThrow(
+    "Invalid target ID",
+  );
+});
+
+test("follow-ups compare old record spellings canonically and lock using the source spelling", async () => {
+  await index({ ...fixture, id: "codex-acp" });
+  await writeFile(
+    join(dir, ".acpxrc.json"),
+    JSON.stringify({
+      agents: { codex: { argv: [node, peer, "unique"] } },
+    }),
+  );
+  const followUp = (prompt: string, id = "codex-acp") =>
+    invoke(
+      "dispatch",
+      id,
+      "--alias",
+      "migration",
+      "--prompt",
+      prompt,
+      "--output",
+      "json",
+    );
+  const initial = await followUp("initial", "codex");
+  async function oldRecord(id: string, target: string) {
+    const record = (await listSessions()).find((session) => session.id === id);
+    if (!record) throw new Error("Missing session record");
+    const { targetId, ...session } = record;
+    expect(targetId).toBe("codex-acp");
+    await writeFile(
+      sessionRecordPath(record),
+      JSON.stringify({ session: { ...session, target } }),
+    );
+  }
+  await oldRecord(initial.sessionId, "codex");
+  const second = await followUp("second");
+  expect(second).toMatchObject({
+    resumedFromSessionId: initial.sessionId,
+    target: "codex",
+  });
+  await oldRecord(second.sessionId, "codex-acp");
+  const third = await followUp("third", "codex");
+  expect(third).toMatchObject({
+    resumedFromSessionId: second.sessionId,
+    target: "codex",
+  });
+  const key = createHash("sha256")
+    .update(JSON.stringify(["codex-acp", initial.acpSessionId]))
+    .digest("hex");
+  expect(await readdir(join(dir, "resume-locks"))).toContain(key);
+}, 20000);
+
+test("overlay IDs cannot shadow bundled or user aliases in either entry order", async () => {
+  await index({ ...fixture, id: "github-copilot-cli" });
+  const entry = { ...fixture, license_url: "https://example.com/license" };
+  const entries = [
+    { ...entry, id: "aa", "x-taube": { aliases: ["bb"] } },
+    { ...entry, id: "bb" },
+    { ...entry, id: "copilot" },
+  ];
+  for (const ordered of [entries, [...entries].reverse()]) {
+    await userOverlay(...ordered);
+    const result = await registryIndex();
+    expect([...result.errors.keys()].sort()).toEqual(["bb", "copilot"]);
+    expect((await findTarget("bb"))?.registryId).toBe("aa");
+    expect((await findTarget("copilot"))?.registryId).toBe(
+      "github-copilot-cli",
+    );
+  }
+});

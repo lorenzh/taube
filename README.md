@@ -41,17 +41,46 @@ If an adapter receipt is malformed, `surfaces` and `surfaces --models` still lis
 
 Run `taube surfaces --registry` to browse the full stable ACP Registry. Run `taube adapters add opencode` to save its current entry and launcher arguments. The saved entry remains available offline. If you also need the executable, run `taube install opencode binary`. For an npm distribution, use a command such as `taube install pi-acp npx`. For `dispatch codex` and `dispatch claude`, Taube can run the deployed pinned adapter through npx when there is no local launcher or registration.
 
-Registry listings and commands that select an entry refresh the local registry cache after one hour. On refresh failure, Taube reuses any stale cache and waits five minutes before trying again. `taube surfaces --registry` includes the refresh warning in its output. Dispatch and session follow-ups read the local cache at any age and fall back to the bundled snapshot when no valid cache is available. These lookups work offline.
+Registry listings and commands that select an entry refresh the local registry cache after one hour. On refresh failure, Taube reuses any stale cache and waits five minutes before trying again. `taube surfaces --registry` includes the refresh warning in its output. Dispatch and session follow-ups use cached entries at any age and fill missing IDs from the bundled snapshot. These lookups work offline.
 
-To update the bundled registry, run `bun run registry:snapshot` and include `src/registry-snapshot.json` in the change. The script replaces the snapshot after a successful, validated download. `bun run build` embeds the checked-in snapshot in the packaged CLI and works offline.
+To update the bundled registry, run `bun run registry:snapshot` and include `src/registry-snapshot.json` in the change. The script replaces the snapshot after a successful, validated download. `bun run build` embeds the checked-in snapshot and overlay in the packaged CLI and works offline.
 
-To override a registry launcher or add an unlisted adapter, save a literal argument array like this in `config.json` in the directory printed by `taube --print-home` (normally `~/.taube`).
+| Alias | Registry ID |
+| --- | --- |
+| `codex` | `codex-acp` |
+| `claude` | `claude-acp` |
+| `grok` | `grok-build` |
+| `copilot` | `github-copilot-cli` |
+| `droid` | `factory-droid` |
+| `qwen` | `qwen-code` |
+| `amp` | `amp-acp` |
+| `mistral` | `mistral-vibe` |
+
+Dispatch accepts an alias or a registry ID. Target IDs match `^[a-z0-9][a-z0-9_-]*$`. Taube tries an exact full user overlay entry with `x-taube.argv`, then an exact `config.json` agent, then a registry alias, then a registry ID.
+
+Save user overrides in `registry.json` under `taube --print-home`, normally `~/.taube`. The file is an array of entries keyed by `id`. A partial entry patches an existing registry agent. A full entry adds an agent and must follow the ACP agent schema, including `id`, `name`, `version`, `description`, `distribution` and the schema’s license requirements. User fields override bundled fields, which override the official entry. Objects merge by field and arrays replace earlier values. Taube-specific fields go under `x-taube`.
 
 ```json
-{"agents":{"opencode":{"argv":["opencode","acp"]}}}
+[
+  { "id": "codex-acp", "x-taube": { "profiles": ["codex-work", "codex"] } },
+  {
+    "id": "private-acp",
+    "name": "Private ACP",
+    "version": "1.0.0",
+    "description": "Internal ACP adapter",
+    "license_url": "https://example.com/license",
+    "distribution": { "npx": { "package": "@example/private-acp@1.0.0" } },
+    "x-taube": {
+      "aliases": ["private"],
+      "argv": ["/absolute/path/to/private-acp", "--stdio"]
+    }
+  }
+]
 ```
 
-Run `taube surfaces opencode --models` to see what the installed adapter advertises. From your caller conversation, run `taube dispatch opencode --prompt "Summarize this project."`. Use the same configuration shape for any installed ACP stdio adapter, including `["pi-acp"]` for the Pi ACP bridge.
+Use a literal argument array for `x-taube.argv`. Its first entry must be an absolute executable path or a command on `PATH`. The legacy aliases `codex`, `claude` and `grok` always resolve. An overlay entry ID cannot match an alias. An exact `config.json` agent ID can shadow an alias. A configured `argv` takes precedence over worktree launcher profiles. Taube reserves `codex`, `claude`, `grok` and `grok-build` in user launcher settings. Invalid overlay entries with a valid ID show a `configError` in `taube surfaces`. File-level errors and entries without a usable ID appear in `registryWarning`.
+
+For registry agents, Taube checks `.acpxrc.json` in the dispatch working directory. It tries the typed ID first, followed by each `x-taube.profiles` key in order and the registry ID. The first matching `agents` entry supplies the launcher.
 
 ## Coordinate agents
 

@@ -11,7 +11,10 @@ type AuthState =
   | "unknown";
 type AuthMethod = "auth/status" | "session/new" | "dispatch";
 
-async function readCachedAuth(target: Target["id"]): Promise<{
+async function readCachedAuth(
+  target: Target["id"],
+  registryId?: string,
+): Promise<{
   authenticated: boolean | null;
   checkedAt: string | null;
   state?: string;
@@ -21,8 +24,11 @@ async function readCachedAuth(target: Target["id"]): Promise<{
   try {
     contents = await readFile(path, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      if (registryId && registryId !== target)
+        return readCachedAuth(registryId);
       return { authenticated: false, checkedAt: null };
+    }
     throw error;
   }
   try {
@@ -39,8 +45,11 @@ async function readCachedAuth(target: Target["id"]): Promise<{
   throw new Error(`Invalid authentication cache for ${target}.`);
 }
 
-export async function readAuth(target: Target["id"]) {
-  const { authenticated, checkedAt, state } = await readCachedAuth(target);
+export async function readAuth(target: Target["id"], registryId?: string) {
+  const { authenticated, checkedAt, state } = await readCachedAuth(
+    target,
+    registryId,
+  );
   return {
     authenticated: state === "unknown" ? null : authenticated,
     checkedAt,
@@ -51,6 +60,7 @@ export async function recordAuth(
   target: Target["id"],
   state: AuthState,
   method: AuthMethod,
+  registryId?: string,
 ) {
   const directory = join(taubeHome(), "auth");
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -67,7 +77,8 @@ export async function recordAuth(
     // A damaged previous cache counts as missing, so a check repairs it.
     const authenticated =
       result.authenticated ??
-      (await readCachedAuth(target).catch(() => undefined))?.authenticated ??
+      (await readCachedAuth(target, registryId).catch(() => undefined))
+        ?.authenticated ??
       false;
     await writeFile(temporary, JSON.stringify({ ...result, authenticated }), {
       mode: 0o600,

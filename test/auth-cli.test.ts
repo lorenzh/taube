@@ -275,3 +275,30 @@ test("dispatch updates authentication for ACP success or auth_required and prese
   expect(failure.status).toBe(1);
   expect(await surface("codex")).toEqual(cachedNo);
 }, 60_000);
+
+test.each([
+  ["copilot", "github-copilot-cli"],
+  ["codex-acp", "codex"],
+])(
+  "auth check resolves %s through the registry",
+  async (id, target) => {
+    await writeFile(
+      join(workspace, ".acpxrc.json"),
+      JSON.stringify({
+        agents: { [id]: { argv: [process.execPath, authPeer] } },
+      }),
+    );
+    const { status, out, err } = await runCli(["auth", "check", id], "", {
+      TAUBE_REGISTRY_FILE: undefined,
+      TAUBE_TEST_AUTH_MODE: "authenticated",
+    });
+    expect({ status, err }).toEqual({ status: 0, err: "" });
+    expect(JSON.parse(out)).toMatchObject({
+      target,
+      authenticated: true,
+      state: "authenticated",
+      method: "auth/status",
+    });
+  },
+  20000,
+);

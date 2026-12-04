@@ -3,7 +3,9 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { DirectOptions } from "./direct-session.ts";
 import { taubeHome } from "./home.ts";
+import { canonical } from "./registry-overlay.ts";
 import { listSessions } from "./sessions.ts";
+import { sessionTargetAliases } from "./targets.ts";
 
 // SQLite holds the OS file lock until close or process death. Keep the file
 // in place so every contender locks the same inode, including after a crash.
@@ -13,6 +15,7 @@ export async function acquireResume(
   dispatcher: string | null,
   {
     sourceId,
+    sourceTarget,
     acpSessionId,
     sourceStatus,
   }: NonNullable<DirectOptions["resume"]>,
@@ -20,7 +23,7 @@ export async function acquireResume(
   const directory = join(taubeHome(), "resume-locks");
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const key = createHash("sha256")
-    .update(JSON.stringify([target, acpSessionId]))
+    .update(JSON.stringify([sourceTarget, acpSessionId]))
     .digest("hex");
   const { DatabaseSync } = await import("node:sqlite");
   const lock = new DatabaseSync(join(directory, key));
@@ -33,8 +36,11 @@ export async function acquireResume(
       throw error;
     }
     // A competing resume may have completed while this caller read stdin.
+    const aliases = await sessionTargetAliases();
     const native = (await listSessions()).filter(
-      (entry) => entry.target === target && entry.acpSessionId === acpSessionId,
+      (entry) =>
+        entry.acpSessionId === acpSessionId &&
+        (entry.targetId ?? canonical(entry.target, aliases)) === target,
     );
     const source = native.find((entry) => entry.id === sourceId);
     if (

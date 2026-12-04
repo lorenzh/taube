@@ -1,0 +1,28 @@
+[
+  {
+    "id": "codex-acp",
+    "x-taube": {
+      "aliases": ["codex"],
+      "profiles": ["codex"],
+      "envFromPath": { "CODEX_PATH": "codex" }
+    }
+  },
+  {
+    "id": "claude-acp",
+    "x-taube": {
+      "aliases": ["claude"],
+      "profiles": ["claude"],
+      "quirks": ["claude-shell-input"],
+      "agentInfoNames": ["@agentclientprotocol/claude-agent-acp"]
+    }
+  },
+  {
+    "id": "grok-build",
+    "x-taube": { "aliases": ["grok"], "profiles": ["grok-build"] }
+  },
+  { "id": "github-copilot-cli", "x-taube": { "aliases": ["copilot"] } },
+  { "id": "factory-droid", "x-taube": { "aliases": ["droid"] } },
+  { "id": "qwen-code", "x-taube": { "aliases": ["qwen"] } },
+  { "id": "amp-acp", "x-taube": { "aliases": ["amp"] } },
+  { "id": "mistral-vibe", "x-taube": { "aliases": ["mistral"] } }
+]
