@@ -64,9 +64,10 @@ export async function recordAuth(
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     // Older readers require a boolean and default to false without a cache.
+    // A damaged previous cache counts as missing, so a check repairs it.
     const authenticated =
       result.authenticated ??
-      (await readCachedAuth(target)).authenticated ??
+      (await readCachedAuth(target).catch(() => undefined))?.authenticated ??
       false;
     await writeFile(temporary, JSON.stringify({ ...result, authenticated }), {
       mode: 0o600,

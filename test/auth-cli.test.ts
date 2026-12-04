@@ -146,6 +146,20 @@ test("auth check records session/new auth_required without an auth capability", 
   expect(await readFile(probeLog, "utf8")).toBe("initialize\nsession/new\n");
 });
 
+test("auth check with an unknown result repairs a damaged cache", async () => {
+  await mkdir(join(home, "auth"));
+  await writeFile(cache("fixture"), "garbage");
+  const { status, out } = await runCli(authCheck, "", {
+    TAUBE_TEST_AUTH_MODE: "session-ready",
+  });
+  expect(status).toBe(0);
+  expect(JSON.parse(out)).toMatchObject({ authenticated: null });
+  expect(JSON.parse(await readFile(cache("fixture"), "utf8"))).toMatchObject({
+    authenticated: false,
+    state: "unknown",
+  });
+}, 60_000);
+
 test.each([
   ["session-ready", "initialize\nsession/new\nsession/close\n"],
   ["unrecognized", "initialize\nauth/status\nsession/new\n"],
