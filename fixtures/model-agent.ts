@@ -38,7 +38,7 @@ const modern = {
       ],
     },
     {
-      id: "reasoning_effort",
+      id: "depth",
       name: "Reasoning",
       category: "thought_level",
       type: "select",

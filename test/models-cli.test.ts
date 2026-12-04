@@ -16,21 +16,25 @@ const cli = resolve(import.meta.dir, "../src/cli.ts");
 const peer = resolve(import.meta.dir, "../fixtures/model-agent.ts");
 const node = Bun.which("node") ?? "node";
 const surfaceDefinitions = [
-  ["codex", "codex", "codex-acp", "reasoning_effort"],
-  ["claude", "claude", "claude-agent-acp", "effort"],
-  ["grok", "grok-build", "grok", "reasoning_effort"],
+  ["codex", "codex", "codex-acp"],
+  ["claude", "claude", "claude-agent-acp"],
+  ["grok", "grok-build", "grok"],
 ] as const;
-const ordinaryTargets = surfaceDefinitions.map(
-  ([id, profile, launcher, effortOption]) => ({
-    id,
-    profile,
-    effortOption,
-    launcher: { command: launcher, onPath: false, source: "worktree-override" },
-    availability: "installed",
-    authenticated: false,
-    checkedAt: null,
-  }),
-);
+const ordinaryTargets = surfaceDefinitions.map(([id, profile, launcher]) => ({
+  id,
+  profile,
+  launcher: { command: launcher, onPath: false, source: "worktree-override" },
+  availability: "installed",
+  authenticated: false,
+  checkedAt: null,
+}));
+const probeDetails = {
+  agentCapabilities: {},
+  commandNames: null,
+  configOptions: null,
+  effortIds: null,
+  modeIds: null,
+};
 let temporary: string;
 let workspace: string;
 let trace: string;
@@ -150,6 +154,7 @@ test("targeted discovery opens one session in the requested worktree", async () 
     targets: [
       {
         ...ordinaryTargets[1],
+        ...probeDetails,
         modelIds: null,
         modelError: expect.stringMatching(/did not advertise model IDs/),
         modeIds: ["plan", "act"],
@@ -197,11 +202,18 @@ test("model discovery reports model IDs and isolates adapter failures", async ()
     targets: [
       {
         ...codex,
+        ...probeDetails,
+        configOptions: expect.arrayContaining([
+          expect.objectContaining({ id: "depth", category: "thought_level" }),
+        ]),
+        effortOption: "depth",
+        effortIds: ["low"],
         modelIds: ["standard-id", "fast[effort=high]"],
         modeIds: ["code"],
       },
       {
         ...claude,
+        ...probeDetails,
         modelIds: ["legacy-id", "other-id"],
         modeIds: ["plan", "act"],
       },
@@ -228,9 +240,16 @@ test("model discovery distinguishes empty advertisements, missing metadata and u
   await configureAdapters({ codex: "empty", claude: "no-advertisement" });
   const { targets } = await runSurfaces(workspace, "--models");
   const [codex, claude, grok] = ordinaryTargets;
-  expect(targets[0]).toEqual({ ...codex, modelIds: [] });
+  expect(targets[0]).toEqual({
+    ...codex,
+    ...probeDetails,
+    configOptions: expect.any(Array),
+    commandNames: [],
+    modelIds: [],
+  });
   expect(targets[1]).toEqual({
     ...claude,
+    ...probeDetails,
     modelIds: null,
     modelError: expect.stringMatching(/.+/),
   });

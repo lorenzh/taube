@@ -10,7 +10,7 @@ import {
 } from "node:path";
 import { taubeChildEnv } from "./home.ts";
 import { distribution } from "./registry.ts";
-import { reservedTargetId } from "./registry-overlay.ts";
+import { reservedTargetId, targetTaubeFields } from "./registry-overlay.ts";
 import type { Target } from "./targets.ts";
 
 export function executableOnPath(command: string, configured = false) {
@@ -137,16 +137,20 @@ export async function resolveAdapter(
   target: Target,
   cwd: string,
 ): Promise<Adapter> {
-  const codexPath =
-    target.id === "codex" && process.env.CODEX_PATH === undefined
-      ? executableOnPath("codex", true)
-      : undefined;
-  const env: NodeJS.ProcessEnv = {
-    ...taubeChildEnv(),
-    ...(codexPath && { CODEX_PATH: codexPath }),
-  };
-
   if (target.configError) throw new Error(target.configError);
+  const inherited = taubeChildEnv();
+  const fromPath = new Map<string, string>();
+  const fields = targetTaubeFields(target);
+  for (const [variable, bin] of Object.entries(fields?.envFromPath ?? {})) {
+    if (
+      process.env[variable] !== undefined ||
+      Object.hasOwn(inherited, variable)
+    )
+      continue;
+    const executable = executableOnPath(bin, true);
+    if (executable) fromPath.set(variable, executable);
+  }
+  const env = { ...inherited, ...Object.fromEntries(fromPath) };
   const path = join(cwd, ".acpxrc.json");
   const agents = target.argv ? undefined : await readAgentConfig(path);
   const profile =

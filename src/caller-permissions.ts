@@ -69,7 +69,7 @@ function escapeControls(value: string) {
 function shellAction(
   call: ToolCallUpdate,
   input: Record<string, unknown> | undefined,
-  claude = false,
+  claudeShellInput: boolean,
 ): ShellAction | undefined {
   if (!input) return;
   const { command, cwd } = input;
@@ -78,15 +78,18 @@ function shellAction(
       ? input.description
       : input.command_description;
   const description =
-    claude && typeof rawDescription === "string" ? rawDescription : undefined;
+    claudeShellInput && typeof rawDescription === "string"
+      ? rawDescription
+      : undefined;
   const content = call.content?.[0];
   if (
-    (claude && "name" in call && call.name !== "Bash") ||
+    (claudeShellInput && "name" in call && call.name !== "Bash") ||
     Object.keys(input).some(
       (key) =>
         key !== "command" &&
         key !== "cwd" &&
-        (!claude || (key !== "description" && key !== "command_description")),
+        (!claudeShellInput ||
+          (key !== "description" && key !== "command_description")),
     ) ||
     (call.content?.length &&
       !(
@@ -108,7 +111,7 @@ function shellAction(
   const action = {
     command,
     cwd,
-    title: claude ? label(call.title) : undefined,
+    title: claudeShellInput ? label(call.title) : undefined,
     description: label(description),
   };
   if (jsonBytes(action) <= maxActionBytes) return action;
@@ -150,10 +153,11 @@ function editAction(
 
 export function permissionAction(
   call: ToolCallUpdate,
-  claude = false,
+  claudeShellInput = false,
 ): PermissionAction | undefined {
   const input = inputObject(call.rawInput);
-  if (call.kind === "execute") return shellAction(call, input, claude);
+  if (call.kind === "execute")
+    return shellAction(call, input, claudeShellInput);
   if (call.kind === "edit") return editAction(call, input);
 }
 

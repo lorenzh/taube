@@ -40,7 +40,6 @@ export const builtinTargets = [
     launcher: "codex-acp",
     legacyNpx: "@agentclientprotocol/codex-acp@1.13.1",
     pathArgs: [],
-    effortOption: "reasoning_effort",
   },
   {
     id: "claude",
@@ -48,14 +47,12 @@ export const builtinTargets = [
     launcher: "claude-agent-acp",
     legacyNpx: "@agentclientprotocol/claude-agent-acp@0.95.0",
     pathArgs: [],
-    effortOption: "effort",
   },
   {
     id: "grok",
     registryId: "grok-build",
     launcher: "grok",
     pathArgs: ["agent", "stdio"],
-    effortOption: "reasoning_effort",
   },
 ] as const;
 
@@ -68,7 +65,6 @@ export type Target = {
   launcher: string;
   legacyNpx?: string;
   pathArgs?: readonly string[];
-  effortOption?: string;
   registryId?: string;
   manifest?: RegistryEntry;
   detected?: PathAdapter;
@@ -393,12 +389,7 @@ export async function surfaces(probe?: {
   }
   const entries = await Promise.all(
     [...selected.values()].map(async (target) => {
-      const {
-        id,
-        profile = target.registryId ?? id,
-        effortOption,
-        launcher,
-      } = target;
+      const { id, profile = target.registryId ?? id, launcher } = target;
       const onPath =
         target.detected?.onPath ??
         Boolean(
@@ -419,7 +410,6 @@ export async function surfaces(probe?: {
       return {
         id,
         profile,
-        effortOption,
         ...(target.manifest && { registry: target.manifest }),
         launcher: {
           command: launcher,

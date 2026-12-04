@@ -309,6 +309,45 @@ test.each([
     confirmed: { model: "fast", effort: "high" },
   },
   {
+    name: "a categorized effort option wins over an uncategorized legacy ID",
+    flags: ["--effort", "high"],
+    replies: [
+      {
+        ...modern,
+        configOptions: [
+          {
+            ...modern.configOptions[1],
+            id: "reasoning_effort",
+            category: undefined,
+            options: [{ value: "low", name: "Low" }],
+          },
+          ...modern.configOptions,
+        ],
+      },
+      { configOptions: configOptions("standard", "high") },
+    ],
+    methods: ["session/set_config_option", "session/prompt"],
+    requested: { model: null, effort: "high" },
+    confirmed: { model: "standard", effort: "high" },
+  },
+  {
+    name: "an uncategorized legacy effort ID still works",
+    flags: ["--effort", "high"],
+    replies: ["low", "high"].map((effort) => {
+      const [model, option] = configOptions("standard", effort);
+      return {
+        ...modern,
+        configOptions: [
+          model,
+          { ...option, id: "effort", category: undefined },
+        ],
+      };
+    }),
+    methods: ["session/set_config_option", "session/prompt"],
+    requested: { model: null, effort: "high" },
+    confirmed: { model: "standard", effort: "high" },
+  },
+  {
     name: "a model mismatch stops before the effort setter and prompt",
     flags: ["--model", "fast", "--effort", "high"],
     replies: [modern, modern],
@@ -432,7 +471,7 @@ test.each([
   15000,
 );
 
-test("Claude usage identifies the concrete model separately from the adapter alias", async () => {
+test("namespaced usage identifies the concrete model from any target", async () => {
   await writeFile(
     join(workspace, ".acpxrc.json"),
     JSON.stringify({
@@ -445,7 +484,7 @@ test("Claude usage identifies the concrete model separately from the adapter ali
   for (const [target, prompt, expected] of [
     ["claude", "observed model", "concrete-1"],
     ["claude", "mixed models", undefined],
-    ["codex", "observed model", undefined],
+    ["codex", "observed model", "concrete-1"],
   ] as const) {
     const run = await result(
       await startCli([
@@ -470,7 +509,7 @@ test("Claude usage identifies the concrete model separately from the adapter ali
     );
     expect(JSON.parse(waited.out).sessions[0].reportedModel).toBe(expected);
   }
-}, 30000);
+}, 30_000);
 const modes = (value: string, offered = "acceptEdits") => ({
   configOptions: [
     {
@@ -546,15 +585,16 @@ test.each([
     code: "mode_unconfirmed",
   },
 ])(
-  "Claude --accept-edits requires exact advertisement and confirmation: $name",
+  "--accept-edits on a custom target requires exact advertisement and confirmation: $name",
   async ({ initial, reply, code }) => {
     const adapter = resolve(import.meta.dir, "../fixtures/selection-agent.ts");
     const replies = [{ sessionId: "acp", ...initial }, reply];
+    await mkdir(join(home, "state"));
     await writeFile(
-      join(workspace, ".acpxrc.json"),
+      join(home, "state", "config.json"),
       JSON.stringify({
         agents: {
-          claude: {
+          custom: {
             argv: [process.execPath, adapter, JSON.stringify(replies)],
           },
         },
@@ -563,7 +603,7 @@ test.each([
     const run = await result(
       await startCli([
         "dispatch",
-        "claude",
+        "custom",
         "--accept-edits",
         "--output",
         "json",
@@ -574,6 +614,10 @@ test.each([
     expect(run.status).toBe(code ? 1 : 0);
     const envelope = JSON.parse(run.out);
     expect(envelope.failure?.code).toBe(code);
+    if (code === "mode_unavailable")
+      expect(envelope.error).toContain(
+        "does not advertise the acceptEdits mode",
+      );
     if (reply && "rpcError" in reply) {
       expect(envelope.failure.acpErrorCode).toBe(-32602);
       expect(run.out + run.err).not.toContain("PRIVATE_ERROR");

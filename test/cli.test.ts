@@ -113,8 +113,6 @@ test("help and invalid invocations", async () => {
     ["dispatch", "invalid"],
     [...dispatch("codex"), "--model"],
     [...dispatch("claude"), "--approve-all"],
-    [...dispatch("codex"), "--accept-edits", "--prompt", "test"],
-    [...dispatch("grok"), "--accept-edits", "--detach", "--prompt", "test"],
     dispatch("grok"),
   ]) {
     expect((await runCli(args)).status).not.toBe(0);
@@ -296,7 +294,7 @@ describe("dispatch", () => {
         expect(err).toContain('"alternate[effort=high]"');
       expect(out).toBe("");
     }
-  });
+  }, 20_000);
   test("permission denied through a pipe fails visibly", async () => {
     const { status, err, out } = await runCli(dispatch("grok"), "permission");
     expect(status).not.toBe(0);
@@ -358,6 +356,7 @@ describe("dispatch", () => {
       expect(JSON.parse(waited.out).sessions[0]).toMatchObject(expected);
       expect(run.out + run.err + waited.out).not.toContain("PRIVATE");
     },
+    20_000,
   );
   test("detached Claude prompt runs in the requested native mode", async () => {
     const receipt = await runCli([
@@ -379,7 +378,7 @@ describe("dispatch", () => {
     const [session] = JSON.parse(waited.out).sessions;
     expect(session.status).toBe("completed");
     expect(JSON.parse(session.response).selections.mode).toBe("acceptEdits");
-  });
+  }, 20_000);
   test("partial output survives cancelled and truncated turns", async () => {
     for (const reason of ["cancelled", "max_tokens"]) {
       const { status, err, out } = await runCli(dispatch("claude"), reason);

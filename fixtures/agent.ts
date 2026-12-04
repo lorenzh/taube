@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 
 const target = process.argv[2];
+const agentInfoName = process.argv[3];
 const selections: Record<string, string> = {
   model: "standard",
   [target === "claude" ? "effort" : "reasoning_effort"]: "low",
@@ -64,7 +65,16 @@ for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params, result } = JSON.parse(line);
   switch (method) {
     case "initialize":
-      send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+      send({
+        id,
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: {},
+          ...(agentInfoName && {
+            agentInfo: { name: agentInfoName, version: "1.0.0" },
+          }),
+        },
+      });
       break;
     case "session/new":
       if (process.env.TAUBE_FIXTURE_SIGNED_OUT === "1") {
@@ -92,6 +102,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case "session/prompt": {
       const instruction = params.prompt[0].text;
+      const withCwd = instruction === "bash with cwd";
       stopPendingPermission = instruction === "stop caller permission";
       cancelOnRejection = instruction === "cancel on reject";
       // These strings are ACP data only. The fixture never launches either tool.
@@ -101,7 +112,9 @@ for await (const line of createInterface({ input: process.stdin })) {
           ? "git push origin HEAD:refs/heads/fixture"
           : instruction === "pr permission"
             ? "gh pr create --draft --title Fixture --body Fixture"
-            : undefined;
+            : withCwd
+              ? "echo fixture"
+              : undefined;
       const unknown = instruction === "unknown permission";
       const write =
         instruction === "write permission" ||
@@ -128,7 +141,11 @@ for await (const line of createInterface({ input: process.stdin })) {
                 status: "pending",
                 title: external,
                 kind: "execute",
-                rawInput: { command: external, description },
+                rawInput: {
+                  command: external,
+                  description,
+                  ...(withCwd && { cwd: process.cwd() }),
+                },
                 content: [
                   {
                     type: "content",

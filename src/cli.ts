@@ -94,7 +94,7 @@ unanswered permission requests exit nonzero.
   --permission-mode MODE  Cancel ACP permission requests (deny) or wait up to 60s for the caller (caller).
                    Follow-ups inherit the source run's recorded mode. Defaults to deny without a recorded mode.
                    Override when starting a new run. Queued prompts use the running session's mode.
-  --accept-edits  Request Claude's advertised acceptEdits mode before sending the prompt.
+  --accept-edits  Request the agent's advertised acceptEdits mode before sending the prompt.
   --dispatcher ID  Group dispatches and scope request IDs and session lookups.
   --caller-harness NAME --caller-session-id ID
                    Read-only scope for sessions list and sessions turns. Selects the recorded caller across dispatchers.
@@ -396,8 +396,6 @@ async function main([command, targetId, ...args]: string[]) {
     throw new Error(
       `Alias ${alias} does not exist in this caller conversation and project. Supply a target to start it.`,
     );
-  if (acceptEdits && target.id !== "claude")
-    throw new Error("--accept-edits requires the claude target.");
   const dispatch: DirectOptions = {
     cwd,
     model,
