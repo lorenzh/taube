@@ -20,56 +20,23 @@ import {
   detectPathAdapters,
   indexPathExecutables,
   type PathAdapter,
+  registryBinNames,
 } from "./path-adapter.ts";
+import { distribution, object, pinnedPackage } from "./registry.ts";
 import {
-  distribution,
-  object,
-  pinnedPackage,
-  registryPackage,
-} from "./registry.ts";
-import {
-  bundledProfiles,
   canonical,
   type RegistryEntry,
+  recordTargetId,
   registryIndex,
   reservedTargetId,
   targetIdPattern,
+  targetTaubeFields,
 } from "./registry-overlay.ts";
 
-// Launcher behavior and record IDs used by older Taube releases.
-
-export const builtinTargets = [
-  {
-    id: "codex",
-    registryId: "codex-acp",
-    launcher: "codex-acp",
-    legacyNpx: "@agentclientprotocol/codex-acp@1.13.1",
-    pathArgs: [],
-  },
-  {
-    id: "claude",
-    registryId: "claude-acp",
-    launcher: "claude-agent-acp",
-    legacyNpx: "@agentclientprotocol/claude-agent-acp@0.95.0",
-    pathArgs: [],
-  },
-  {
-    id: "grok",
-    registryId: "grok-build",
-    launcher: "grok",
-    pathArgs: ["agent", "stdio"],
-  },
-] as const;
-
-export type BuiltinId = (typeof builtinTargets)[number]["id"];
 export type Target = {
   id: string;
-  profile?: string;
-  profiles?: readonly string[];
   typedId?: string;
   launcher: string;
-  legacyNpx?: string;
-  pathArgs?: readonly string[];
   registryId?: string;
   manifest?: RegistryEntry;
   registryVersion?: string;
@@ -95,11 +62,10 @@ async function configuredTargets(): Promise<Target[]> {
         throw new Error(
           `Use an absolute executable path or a PATH command for ${id}.`,
         );
-      return { id, profile: id, launcher: argv[0], argv };
+      return { id, launcher: argv[0], argv };
     } catch (error) {
       return {
         id,
-        profile: id,
         launcher: id,
         configError: (error as Error).message,
       };
@@ -165,10 +131,14 @@ async function pathDetections(
     if (!entry || !detectable(entry)) return;
     candidates.set(id, await detectPathAdapters(entry, bins, lookup));
   }
+  const launcher = (id: string) => {
+    const entry = manifests.get(id);
+    return entry && registryBinNames(entry, bins)[0];
+  };
   if (only) {
     await detect(only);
     const first = candidates.get(only)?.[0];
-    if (!first) return () => ({});
+    if (!first) return () => ({ launcher: launcher(only) });
     if (exactExecutableId(only, first.name)) return () => ({ detected: first });
     for (const record of await registrations()) {
       if (record.id !== only) addRegistration(record);
@@ -206,7 +176,11 @@ async function pathDetections(
         owners.get(resolved.get(command) ?? command)?.size === 1 ||
         exactExecutableId(id, name),
     );
-    return { detected, blockedPath: !detected && Boolean(choices?.length) };
+    return {
+      detected,
+      launcher: launcher(id),
+      blockedPath: !detected && Boolean(choices?.length),
+    };
   };
 }
 
@@ -214,42 +188,42 @@ function registryTarget(
   index: RegistryIndex,
   { id, manifest: registered, installation, configError }: Registration,
   typedId?: string,
-  path: Pick<Target, "detected" | "blockedPath"> = {},
+  path: Partial<Pick<Target, "detected" | "blockedPath" | "launcher">> = {},
 ): Target {
-  const compat: Target | undefined = builtinTargets.find(
-    (t) => t.registryId === id,
-  );
   const manifest = registryManifest(index, { id, manifest: registered });
   const argv = manifest?.["x-taube"]?.argv;
-  const profiles =
-    manifest?.["x-taube"]?.profiles ?? (compat && bundledProfiles(id));
+  const recordId = recordTargetId(id);
   return {
-    ...compat,
-    id: compat?.id ?? id,
+    id: recordId,
     typedId,
-    profile: profiles?.[0] ?? id,
-    profiles,
     registryId: id,
     manifest,
-    registryVersion: index.agents.get(id)?.version ?? manifest?.version,
+    registryVersion: index.official.get(id)?.version ?? manifest?.version,
     installation,
     configError: index.errors.get(id) ?? configError,
-    overlayError: compat && index.errors.get(compat.id),
+    overlayError: recordId !== id ? index.errors.get(recordId) : undefined,
     ...path,
     argv,
     launcher:
       argv?.[0] ??
       (path.detected?.onPath ? path.detected.name : path.detected?.command) ??
-      compat?.launcher ??
+      path.launcher ??
       id,
   };
 }
 
-function unknownTarget(id: string, index: RegistryIndex) {
+export async function unknownTarget(
+  id: string,
+  index: Pick<RegistryIndex, "agents">,
+) {
+  const bins = await npmBins(index.agents.values(), false);
   const candidates = [...index.agents.values()].filter((entry) => {
     if (
       entry.name.toLowerCase() === id ||
-      entry["x-taube"]?.aliases?.includes(id)
+      entry["x-taube"]?.aliases?.includes(id) ||
+      registryBinNames(entry, bins).some(
+        (name) => name.replace(/\.exe$/i, "").toLowerCase() === id,
+      )
     )
       return true;
     const binary = entry.distribution.binary;
@@ -265,18 +239,12 @@ function unknownTarget(id: string, index: RegistryIndex) {
       )
     )
       return true;
-    return (["npx", "uvx"] as const).some((kind) => {
-      try {
-        return basename(registryPackage(entry, kind).name) === id;
-      } catch {
-        return false;
-      }
-    });
+    return false;
   });
   return new Error(
     `Unknown target ${id}.` +
       (candidates.length
-        ? ` Try ${candidates.map((entry) => entry.id).join(", ")}.`
+        ? ` Matches: ${candidates.map((entry) => `${id} → ${entry.id}`).join(", ")}.`
         : " Browse taube surfaces --registry for available IDs."),
   );
 }
@@ -305,8 +273,7 @@ export async function findTarget(
   if (
     selected ||
     index.agents.has(registryId) ||
-    index.errors.has(registryId) ||
-    builtinTargets.some((t) => t.registryId === registryId)
+    index.errors.has(registryId)
   ) {
     const record = selected ?? { id: registryId };
     const detect = await pathDetections(
@@ -317,7 +284,7 @@ export async function findTarget(
     );
     return registryTarget(index, record, id, detect(registryId));
   }
-  if (required) throw unknownTarget(id, index);
+  if (required) throw await unknownTarget(id, index);
 }
 
 function availability(
@@ -327,7 +294,7 @@ function availability(
   if (source === "npx" || source === "uvx") return source;
   if (source !== "unavailable") return "installed";
   const { manifest } = target;
-  if (manifest && !target.configError) {
+  if (manifest && !target.argv && !target.configError) {
     let platformSupported = false;
     for (const kind of ["npx", "uvx", "binary"] as const) {
       try {
@@ -368,17 +335,19 @@ export async function surfaces(probe?: {
     ]);
     registryWarning = index.warning;
     const detect = await pathDetections(index, records, true);
-    const legacy = new Map<string, Registration>(
-      builtinTargets.map((t) => [t.registryId, { id: t.registryId }]),
+    const local = new Map<string, Registration>(
+      [...index.agents.keys()]
+        .filter((id) => recordTargetId(id) !== id)
+        .map((id) => [id, { id }]),
     );
     for (const record of records) {
-      if (!explicitOverlayArgv(record.id, index)) legacy.set(record.id, record);
+      if (!explicitOverlayArgv(record.id, index)) local.set(record.id, record);
     }
     for (const id of index.errors.keys()) {
-      if (!legacy.has(id) && !builtinTargets.some((target) => target.id === id))
-        legacy.set(id, { id });
+      if (!local.has(id) && canonical(id, index.aliases) === id)
+        local.set(id, { id });
     }
-    for (const record of legacy.values()) {
+    for (const record of local.values()) {
       const target = registryTarget(
         index,
         record,
@@ -392,7 +361,7 @@ export async function surfaces(probe?: {
         selected.set(target.id, target);
     }
     for (const id of index.agents.keys()) {
-      if (legacy.has(id) || selected.has(id)) continue;
+      if (local.has(id) || selected.has(id)) continue;
       const target = registryTarget(index, { id }, undefined, detect(id));
       if (target.detected || target.argv || index.userEntries.has(id))
         selected.set(target.id, target);
@@ -400,12 +369,14 @@ export async function surfaces(probe?: {
   }
   const entries = await Promise.all(
     [...selected.values()].map(async (target) => {
-      const { id, profile = target.registryId ?? id, launcher } = target;
+      const { id, launcher } = target;
+      const profile =
+        targetTaubeFields(target)?.profiles?.[0] ?? target.registryId ?? id;
       const onPath =
         target.detected?.onPath ??
         Boolean(
           !target.blockedPath &&
-            (target.argv || target.pathArgs) &&
+            target.argv &&
             executableOnPath(launcher, true),
         );
       const auth = await readAuth(id, target.registryId);

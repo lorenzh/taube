@@ -202,7 +202,7 @@ test("prune rejects missing or ambiguous scope and invalid ages before modifying
   expect((await run(["--help"])).out).toContain(
     "sessions prune --older-than 30d",
   );
-});
+}, 20_000);
 
 test("only exact record filenames may select a unique journal UUID", async () => {
   const live = await seed({

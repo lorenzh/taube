@@ -84,6 +84,33 @@ export function packageBin(name: string, bins: unknown) {
     return { name: choice[0], file: choice[1] };
 }
 
+export function registryBinNames(
+  entry: RegistryEntry,
+  bins: Record<string, unknown>,
+) {
+  const names: string[] = [];
+  for (const kind of ["binary", "npx", "uvx"] as const) {
+    try {
+      if (kind === "binary") {
+        names.push(basename(binaryMember(distribution(entry, kind).value.cmd)));
+      } else {
+        const { name, version } = registryPackage(entry, kind);
+        names.push(
+          (kind === "npx" &&
+            packageBin(
+              name,
+              bins[`${name}@${version}`] ?? latestNpmBins(name, bins),
+            )?.name) ||
+            basename(name),
+        );
+      }
+    } catch {
+      // The distribution is absent or unusable on this host.
+    }
+  }
+  return names;
+}
+
 async function npmLauncher(
   entry: RegistryEntry,
   lookup: LookupExecutable,

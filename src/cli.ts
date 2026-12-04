@@ -12,7 +12,11 @@ import type { DirectOptions } from "./direct-session.ts";
 import { taubeHome } from "./home.ts";
 import { parsePermissionMode, permissionModeOptions } from "./permission.ts";
 import { promptSource } from "./prompt.ts";
-import { registryIndex, targetIdPattern } from "./registry-overlay.ts";
+import {
+  editRegistry,
+  registryIndex,
+  targetIdPattern,
+} from "./registry-overlay.ts";
 import {
   currentDispatcher,
   dispatchProvenance,
@@ -22,13 +26,12 @@ import {
   showSessions,
 } from "./session-cli.ts";
 import {
-  builtinTargets,
   findTarget,
   resolvedRegistryId,
   surfaces,
+  unknownTarget,
 } from "./targets.ts";
 
-const builtinIds = builtinTargets.map(({ id }) => id);
 const callerPair = "--caller-harness NAME --caller-session-id ID";
 const fallbackUsage = `[${callerPair}]`;
 const readScopeUsage = `[--dispatcher ID | --mine | --all | ${callerPair}]`;
@@ -38,7 +41,9 @@ const help = `Usage:
   taube --print-home
   taube surfaces [--models [--cwd DIR]]
   taube surfaces --registry
-  taube adapters add <id>
+  taube registry add <id> [--argv <cmd> [args...]]
+  taube registry remove <id>
+  taube adapters add <id> [--argv <cmd> [args...]]
   taube install <target> <npx|binary>
   taube surfaces --caller
   taube surfaces <target> --models [--cwd DIR]
@@ -61,7 +66,8 @@ const help = `Usage:
   taube dispatch <target> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] ${permissionModeUsage} [--cwd DIR] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}
 
 surfaces lists local targets and their last known authentication status.
-surfaces --registry browses the stable ACP catalog. adapters add saves a selected entry for local use.
+surfaces --registry browses the stable ACP catalog. registry add saves a pin or a local command.
+adapters add is an alias for registry add.
 install prepares one registry distribution for future dispatches.
 surfaces --caller prints the caller detected in this shell, or an unknown caller.
 auth check queries one ACP adapter and records its login status.
@@ -223,40 +229,48 @@ async function main([command, targetId, ...args]: string[]) {
     console.log(help);
     return 0;
   }
-  if (command === "adapters" || command === "install") {
-    const adding = command === "adapters";
-    if (adding && (targetId !== "add" || args.length !== 1))
-      throw new Error("Usage: taube adapters add <id>");
+  if (command === "registry" || command === "adapters") {
+    const [id, flag, ...argv] = args;
+    if (targetId === "add" && id && (flag === undefined || flag === "--argv")) {
+      console.log(
+        JSON.stringify(await editRegistry("add", id, flag ? argv : undefined)),
+      );
+    } else if (
+      command === "registry" &&
+      targetId === "remove" &&
+      id &&
+      flag === undefined
+    ) {
+      console.log(JSON.stringify(await editRegistry("remove", id)));
+    } else {
+      throw new Error(
+        `Usage: taube ${command} add <id> [--argv <cmd> [args...]]` +
+          (command === "registry" ? " or taube registry remove <id>" : ""),
+      );
+    }
+    return 0;
+  }
+  if (command === "install") {
     if (
-      !adding &&
-      (!targetId ||
-        args.length !== 1 ||
-        !["npx", "binary", "uvx"].includes(args[0]))
+      !targetId ||
+      args.length !== 1 ||
+      !["npx", "binary", "uvx"].includes(args[0])
     )
       throw new Error("Usage: taube install <target> <npx|binary>");
-    const requested = adding ? args[0] : targetId;
-    if (!requested || !targetIdPattern.test(requested))
+    if (!targetIdPattern.test(targetId))
       throw new Error("Invalid registry ID.");
     const index = await registryIndex({ forDispatch: false });
-    const id = resolvedRegistryId(requested, index);
+    const id = resolvedRegistryId(targetId, index);
     const error = index.errors.get(id);
     if (error) throw new Error(error);
-    const { registrationForListing, addAdapter, install } = await import(
-      "./install.ts"
-    );
-    const registered = adding
-      ? undefined
-      : (await registrationForListing(id))?.manifest;
+    const { registrationForListing, install } = await import("./install.ts");
+    const registered = (await registrationForListing(id))?.manifest;
     const entry =
-      (adding || args[0] === "npx" ? index.agents.get(id) : undefined) ??
+      (args[0] === "npx" ? index.agents.get(id) : undefined) ??
       (registered ? index.registered(registered) : index.agents.get(id));
-    if (!entry) throw new Error(index.warning ?? "Unknown registry ID.");
+    if (!entry) throw await unknownTarget(targetId, index);
     const { "x-taube": _metadata, ...manifest } = entry;
-    console.log(
-      JSON.stringify(
-        adding ? await addAdapter(manifest) : await install(manifest, args[0]),
-      ),
-    );
+    console.log(JSON.stringify(await install(manifest, args[0])));
     return 0;
   }
   if (command === "surfaces")
@@ -347,7 +361,7 @@ async function main([command, targetId, ...args]: string[]) {
     throw new Error("Use --alias with a non-empty name and no --request-id.");
   if (!target && session === undefined && alias === undefined)
     throw new Error(
-      `Choose one target: ${builtinIds.join(", ")}, or a locally selected target. Browse taube surfaces --registry and select one with taube adapters add <id>.`,
+      "Choose a registry ID or alias. Browse taube surfaces --registry for available IDs.",
     );
 
   let caller: ReturnType<typeof resolveCaller>;

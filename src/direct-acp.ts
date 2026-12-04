@@ -312,7 +312,6 @@ async function runAdapter(
   const adapter = await resolveAdapter(target, cwd, {
     signal,
     recorded: resume?.launcher,
-    legacy: !!resume && target.pathArgs !== undefined,
   });
   await record.setLauncher(adapter.launcher);
   signal.throwIfAborted();

@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { PathInitializationError, resolveAdapter } from "../src/adapter.ts";
-import { addAdapter, install, registration } from "../src/install.ts";
+import { install, registration } from "../src/install.ts";
 import {
   catalog,
   type Manifest,
@@ -35,15 +35,16 @@ import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 
 let dir: string, file: string;
 const previous = { ...process.env };
-const fixture: Manifest = {
+const fixture = {
   id: "example-acp",
   name: "Example",
   description: "Fixture",
+  license_url: "https://example.com/license",
   version: "1.2.3",
   distribution: {
     npx: { package: "example-acp@1.2.3", args: ["catalog", "$literal"] },
   },
-};
+} satisfies Manifest & { license_url: string };
 const peer = resolve(import.meta.dir, "../fixtures/resume-agent.ts");
 const nextRelease = {
   ...fixture,
@@ -54,6 +55,11 @@ const nextRelease = {
 };
 const node = Bun.which("node") ?? "node";
 const cli = resolve(import.meta.dir, "../src/cli.ts");
+async function registerLegacy(manifest: Manifest) {
+  const root = join(dir, "adapters", manifest.id);
+  await mkdir(root, { recursive: true });
+  await writeFile(join(root, "active.json"), JSON.stringify({ manifest }));
+}
 async function index(...agents: Manifest[]) {
   await writeFile(file, JSON.stringify({ version: "1.0.0", agents }));
 }
@@ -317,7 +323,7 @@ test("an expired catalog refresh leaves registered and installed adapters pinned
     )
     .mockRejectedValue(new Error("unexpected request"));
   try {
-    await addAdapter(fixture);
+    await registerLegacy(fixture);
     await install(binary, "binary");
     const installed = await registration(binary.id);
     if (!installed?.installation)
@@ -370,11 +376,7 @@ test.skipIf(process.platform === "win32")(
       cwd: dir,
       signal: new AbortController().signal,
     });
-    expect(result.targets.map((t) => t.id)).toEqual([
-      "codex",
-      "claude",
-      "grok",
-    ]);
+    expect(result.targets).toEqual([]);
     expect(await readdir(dir)).not.toContain("unexpected");
   },
 );
@@ -419,7 +421,11 @@ test.skipIf(process.platform === "win32")(
       ...fixture,
       distribution: {
         binary: {
-          [platformKey()]: { cmd: "./tool-acp", args: ["acp", "a b"] },
+          [platformKey()]: {
+            cmd: "./tool-acp",
+            args: ["acp", "a b"],
+            archive: "https://example.com/tool-acp",
+          },
         },
       },
     };
@@ -498,7 +504,7 @@ test.skipIf(process.platform === "win32")(
     expect((await findTarget(alias.id))?.detected).toBeUndefined();
     expect((await findTarget(npm.id))?.detected).toBeUndefined();
 
-    await addAdapter(alias);
+    await registerLegacy(alias);
     const explicit = (await surfaces()).targets.filter((t) =>
       t.id.startsWith("tool"),
     );
@@ -530,6 +536,219 @@ async function invoke(...args: string[]) {
   expect(status, err).toBe(0);
   return JSON.parse(out);
 }
+
+test("registry add pins the official entry by alias and remove reveals the catalog", async () => {
+  const copilot = { ...fixture, id: "github-copilot-cli" };
+  await index(copilot);
+  expect(await invoke("registry", "add", "copilot")).toEqual({
+    id: copilot.id,
+    version: copilot.version,
+  });
+  const path = join(dir, "registry.json");
+  expect(JSON.parse(await readFile(path, "utf8"))).toEqual([
+    { ...copilot, "x-taube": { aliases: ["copilot"] } },
+  ]);
+  if (process.platform !== "win32")
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+
+  const updated = {
+    ...copilot,
+    version: "2.0.0",
+    distribution: { npx: { package: "example-acp@2.0.0", env: { NEW: "1" } } },
+  };
+  await index(updated);
+  expect((await findTarget("copilot"))?.manifest).toMatchObject({
+    version: copilot.version,
+  });
+  expect((await findTarget("copilot"))?.manifest?.distribution).toEqual(
+    copilot.distribution,
+  );
+  expect(await invoke("registry", "remove", "copilot")).toEqual({
+    id: copilot.id,
+  });
+  expect(JSON.parse(await readFile(path, "utf8"))).toEqual([]);
+  expect((await findTarget("copilot"))?.manifest).toMatchObject(updated);
+});
+
+test("pinning and refreshing keep the configured launcher and alias", async () => {
+  const argv: [string, ...string[]] = [
+    process.execPath,
+    peer,
+    "literal argument",
+  ];
+  const fields = { aliases: ["local-example"], argv };
+  await userOverlay({ id: fixture.id, "x-taube": fields });
+
+  expect(await invoke("registry", "add", "local-example")).toEqual({
+    id: fixture.id,
+    version: fixture.version,
+  });
+  const pinned = await findTarget("local-example", { required: true });
+  expect(pinned?.manifest?.["x-taube"]).toEqual(fields);
+  if (!pinned) throw new Error("Missing pinned target");
+  expect(await resolveAdapter(pinned, dir)).toMatchObject({
+    source: "user-config",
+    command: process.execPath,
+    args: argv.slice(1),
+  });
+
+  await index(nextRelease);
+  expect(await invoke("adapters", "add", "local-example")).toEqual({
+    id: fixture.id,
+    version: nextRelease.version,
+  });
+  expect((await findTarget("local-example"))?.manifest).toMatchObject({
+    distribution: nextRelease.distribution,
+    "x-taube": fields,
+  });
+});
+
+test.each(["manifest only", "installed", "add then remove"])(
+  "registry remove clears a v0.2.0 receipt pin (%s)",
+  async (kind) => {
+    const manifest = { ...fixture, id: "github-copilot-cli" };
+    const catalogEntry = { ...nextRelease, id: manifest.id };
+    await index(catalogEntry);
+    const installation = {
+      command: process.execPath,
+      args: [peer],
+      env: {},
+      version: manifest.version,
+    };
+    const installed = kind !== "manifest only";
+    await registerLegacy(manifest);
+    const path = join(dir, "adapters", manifest.id, "active.json");
+    if (installed)
+      await writeFile(path, JSON.stringify({ manifest, installation }));
+    expect((await findTarget("copilot"))?.manifest?.version).toBe(
+      manifest.version,
+    );
+
+    if (kind === "add then remove") {
+      await invoke("registry", "add", "copilot");
+      expect((await findTarget("copilot"))?.manifest?.version).toBe(
+        catalogEntry.version,
+      );
+    }
+    expect(await invoke("registry", "remove", "copilot")).toEqual({
+      id: manifest.id,
+    });
+    const target = await findTarget("copilot");
+    expect(target?.manifest?.version).toBe(catalogEntry.version);
+    if (installed && target) {
+      // v0.2.0 reads the installation fields at the top level.
+      expect(JSON.parse(await readFile(path, "utf8"))).toEqual(installation);
+      expect(await resolveAdapter(target, dir)).toMatchObject({
+        source: "registry-install",
+        installedVersion: manifest.version,
+        command: installation.command,
+        args: installation.args,
+      });
+    } else {
+      await expect(stat(path)).rejects.toHaveProperty("code", "ENOENT");
+    }
+  },
+  15_000,
+);
+
+test("registry writes copy legacy argv once and adapters add uses the same syntax", async () => {
+  const path = join(dir, "config.json");
+  const legacyArgv: [string, ...string[]] = [
+    process.execPath,
+    "old $literal",
+    "",
+  ];
+  const config = JSON.stringify(
+    { agents: { "1_legacy": { argv: legacyArgv } } },
+    null,
+    2,
+  );
+  await writeFile(path, config);
+  await userOverlay({ id: fixture.id, version: fixture.version });
+  const argv: [string, ...string[]] = [
+    process.execPath,
+    "--flag",
+    "two words",
+    "$literal",
+    "",
+  ];
+  expect(
+    await invoke("adapters", "add", "local_acp", "--argv", ...argv),
+  ).toEqual({
+    id: "local_acp",
+    version: "0.0.0",
+  });
+  const entries = async () =>
+    JSON.parse(await readFile(join(dir, "registry.json"), "utf8"));
+  expect(await entries()).toEqual([
+    { id: fixture.id, version: fixture.version },
+    {
+      id: "local_acp",
+      name: "local_acp",
+      version: "0.0.0",
+      description: "Local ACP adapter",
+      distribution: {},
+      "x-taube": { argv },
+    },
+    expect.objectContaining({
+      id: "1_legacy",
+      "x-taube": { argv: legacyArgv },
+    }),
+  ]);
+  expect((await findTarget("local_acp"))?.argv).toEqual(argv);
+  expect((await findTarget("1_legacy"))?.manifest?.["x-taube"]?.argv).toEqual(
+    legacyArgv,
+  );
+  await invoke("registry", "remove", "1_legacy");
+  await invoke("registry", "remove", "local_acp");
+  expect(await entries()).toEqual([
+    { id: fixture.id, version: fixture.version },
+  ]);
+  expect(await findTarget("local_acp")).toBeUndefined();
+  expect((await findTarget("1_legacy"))?.argv).toEqual(legacyArgv);
+  expect(await readFile(path, "utf8")).toBe(config);
+});
+
+test("registry remove can perform the first legacy config migration", async () => {
+  const argv: [string, ...string[]] = [process.execPath, "legacy"];
+  await writeFile(
+    join(dir, "config.json"),
+    JSON.stringify({ agents: { legacy: { argv } } }),
+  );
+  await userOverlay({ id: fixture.id, version: fixture.version });
+  await invoke("registry", "remove", fixture.id);
+  expect((await findTarget("legacy"))?.manifest?.["x-taube"]).toEqual({ argv });
+});
+
+test("registry add rejects invalid, reserved and alias IDs and keeps the overlay intact", async () => {
+  await index({ ...fixture, id: "github-copilot-cli" });
+  await userOverlay({
+    ...fixture,
+    id: "private-acp",
+    "x-taube": { aliases: ["private-alias"] },
+  });
+  const path = join(dir, "registry.json");
+  const before = await readFile(path, "utf8");
+  for (const [id, message] of [
+    ["../escape", "Invalid registry ID"],
+    ["copilot", "registry alias for github-copilot-cli"],
+    ["private-alias", "registry alias for private-acp"],
+    ...["codex", "claude", "grok", "grok-build"].map((id) => [id, "reserved"]),
+  ])
+    expect(await runCli("registry", "add", id, "--argv", "tool")).toMatchObject(
+      {
+        status: 1,
+        err: expect.stringContaining(message),
+      },
+    );
+  expect(
+    await runCli("registry", "add", "local", "--argv", "./tool"),
+  ).toMatchObject({
+    status: 1,
+    err: expect.stringContaining("absolute executable path"),
+  });
+  expect(await readFile(path, "utf8")).toBe(before);
+}, 30_000);
 
 test.each(["empty object", "invalid installation", "invalid JSON"])(
   "isolates a malformed adapter receipt (%s) from listing and dispatch",
@@ -758,22 +977,16 @@ test.skipIf(process.platform === "win32")(
       version: "2.15.0",
       distribution: { npx: { package: refreshedSpec } },
     });
-    await invoke("adapters", "add", codex.id);
+    await invoke("registry", "add", codex.id);
     expect((await dispatch("codex")).status).toBe(0);
-    const refreshedDir = join(managedRoot, "2.15.0");
-    await rm(refreshedDir, { recursive: true });
-    expect((await dispatch("codex")).status).toBe(0);
-    expect(await calls()).toEqual([
-      spec,
-      newerSpec,
-      spec,
-      refreshedSpec,
-      refreshedSpec,
-    ]);
+    expect(await calls()).toEqual([spec, newerSpec, spec]);
     expect(await surface()).toMatchObject({
-      installedVersion: "2.15.0",
-      launcher: { source: "managed" },
+      installedVersion: "2.14.0",
+      updateAvailable: "2.15.0",
     });
+    await invoke("install", codex.id, "npx");
+    expect(await calls()).toEqual([spec, newerSpec, spec, refreshedSpec]);
+    expect(await surface()).toMatchObject({ installedVersion: "2.15.0" });
   },
   60_000,
 );
@@ -833,87 +1046,73 @@ test.skipIf(process.platform === "win32")(
 );
 
 test.skipIf(process.platform === "win32")(
-  "old session records without a launcher still use the legacy launchers",
+  "pre-migration Codex and Claude records resume using registry npm versions",
   async () => {
-    const launches = join(dir, "legacy-argv");
-    await index(
+    const agents = [
       {
-        ...fixture,
-        id: "codex-acp",
+        id: "codex",
+        registryId: "codex-acp",
+        bin: "codex-acp",
         version: "2.13.0",
-        distribution: {
-          npx: { package: "@agentclientprotocol/codex-acp@2.13.0" },
-        },
       },
       {
-        ...fixture,
-        id: "grok-build",
-        version: "1.0.103",
-        distribution: {
-          npx: {
-            package: "@xai-official/grok@1.0.103",
-            args: ["current-args"],
-          },
-        },
+        id: "claude",
+        registryId: "claude-acp",
+        bin: "claude-agent-acp",
+        version: "0.114.0",
       },
+    ].map((agent) => ({
+      ...agent,
+      spec: `@agentclientprotocol/${agent.bin}@${agent.version}`,
+    }));
+    await index(
+      ...agents.map(({ registryId, version, spec }) => ({
+        ...fixture,
+        id: registryId,
+        version,
+        distribution: { npx: { package: spec } },
+      })),
     );
-    await writeFile(
-      join(dir, "npx"),
-      String.raw`#!${process.execPath}
-import { appendFileSync } from "node:fs";
-appendFileSync(${JSON.stringify(launches)}, JSON.stringify(process.argv.slice(2)) + "\n");
-await import(${JSON.stringify(peer)});
-`,
-      { mode: 0o755 },
-    );
-    process.env.PATH = dir;
-    for (const [id, bin, version] of [
-      ["codex", "codex-acp", "1.13.1"],
-      ["claude", "claude-agent-acp", "0.95.0"],
-    ]) {
+    const calls = await stubNpm();
+    for (const { id, registryId, version } of agents) {
       const session = await startSession(id, dir, "fixture");
       await session.attach("fixture/native-session");
       await session.finish("completed", 0);
-      await invoke(
+      const old = (await listSessions()).find(
+        (record) => record.id === session.id,
+      );
+      expect(old).toBeDefined();
+      expect(old).not.toHaveProperty("launcher");
+      expect(old).not.toHaveProperty("targetId");
+      const resumed = await invoke(
         "sessions",
         "resume",
         session.id,
         "--prompt",
-        "legacy",
+        "fixture follow-up",
         "--output",
         "json",
       );
-      const spec = `@agentclientprotocol/${bin}@${version}`;
+      expect(resumed).toMatchObject({
+        target: id,
+        acpSessionId: "fixture/native-session",
+        status: "completed",
+        text: "fixture follow-up",
+      });
       expect(
-        JSON.parse(
-          (await readFile(launches, "utf8")).trim().split("\n").at(-1) ?? "",
-        ),
-      ).toEqual(["--yes", "--package", spec, "--", bin]);
+        (await listSessions()).find(({ id }) => id === resumed.sessionId),
+      ).toMatchObject({
+        targetId: registryId,
+        launcher: { source: "managed", version },
+      });
     }
-    await writeFile(join(dir, "grok"), await readFile(join(dir, "npx")), {
-      mode: 0o755,
-    });
-    const grok = await startSession("grok", dir, "fixture");
-    await grok.attach("fixture/native-session");
-    await grok.finish("completed", 0);
-    await invoke(
-      "sessions",
-      "resume",
-      grok.id,
-      "--prompt",
-      "legacy",
-      "--output",
-      "json",
-    );
-    expect((await readFile(launches, "utf8")).trim().split("\n").at(-1)).toBe(
-      JSON.stringify(["agent", "stdio"]),
-    );
+    expect(await calls()).toEqual(agents.map(({ spec }) => spec));
   },
   60_000,
 );
 
 test.skipIf(process.platform === "win32")(
-  "old records prefer explicit receipts and PATH adapters over frozen npx",
+  "old records resume through explicit receipts and PATH adapters",
   async () => {
     const codex = {
       ...fixture,
@@ -1022,13 +1221,10 @@ test.skipIf(process.platform === "win32")(
     process.env.PATH = dir;
     const local = await invoke("surfaces");
     expect(local.targets.map((t: { id: string }) => t.id)).toEqual([
-      "codex",
-      "claude",
-      "grok",
       "opencode",
       "cursor",
     ]);
-    expect(local.targets[3].launcher).toEqual({
+    expect(local.targets[0].launcher).toEqual({
       command: "opencode",
       source: "path",
       onPath: true,
@@ -1095,13 +1291,8 @@ test.skipIf(process.platform === "win32")(
       distribution: { uvx: { package: "missing==1.2.3" } },
     });
     const local = await invoke("surfaces");
-    expect(local.targets.map((t: { id: string }) => t.id)).toEqual([
-      "codex",
-      "claude",
-      "grok",
-      "npm-id",
-    ]);
-    expect(local.targets[3]).toMatchObject({
+    expect(local.targets.map((t: { id: string }) => t.id)).toEqual(["npm-id"]);
+    expect(local.targets[0]).toMatchObject({
       launcher: {
         command: "different-launcher",
         source: "path",
@@ -1211,7 +1402,7 @@ test.skipIf(process.platform === "win32")(
     await rm(config);
     expect(
       (await invoke("surfaces")).targets.map((t: { id: string }) => t.id),
-    ).toEqual(["codex", "claude", "grok"]);
+    ).toEqual([]);
     expect(
       (await invoke("surfaces", other.id, "--models")).targets[0],
     ).toMatchObject({ modelIds: null, launcher: { source: "unavailable" } });
@@ -1247,10 +1438,10 @@ test.skipIf(process.platform === "win32")(
         [`${selected.id}@${selected.version}`]: { [selected.id]: "runner" },
       }),
     );
-    expect(await readdir(join(dir, "adapters"))).toEqual([selected.id]);
-    expect(await readdir(join(dir, "adapters", selected.id))).toEqual([
-      "active.json",
-    ]);
+    await expect(readdir(join(dir, "adapters"))).rejects.toHaveProperty(
+      "code",
+      "ENOENT",
+    );
     expect(await readdir(dir)).not.toContain("trace");
     await index({ ...selected, version: "2.0.0" }, other);
     expect((await invoke("surfaces", "--registry")).agents[0].version).toBe(
@@ -1259,18 +1450,15 @@ test.skipIf(process.platform === "win32")(
     await rm(file);
     const list = await invoke("surfaces");
     expect(list.targets.map((t: { id: string }) => t.id)).toEqual([
-      "codex",
-      "claude",
-      "grok",
       selected.id,
     ]);
-    expect(list.targets[3].registry).toEqual(selected);
+    expect(list.targets[0].registry).toEqual(selected);
     expect(
       (await invoke("surfaces", selected.id, "--models")).targets.map(
         (t: { id: string }) => t.id,
       ),
     ).toEqual([selected.id]);
-    expect((await invoke("surfaces", "--models")).targets[3].modelIds).toEqual([
+    expect((await invoke("surfaces", "--models")).targets[0].modelIds).toEqual([
       "fixture/v1",
     ]);
     expect(
@@ -1397,7 +1585,7 @@ test.skipIf(process.platform === "win32")(
         },
       };
       const receipt = join(dir, "adapters", manifest.id, "active.json");
-      await addAdapter(manifest);
+      await registerLegacy(manifest);
       const broken = JSON.stringify({
         manifest,
         installation: {
@@ -1428,7 +1616,7 @@ test.skipIf(process.platform === "win32")(
       await writeFile(receipt, broken);
       await index(manifest);
       await invoke("adapters", "add", manifest.id);
-      expect((await registration(manifest.id))?.installation).toBeUndefined();
+      expect(await readFile(receipt, "utf8")).toBe(broken);
     } finally {
       server.stop(true);
     }
@@ -1723,7 +1911,7 @@ test("malformed overlay entries are isolated and unreadable files produce a list
   await userOverlay(
     { id: fixture.id, distribution: { npx: { args: "not-an-array" } } },
     { id: "partial-without-base", "x-taube": { aliases: ["missing"] } },
-    { ...fixture, id: "invalid-full", "x-taube": { argv: [process.execPath] } },
+    { ...fixture, id: "invalid-full", "x-taube": { argv: ["./relative"] } },
     { id: "../private" },
     {
       ...fixture,
@@ -1761,11 +1949,7 @@ test("malformed overlay entries are isolated and unreadable files produce a list
     "Could not read registry overlay",
   );
   expect(malformed.registryWarning).not.toContain("private contents");
-  expect(malformed.targets.map(({ id }) => id)).toEqual([
-    "codex",
-    "claude",
-    "grok",
-  ]);
+  expect(malformed.targets).toEqual([]);
 });
 
 test("launcher profiles use the typed ID, then overlay order, then registry ID", async () => {
@@ -1813,7 +1997,21 @@ test("unknown targets suggest matching distribution names and reject invalid IDs
     distribution: { npx: { package: "@fixture/launcher@1.2.3" } },
   });
   await expect(findTarget("launcher", { required: true })).rejects.toThrow(
-    "Try example-acp.",
+    "launcher → example-acp",
+  );
+  await index({
+    ...fixture,
+    id: "github-copilot-cli",
+    distribution: {
+      npx: { package: "@github/copilot@1.2.3" },
+    },
+  });
+  await userOverlay({
+    id: "github-copilot-cli",
+    "x-taube": { aliases: ["gh-agent"] },
+  });
+  await expect(findTarget("copilot", { required: true })).rejects.toThrow(
+    "copilot → github-copilot-cli",
   );
   await expect(findTarget("../launcher", { required: true })).rejects.toThrow(
     "Invalid target ID",
@@ -2118,7 +2316,7 @@ test.skipIf(process.platform === "win32")(
       ),
     ];
     await index(...entries);
-    for (const entry of entries) await addAdapter(entry);
+    for (const entry of entries) await registerLegacy(entry);
     for (const runner of ["npm", "uvx"])
       await writeFile(
         join(dir, runner),
@@ -2162,7 +2360,7 @@ test.skipIf(process.platform === "win32")(
       },
     };
     await index(python);
-    await addAdapter(python);
+    await registerLegacy(python);
     process.env.PATH = dir;
     const missing = await runCli("dispatch", python.id, "--prompt", "hello");
     expect(missing.status).toBe(1);

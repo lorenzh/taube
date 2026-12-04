@@ -4,7 +4,8 @@
 | --- | --- |
 | `npx @losoft/taube surfaces` | Lists detected adapters, private installs, configured targets and legacy aliases with their availability, launchers and last authentication check. |
 | `taube surfaces --registry` | Prints stable registry metadata. |
-| `taube adapters add ID` | Saves one registry entry and its launcher metadata in the Taube home. |
+| `taube registry add ID [--argv CMD [ARGS...]]` | Pins a catalog entry or defines a local adapter. `taube adapters add` is an alias. |
+| `taube registry remove ID` | Removes an entry from the user overlay. |
 | `taube install TARGET npx\|binary` | Installs one explicitly selected registry distribution under the Taube home. |
 | `npx @losoft/taube surfaces --caller` | Prints the caller detected in the current environment. Reads no session or authentication data and starts no adapter. |
 | `npx @losoft/taube surfaces [TARGET] --models [--cwd DIR]` | Queries the selected adapter, or all local targets when TARGET is omitted, for model IDs you can pass to `dispatch --model`. |
@@ -280,9 +281,14 @@ The queue lives in the dispatch process and accepts up to 16 waiting messages of
 | `amp` | `amp-acp` |
 | `mistral` | `mistral-vibe` |
 
-Dispatch accepts an alias or a registry ID. Target IDs match `^[a-z0-9][a-z0-9_-]*$`. Taube tries an exact full user overlay entry with `x-taube.argv`, then an exact `config.json` agent, then a registry alias, then a registry ID.
+Dispatch accepts any registry ID or alias. Target IDs match `^[a-z0-9][a-z0-9_-]*$`.
 
-Save user overrides in `registry.json` under `taube --print-home`, normally `~/.taube`. The file is an array of entries keyed by `id`. A partial entry patches an existing registry agent. A full entry adds an agent and must follow the ACP agent schema, including `id`, `name`, `version`, `description`, `distribution` and the schema’s license requirements. User fields override bundled fields, which override the official entry. Objects merge by field and arrays replace earlier values. Taube-specific fields go under `x-taube`.
+1. Use an exact full user overlay entry with `x-taube.argv` or an exact legacy `config.json` agent.
+2. Resolve a registry alias, or use the supplied registry ID.
+3. Look up the entry in the merged index. Precedence runs from user overlay to bundled overlay, official cache and bundled snapshot.
+4. For an unknown ID, check the error for matching aliases or executable names and use the suggested registry ID.
+
+Save user overrides in `registry.json` under `taube --print-home`, normally `~/.taube`. The file is an array of entries keyed by `id`. A partial entry patches an existing registry agent. A full entry adds an agent and must follow the ACP agent schema, including `id`, `name`, `version`, `description`, `distribution` and the schema’s license requirements. User fields override bundled fields, which override the official entry. Partial patches merge objects by field and replace arrays. A full pin supplies its own distribution. Local entries created with `--argv` use an empty distribution and supply their launcher through `x-taube.argv`. Taube-specific fields go under `x-taube`.
 
 ```json
 [
@@ -302,15 +308,17 @@ Save user overrides in `registry.json` under `taube --print-home`, normally `~/.
 ]
 ```
 
-Use a literal argument array for `x-taube.argv`. Its first entry must be an absolute executable path or a command on `PATH`. The legacy aliases `codex`, `claude` and `grok` always resolve. An overlay entry ID cannot match an alias. An exact `config.json` agent ID can shadow an alias. A configured `argv` takes precedence over worktree launcher profiles. Taube reserves `codex`, `claude`, `grok` and `grok-build` in user launcher settings. Invalid overlay entries with a valid ID show a `configError` in `taube surfaces`. If an overlay entry tries to use a reserved alias such as `codex`, the working surface shows the diagnostic in `overlayError`. File-level errors and entries without a usable ID appear in `registryWarning`.
+Use a literal argument array for `x-taube.argv`. Its first entry must be an absolute executable path or a command on `PATH`. The short names `codex`, `claude` and `grok` are registry aliases. An overlay entry ID cannot match an alias. An exact `config.json` agent ID can shadow an alias. A configured `argv` takes precedence over worktree launcher profiles. Taube reserves `codex`, `claude`, `grok` and `grok-build` in user launcher settings. Invalid overlay entries with a valid ID show a `configError` in `taube surfaces`. If an overlay entry tries to use a reserved alias such as `codex`, the working surface shows the diagnostic in `overlayError`. File-level errors and entries without a usable ID appear in `registryWarning`.
 
-Browse `taube surfaces --registry` for registry IDs. Run `taube adapters add ID` to save a registry entry and include it in local listings. Taube checks a worktree override first, followed by an install receipt, PATH, and off-PATH user directories. Registry entries with configured `x-taube.argv` use that command.
+Browse `taube surfaces --registry` for registry IDs. Run `taube registry add ID` to pin the current catalog entry in the user overlay and include it in local listings. Repeat it to refresh the pin. Run `taube registry remove ID` to remove a pin or local entry, including pins saved in older receipts. Any installed launcher stays active. `taube adapters add` accepts the same arguments as `taube registry add`.
+
+A configured `x-taube.argv` supplies the launcher. Otherwise Taube checks `.acpxrc.json` in the working directory, then an install receipt, PATH and off-PATH user directories, then the registry distribution.
 
 When no local launcher is available for an npm distribution, the first dispatch, auth check or model probe runs npm and writes a receipt under `~/.taube/adapters/ID`. Later launches execute the installed bin directly from the version directory. The install prints a short progress line on stderr. On Windows Taube uses `npx --yes --package SPEC -- BIN` with the registry arguments. For Python distributions Taube uses `uvx --from NAME==VERSION TOOL` with the registry arguments and requires uvx on PATH. Binary-only distributions require an explicit `taube install ID binary`.
 
-Taube keeps the receipt's version across registry updates. Run `taube install ID npx` to install the current registry version, or `taube adapters add ID` to refresh the registration for the next launch. New session records store their resolved launcher so follow-ups continue with the same command and arguments after an update. Older Codex and Claude records use their legacy package pins when no worktree override applies. Older Grok records use the installed Grok launcher.
+Taube keeps the receipt’s version across registry updates and overlay edits. Run `taube install ID npx` to install the selected version. New session records store their resolved launcher so follow-ups continue with the same command and arguments after an update. Records without a launcher use the current target resolution. Taube keeps the historical `codex`, `claude` and `grok` IDs in records and auth caches.
 
-`surfaces`, `surfaces --registry`, `adapters add`, and `install` refresh the official index when they need it and the local `registry-v1.json` cache is missing or at least an hour old. A failed refresh produces a warning and uses the stale cache if available. The next refresh can run after five minutes. Dispatch and session follow-ups use cached entries at any age and fill missing IDs from the bundled snapshot without contacting the registry.
+`surfaces`, `surfaces --registry`, `registry add ID`, and `install` refresh the official index when they need it and the local `registry-v1.json` cache is missing or at least an hour old. A failed refresh produces a warning and uses the stale cache if available. The next refresh can run after five minutes. Dispatch and session follow-ups use cached entries at any age and fill missing IDs from the bundled snapshot without contacting the registry.
 
 Taube detects registry launchers on PATH by the platform binary command, the npm package's default bin, or the uvx package's console script. If multiple registry entries claim an executable, its name must match the registry ID for automatic selection. After PATH, Taube checks `~/.<bin>/bin/<bin>` and `~/.local/bin/<bin>`, with an `.exe` suffix on Windows, followed by any absolute or `~/`-prefixed executable paths in `x-taube.paths`. These discoveries use `launcher.source: "path"` and `launcher.verified: false`. A standalone executable matched by its npm bin name is also unverified. If a PATH candidate fails ACP initialization, the error includes the path and the relevant `argv` override settings.
 
@@ -399,15 +407,15 @@ The runner keeps pending requests in memory. An aborted or finished dispatch can
 
 ## Configured targets
 
-Add an `agents` object to `config.json` under `taube --print-home`. Each key is a target ID. Start it with a lowercase ASCII letter or digit. The remaining characters can also include underscores and hyphens. Taube reserves `codex`, `claude`, `grok` and `grok-build`.
+Register a local launcher with an absolute executable path or an executable in an absolute directory on PATH.
 
-```json
-{"agents":{"opencode":{"argv":["opencode","acp"]}}}
+```sh
+taube registry add lab --argv /path/to/adapter --stdio
 ```
 
-The `argv` array uses acpx’s structured launcher format. Supply an absolute executable path or an executable in an absolute directory on `PATH`. Each subsequent string becomes one literal argument, including empty strings. Use absolute paths for adapter scripts. Taube runs the process in the dispatch working directory. Raw command strings and legacy `command` entries are unsupported. [acpx custom agent configuration](https://github.com/openclaw/acpx/blob/main/docs/CLI.md#config-command)
+Each word after the executable is passed as one literal argument, including empty strings. Use absolute paths for adapter scripts. Taube starts the adapter in the dispatch working directory. To remove the overlay entry, run `taube registry remove lab`.
 
-A configured ID always uses its user entry. Worktree files can override legacy profiles and registry targets. Malformed JSON, invalid IDs and reserved IDs produce configuration errors when reading the registry. A malformed launcher entry or missing executable fails that target alone. Taube has no automatic installation fallback for configured targets.
+The first registry add or remove copies eligible `config.json` entries from `agents[ID].argv` into `registry.json`. Existing overlay entries take precedence. Legacy IDs that collide with aliases stay readable from `config.json`. Taube keeps `config.json` and `adapters/ID/active.json` where older versions expect them. Removing a migrated overlay entry exposes the original config entry as a fallback.
 
 `taube surfaces ID --models` queries the configured adapter and returns its model IDs, mode IDs, effort selector and values, session configuration options, initialization capabilities and command names from ACP session updates. When the initial response arrives before the command list, the probe waits up to another 250 ms for that notification. An empty array records an explicitly empty catalog. A missing or null field means the value was unavailable. ACP request errors include the adapter's error code and message. A scoped resume resolves the saved target ID against the current user configuration and uses the advertised `session/load` or `session/resume` method. Keep the ID associated with the same adapter to reuse its sessions.
 
