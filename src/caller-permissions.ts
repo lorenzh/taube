@@ -305,7 +305,7 @@ export class CallerPermissions {
     options: PermissionOption[],
     signal: AbortSignal,
     action?: PermissionAction,
-  ): Promise<string | undefined> {
+  ): Promise<string | undefined> | undefined {
     if (
       this.closed ||
       !presentation.subject ||
@@ -323,7 +323,7 @@ export class CallerPermissions {
       ) ||
       new Set(options.map((option) => option.optionId)).size !== options.length
     )
-      return Promise.resolve(undefined);
+      return;
     const requestId = randomUUID();
     const { toolTitle, toolKind, subject } = presentation;
     const view = {

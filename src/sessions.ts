@@ -62,6 +62,7 @@ export interface SessionRecord extends Partial<DispatcherLocation> {
   requestIdScope?: "caller-project";
   resumedFromSessionId?: string;
   permissionMode?: PermissionMode;
+  permissionPending?: true;
   acpSessionId: string | null;
   selection: Selection;
   contextWindow?: ContextWindow;
@@ -365,6 +366,14 @@ export async function startSession(
       update({ acpSessionId, selection: { ...session.selection, confirmed } }),
     confirm: (confirmed: SelectionValues) =>
       update({ selection: { ...session.selection, confirmed } }),
+    setPermissionPending(pending: boolean) {
+      const permissionPending = pending ? true : undefined;
+      if (
+        session.status === "running" &&
+        session.permissionPending !== permissionPending
+      )
+        return update({ permissionPending });
+    },
     reportContextWindow({ used, size }: ContextWindow) {
       if (
         session.status !== "running" ||
@@ -399,6 +408,7 @@ export async function startSession(
         exitCode,
         ...details,
         error: message,
+        permissionPending: undefined,
         finishedAt: new Date().toISOString(),
       });
     },
@@ -414,7 +424,12 @@ export async function readCurrentSession(path: string): Promise<SessionRecord> {
       return session;
     // The worker may have published its terminal record and exited during the probe.
     const latest = await readFile(path, "utf8");
-    if (latest === contents) return { ...session, status: "interrupted" };
+    if (latest === contents)
+      return {
+        ...session,
+        status: "interrupted",
+        permissionPending: undefined,
+      };
     contents = latest;
   }
 }

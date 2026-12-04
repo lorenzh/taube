@@ -480,6 +480,9 @@ test.each(["allow", "stop"])(
         if (!pending) await Bun.sleep(20);
       }
       if (!pending || !sessionId) throw new Error("Missing pending permission");
+      const turns = await runCli(["sessions", "turns", sessionId]);
+      expect(turns.status, turns.err).toBe(0);
+      expect(JSON.parse(turns.out).permissionPending).toBe(true);
       const decision = [
         "sessions",
         "permission",
@@ -566,6 +569,16 @@ test.each(["allow", "stop"])(
           expect(result.err).toContain("No live permission channel");
         }
       }
+      expect(
+        (await errors)
+          .split("\n")
+          .filter((line) => line.includes("permission pending")),
+      ).toEqual([
+        `taube: permission pending. Run: taube sessions permissions ${sessionId}`,
+      ]);
+      const turnsAfter = await runCli(["sessions", "turns", sessionId]);
+      expect(turnsAfter.status, turnsAfter.err).toBe(0);
+      expect(JSON.parse(turnsAfter.out).permissionPending).toBeUndefined();
     } finally {
       if (child.exitCode === null) child.kill();
       await child.exited;
