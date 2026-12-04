@@ -23,7 +23,7 @@
 | `npx @losoft/taube sessions stop (ID \| --request-id NAME \| --alias NAME) [options]` | Requests graceful cancellation of a running dispatch. |
 | `npx @losoft/taube sessions wait [IDs...] [options]` | Returns terminal session records. By default it waits for all selected dispatches. Use `--any` to return as soon as one finishes. |
 | `npx @losoft/taube sessions turns [ID] [--watch] [options]` | Reads the ordered conversation by session ID, `--request-id NAME`, or `--alias NAME`. |
-| `npx @losoft/taube sessions watch [options]` | Streams status and context window changes as newline-delimited JSON. |
+| `npx @losoft/taube sessions watch [options]` | Streams session changes as newline-delimited JSON. |
 | `npx @losoft/taube auth check <target>` | Checks a target’s login status over ACP and saves the result. |
 | `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
 | `npx @losoft/taube --print-home` | Prints the absolute Taube home path on one line. |
@@ -380,7 +380,11 @@ taube dispatch codex --detach --permission-mode caller --prompt "Review the samp
 taube sessions permissions "$session_id" --wait
 ```
 
-Use the Taube `sessionId` from the registration receipt. For a foreground dispatch, a second command can find the ID with `sessions list` and the caller or dispatcher scope. Use the same caller host, conversation ID, dispatcher and Taube home for each command. Repeat any explicit dispatcher or caller flags from dispatch. The local OS account controls access to the channel credentials.
+For a detached dispatch, use the Taube `sessionId` from the registration receipt. A foreground dispatch prints `taube sessions permissions ID` to stderr once per pending request. In JSON mode, stdout still carries a single result.
+
+While a request awaits a decision, the `sessions list`, `sessions watch` and `sessions turns` views show `permissionPending: true`. When no requests remain, Taube omits the field.
+
+Use the same caller host, conversation ID, dispatcher and Taube home for each command. Repeat any explicit dispatcher or caller flags from dispatch. The local OS account controls access to the channel credentials.
 
 Without `--wait`, the list returns immediately. With `--wait`, it returns a pending request list or an empty list after 15 seconds. Each entry contains an opaque `requestId`, the offered option IDs and kinds, `toolTitle`, `toolKind`, and a human-readable `description`. The description includes the tool title and kind, then the command and directory for shell requests, paths for edits, deletes, and moves, the URL for fetches, or a sanitized input summary when structured details are unavailable. Additional shell inputs, including sandbox overrides, appear on an `Input:` line. Unrecognized kinds use `other`. The summary escapes terminal control characters and redacts values under credential-like field names. Oversized details carry a `[truncated]` marker. If Taube cannot identify a subject, it cancels the request and fails the dispatch with `permission_required`.
 
