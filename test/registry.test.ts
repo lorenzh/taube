@@ -127,6 +127,68 @@ test("existing private installation receipts remain local targets offline", asyn
   ).toBe("registry-install");
 });
 
+test.skipIf(process.platform === "win32")(
+  "dispatch and session resume use the bundled snapshot without a cache or network",
+  async () => {
+    delete process.env.TAUBE_REGISTRY_FILE;
+    process.env.PATH = dir;
+    await writeFile(
+      join(dir, "opencode"),
+      `#!${process.execPath}\nimport ${JSON.stringify(peer)};\n`,
+      { mode: 0o755 },
+    );
+    const result = await invoke(
+      "dispatch",
+      "opencode",
+      "--prompt",
+      "snapshot dispatch",
+      "--output",
+      "json",
+    );
+    expect(result).toMatchObject({
+      target: "opencode",
+      text: "snapshot dispatch",
+      status: "completed",
+    });
+    const resumed = await invoke(
+      "sessions",
+      "resume",
+      result.sessionId,
+      "--prompt",
+      "snapshot resume",
+      "--output",
+      "json",
+    );
+    expect(resumed).toMatchObject({
+      acpSessionId: result.acpSessionId,
+      text: "snapshot resume",
+    });
+    expect(await readFile(join(dir, "trace"), "utf8")).toContain(
+      '"argv":["acp"]',
+    );
+    expect(await readdir(dir)).not.toContain("registry-v1.json");
+  },
+  20000,
+);
+
+test("dispatch target lookup uses an expired cache without fetching", async () => {
+  delete process.env.TAUBE_REGISTRY_FILE;
+  delete process.env.TAUBE_OFFLINE;
+  file = join(dir, "registry-v1.json");
+  const cached = { ...fixture, id: "codex-acp" };
+  await index(cached);
+  await utimes(file, 1, 1);
+  const fetch = spyOn(globalThis, "fetch").mockRejectedValue(
+    new Error("dispatch should skip registry fetch"),
+  );
+  try {
+    expect((await findTarget("codex"))?.manifest).toEqual(cached);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
 test("registry access reuses a fresh cache and replaces an hour-old index only after a valid fetch", async () => {
   delete process.env.TAUBE_REGISTRY_FILE;
   delete process.env.TAUBE_OFFLINE;
@@ -154,13 +216,18 @@ test("registry access reuses a fresh cache and replaces an hour-old index only a
     expect(fetch).toHaveBeenCalledTimes(2);
     const validText = await readFile(cache, "utf8");
     expect(JSON.parse(validText).agents).toEqual([newer]);
+    await utimes(cache, now / 1000 - 3601, now / 1000 - 3601);
     const validTime = (await stat(cache)).mtimeMs;
-    clock.mockReturnValue(validTime + 3_600_001);
-    for (const warning of [
-      "Malformed",
-      "network unavailable",
-      "Offline mode",
-    ]) {
+    clock.mockReturnValue(now);
+    const failed = await catalog();
+    expect(failed.warning).toContain("Malformed");
+    const failureTime = (await stat(`${cache}.error`)).mtimeMs;
+    clock.mockReturnValue(failureTime + 299_999);
+    expect(await catalog()).toEqual(failed);
+    expect(fetch).toHaveBeenCalledTimes(3);
+
+    clock.mockReturnValue(failureTime + 300_000);
+    for (const warning of ["network unavailable", "Offline mode"]) {
       if (warning === "Offline mode") process.env.TAUBE_OFFLINE = "1";
       const result = await catalog();
       expect(result.agents).toEqual([newer]);
@@ -383,17 +450,17 @@ test.skipIf(process.platform === "win32")(
 );
 
 async function runCli(...args: string[]) {
+  const output = await mkdtemp(join(dir, "cli-"));
+  const stdout = Bun.file(join(output, "stdout"));
+  const stderr = Bun.file(join(output, "stderr"));
   const proc = Bun.spawn([node, cli, ...args], {
     cwd: dir,
     env: { ...process.env, ...detectedCallerEnv, TAUBE_DISPATCHER: "fixture" },
-    stdout: "pipe",
-    stderr: "pipe",
+    stdout,
+    stderr,
   });
-  const [status, out, err] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
+  const status = await proc.exited;
+  const [out, err] = await Promise.all([stdout.text(), stderr.text()]);
   return { status, out, err };
 }
 async function invoke(...args: string[]) {
