@@ -12,6 +12,36 @@ import { normalizePayload } from "../.github/scripts/normalize-payload";
 import { publishTag } from "../.github/scripts/publish-npm";
 import { prereleaseVersion } from "../.github/scripts/release-pr";
 
+test("the npm package excludes TypeScript test files", () => {
+  const cache = mkdtempSync(join(tmpdir(), "taube-npm-pack-"));
+  try {
+    const result = Bun.spawnSync(
+      [
+        "npm",
+        "pack",
+        "--dry-run",
+        "--ignore-scripts",
+        "--json",
+        "--offline",
+        "--cache",
+        cache,
+      ],
+      { cwd: join(import.meta.dir, "..") },
+    );
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    const [pack]: { files: { path: string }[] }[] = JSON.parse(
+      result.stdout.toString(),
+    );
+    expect(
+      pack.files
+        .map(({ path }) => path)
+        .filter((path) => path.endsWith(".test.ts")),
+    ).toEqual([]);
+  } finally {
+    rmSync(cache, { force: true, recursive: true });
+  }
+}, 15_000);
+
 test("normalizes version churn and dev metadata while preserving consumer files", () => {
   const root = mkdtempSync(join(tmpdir(), "taube-payload-"));
   const manifest = "plugins/taube/.codex-plugin/plugin.json";
