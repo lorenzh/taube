@@ -81,7 +81,23 @@ jobs:
           mv "$out"/*.tgz "$archive"
           smoke="$RUNNER_TEMP/consumer"
           npm install --prefix "$smoke" --ignore-scripts --no-audit --no-fund "$archive"
-          "$smoke/node_modules/.bin/taube" surfaces | jq -e '[.targets[].id] == ["codex", "claude", "grok"]'
+          # Use the checked-in catalog to smoke-test the installed CLI offline.
+          TAUBE_OFFLINE=1 TAUBE_REGISTRY_FILE="$PWD/src/registry-snapshot.json" \
+            LOSOFT_TAUBE_HOME="$RUNNER_TEMP/taube-home" \
+            "$smoke/node_modules/.bin/taube" surfaces | jq -e '
+              .targets as $targets
+              | all(
+                  {id: "codex-acp", alias: "codex"},
+                  {id: "claude-acp", alias: "claude"},
+                  {id: "grok-build", alias: "grok"};
+                  . as $expected
+                  | any($targets[];
+                      .registry.id == $expected.id
+                      and any(.registry["x-taube"].aliases[]?; . == $expected.alias)
+                      and (.availability | IN("installed", "npx", "uvx"))
+                    )
+                )
+            '
           echo "integrity=sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
