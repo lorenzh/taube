@@ -8,6 +8,7 @@ import {
 
 type WatchOptions = {
   dispatcher: string | null;
+  exitOnFinish?: boolean;
   id?: string;
   once?: boolean;
   signal?: AbortSignal;
@@ -21,6 +22,7 @@ type SessionEvent =
 
 export async function* watchSessions({
   dispatcher,
+  exitOnFinish,
   id,
   once,
   signal,
@@ -85,6 +87,8 @@ export async function* watchSessions({
       if (signal?.aborted) return;
       if (id !== undefined && sessions.length === 0)
         throw new Error(`Session ${id} was not found in the selected scope.`);
+      const finished =
+        exitOnFinish && id !== undefined && sessions[0].status !== "running";
 
       if (snapshots) {
         yield { type: "snapshot", sessions };
@@ -104,6 +108,7 @@ export async function* watchSessions({
             matchesStatus(session, status),
           ),
         };
+        if (finished) return;
         continue;
       }
 
@@ -122,7 +127,9 @@ export async function* watchSessions({
         if (
           before?.status === session.status &&
           (once ||
-            (before.contextWindow?.used === session.contextWindow?.used &&
+            (before.acpSessionId === session.acpSessionId &&
+              before.permissionPending === session.permissionPending &&
+              before.contextWindow?.used === session.contextWindow?.used &&
               before.contextWindow?.size === session.contextWindow?.size &&
               before.selection?.confirmed?.model ===
                 session.selection?.confirmed?.model &&
@@ -135,6 +142,7 @@ export async function* watchSessions({
         yield { type: "status", session };
         if (once) return;
       }
+      if (finished) return;
     }
   } finally {
     close();

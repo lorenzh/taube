@@ -426,6 +426,19 @@ test("dispatch identifies the target that needs a new login", async () => {
   expect(err).toContain("Sign in to grok");
 });
 
+test("permission commands distinguish invalid sessions from missing channels", async () => {
+  for (const [id, message] of [
+    ["invalid-id", "Expected a Taube session ID."],
+    [
+      "40000000-0000-4000-8000-000000000001",
+      "No live permission channel in this caller and dispatcher scope. The job may have finished, may not have started, or may not use caller permissions.",
+    ],
+  ]) {
+    const result = await runCli(["sessions", "permissions", id]);
+    expect(result).toEqual({ status: 1, out: "", err: `taube: ${message}\n` });
+  }
+}, 15_000);
+
 test.each(["allow", "stop"])(
   "foreground caller permission preserves the single JSON envelope on %s",
   async (action) => {
@@ -467,6 +480,9 @@ test.each(["allow", "stop"])(
         if (!pending) await Bun.sleep(20);
       }
       if (!pending || !sessionId) throw new Error("Missing pending permission");
+      const turns = await runCli(["sessions", "turns", sessionId]);
+      expect(turns.status, turns.err).toBe(0);
+      expect(JSON.parse(turns.out).permissionPending).toBe(true);
       const decision = [
         "sessions",
         "permission",
@@ -475,6 +491,28 @@ test.each(["allow", "stop"])(
         "--option",
         "allow_once",
       ];
+      if (action === "allow") {
+        const [unknown, unoffered] = await Promise.all([
+          runCli([
+            "sessions",
+            "permission",
+            sessionId,
+            "40000000-0000-4000-8000-000000000002",
+            "--cancel",
+          ]),
+          runCli([...decision.slice(0, -1), "not-offered"]),
+        ]);
+        expect(unknown).toEqual({
+          status: 1,
+          out: "",
+          err: "taube: Permission request is unknown or has expired.\n",
+        });
+        expect(unoffered).toEqual({
+          status: 1,
+          out: "",
+          err: "taube: That option was not offered for this permission request.\n",
+        });
+      }
       const result = await runCli(
         action === "stop" ? ["sessions", "stop", sessionId] : decision,
       );
@@ -510,7 +548,37 @@ test.each(["allow", "stop"])(
           status: "completed",
           text: JSON.stringify({ outcome: "selected", optionId: "allow_once" }),
         });
+        const probe = [
+          "sessions",
+          "permissions",
+          sessionId,
+          "--report-finished",
+        ];
+        expect(await runCli(probe)).toEqual({
+          status: 0,
+          out: '{"finished":true}\n',
+          err: "",
+        });
+        for (const wrongScope of [
+          { TAUBE_DISPATCHER: "different-dispatcher" },
+          { GROK_SESSION_ID: "different-caller" },
+        ]) {
+          const result = await runCli(probe, "", wrongScope);
+          expect(result.status).toBe(1);
+          expect(result.out).toBe("");
+          expect(result.err).toContain("No live permission channel");
+        }
       }
+      expect(
+        (await errors)
+          .split("\n")
+          .filter((line) => line.includes("permission pending")),
+      ).toEqual([
+        `taube: permission pending. Run: taube sessions permissions ${sessionId}`,
+      ]);
+      const turnsAfter = await runCli(["sessions", "turns", sessionId]);
+      expect(turnsAfter.status, turnsAfter.err).toBe(0);
+      expect(JSON.parse(turnsAfter.out).permissionPending).toBeUndefined();
     } finally {
       if (child.exitCode === null) child.kill();
       await child.exited;

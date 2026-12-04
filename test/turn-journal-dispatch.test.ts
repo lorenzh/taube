@@ -69,6 +69,7 @@ async function dispatch(
         ...process.env,
         ...detectedCallerEnv,
         TAUBE_DISPATCHER: undefined,
+        TAUBE_DEBUG: undefined,
         LOSOFT_TAUBE_HOME: home,
       },
       stdin: "ignore",
@@ -249,7 +250,8 @@ test.each(["text", "json"])(
     expect(output === "json" ? JSON.parse(out).text : out).toBe(
       replies.join("\n"),
     );
-    expect(err).toContain("private stderr");
+    expect(err).toContain("target stopped with max_tokens");
+    expect(err).not.toContain("private stderr");
   },
   12000,
 );

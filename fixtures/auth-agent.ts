@@ -4,7 +4,10 @@ import { createInterface } from "node:readline";
 
 const { TAUBE_TEST_AUTH_TRACE: trace, TAUBE_TEST_AUTH_MODE: mode } =
   process.env;
-if (mode === "startup-exit") process.exit(17);
+if (mode === "startup-exit") {
+  writeSync(2, "Auth provider configuration is missing\n");
+  process.exit(17);
+}
 if (!trace) throw new Error("Missing auth fixture trace");
 
 function send(message: object) {

@@ -243,8 +243,10 @@ await checkAuth("fixture", 7000).catch((error) => {
 test("auth check reports the adapter startup exit status", async () => {
   const { status, err } = await runCli(authCheck, "", {
     TAUBE_TEST_AUTH_MODE: "startup-exit",
+    TAUBE_DEBUG: undefined,
   });
   expect(status).toBe(1);
+  expect(err).toContain("Auth provider configuration is missing");
   expect(err).toContain(
     "Could not check fixture authentication: adapter exited with status 17.",
   );

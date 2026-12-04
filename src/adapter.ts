@@ -193,6 +193,7 @@ export async function resolveAdapter(
   } = {},
 ): Promise<Adapter> {
   if (!recorded && target.configError) throw new Error(target.configError);
+  const installId = target.registryId ?? target.id;
   const inherited = taubeChildEnv();
   const fromPath = new Map<string, string>();
   const fields = targetTaubeFields(target);
@@ -229,8 +230,7 @@ export async function resolveAdapter(
   }
   async function restoreManaged(command: string, version: string | null) {
     if (executableOnPath(command, true) || !materialize) return;
-    const id = target.registryId ?? target.id;
-    await repairManagedNpm(id, command, version, signal);
+    await repairManagedNpm(installId, command, version, signal);
   }
   if (recorded) {
     if (recorded.source === "managed")
@@ -279,7 +279,7 @@ export async function resolveAdapter(
       requiresWindowsShell(installed.command)
     )
       throw new Error(
-        `Installed adapter is unavailable at ${installed.command}. Run taube install ${target.registryId ?? target.id} ${installed.binDirectory ? "npx" : "binary"}.`,
+        `Installed adapter is unavailable at ${installed.command}. Run taube install ${installId} ${installed.binDirectory ? "npx" : "binary"}.`,
       );
     return launch(
       {
@@ -354,9 +354,9 @@ export async function resolveAdapter(
   }
   if (manifest?.distribution.binary)
     throw new Error(
-      `No matching PATH installation for ${target.id}. Run taube install ${target.registryId ?? target.id} binary or configure literal argv.`,
+      `No matching PATH installation for ${target.id}. Run taube install ${installId} binary or configure literal argv.`,
     );
   throw new Error(
-    `No matching PATH installation for ${target.id}. Configure literal argv or run taube install ${target.id} <npx|binary>.`,
+    `No matching PATH installation for ${target.id}. Configure literal argv or run taube install ${installId} <npx|binary>.`,
   );
 }
