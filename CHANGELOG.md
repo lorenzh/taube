@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.3.0
+
+<!-- release-pr minor deda28a76a4bb7884e50a0a8511d15edcae9eebf 13a59a083a44a3909889fd6b0abaea0702f3ed00 -->
+
+## Features
+
+- **registry**: bundle an offline snapshot for dispatch (#89) (0b6aac9451ec)
+- **auth**: check target authentication over ACP (#88) (f8acbd19e7f0)
+- **registry**: add overlays and canonical target IDs (#90) (783fc6f99aa6)
+- detect installed registry adapters and report availability (#92) (95ff779d60c3)
+- **acp**: derive agent behavior from capabilities and overlays (#91) (baadd572f838)
+- materialize registry npm adapters for direct launch (#93) (4fa7d85cdb7a)
+- replace builtin targets with the ACP registry (#94) (a8c79c8859a9)
+- bundle a configurable local ACP test adapter (#119) (697669e6d53d)
+
+## Fixes
+
+- preserve registry distribution overrides (c5eab68358de)
+- emit watch updates for ACP session IDs (#99) (09149b286ece)
+- exclude plugin tests from the npm package (#100) (449365715a87)
+- exit session watches when the selected job finishes (#101) (71f627a5a900)
+- detect stale permission channels for crashed workers (#104) (003f15a94277)
+- report why permission commands fail (#102) (43144b863da5)
+- include explicit caller scope in sessions wait (#103) (a9d4e562b1a9)
+- release relay button handlers while a decision is pending (#107) (e0934261a2a6)
+- show pending caller permission requests (#109) (575a31b380fd)
+- avoid recording sessions with a missing Grok launcher (#110) (dae69b2a0a23)
+- keep expected ACP diagnostics off stderr by default (#111) (70b8a0b5c4a6)
+- clean up detached children of completed dispatches (#112) (17e9eaedc40b)
+- report the actual executable for worktree overrides (#113) (74bfa6a67968)
+- use registry targets in the release smoke test (#116) (8e13946d367b)
+- preserve confirmed model and effort when resuming (#118) (63a1543963e4)
+
+## Documentation
+
+- explain Claude effort reporting during ACP sessions (#108) (b3042ebd1377)
+- align release and session guidance with the CLI (#117) (af2d955eb512)
+- slim AGENTS.md and move release steps to docs/releasing.md (#123) (deda28a76a4b)
+
+## CI
+
+- publish every merge to main under the next dist-tag (#98) (46bef9b62d21)
+- publish next builds nightly or on demand (#122) (9b20333e17b5)
+
 ## 0.2.0
 
 <!-- release-pr minor c0ae4eea05583924b7357cc6223c65bd8d96e5c6 aa6c78c5d1fa09f8490e6b5f29196531d2024997 -->
