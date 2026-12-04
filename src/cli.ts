@@ -42,7 +42,7 @@ const help = `Usage:
   taube install <target> <npx|binary>
   taube surfaces --caller
   taube surfaces <target> --models [--cwd DIR]
-  taube auth check <${builtinIds.join("|")}>
+  taube auth check <target>
   taube sessions [list] ${readScopeUsage} [--status STATUS]
   taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]
   taube sessions turns (ID | --request-id NAME) [--watch] ${readScopeUsage}
@@ -64,7 +64,7 @@ surfaces lists local targets and their last known authentication status.
 surfaces --registry browses the stable ACP catalog. adapters add saves a selected entry for local use.
 install prepares one registry distribution for future dispatches.
 surfaces --caller prints the caller detected in this shell, or an unknown caller.
-auth check queries one target CLI and records its login status.
+auth check queries one ACP adapter and records its login status.
 sessions lists the current dispatcher's sessions and their recorded callers as JSON.
 sessions prune previews terminal sessions by recorded finish time. With --apply, it deletes their local records and transcripts.
 sessions turns prints one session's prompts and responses. With --watch, it streams snapshots until the session finishes.
@@ -262,18 +262,14 @@ async function main([command, targetId, ...args]: string[]) {
   if (command === "surfaces")
     return showSurfaces(targetId === undefined ? [] : [targetId, ...args]);
   if (command === "auth") {
-    const requested = args[0];
-    const id =
-      requested && targetIdPattern.test(requested)
-        ? resolvedRegistryId(requested, await registryIndex())
-        : undefined;
-    const target = builtinTargets.find((t) => t.registryId === id);
-    if (targetId !== "check" || args.length !== 1 || !target)
-      throw new Error(`Usage: taube auth check <${builtinIds.join("|")}>.`);
+    if (targetId !== "check" || args.length !== 1)
+      throw new Error("Usage: taube auth check <target>.");
     const { checkAuth } = await import("./auth-check.ts");
-    const result = await checkAuth(target.id);
+    const result = await checkAuth(args[0]);
     console.log(JSON.stringify(result, null, 2));
-    return result.authenticated ? 0 : 1;
+    if (result.authenticated === null)
+      console.error(`taube: ${result.target} session opens, login not proven.`);
+    return result.authenticated === false ? 1 : 0;
   }
   if (command === "sessions")
     return showSessions(

@@ -23,7 +23,7 @@
 | `npx @losoft/taube sessions wait [IDs...] [options]` | Returns terminal session records. By default it waits for all selected dispatches. Use `--any` to return as soon as one finishes. |
 | `npx @losoft/taube sessions turns [ID] [--watch] [options]` | Reads the ordered conversation by session ID, `--request-id NAME`, or `--alias NAME`. |
 | `npx @losoft/taube sessions watch [options]` | Streams status and context window changes as newline-delimited JSON. |
-| `npx @losoft/taube auth check <target>` | Checks the target CLI’s login status and saves the result. |
+| `npx @losoft/taube auth check <target>` | Checks a target’s login status over ACP and saves the result. |
 | `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
 | `npx @losoft/taube --print-home` | Prints the absolute Taube home path on one line. |
 | `npx @losoft/taube --help` | Shows usage. You can also use `-h`, `dispatch --help`, or `dispatch <target> --help`. |
@@ -328,11 +328,13 @@ With `--models`, Taube opens an ACP session for each available local launcher to
 npx @losoft/taube auth check codex
 ```
 
-The check queries the local target CLI and prints `target`, `authenticated`, and `checkedAt` as JSON. It exits with 0 for a confirmed login and 1 for a confirmed logout. An inconclusive check, such as a missing executable or unavailable service, exits with 1 and reports the reason on stderr. Some Grok Build versions cannot confirm login through their usage command. A successful Grok dispatch then supplies the first confirmation. The previous result remains available in `surfaces`.
+The check launches any resolvable target as dispatch would from the current directory. It uses `auth/status` when advertised and waits up to 5 seconds for a status update if the reply is unknown. If the capability is absent or the status stays unknown, it tries opening an ACP session with no MCP servers. The check never sends a prompt.
 
-Taube stops the status command after 30 seconds and reports the command and time limit on stderr.
+The JSON result includes `target`, `authenticated`, `state`, `method`, and `checkedAt`. The check exits 0 for `authenticated` or `not_required`, and 1 for `unauthenticated`. If a session opens and login remains unverified, Taube reports `authenticated: null` and `state: "unknown"`, prints a note on stderr, and exits 0. `surfaces` shows the last observed value and timestamp.
 
-A successful dispatch also records `authenticated: true` and refreshes the timestamp. If the adapter explicitly requests authentication, Taube records `false`. Other dispatch failures preserve the previous result. To sign in, use the target CLI.
+The check has a 30-second deadline. On timeout or another check error, Taube reports the reason on stderr, exits 1, and preserves the previous result.
+
+A completed dispatch turn also records `authenticated: true` and refreshes the timestamp. If the adapter returns ACP error `-32000` (authentication required), Taube records `false`. To sign in, use the target CLI.
 
 For Codex, `CODEX_PATH` selects the `codex` executable. If `CODEX_PATH` is unset, Taube looks for `codex` on `PATH`.
 
@@ -388,7 +390,7 @@ The `argv` array uses acpx’s structured launcher format. Supply an absolute ex
 
 A configured ID always uses its user entry. Worktree files can override legacy profiles and registry targets. Malformed JSON, invalid IDs and reserved IDs produce configuration errors when reading the registry. A malformed launcher entry or missing executable fails that target alone. Taube has no automatic installation fallback for configured targets.
 
-`taube surfaces ID --models` queries the configured adapter and returns its model IDs, mode IDs, effort selector and values, session configuration options, initialization capabilities and command names from ACP session updates. When the initial response arrives before the command list, the probe waits up to another 250 ms for that notification. An empty array records an explicitly empty catalog. A missing or null field means the value was unavailable. ACP request errors include the adapter's error code and message. A scoped resume resolves the saved target ID against the current user configuration and uses the advertised `session/load` or `session/resume` method. Keep the ID associated with the same adapter to reuse its sessions. Explicit `auth check` commands are available for the three built-in CLIs.
+`taube surfaces ID --models` queries the configured adapter and returns its model IDs, mode IDs, effort selector and values, session configuration options, initialization capabilities and command names from ACP session updates. When the initial response arrives before the command list, the probe waits up to another 250 ms for that notification. An empty array records an explicitly empty catalog. A missing or null field means the value was unavailable. ACP request errors include the adapter's error code and message. A scoped resume resolves the saved target ID against the current user configuration and uses the advertised `session/load` or `session/resume` method. Keep the ID associated with the same adapter to reuse its sessions.
 
 ## Local launcher override
 

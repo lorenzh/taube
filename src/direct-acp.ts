@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:os";
 import { resolve } from "node:path";
@@ -9,7 +8,12 @@ import {
   RequestError,
   type StopReason,
 } from "@agentclientprotocol/sdk";
-import { adapterOutput, shutdownGrace, stopAdapter } from "./acp-process.ts";
+import {
+  adapterOutput,
+  shutdownGrace,
+  spawnAdapter,
+  stopAdapter,
+} from "./acp-process.ts";
 import { resolveAdapter } from "./adapter.ts";
 import { recordAuth } from "./auth-state.ts";
 import { adapterCallerBaseline } from "./caller.ts";
@@ -83,7 +87,11 @@ function signalOutcome(signal: NodeJS.Signals): Outcome {
 
 async function rememberAuth(target: Target, authenticated: boolean) {
   try {
-    await recordAuth(target.id, authenticated);
+    await recordAuth(
+      target.id,
+      authenticated ? "authenticated" : "unauthenticated",
+      "dispatch",
+    );
   } catch (error) {
     console.error(
       "taube: could not update auth cache:",
@@ -252,7 +260,6 @@ export async function runDirectAcp(
         outcome = { status: "failed", exitCode: 1, error: message };
       else console.error(`taube: ${message}`);
     }
-    if (outcome.status === "completed") await rememberAuth(target, true);
     if (onRegistered && !registered)
       throw new Error(outcome.error ?? "Dispatch registration failed.");
     if (outcome.error) {
@@ -303,15 +310,10 @@ async function runAdapter(
   signal.throwIfAborted();
   const adapter = await resolveAdapter(target, cwd);
   signal.throwIfAborted();
-  const child = spawn(adapter.command, adapter.args, {
-    cwd,
-    env: {
-      ...adapter.env,
-      TAUBE_DISPATCHER: record.id,
-      TAUBE_INHERITED_CALLER_SIGNALS: adapterCallerBaseline(adapter.env),
-    },
-    detached: process.platform !== "win32",
-    stdio: ["pipe", "pipe", "inherit"],
+  const child = spawnAdapter(adapter, cwd, {
+    ...adapter.env,
+    TAUBE_DISPATCHER: record.id,
+    TAUBE_INHERITED_CALLER_SIGNALS: adapterCallerBaseline(adapter.env),
   });
   const { promise: failed, reject: fail } = Promise.withResolvers<never>();
   const exited = new Promise<void>((done) => {
@@ -625,6 +627,7 @@ async function runAdapter(
           permissionDenied
         )
           return result?.stopReason;
+        await rememberAuth(target, true);
         let next = followUps.next();
         if (next === undefined) return result.stopReason;
         await journal.end("completed");
@@ -720,13 +723,13 @@ async function runAdapter(
     };
   }
   if (failure instanceof ModeError) throw failure;
-  if (exitSignal) return signalOutcome(exitSignal);
   if (failure instanceof RequestError && failure.code === -32000) {
     await rememberAuth(target, false);
     throw new Error(
       `Authentication required. Sign in to ${target.id} before dispatching.`,
     );
   }
+  if (exitSignal) return signalOutcome(exitSignal);
   // Node also uses negative errno values when the child could not start.
   if (status !== null && status > 0) {
     return {

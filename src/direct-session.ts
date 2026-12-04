@@ -50,9 +50,8 @@ export class GenericAcpClient implements AcpClient {
   constructor(agent: ClientContext) {
     this.agent = agent;
   }
-  async openSession(cwd: string, acpSessionId?: string) {
-    const agent = this.agent;
-    const init = await agent.request("initialize", {
+  async initialize() {
+    const init = await this.agent.request("initialize", {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: {},
     });
@@ -60,6 +59,19 @@ export class GenericAcpClient implements AcpClient {
       throw new Error(
         `Unsupported ACP protocol version: ${init?.protocolVersion}.`,
       );
+    return init;
+  }
+  async newSession(cwd: string) {
+    const session = await this.agent.request("session/new", {
+      cwd,
+      mcpServers: [],
+    });
+    if (typeof session?.sessionId !== "string" || !session.sessionId)
+      throw new Error("The adapter did not return an ACP session ID.");
+    return session;
+  }
+  async openSession(cwd: string, acpSessionId?: string) {
+    const init = await this.initialize();
     if (acpSessionId !== undefined) {
       const capabilities = init.agentCapabilities;
       const method =
@@ -71,7 +83,7 @@ export class GenericAcpClient implements AcpClient {
         throw new Error(
           "The adapter does not support session/load or session/resume.",
         );
-      const loaded = await agent.request(method, {
+      const loaded = await this.agent.request(method, {
         cwd,
         mcpServers: [],
         sessionId: acpSessionId,
@@ -82,9 +94,7 @@ export class GenericAcpClient implements AcpClient {
         agentCapabilities: init.agentCapabilities,
       };
     }
-    const session = await agent.request("session/new", { cwd, mcpServers: [] });
-    if (typeof session?.sessionId !== "string" || !session.sessionId)
-      throw new Error("The adapter did not return an ACP session ID.");
+    const session = await this.newSession(cwd);
     return { ...session, agentCapabilities: init.agentCapabilities };
   }
 }
