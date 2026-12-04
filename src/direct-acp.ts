@@ -14,7 +14,11 @@ import {
   spawnAdapter,
   stopAdapter,
 } from "./acp-process.ts";
-import { PathInitializationError, resolveAdapter } from "./adapter.ts";
+import {
+  type Adapter,
+  PathInitializationError,
+  resolveAdapter,
+} from "./adapter.ts";
 import { recordAuth } from "./auth-state.ts";
 import { adapterCallerBaseline } from "./caller.ts";
 import { CallerPermissions, permissionAction } from "./caller-permissions.ts";
@@ -146,6 +150,11 @@ export async function runDirectAcp(
         options.resume,
       );
     }
+    const adapter = await resolveAdapter(target, cwd, {
+      signal: controller.signal,
+      recorded: options.resume?.launcher,
+    });
+    controller.signal.throwIfAborted();
     const id = randomUUID();
     try {
       channel = await openSessionChannel(id, async (request, messageId) => {
@@ -199,6 +208,7 @@ export async function runDirectAcp(
     }
     outcome = await runAdapter(
       target,
+      adapter,
       instruction,
       cwd,
       record,
@@ -298,6 +308,7 @@ export async function runDirectAcp(
 
 async function runAdapter(
   target: Target,
+  adapter: Adapter,
   instruction: string,
   cwd: string,
   record: SessionHandle,
@@ -309,10 +320,6 @@ async function runAdapter(
   permissions?: CallerPermissions,
 ): Promise<Outcome> {
   signal.throwIfAborted();
-  const adapter = await resolveAdapter(target, cwd, {
-    signal,
-    recorded: resume?.launcher,
-  });
   await record.setLauncher(adapter.launcher);
   signal.throwIfAborted();
   const child = spawnAdapter(adapter, cwd, {
