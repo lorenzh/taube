@@ -30,7 +30,7 @@ Use a Conventional Commits title such as `fix(cli): handle empty input`. The sco
 
 The bot prepares the release notes in its release PR before publication. It groups squash commit subjects since the previous release by type and marks breaking changes.
 
-The nightly **Release** workflow runs at 02:17 UTC and publishes new builds of `main` to `@losoft/taube@next`. For an earlier build, run **Release** from `main` with `publish_next` selected. See the [release instructions](../AGENTS.md#publishing) for the command.
+The nightly **Release** workflow runs at 02:17 UTC and publishes new builds of `main` to `@losoft/taube@next`. For an earlier build, run **Release** from `main` with `publish_next` selected. See the [release instructions](releasing.md#publishing) for the command.
 
 Merging the bot's release PR publishes the stable package to `@losoft/taube@latest`. The workflow verifies the tarball's integrity on npm and creates the GitHub Release from the approved notes.
 

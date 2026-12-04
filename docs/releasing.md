@@ -1,0 +1,54 @@
+# Releasing Taube
+
+Maintainer procedures for merging, the release PR and publishing.
+
+## Merging a change
+
+Open a conventional pull request against `main` and use a squash merge.
+Require the `CI guard` and `Conventional PR title` statuses.
+
+## Release pull request
+
+Leave versions and `CHANGELOG.md` to the release workflow. Ordinary pushes to
+`main` refresh the bot-owned PR from `release/next` and dispatch CI and title
+checks. The PR contains the next version and notes for every change since the
+last published release. A PR with an empty release range stays a draft.
+
+To change the next version, run **Release** from `main` with `bump` set to
+`patch`, `minor`, or `major`. The selection persists on the release branch
+until merge. Run the workflow with the default `patch` to reset the selection.
+
+Require branches to be up to date before merging to `main`, and enable **Allow
+GitHub Actions to create and approve pull requests** in the repository Actions
+settings. Use squash merges and keep `release/next` reserved for the workflow.
+When deploying this workflow, update any open PR branches that still carry an
+old automatic version bump.
+
+## Publishing
+
+Merge the release PR when the notes and required statuses are ready.
+`prepare-patch.yml` packs and smoke-tests the exact release commit and publishes
+the stable version of `@losoft/taube` to `latest`. After verifying the tarball's
+SHA-512 integrity on npm, it creates the GitHub Release with the approved
+changelog text. It then opens the next patch PR. Wait for successful publication
+before preparing a second release.
+
+The **Release** workflow runs a nightly build at 02:17 UTC. It publishes
+`X.Y.Z-next.N` to `@losoft/taube@next` when `main` has a new source commit.
+`X.Y.Z` is the next patch and `N` is the workflow run number. The workflow
+skips a commit already on `next` and a commit that publishes a stable release.
+
+To publish `next` early, run **Release** from `main` with `publish_next`
+selected, or run this command:
+
+```sh
+gh workflow run prepare-patch.yml --ref main -f publish_next=true
+```
+
+This mode leaves the release PR and npm `latest` tag alone. To change the
+release PR version, leave `publish_next` cleared and select a `bump`.
+
+Keep `prepare-patch.yml` configured as the npm trusted publisher workflow,
+with direct publish permission and no environment name. Only the npm publish
+job requests an OIDC token. Rerun a failed job on the original release commit
+to retry with the same artifact or finish creating the GitHub Release.
