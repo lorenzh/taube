@@ -15,6 +15,19 @@ import type {
 } from "./caller-permissions.ts";
 import { taubeHome } from "./home.ts";
 import { uuidPattern } from "./session-channel.ts";
+import { permissionWorkerIsGone } from "./sessions.ts";
+
+export function permissionDescriptorName(
+  id: string,
+  caller: CallerIdentity,
+  dispatcher: string | null,
+) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([id, caller.host, caller.conversationId, dispatcher]),
+    )
+    .digest("hex");
+}
 
 export class PermissionChannelUnavailable extends Error {}
 
@@ -39,11 +52,7 @@ async function endpoint(
       (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0))
   )
     throw new Error("The permission channel directory must be private.");
-  const scope = createHash("sha256")
-    .update(
-      JSON.stringify([id, caller.host, caller.conversationId, dispatcher]),
-    )
-    .digest("hex");
+  const scope = permissionDescriptorName(id, caller, dispatcher);
   return { path: join(dir, scope), scope };
 }
 
@@ -157,6 +166,8 @@ export async function permissionCommand(
       "No live permission channel in this caller and dispatcher scope. The job may have finished, may not have started, or may not use caller permissions.",
     );
   }
+  if (await permissionWorkerIsGone(id, caller, dispatcher))
+    throw new Error("The session worker is no longer running.");
   const socket = createSocket("udp4");
   const receipt = randomUUID();
   try {

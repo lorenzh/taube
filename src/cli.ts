@@ -72,7 +72,7 @@ install prepares one registry distribution for future dispatches.
 surfaces --caller prints the caller detected in this shell, or an unknown caller.
 auth check queries one ACP adapter and records its login status.
 sessions lists the current dispatcher's sessions and their recorded callers as JSON.
-sessions prune previews terminal sessions by recorded finish time. With --apply, it deletes their local records and transcripts.
+sessions prune previews terminal sessions by recorded finish time. With --apply, it deletes their local records and transcripts. It also removes stale permission descriptors in the selected dispatcher scope.
 sessions turns prints one session's prompts and responses. With --watch, it streams snapshots until the session finishes.
 sessions wait prints a single JSON result after all selected sessions finish by default.
 sessions resume loads a completed run for a follow-up prompt.
