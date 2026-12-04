@@ -490,9 +490,10 @@ export async function editRegistry(
       const { unknownTarget } = await import("./targets.ts");
       throw await unknownTarget(requested, index);
     }
-    if (!isFullEntry(entry))
-      throw new Error(`Invalid registry entry for ${id}.`);
-    next.push(entry);
+    const fields = local ? undefined : index.agents.get(id)?.["x-taube"];
+    const pin = fields ? { ...entry, "x-taube": fields } : entry;
+    if (!isFullEntry(pin)) throw new Error(`Invalid registry entry for ${id}.`);
+    next.push(pin);
     const effective = mergeRegistry(base, next);
     const error = effective.errors.get(id);
     if (error) throw new Error(error);

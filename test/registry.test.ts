@@ -570,6 +570,39 @@ test("registry add pins the official entry by alias and remove reveals the catal
   expect((await findTarget("copilot"))?.manifest).toMatchObject(updated);
 });
 
+test("pinning and refreshing keep the configured launcher and alias", async () => {
+  const argv: [string, ...string[]] = [
+    process.execPath,
+    peer,
+    "literal argument",
+  ];
+  const fields = { aliases: ["local-example"], argv };
+  await userOverlay({ id: fixture.id, "x-taube": fields });
+
+  expect(await invoke("registry", "add", "local-example")).toEqual({
+    id: fixture.id,
+    version: fixture.version,
+  });
+  const pinned = await findTarget("local-example", { required: true });
+  expect(pinned?.manifest?.["x-taube"]).toEqual(fields);
+  if (!pinned) throw new Error("Missing pinned target");
+  expect(await resolveAdapter(pinned, dir)).toMatchObject({
+    source: "user-config",
+    command: process.execPath,
+    args: argv.slice(1),
+  });
+
+  await index(nextRelease);
+  expect(await invoke("adapters", "add", "local-example")).toEqual({
+    id: fixture.id,
+    version: nextRelease.version,
+  });
+  expect((await findTarget("local-example"))?.manifest).toMatchObject({
+    distribution: nextRelease.distribution,
+    "x-taube": fields,
+  });
+});
+
 test.each(["manifest only", "installed", "add then remove"])(
   "registry remove clears a v0.2.0 receipt pin (%s)",
   async (kind) => {
