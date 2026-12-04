@@ -83,7 +83,7 @@ Every pending request includes a description of what needs approval.
 --include-action also includes a structured shell or edit payload when supported.
 sessions compact queues the adapter's advertised /compact command. Match the receipt's messageId to its turn in sessions turns output to check completion.
 dispatch starts a conversation or sends a follow-up with --session or --alias.
-Assistant text streams to stdout. Diagnostics go to stderr. Partial turns and
+Assistant text streams to stdout. Set TAUBE_DEBUG=1 to include adapter diagnostics on stderr. Partial turns and
 unanswered permission requests exit nonzero.
 
   --cwd DIR       Run the adapter in DIR (default: current directory).

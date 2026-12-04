@@ -6,6 +6,7 @@ const mode =
   process.argv[2] === "mode-from-file"
     ? readFileSync(".fixture-mode", "utf8")
     : process.argv[2];
+if (mode === "noisy") console.error("fixture adapter diagnostic");
 let permissionPromptId: number | undefined;
 let native =
   mode === "unique" ? `fixture/${randomUUID()}` : "fixture/native-session";

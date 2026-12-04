@@ -154,6 +154,25 @@ const recordByRequest = (dispatcher: string, requestId: string) =>
     "utf8",
   );
 
+test("successful resume only forwards adapter stderr in debug mode", async () => {
+  await configure("noisy");
+  const source = await dispatch();
+  const run = (id: string, debug?: string) =>
+    start(resume(id, "--prompt", "second"), "", {
+      TAUBE_DEBUG: debug,
+      NODE_NO_WARNINGS: undefined,
+    }).result;
+
+  const quiet = await run(source.sessionId);
+  expect(quiet.code).toBe(0);
+  expect(JSON.parse(quiet.out).text).toBe("second");
+  expect(quiet.err).toBe("");
+
+  const debug = await run(JSON.parse(quiet.out).sessionId, "1");
+  expect(debug.code).toBe(0);
+  expect(debug.err.trim()).toBe("fixture adapter diagnostic");
+}, 30_000);
+
 test.each(["--session", "--alias", "resume", "continue"])(
   "%s inherits the source permission mode and records an explicit override",
   async (form) => {

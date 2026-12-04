@@ -11,7 +11,11 @@ export function spawnAdapter(adapter: Adapter, cwd: string, env = adapter.env) {
     cwd,
     env,
     detached: process.platform !== "win32",
-    stdio: ["pipe", "pipe", "inherit"],
+    stdio: [
+      "pipe",
+      "pipe",
+      process.env.TAUBE_DEBUG === "1" ? "inherit" : "ignore",
+    ],
   });
 }
 
