@@ -419,6 +419,50 @@ export async function readCurrentSession(path: string): Promise<SessionRecord> {
   }
 }
 
+export function sessionWorkerIsGone({ session, owner }: StoredSession) {
+  return session.status === "completed" ||
+    session.status === "failed" ||
+    session.status === "interrupted"
+    ? true
+    : ownerIsDead(owner);
+}
+
+export async function permissionWorkerIsGone(
+  id: string,
+  caller: CallerIdentity,
+  dispatcher: string | null,
+) {
+  const directory = sessionsDirectory();
+  const entries = await readdir(directory, { withFileTypes: true }).catch(
+    () => [],
+  );
+  for (const entry of entries) {
+    const { name } = entry;
+    if (
+      !entry.isFile() ||
+      (name !== `${id}.json` && !/^request-[\da-f]{64}\.json$/.test(name))
+    )
+      continue;
+    try {
+      const record: StoredSession = JSON.parse(
+        await readFile(join(directory, name), "utf8"),
+      );
+      const session = record?.session;
+      if (
+        session?.id === id &&
+        session.caller?.host === caller.host &&
+        session.caller.conversationId === caller.conversationId &&
+        session.dispatcher === dispatcher &&
+        sessionRecordName(session) === name
+      )
+        return await sessionWorkerIsGone(record);
+    } catch {
+      // Missing or unreadable records cannot establish that the worker is gone.
+    }
+  }
+  return false;
+}
+
 export async function listSessions(): Promise<SessionRecord[]> {
   const directory = sessionsDirectory();
   let names: string[];

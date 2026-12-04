@@ -228,6 +228,8 @@ taube sessions prune --dispatcher review --older-than 30d --apply
 
 The first command previews the finished sessions eligible for removal. The second removes the selected local session records and their recorded conversations. The default scope is the caller’s dispatcher. Use `--all` to include other dispatchers. Age is measured from the recorded finish time. Sessions still running or without a reliable finish time are skipped. The working directories shown in Flugbuch are outside the scope of pruning.
 
+With `--apply`, Taube also removes permission descriptors for workers it can confirm have stopped in the selected dispatcher scope. This cleanup applies at any session age.
+
 ## Watch sessions
 
 `taube sessions watch` keeps a single command open. By default it watches your own dispatches. It first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. In the continuous watch, a change in status, `acpSessionId`, context window, confirmed model, confirmed effort, or reported model triggers an update. With `--once`, the command returns on the next matching status event. After records are pruned, the watch sends a replacement snapshot. Listing, watching and waiting need only read access. When the observer cannot verify a worker’s process identity, it preserves the recorded state.
@@ -408,6 +410,8 @@ A successful decision prints `{"accepted":true}`. Each request accepts one decis
 If the caller selects a `reject_once` or `reject_always` option and the adapter ends that turn with `cancelled`, Taube records `failed` with exit code 1, `failure.code: "permission_rejected"`, and any available `failure.toolKind` and `failure.toolTitle`. If the adapter continues the turn, it can finish normally. An explicit `taube sessions stop` records `interrupted` with exit code 130.
 
 The runner keeps pending requests in memory. An aborted or finished dispatch cannot accept a decision. Older runners and dispatches in deny mode have no permission channel.
+
+If a permission descriptor remains after the worker stops, Taube reports that the worker is no longer running when it can confirm this.
 
 ## Configured targets
 
