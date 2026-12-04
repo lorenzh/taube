@@ -14,6 +14,7 @@ import {
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { taubeHome } from "./home.ts";
+import { permissionDescriptorName } from "./permission-channel.ts";
 import { uuidPattern } from "./session-channel.ts";
 import {
   currentOwner,
@@ -21,6 +22,7 @@ import {
   type StoredSession,
   sessionRecordName,
   sessionsDirectory,
+  sessionWorkerIsGone,
 } from "./sessions.ts";
 
 const day = 86_400_000;
@@ -87,7 +89,7 @@ function releaseMarker(directory: Directory, name: string) {
 // while their markers exist. Each removes only its own unique marker or one
 // whose process is dead, so even concurrent crash recovery is safe.
 const markerPattern = /^\.prune\.([A-Za-z0-9_-]+)\.(.+)$/;
-async function withPruneLock<T>(directory: Directory, work: () => T) {
+async function withPruneLock<T>(directory: Directory, work: () => Promise<T>) {
   const owner = await currentOwner();
   // Publish identity and namespace atomically with the unique marker.
   // Keep the original marker format within the filesystem filename limit.
@@ -130,7 +132,7 @@ async function withPruneLock<T>(directory: Directory, work: () => T) {
           if (!missing(error)) throw error;
         }
       }
-      if (!busy) return work();
+      if (!busy) return await work();
     } finally {
       releaseMarker(directory, name);
     }
@@ -176,8 +178,13 @@ function nonempty(value: unknown) {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-function select(dispatcher: string | null, cutoff: number) {
+function select(
+  dispatcher: string | null,
+  cutoff: number,
+  permissions: boolean,
+) {
   const candidates = new Map<string, string>();
+  const permissionRecords = new Map<string, StoredSession>();
   const seen = new Set<string>();
   const duplicates = new Set<string>();
   function claim(id: string) {
@@ -203,15 +210,25 @@ function select(dispatcher: string | null, cutoff: number) {
     if (!unnamed || id !== stem) claim(id);
     if (
       session.id !== id ||
+      (dispatcher !== null && dispatcher !== session.dispatcher) ||
+      sessionRecordName(session) !== name
+    )
+      continue;
+    // Caller-permission dispatches predate the recorded permission mode.
+    if (
+      permissions &&
+      (session.permissionMode === "caller" ||
+        session.permissionMode === undefined)
+    )
+      permissionRecords.set(id, record);
+    if (
       !record.owner ||
       !Number.isSafeInteger(record.owner.pid) ||
       record.owner.pid < 1 ||
       !nonempty(session.target) ||
       !nonempty(session.cwd) ||
       (session.dispatcher !== null && !nonempty(session.dispatcher)) ||
-      (dispatcher !== null && dispatcher !== session.dispatcher) ||
       (session.requestId !== undefined && !nonempty(session.requestId)) ||
-      sessionRecordName(session) !== name ||
       !["completed", "failed", "interrupted"].includes(session.status) ||
       !Number.isSafeInteger(session.exitCode)
     )
@@ -220,8 +237,43 @@ function select(dispatcher: string | null, cutoff: number) {
     if (storedTime(session.startedAt) <= finished && finished < cutoff)
       candidates.set(id, name);
   }
-  for (const id of duplicates) candidates.delete(id);
-  return candidates;
+  for (const id of duplicates) {
+    candidates.delete(id);
+    permissionRecords.delete(id);
+  }
+  return { candidates, permissionRecords };
+}
+
+async function removeStalePermission(
+  directory: Directory,
+  record: StoredSession,
+) {
+  const { id, caller, dispatcher } = record.session;
+  if (!caller?.host || !caller.conversationId) return;
+  const name = permissionDescriptorName(
+    id,
+    { host: caller.host, conversationId: caller.conversationId },
+    dispatcher,
+  );
+  try {
+    const descriptor = inDirectory(directory, () => {
+      const stat = statSync(".");
+      if (
+        process.getuid &&
+        (stat.uid !== process.getuid() || stat.mode & 0o077)
+      )
+        throw new Error("The permission channel directory must be private.");
+      return lstatSync(name, { bigint: true });
+    });
+    if (!descriptor.isFile() || !(await sessionWorkerIsGone(record))) return;
+    inDirectory(directory, () => {
+      const current = lstatSync(name, { bigint: true });
+      if (current.dev === descriptor.dev && current.ino === descriptor.ino)
+        unlinkSync(name);
+    });
+  } catch (error) {
+    if (!missing(error)) throw error;
+  }
 }
 
 function removeJournal(id: string) {
@@ -256,13 +308,28 @@ export async function pruneSessions(options: {
     deletedCount: 0,
     failedIds: [] as string[],
   };
-  function run(directory: Directory) {
-    const candidates = inDirectory(directory, () =>
-      select(options.dispatcher, cutoff),
+  async function run(directory: Directory) {
+    const permissions = options.apply
+      ? storeDirectory(join(taubeHome(), "permissions"))
+      : undefined;
+    const { candidates, permissionRecords } = inDirectory(directory, () =>
+      select(options.dispatcher, cutoff, !!permissions),
     );
     result.selectedIds = [...candidates.keys()].sort();
     result.selectedCount = result.selectedIds.length;
     if (options.apply) {
+      if (permissions)
+        for (const [id, record] of permissionRecords) {
+          try {
+            await removeStalePermission(permissions, record);
+          } catch (error) {
+            candidates.delete(id);
+            result.failedIds.push(id);
+            console.error(
+              `taube: could not prune permission channel for ${id}: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        }
       for (const [id, name] of candidates) {
         try {
           // The record holds the request name until its journal is gone. A

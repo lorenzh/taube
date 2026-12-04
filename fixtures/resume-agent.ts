@@ -6,6 +6,16 @@ const mode =
   process.argv[2] === "mode-from-file"
     ? readFileSync(".fixture-mode", "utf8")
     : process.argv[2];
+if (mode === "noisy") console.error("fixture adapter diagnostic");
+if (mode === "broken-config") {
+  await new Promise<void>((done) =>
+    process.stderr.write(
+      `fixture startup chatter\n${".".repeat(32 * 1024)}\nCannot read adapter configuration: missing config.toml\n`,
+      () => done(),
+    ),
+  );
+  process.exit(23);
+}
 let permissionPromptId: number | undefined;
 let native =
   mode === "unique" ? `fixture/${randomUUID()}` : "fixture/native-session";
