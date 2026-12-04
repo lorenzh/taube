@@ -40,9 +40,12 @@ export async function dispatchDetached(
   if (options.cwd && !(await stat(options.cwd)).isDirectory())
     throw new Error("--cwd must be a directory.");
 
+  // An explicitly detached dispatch has its own lifecycle.
+  const env = taubeChildEnv();
+  delete env.TAUBE_PROCESS_OWNER;
   const worker = fork(new URL(entry), ["_dispatch-worker"], {
     detached: true,
-    env: taubeChildEnv(),
+    env,
     stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
   try {

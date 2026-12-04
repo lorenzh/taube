@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
@@ -654,3 +654,55 @@ test.each([
   },
   15000,
 );
+
+for (const stop of [false, true]) {
+  test.skipIf(process.platform !== "linux")(
+    `Claude background sleep ends when dispatch ${stop ? "is stopped" : "completes"}`,
+    async () => {
+      await writeFile(
+        join(workspace, ".acpxrc.json"),
+        JSON.stringify({
+          agents: { claude: { argv: [process.execPath, peer, "claude"] } },
+        }),
+      );
+      const run = await startCli([
+        "dispatch",
+        "claude",
+        "--prompt",
+        stop ? "hold background sleep" : "background sleep",
+      ]);
+      const marker = Bun.file(join(workspace, "background.json"));
+      const alive = async () => {
+        const { pid, tag } = await marker.json();
+        try {
+          const argv = await readFile(`/proc/${pid}/cmdline`, "utf8");
+          return argv.split("\0")[0] === tag;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+          throw error;
+        }
+      };
+      try {
+        if (stop) {
+          const deadline = Date.now() + 6000;
+          while (
+            !(await run.stdout.text()).includes("ready") &&
+            Date.now() < deadline
+          )
+            await Bun.sleep(20);
+          expect(await alive()).toBe(true);
+          run.child.kill("SIGTERM");
+        }
+        const { out, status } = await result(run);
+        expect(out).toBe("ready");
+        expect(status).toBe(stop ? 143 : 0);
+        expect(await alive()).toBe(false);
+      } finally {
+        if ((await marker.exists()) && (await alive())) {
+          process.kill((await marker.json()).pid, "SIGKILL");
+        }
+      }
+    },
+    12000,
+  );
+}
