@@ -2,7 +2,7 @@
 
 | Command | What it does |
 | --- | --- |
-| `npx @losoft/taube surfaces` | Lists detected PATH adapters, private installs, configured targets and legacy aliases with their launchers and last authentication check. |
+| `npx @losoft/taube surfaces` | Lists detected adapters, private installs, configured targets and legacy aliases with their availability, launchers and last authentication check. |
 | `taube surfaces --registry` | Prints stable registry metadata. |
 | `taube adapters add ID` | Saves one registry entry and its launcher metadata in the Taube home. |
 | `taube install TARGET npx\|binary` | Installs one explicitly selected registry distribution under the Taube home. |
@@ -302,11 +302,26 @@ Save user overrides in `registry.json` under `taube --print-home`, normally `~/.
 ]
 ```
 
-Use a literal argument array for `x-taube.argv`. Its first entry must be an absolute executable path or a command on `PATH`. The legacy aliases `codex`, `claude` and `grok` always resolve. An overlay entry ID cannot match an alias. An exact `config.json` agent ID can shadow an alias. A configured `argv` takes precedence over worktree launcher profiles. Taube reserves `codex`, `claude`, `grok` and `grok-build` in user launcher settings. Invalid overlay entries with a valid ID show a `configError` in `taube surfaces`. File-level errors and entries without a usable ID appear in `registryWarning`.
+Use a literal argument array for `x-taube.argv`. Its first entry must be an absolute executable path or a command on `PATH`. The legacy aliases `codex`, `claude` and `grok` always resolve. An overlay entry ID cannot match an alias. An exact `config.json` agent ID can shadow an alias. A configured `argv` takes precedence over worktree launcher profiles. Taube reserves `codex`, `claude`, `grok` and `grok-build` in user launcher settings. Invalid overlay entries with a valid ID show a `configError` in `taube surfaces`. If an overlay entry tries to use a reserved alias such as `codex`, the working surface shows the diagnostic in `overlayError`. File-level errors and entries without a usable ID appear in `registryWarning`.
 
 Codex, Claude and Grok retain local launcher support offline. When an unregistered `codex` or `claude` target lacks its ACP launcher, dispatch uses the deployed pinned adapter through npx. The first use can require an npm download. For additional targets, browse `taube surfaces --registry` and select one with `taube adapters add ID`. If an adapter is missing, use `taube install TARGET npx` or `taube install TARGET binary` for a distribution declared by the registry.
 
 `surfaces`, `surfaces --registry`, `adapters add`, and `install` refresh the official index when they need it and the local `registry-v1.json` cache is missing or at least an hour old. A failed refresh produces a warning and uses the stale cache if available. The next refresh can run after five minutes. Dispatch and session follow-ups use cached entries at any age and fill missing IDs from the bundled snapshot without contacting the registry.
+
+Taube detects registry launchers on PATH by the platform binary command, the npm package's default bin, or the uvx package's console script. If multiple registry entries claim an executable, its name must match the registry ID for automatic selection. After PATH, Taube checks `~/.<bin>/bin/<bin>` and `~/.local/bin/<bin>`, with an `.exe` suffix on Windows, followed by any absolute or `~/`-prefixed executable paths in `x-taube.paths`. These discoveries use `launcher.source: "path"` and `launcher.verified: false`. A standalone executable matched by its npm bin name is also unverified. If a PATH candidate fails ACP initialization, the error includes the path and the relevant `argv` override settings.
+
+The bundled npm bin maps come from the snapshot's pinned npm manifests and refresh with `bun run registry:snapshot`. When listing, Taube fetches missing maps with a short deadline and keeps successful results by exact `package@version` in `cache/npm-bins.json` under the Taube home. Dispatch reads bundled or cached maps and local install metadata. When an exact map is missing, Taube can verify an npm install using its local manifest and uses the newest known bin map for standalone discovery.
+
+Each target includes an `availability` value. `registryVersion` is the effective registry entry's version. `installedVersion` appears when Taube knows the local version, for example from an npm manifest, a Python wheel or an install receipt.
+
+| Availability | Meaning |
+| --- | --- |
+| `installed` | A local launcher was resolved. |
+| `npx` or `uvx` | The distribution's runner is on PATH. The runner downloads the adapter on first use if needed. |
+| `install-required` | An adapter or its runner needs to be installed or configured. |
+| `unsupported-platform` | The entry has no distribution for this platform. |
+
+`launcher.source` describes the effective launch method in the current release. Generic npx and uvx launches are a separate step.
 
 For the effective launch method and native mode IDs, see [Surface discovery](discovery-notes.md). Each `surfaces` entry includes the target ID, launcher profile, and launcher command. `launcher.onPath` reports whether that executable is on `PATH`. With `--models`, `effortOption` names the discovered effort setting when available, and `effortIds` lists its advertised values. Taube checks model IDs and effort values against the options the adapter advertises for the session. A confirmed model such as `opus` identifies the selected adapter option. When an adapter supplies a single concrete model ID in the completed turn’s ACP usage metadata under `_claude/model`, `reportedModel` records it separately. The foreground JSON and session record expose the last completed turn’s value, and `sessions turns` retains each turn’s value. Records without a single concrete model ID omit this optional field.
 

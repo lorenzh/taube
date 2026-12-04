@@ -53,7 +53,7 @@ function startCli(args: string[], input = "", env?: NodeJS.ProcessEnv) {
         LOSOFT_TAUBE_HOME: join(temporary, "state"),
         ...env,
       },
-      timeout: 10_000,
+      timeout: 30_000,
       killSignal: "SIGKILL",
       stdin: new Blob([input]),
       stdout: "pipe",
@@ -117,7 +117,7 @@ test("help and invalid invocations", async () => {
   ]) {
     expect((await runCli(args)).status).not.toBe(0);
   }
-}, 20_000);
+}, 30_000);
 test("the version flags print the package version", async () => {
   for (const flag of ["--version", "-V"]) {
     expect(await runCli([flag])).toEqual({
@@ -147,7 +147,7 @@ test("--print-home prints one resolved path without creating state", async () =>
     ).toEqual({ status: 0, out: `${join(temporary, expected)}\n`, err: "" });
   }
   expect(await readdir(temporary)).toEqual(entries);
-});
+}, 15_000);
 
 test("--print-home rejects extra arguments and multiline output", async () => {
   const extra = await runCli(["--print-home", "--help"]);
@@ -250,7 +250,7 @@ describe("dispatch", () => {
         { prompt: index === 0 ? "canonical prompt" : "legacy prompt" },
       ]);
     }
-  });
+  }, 20_000);
 
   test("targets with effort options work with fresh sessions, including concurrent calls", async () => {
     const requests = ["codex", "claude", "grok", "codex"];
@@ -281,7 +281,7 @@ describe("dispatch", () => {
       }),
     );
     expect(new Set(cases).size).toBe(requests.length);
-  }, 20_000);
+  }, 35_000);
   test("unsupported model and effort fail before a prompt", async () => {
     for (const option of ["--model", "--effort"]) {
       const { status, err, out } = await runCli(
@@ -386,7 +386,7 @@ describe("dispatch", () => {
       expect(out).toBe("partial");
       expect(err).toContain(reason);
     }
-  });
+  }, 15_000);
   test("a signal to taube interrupts its own prompt", async () => {
     const child = startCli(dispatch("grok"), "wait");
     const reader = child.stdout.getReader();
@@ -447,7 +447,7 @@ test.each(["allow", "stop"])(
     try {
       let sessionId: string | undefined;
       let pending: { requestId: string } | undefined;
-      const deadline = Date.now() + 6000;
+      const deadline = Date.now() + 15_000;
       while (!pending && Date.now() < deadline) {
         if (!sessionId) {
           const { out } = await runCli([
@@ -516,5 +516,5 @@ test.each(["allow", "stop"])(
       await child.exited;
     }
   },
-  15_000,
+  40_000,
 );

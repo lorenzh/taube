@@ -4,7 +4,11 @@ import { Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { client, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
 import { adapterOutput, stopAdapter } from "./acp-process.ts";
-import { type Adapter, resolveAdapter } from "./adapter.ts";
+import {
+  type Adapter,
+  PathInitializationError,
+  resolveAdapter,
+} from "./adapter.ts";
 import {
   advertisedEffort,
   advertisedModeIds,
@@ -19,6 +23,7 @@ async function probeSession(
   adapter: Adapter,
   cwd: string,
   failure: PromiseWithResolvers<never>,
+  target: Target,
 ) {
   const child = spawn(adapter.command, adapter.args, {
     cwd,
@@ -55,9 +60,10 @@ async function probeSession(
       .connect(
         ndJsonStream(Writable.toWeb(child.stdin), adapterOutput(child.stdout)),
       );
+    const acp = new GenericAcpClient(connection.agent);
     try {
       const session = await Promise.race([
-        new GenericAcpClient(connection.agent).openSession(cwd),
+        acp.openSession(cwd),
         failure.promise,
       ]);
       sessionId = session.sessionId;
@@ -69,6 +75,10 @@ async function probeSession(
           failure.promise,
         ]);
       return { session, commandNames };
+    } catch (error) {
+      if (adapter.source === "path" && !acp.initialized)
+        throw new PathInitializationError(adapter, target, error);
+      throw error;
     } finally {
       connection.close();
     }
@@ -128,7 +138,7 @@ export async function discoverModels(
         modelError: `Model discovery requires a local adapter. Run taube install ${target.id} npx or configure literal argv.`,
       };
     modelError = "Could not open an ACP session to discover model IDs.";
-    const probe = await probeSession(adapter, directory, failure);
+    const probe = await probeSession(adapter, directory, failure, target);
     details = sessionSurfaces(probe);
     const { session } = probe;
     modelError = "The adapter returned invalid model metadata.";
@@ -143,6 +153,8 @@ export async function discoverModels(
       : { source, ...details, modelIds };
   } catch (error) {
     if (signal?.aborted) modelError = "Model discovery was interrupted.";
+    else if (error instanceof PathInitializationError)
+      modelError = error.message;
     else if (error === timeoutError) modelError = timeoutError.message;
     else if (error instanceof RequestError && error.code === -32000)
       modelError = `ACP error ${error.code}: Authentication required. Sign in to ${target.id}.`;

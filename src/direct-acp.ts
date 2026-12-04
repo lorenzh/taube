@@ -14,7 +14,7 @@ import {
   spawnAdapter,
   stopAdapter,
 } from "./acp-process.ts";
-import { resolveAdapter } from "./adapter.ts";
+import { PathInitializationError, resolveAdapter } from "./adapter.ts";
 import { recordAuth } from "./auth-state.ts";
 import { adapterCallerBaseline } from "./caller.ts";
 import { CallerPermissions, permissionAction } from "./caller-permissions.ts";
@@ -575,11 +575,9 @@ async function runAdapter(
   };
   child.once("exit", onExit);
 
+  const acp = new GenericAcpClient(agent);
   const run = async () => {
-    const session = await new GenericAcpClient(agent).openSession(
-      cwd,
-      resume?.acpSessionId,
-    );
+    const session = await acp.openSession(cwd, resume?.acpSessionId);
     if (finished) return;
     sessionId = session.sessionId;
     followUps.compactAvailable = earlyCompact.has(sessionId);
@@ -728,6 +726,8 @@ async function runAdapter(
       },
     };
   }
+  if (failure && adapter.source === "path" && !acp.initialized)
+    throw new PathInitializationError(adapter, target, failure);
   if (failure instanceof ModeError) throw failure;
   if (failure instanceof RequestError && failure.code === -32000) {
     await rememberAuth(target, false);

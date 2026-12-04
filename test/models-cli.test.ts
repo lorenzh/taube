@@ -24,6 +24,7 @@ const ordinaryTargets = surfaceDefinitions.map(([id, profile, launcher]) => ({
   id,
   profile,
   launcher: { command: launcher, onPath: false, source: "worktree-override" },
+  availability: "installed",
   authenticated: false,
   checkedAt: null,
 }));
@@ -130,7 +131,7 @@ test.skipIf(process.platform === "win32")(
     ).toEqual([
       { command: "codex-acp", onPath: true, source: "worktree-override" },
       { command: "claude-agent-acp", onPath: false, source: "pinned-npx" },
-      { command: "grok", onPath: true, source: "path" },
+      { command: "grok", onPath: true, source: "path", verified: false },
     ]);
     expect(await readdir(trace)).toEqual([]);
   },
@@ -254,6 +255,7 @@ test("model discovery distinguishes empty advertisements, missing metadata and u
   });
   expect(targets[2]).toEqual({
     ...grok,
+    availability: "install-required",
     launcher: { ...grok.launcher, source: "unavailable" },
     modelIds: null,
     modelError: expect.stringMatching(/taube install/i),

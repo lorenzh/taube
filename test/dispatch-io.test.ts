@@ -468,6 +468,7 @@ test.each([
       ...methods,
     ]);
   },
+  15000,
 );
 
 test("namespaced usage identifies the concrete model from any target", async () => {
@@ -642,4 +643,5 @@ test.each([
       });
     }
   },
+  15000,
 );

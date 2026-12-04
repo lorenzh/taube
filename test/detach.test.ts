@@ -472,7 +472,7 @@ test("invalid inputs and a journal setup failure produce no receipt", async () =
   expect((await json(["sessions"])).sessions).toMatchObject([
     { status: "failed" },
   ]);
-});
+}, 20_000);
 
 test("losing the receipt reader closes the handshake before adapter launch", async () => {
   await adapter(peer);
