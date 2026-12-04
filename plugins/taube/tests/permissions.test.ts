@@ -24,10 +24,14 @@ const pr = "gh pr create --draft --title Fixture --body Fixture";
 const cwd = "/fixture";
 const dispatcher = "editor's queue";
 const scope = `--caller-harness claude --caller-session-id ${caller} --dispatcher='editor'\\''s queue'`;
-const list = `taube sessions permissions ${session} --wait --include-action ${scope}`;
+const list = `taube sessions permissions ${session} --wait --include-action --report-finished ${scope}`;
+const legacyList = `taube sessions permissions ${session} --wait --include-action ${scope}`;
+const unsupportedFlag = "taube: Unknown option '--report-finished'";
+const legacyError = `Exit code 1\n${unsupportedFlag}. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--report-finished"`;
 
 for (const scenario of [
   "user allows",
+  "legacy CLI",
   "user allows Claude Bash",
   "user rejects edit",
   "user rejects unknown tool",
@@ -53,6 +57,8 @@ for (const scenario of [
     const checks: unknown[] = [];
     const gates: unknown[] = [];
     const logged: string[] = [];
+    const legacy = scenario === "legacy CLI";
+    const polls = legacy ? [list, legacyList, legacyList] : [list, list];
     const command = scenario === "auto denies PR" ? pr : push;
     const handoff = {
       session,
@@ -143,7 +149,9 @@ for (const scenario of [
       }
       if (e.tool !== "Bash") throw new Error("unexpected tool");
       commands.push(String(e.input.command));
-      if (commands.length <= 2) {
+      if (legacy && e.input.command === list)
+        return { value: { isError: true, text: legacyError } };
+      if (commands.length <= polls.length) {
         const options = [
           { optionId: "forever", kind: "allow_always" },
           { optionId: "no", kind: "reject_once" },
@@ -156,7 +164,7 @@ for (const scenario of [
             result: {
               stdout: JSON.stringify({
                 requests:
-                  commands.length === 1
+                  commands.length === polls.length - 1
                     ? []
                     : [
                         {
@@ -196,7 +204,7 @@ for (const scenario of [
     const cancel =
       scenario === "user cancels" || scenario === "persistent option only";
     if (opened) {
-      expect(commands).toEqual([list, list]);
+      expect(commands).toEqual(polls);
       const ui = await $.ui.mount(pane);
       expect(await ui.find({ key: `${requestId}:forever` })).toBeUndefined();
       if (preview)
@@ -235,8 +243,7 @@ for (const scenario of [
           ? "--option other-no"
           : "--option custom-code";
     expect(commands).toEqual([
-      list,
-      list,
+      ...polls,
       `taube sessions permission ${session} ${requestId} ${choice} ${scope}`,
     ]);
     for (const check of checks) expect(check).toEqual({ command });
@@ -261,6 +268,49 @@ test("a headless caller cannot open or answer a request", async ($, on) => {
   });
   expect(answer.text).toMatch(/calling Claude Code terminal/);
 });
+
+for (const scenario of [
+  "finished",
+  "scope mismatch",
+  "Bash denied",
+  "unrelated CLI option",
+  "Bash error quoting the command output",
+] as const) {
+  test(`permission list reports ${scenario}`, async ($, on) => {
+    on("session.surfaces", () => ({ value: ["terminal"] }));
+    on("session.id", () => ({ value: caller }));
+    on("agent.call", (_$, e) => {
+      expect(e.tool).toBe("Bash");
+      expect(e.input.command).toBe(list);
+      if (scenario === "Bash denied") return { deny: legacyError };
+      return {
+        value:
+          scenario === "finished"
+            ? { result: { stdout: '{"finished":true}' } }
+            : {
+                isError: true,
+                text:
+                  scenario === "unrelated CLI option"
+                    ? "Exit code 1\ntaube: Unknown option '--include-action'"
+                    : scenario === "Bash error quoting the command output"
+                      ? `Bash hook blocked this command.\n${legacyError}`
+                      : "No live permission channel in this caller and dispatcher scope.",
+              },
+      };
+    });
+    const answer = await $.command.run({
+      command: "taube-permissions",
+      args: `${session} ${dispatcher}`,
+      origin: { kind: "composer" },
+      presentation: { isFullscreen: true, columns: 100 },
+    });
+    expect(answer.text).toBe(
+      scenario === "finished"
+        ? "The Taube job has finished."
+        : "Could not read the live permission channel. Check the caller scope and Bash permission.",
+    );
+  });
+}
 
 test("calling the grant tool alone cannot authorize an ACP request", async ($) => {
   const response = await $.tool.run({
