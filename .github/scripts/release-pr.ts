@@ -319,11 +319,28 @@ function syncRelease(requested: string) {
   }
 }
 
+export function prereleaseVersion(current: string, run: string) {
+  if (!/^[1-9]\d*$/.test(run))
+    throw new Error("Expected a workflow run number");
+  return `${nextVersion(current, "patch")}-next.${run}`;
+}
+
 function classify(head: string) {
   if (!shaPattern.test(head)) throw new Error("Expected a main commit SHA");
   const parent = git("rev-parse", `${head}^`).trim();
   const mergedChangelog = readChangelog(head);
-  if (mergedChangelog === readChangelog(parent)) return;
+  if (mergedChangelog === readChangelog(parent)) {
+    // Any other merge to main ships a build under the next dist-tag.
+    const version = prereleaseVersion(
+      sourceVersion(head),
+      process.env.GITHUB_RUN_NUMBER ?? "",
+    );
+    appendFileSync(
+      process.env.GITHUB_OUTPUT as string,
+      `prerelease=${version}\n`,
+    );
+    return;
+  }
   const { version } = verifyRelease(parent, head);
   const repo = process.env.GITHUB_REPOSITORY;
   const pulls = api<
