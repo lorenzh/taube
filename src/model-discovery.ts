@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { client, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
-import { adapterOutput, stopAdapter } from "./acp-process.ts";
+import { adapterOutput, shutdownGrace, stopAdapter } from "./acp-process.ts";
 import {
   type Adapter,
   PathInitializationError,
@@ -32,11 +32,14 @@ async function probeSession(
     windowsHide: true,
     stdio: ["pipe", "pipe", "ignore"],
   });
-  const exited = new Promise<void>((done) => {
-    child.once("exit", () => done());
+  const exited = new Promise<{
+    code: number | null;
+    signal: NodeJS.Signals | null;
+  } | null>((done) => {
+    child.once("exit", (code, signal) => done({ code, signal }));
     child.once("error", (error) => {
       failure.reject(error);
-      done();
+      done(null);
     });
   });
   child.stdin.on("error", failure.reject);
@@ -76,6 +79,26 @@ async function probeSession(
         ]);
       return { session, commandNames };
     } catch (error) {
+      if (
+        sessionId === undefined &&
+        ((connection.signal.aborted && error === connection.signal.reason) ||
+          error === child.stdin.errored ||
+          error === child.stdout.errored)
+      ) {
+        // A pipe can close before the exit event. Check before cleanup sends a signal.
+        const status = await Promise.race([
+          exited,
+          delay(shutdownGrace, null, { ref: false }),
+        ]);
+        if (status?.signal)
+          throw new Error(
+            `The adapter was terminated by ${status.signal} before it opened an ACP session.`,
+          );
+        if (status?.code != null && status.code >= 0)
+          throw new Error(
+            `The adapter exited with status ${status.code} before it opened an ACP session.`,
+          );
+      }
       if (adapter.source === "path" && !acp.initialized)
         throw new PathInitializationError(adapter, target, error);
       throw error;

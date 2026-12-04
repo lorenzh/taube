@@ -7,6 +7,16 @@ const index =
   "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 const cacheTtlMs = 60 * 60 * 1000;
 const retryDelayMs = 5 * 60 * 1000;
+const fetchTimeoutMs = 3000;
+const fetchTimeoutMessage = `Fetch timed out after ${fetchTimeoutMs / 1000} seconds.`;
+const fetchCodePattern = "[A-Z][A-Z0-9_]{1,31}";
+const fetchCode = new RegExp(`^${fetchCodePattern}$`);
+const cachedFailurePattern = new RegExp(
+  `^(?:Fetch failed(?: \\(${fetchCodePattern}\\))?\\.|Registry HTTP \\d{3})$`,
+);
+const malformedJson = "Malformed ACP registry JSON.";
+const unsupportedIndex = "Unsupported ACP registry index.";
+const invalidEntry = "Invalid ACP registry entry.";
 
 export type Manifest = {
   id: string;
@@ -41,23 +51,39 @@ function parseIndex(text: string): Manifest[] {
   try {
     data = JSON.parse(text);
   } catch {
-    throw new Error("Malformed ACP registry JSON.");
+    throw new Error(malformedJson);
   }
   if (!object(data) || data.version !== "1.0.0" || !Array.isArray(data.agents))
-    throw new Error("Unsupported ACP registry index.");
+    throw new Error(unsupportedIndex);
   const ids = new Set<string>();
   for (const entry of data.agents) {
-    if (!isManifest(entry) || ids.has(entry.id))
-      throw new Error("Invalid ACP registry entry.");
+    if (!isManifest(entry) || ids.has(entry.id)) throw new Error(invalidEntry);
     ids.add(entry.id);
   }
   return data.agents;
 }
 
+function describeFetchFailure(error: unknown) {
+  if (object(error)) {
+    if (error.name === "TimeoutError") return fetchTimeoutMessage;
+    const causeCode = object(error.cause) ? error.cause.code : undefined;
+    for (const code of [causeCode, error.code]) {
+      if (typeof code === "string" && fetchCode.test(code))
+        return `Fetch failed (${code}).`;
+    }
+  }
+  return "Fetch failed.";
+}
+
 export async function fetchRegistry() {
-  const response = await fetch(index, { signal: AbortSignal.timeout(3000) });
+  const onFetchFailure = (error: unknown): never => {
+    throw new Error(describeFetchFailure(error));
+  };
+  const response = await fetch(index, {
+    signal: AbortSignal.timeout(fetchTimeoutMs),
+  }).catch(onFetchFailure);
   if (!response.ok) throw new Error(`Registry HTTP ${response.status}`);
-  const text = await response.text();
+  const text = await response.text().catch(onFetchFailure);
   return { text, agents: parseIndex(text) };
 }
 
@@ -109,7 +135,19 @@ export async function catalog({ forDispatch = false } = {}): Promise<Catalog> {
     if (process.env.TAUBE_OFFLINE === "1") throw new Error("Offline mode.");
     const failurePath = `${path}.error`;
     const failure = await readTimedFile(failurePath).catch(() => undefined);
-    if (failure && failure.age < retryDelayMs) throw new Error(failure.text);
+    // Older versions cached raw fetch errors, which can include private data.
+    if (
+      failure &&
+      failure.age < retryDelayMs &&
+      (cachedFailurePattern.test(failure.text) ||
+        [
+          fetchTimeoutMessage,
+          malformedJson,
+          unsupportedIndex,
+          invalidEntry,
+        ].includes(failure.text))
+    )
+      throw new Error(failure.text);
     const { text, agents } = await fetchRegistry().catch(
       async (error: Error) => {
         await writeCacheFile(failurePath, error.message).catch(() => {});

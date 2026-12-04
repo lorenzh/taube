@@ -1,4 +1,4 @@
-import { appendFileSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -85,8 +85,22 @@ for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
   log(method === "session/new" ? `${method} ${params.cwd}` : method);
   if (method === "initialize") {
+    if (scenario === "signal-before-session")
+      process.kill(process.pid, "SIGTERM");
+    if (scenario === "close-stdout") {
+      closeSync(1);
+      setInterval(() => {}, 1000);
+      break;
+    }
     send(id, { result: { protocolVersion: 1, agentCapabilities: {} } });
   } else if (method === "session/new") {
+    if (scenario === "exit-before-session") {
+      writeSync(
+        2,
+        `fixture-secret-from-stderr at adapter.example.invalid in ${process.env.HOME}\n`,
+      );
+      process.exit(3);
+    }
     if (scenario === "auth-required") {
       send(id, { error: { code: -32000, message: "Authentication required" } });
     } else {
