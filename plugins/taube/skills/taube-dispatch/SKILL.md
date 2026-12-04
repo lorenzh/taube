@@ -81,13 +81,15 @@ For a failed or interrupted run with an ACP ID, use `taube sessions continue ID 
 
 When a running session needs context space, use `taube sessions compact ID`. Check the queued turn and the next reported `contextWindow` for its outcome. To clean up old local history, preview `taube sessions prune --older-than 30d` in the requested dispatcher scope. Add `--apply` when the user has authorized removal.
 
-When waiting for work, run `taube sessions watch --id ID --once` for one known Taube session or `taube sessions watch --once --status finished` for the next terminal outcome in the current scope. Leave the shell call open until it returns, then read the event’s `session.status` and `session.exitCode`. Use the continuous `taube sessions watch` form when the host can consume each JSON line as it arrives.
+Use `taube sessions wait ID --include-result` to collect the result. For live metadata, run the continuous `taube sessions watch --id ID` in the same dispatcher scope. It streams updates including `acpSessionId` and `permissionPending` and exits when that run finishes.
 
 For an authorized editing task in Claude, `--accept-edits` requests Claude’s native edit mode. Commands may still need separate permission. If the job fails, inspect `failure.code`, `failure.toolKind`, and `failure.toolTitle` where present.
 
 When the calling host’s policy permits delegated permission decisions, use `--permission-mode caller`. In a Claude Code terminal with the native Taube plugin, review a live request with `/taube-permissions SESSION_ID [DISPATCHER]`. Follow-ups inherit the source run’s mode. Use `--permission-mode caller` or `--permission-mode deny` to change it when starting a new run. Review any new requests using that run’s Taube ID.
 
-For a job started with `--permission-mode caller`, use `sessions permissions ID --wait` to read each live request’s description in the original caller scope. Add `--include-action` for the structured shell or edit payload. The native Claude Code `/taube-permissions ID` pane can grant a complete Codex shell command under the caller’s policy and shows other requests, including Claude Bash requests without a reported directory, for refusal or cancellation.
+For a job started with `--permission-mode caller`, a foreground dispatch prints `taube sessions permissions ID` on stderr when a request is pending. Treat the printed command as shorthand. Reuse the original Taube home, caller identity, and dispatcher for permission commands. Repeat any explicit caller or dispatcher flags from dispatch. For a detached job, watch for `permissionPending: true` or poll with `taube sessions permissions ID --wait`.
+
+Add `--include-action` for the structured shell or edit payload. The native Claude Code `/taube-permissions ID` pane can grant a complete Codex shell command under the caller’s policy and shows other requests, including Claude Bash requests without a reported directory, for refusal or cancellation.
 
 In caller permission mode, `permission_rejected` means the caller selected a reject option and the adapter ended that turn with `cancelled`. If the adapter continues after the rejection, use the eventual run outcome.
 
