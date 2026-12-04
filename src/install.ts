@@ -321,6 +321,98 @@ async function withInstallLock<T>(
   }
 }
 
+// Keep disposable trees separate from explicit installs, which also have
+// version-suffixed names and may still be referenced by session records.
+async function ensureManagedPackage(
+  entry: Manifest,
+  signal?: AbortSignal,
+  expected?: string,
+) {
+  const { name, spec } = pinnedPackage(entry, "npx");
+  const root = join(taubeHome(), "adapters", entry.id);
+  const dir = join(root, entry.version);
+  const existing = await installedPackageBin(name, entry.version, dir).catch(
+    () => undefined,
+  );
+  if (existing && (!expected || existing === expected)) return existing;
+  const npm = executableOnPath("npm", true);
+  if (!npm) throw new Error("npm is required on PATH.");
+  const stagingRoot = join(root, ".staging");
+  await rm(stagingRoot, { recursive: true, force: true });
+  await mkdir(stagingRoot, { recursive: true, mode: 0o700 });
+  const staging = await mkdtemp(join(stagingRoot, `${entry.version}-`));
+  console.error(`taube: installing ${spec}`);
+  try {
+    const bin = await installPackage(entry, staging, { signal, npm });
+    signal?.throwIfAborted();
+    const command = join(dir, relative(await realpath(staging), bin));
+    if (expected && command !== expected)
+      throw new Error(
+        "The installed package bin differs from the recorded path.",
+      );
+    if (expected) await rm(dir, { recursive: true, force: true });
+    await rename(staging, dir);
+    return command;
+  } finally {
+    await rm(stagingRoot, { recursive: true, force: true });
+  }
+}
+
+function installDetail(cause: unknown) {
+  const stderr = (cause as { stderr?: unknown } | null)?.stderr;
+  const diagnostic =
+    typeof stderr === "string"
+      ? stderr
+          .split(/\r?\n/)
+          .find((line) => /^npm (?:error|ERR!)(?: |$)/i.test(line))
+      : undefined;
+  const message =
+    cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
+  return [message, diagnostic].filter(Boolean).join(" ");
+}
+
+export async function repairManagedNpm(
+  id: string,
+  command: string,
+  version: string | null,
+  signal?: AbortSignal,
+) {
+  try {
+    if (
+      !/^[a-z][a-z0-9-]*$/.test(id) ||
+      !version ||
+      !/^\d+\.\d+\.\d+$/.test(version)
+    )
+      throw new Error("Invalid managed adapter identity.");
+    const modules = join(taubeHome(), "adapters", id, version, "node_modules");
+    const parts = relative(modules, command).split(sep);
+    const name = parts.splice(0, parts[0]?.startsWith("@") ? 2 : 1).join("/");
+    if (parts.length === 0 || !command.startsWith(modules + sep))
+      throw new Error("The command is outside the managed package directory.");
+    const manifest = {
+      id,
+      version,
+      name,
+      description: "",
+      distribution: { npx: { package: `${name}@${version}` } },
+    };
+    await withInstallLock(
+      id,
+      async () => {
+        if (!executableOnPath(command, true))
+          await ensureManagedPackage(manifest, signal, command);
+      },
+      signal,
+    );
+  } catch (cause) {
+    signal?.throwIfAborted();
+    throw new Error(
+      `Could not restore managed adapter at ${command}. Run taube install ${id} npx to install the current version. ${installDetail(cause)}`,
+      { cause },
+    );
+  }
+}
+
 export async function materializeNpm(
   entry: RegistryEntry,
   signal?: AbortSignal,
@@ -343,30 +435,7 @@ export async function materializeNpm(
         const { args, env } = distribution(manifest, "npx");
         const root = join(taubeHome(), "adapters", entry.id);
         const dir = join(root, manifest.version);
-        let command = await installedPackageBin(
-          pkg.name,
-          manifest.version,
-          dir,
-        ).catch(() => undefined);
-        if (!command) {
-          const npm = executableOnPath("npm", true);
-          if (!npm) throw new Error("npm is required on PATH.");
-          console.error(`taube: installing ${pkg.spec}`);
-          await mkdir(root, { recursive: true, mode: 0o700 });
-          const staging = await mkdtemp(join(root, `${manifest.version}-`));
-          try {
-            const bin = await installPackage(manifest, staging, {
-              signal,
-              npm,
-            });
-            signal?.throwIfAborted();
-            const executable = relative(await realpath(staging), bin);
-            await rename(staging, dir);
-            command = join(dir, executable);
-          } finally {
-            await rm(staging, { recursive: true, force: true });
-          }
-        }
+        const command = await ensureManagedPackage(manifest, signal);
         const receipt: Installation = {
           command,
           args,
@@ -382,8 +451,7 @@ export async function materializeNpm(
     );
   } catch (cause) {
     signal?.throwIfAborted();
-    const detail =
-      cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
+    const detail = installDetail(cause);
     throw new Error(
       `Could not install ${installing}. Install it manually with npm install -g ${installing} and put its bin on PATH or configure literal argv. ${detail}`,
       { cause },

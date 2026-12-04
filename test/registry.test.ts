@@ -622,7 +622,10 @@ import { setTimeout as delay } from "node:timers/promises";
 const [name, version] = process.argv.at(-1).split(/@(?=[0-9])/);
 await appendFile(${JSON.stringify(calls)}, process.argv.at(-1) + "\n");
 await delay(400);
-if (name === "broken-npm") process.exit(1);
+if (name === "broken-npm") {
+  console.error("npm error code ENOSPC");
+  process.exit(1);
+}
 const root = join(process.cwd(), "node_modules", name);
 await mkdir(root, { recursive: true });
 await writeFile(join(root, "package.json"), JSON.stringify({
@@ -725,6 +728,10 @@ test.skipIf(process.platform === "win32")(
     expect(await calls()).toEqual([spec, newerSpec]);
     expect(await surface()).toMatchObject({ installedVersion: "2.14.0" });
     expect(await surface()).not.toHaveProperty("updateAvailable");
+    const managedRoot = join(dir, "adapters", codex.id);
+    const stale = join(managedRoot, ".staging", "2.13.0-abandoned");
+    await mkdir(stale, { recursive: true });
+    await rm(join(managedRoot, codex.version), { recursive: true });
     const resumed = await invoke(
       "sessions",
       "resume",
@@ -743,6 +750,8 @@ test.skipIf(process.platform === "win32")(
         (session) => session.id === resumed.sessionId,
       ),
     ).toMatchObject({ launcher });
+    expect(await readdir(managedRoot)).not.toContain(".staging");
+    expect(await calls()).toEqual([spec, newerSpec, spec]);
     const refreshedSpec = "@agentclientprotocol/codex-acp@2.15.0";
     await index({
       ...codex,
@@ -751,7 +760,16 @@ test.skipIf(process.platform === "win32")(
     });
     await invoke("adapters", "add", codex.id);
     expect((await dispatch("codex")).status).toBe(0);
-    expect(await calls()).toEqual([spec, newerSpec, refreshedSpec]);
+    const refreshedDir = join(managedRoot, "2.15.0");
+    await rm(refreshedDir, { recursive: true });
+    expect((await dispatch("codex")).status).toBe(0);
+    expect(await calls()).toEqual([
+      spec,
+      newerSpec,
+      spec,
+      refreshedSpec,
+      refreshedSpec,
+    ]);
     expect(await surface()).toMatchObject({
       installedVersion: "2.15.0",
       launcher: { source: "managed" },
@@ -808,6 +826,7 @@ test.skipIf(process.platform === "win32")(
     expect(JSON.parse(failure.out).error).toContain(
       "npm install -g broken-npm@1.2.3",
     );
+    expect(JSON.parse(failure.out).error).toContain("npm error code ENOSPC");
     expect((await registration(broken.id))?.installation).toBeUndefined();
   },
   60_000,
@@ -891,6 +910,71 @@ await import(${JSON.stringify(peer)});
     );
   },
   60_000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "old records prefer explicit receipts and PATH adapters over frozen npx",
+  async () => {
+    const codex = {
+      ...fixture,
+      id: "codex-acp",
+      version: "2.13.0",
+      distribution: {
+        npx: { package: "@agentclientprotocol/codex-acp@2.13.0" },
+      },
+    };
+    await index(codex);
+    process.env.PATH = dir;
+    const root = join(dir, "adapters", "claude-acp");
+    await mkdir(root, { recursive: true });
+    await writeFile(
+      join(root, "active.json"),
+      JSON.stringify({
+        manifest: {
+          ...fixture,
+          id: "claude-acp",
+          version: "0.114.0",
+          distribution: {
+            npx: { package: "@agentclientprotocol/claude-agent-acp@0.114.0" },
+          },
+        },
+        installation: {
+          command: process.execPath,
+          args: [peer],
+          env: {},
+          version: "0.114.0",
+        },
+      }),
+    );
+    const command = join(dir, "codex-acp");
+    await writeFile(
+      command,
+      `#!${process.execPath}\nimport ${JSON.stringify(peer)};\n`,
+      { mode: 0o755 },
+    );
+    for (const [id, source] of [
+      ["claude", "registry-install"],
+      ["codex", "path"],
+    ]) {
+      const session = await startSession(id, dir, "fixture");
+      await session.attach("fixture/native-session");
+      await session.finish("completed", 0);
+      const result = await invoke(
+        "sessions",
+        "resume",
+        session.id,
+        "--prompt",
+        "offline",
+        "--output",
+        "json",
+      );
+      expect(result.text).toBe("offline");
+      expect(
+        (await listSessions()).find((record) => record.id === result.sessionId),
+      ).toMatchObject({ launcher: { source } });
+    }
+  },
+  30_000,
 );
 
 test.skipIf(process.platform === "win32")(

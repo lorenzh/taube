@@ -144,6 +144,12 @@ test("concurrent dispatchers see their own running sessions by default", async (
         },
         target: "codex",
         targetId: "codex-acp",
+        launcher: {
+          source: "worktree-override",
+          command: process.execPath,
+          args: [peer, "codex"],
+          version: null,
+        },
         dispatcher: "left",
         caller: { host: "codex", conversationId: "unused", source: "detected" },
         status: "running",

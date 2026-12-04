@@ -10,7 +10,11 @@ import {
   resolve,
 } from "node:path";
 import { taubeChildEnv } from "./home.ts";
-import { materializeNpm, type Registration } from "./install.ts";
+import {
+  materializeNpm,
+  type Registration,
+  repairManagedNpm,
+} from "./install.ts";
 import { latestNpmBins, npmBins } from "./npm-bins.ts";
 import { packageBin } from "./path-adapter.ts";
 import { distribution, type Manifest, pinnedPackage } from "./registry.ts";
@@ -225,7 +229,16 @@ export async function resolveAdapter(
       installedVersion,
     };
   }
-  if (recorded) return launch(recorded);
+  async function restoreManaged(command: string, version: string | null) {
+    if (executableOnPath(command, true) || !materialize) return;
+    const id = target.registryId ?? target.id;
+    await repairManagedNpm(id, command, version, signal);
+  }
+  if (recorded) {
+    if (recorded.source === "managed")
+      await restoreManaged(recorded.command, recorded.version);
+    return launch(recorded);
+  }
 
   const path = join(cwd, ".acpxrc.json");
   const agents = target.argv ? undefined : await readAgentConfig(path);
@@ -259,16 +272,6 @@ export async function resolveAdapter(
       version: null,
     });
   }
-  if (legacy && target.legacyNpx) {
-    const spec = target.legacyNpx;
-    const bin = basename(spec.slice(0, spec.lastIndexOf("@")));
-    return launch({
-      source: "pinned-npx",
-      ...(await packageLauncher(spec, bin)),
-      spec,
-      version: spec.slice(spec.lastIndexOf("@") + 1),
-    });
-  }
   function installedAdapter(
     installed: NonNullable<Registration["installation"]>,
   ) {
@@ -278,7 +281,7 @@ export async function resolveAdapter(
       requiresWindowsShell(installed.command)
     )
       throw new Error(
-        "Installed adapter is unavailable. Repeat the install command.",
+        `Installed adapter is unavailable at ${installed.command}. Run taube install ${target.registryId ?? target.id} ${installed.binDirectory ? "npx" : "binary"}.`,
       );
     return launch(
       {
@@ -292,8 +295,14 @@ export async function resolveAdapter(
       installed.version,
     );
   }
-  if (target.installation && !(legacy && target.installation.managed))
+  if (target.installation && !(legacy && target.installation.managed)) {
+    if (target.installation.managed)
+      await restoreManaged(
+        target.installation.command,
+        target.installation.version,
+      );
     return installedAdapter(target.installation);
+  }
   if (target.detected) {
     const {
       command,
@@ -307,7 +316,10 @@ export async function resolveAdapter(
         {
           source: "path",
           command,
-          args: legacy && target.pathArgs ? [...target.pathArgs] : args,
+          args:
+            legacy && target.id === "grok" && target.pathArgs
+              ? [...target.pathArgs]
+              : args,
           defaults,
           version: installedVersion ?? null,
         },
@@ -337,6 +349,16 @@ export async function resolveAdapter(
       }),
       verified: false,
     };
+  }
+  if (legacy && target.legacyNpx) {
+    const spec = target.legacyNpx;
+    const bin = basename(spec.slice(0, spec.lastIndexOf("@")));
+    return launch({
+      source: "pinned-npx",
+      ...(await packageLauncher(spec, bin)),
+      spec,
+      version: spec.slice(spec.lastIndexOf("@") + 1),
+    });
   }
   if (!legacy && manifest?.distribution.npx) {
     if (process.platform === "win32")
