@@ -23,6 +23,18 @@
   { "id": "github-copilot-cli", "x-taube": { "aliases": ["copilot"] } },
   { "id": "factory-droid", "x-taube": { "aliases": ["droid"] } },
   { "id": "qwen-code", "x-taube": { "aliases": ["qwen"] } },
-  { "id": "amp-acp", "x-taube": { "aliases": ["amp"] } },
-  { "id": "mistral-vibe", "x-taube": { "aliases": ["mistral"] } }
+  {
+    "id": "amp-acp",
+    "x-taube": { "aliases": ["amp"], "requires": { "commands": ["amp"] } }
+  },
+  {
+    "id": "pi-acp",
+    "x-taube": {
+      "requires": { "commands": ["pi"] },
+      "envFromPath": { "PI_ACP_PI_COMMAND": "pi" }
+    }
+  },
+  { "id": "mistral-vibe", "x-taube": { "aliases": ["mistral"] } },
+  { "id": "kimi", "x-taube": { "retired": true } },
+  { "id": "opencode-v2", "x-taube": { "retired": true } }
 ]
