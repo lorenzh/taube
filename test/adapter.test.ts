@@ -4,13 +4,13 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveAdapter } from "../src/adapter.ts";
-import { builtinTargets, findTarget } from "../src/targets.ts";
-
-const [codex, claude, grok] = builtinTargets;
+import { findTarget } from "../src/targets.ts";
 
 test("workspace launcher overrides preserve argv and reject invalid shapes", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "taube-adapter-"));
   const path = join(cwd, ".acpxrc.json");
+  const grok = await findTarget("grok", { required: true });
+  if (!grok) throw new Error("Missing Grok registry entry");
   try {
     const argv = [process.execPath, "fixture with spaces.ts", "$literal", ""];
     await writeFile(
@@ -52,65 +52,6 @@ test("workspace launcher overrides preserve argv and reject invalid shapes", asy
     await rm(cwd, { force: true, recursive: true });
   }
 });
-
-test.skipIf(process.platform === "win32")(
-  "legacy aliases keep their exact npx pins",
-  async () => {
-    const cwd = await mkdtemp(join(tmpdir(), "taube-adapter-"));
-    const { PATH, CODEX_PATH } = process.env;
-    try {
-      process.env.PATH = cwd;
-      delete process.env.CODEX_PATH;
-      for (const name of ["codex", "npx", "grok"]) {
-        await writeFile(join(cwd, name), "", { mode: 0o755 });
-      }
-      expect(await resolveAdapter(codex, cwd, { legacy: true })).toMatchObject({
-        source: "pinned-npx",
-        command: join(cwd, "npx"),
-        args: [
-          "--yes",
-          "--package",
-          "@agentclientprotocol/codex-acp@1.13.1",
-          "--",
-          "codex-acp",
-        ],
-        env: { CODEX_PATH: join(cwd, "codex") },
-      });
-      expect(await resolveAdapter(claude, cwd, { legacy: true })).toMatchObject(
-        {
-          source: "pinned-npx",
-          command: join(cwd, "npx"),
-          args: [
-            "--yes",
-            "--package",
-            "@agentclientprotocol/claude-agent-acp@0.95.0",
-            "--",
-            "claude-agent-acp",
-          ],
-        },
-      );
-      expect(await resolveAdapter(grok, cwd)).toMatchObject({
-        command: join(cwd, "grok"),
-        args: ["agent", "stdio"],
-      });
-
-      const installed = join(cwd, "codex-acp");
-      await writeFile(installed, "", { mode: 0o755 });
-      process.env.CODEX_PATH = "configured codex";
-      expect(await resolveAdapter(codex, cwd)).toMatchObject({
-        command: installed,
-        args: [],
-        env: { CODEX_PATH: "configured codex" },
-      });
-    } finally {
-      if (PATH === undefined) delete process.env.PATH;
-      else process.env.PATH = PATH;
-      if (CODEX_PATH === undefined) delete process.env.CODEX_PATH;
-      else process.env.CODEX_PATH = CODEX_PATH;
-      await rm(cwd, { force: true, recursive: true });
-    }
-  },
-);
 
 test.skipIf(process.platform === "win32")(
   "Windows registry npx uses the npm bin map and invokes npm's npx CLI without a shell",
@@ -168,7 +109,7 @@ test.skipIf(process.platform === "win32")(
   },
 );
 
-test("user registry rejects invalid and reserved IDs while built-ins remain resolvable", async () => {
+test("user registry rejects invalid and reserved IDs without blocking reserved registry aliases", async () => {
   const home = await mkdtemp(join(tmpdir(), "taube-registry-"));
   const previous = process.env.LOSOFT_TAUBE_HOME;
   process.env.LOSOFT_TAUBE_HOME = home;
@@ -181,7 +122,10 @@ test("user registry rejects invalid and reserved IDs while built-ins remain reso
       await expect(findTarget("lab")).rejects.toThrow(
         /Invalid target ID|reserved/,
       );
-      expect(await findTarget("codex")).toMatchObject(codex);
+      expect(await findTarget("codex")).toMatchObject({
+        id: "codex",
+        registryId: "codex-acp",
+      });
     }
     await writeFile(
       join(home, "config.json"),

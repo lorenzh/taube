@@ -17,7 +17,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { isDeepStrictEqual, promisify } from "node:util";
+import { promisify } from "node:util";
 import { executableOnPath } from "./adapter.ts";
 import { taubeHome } from "./home.ts";
 import { packageBin } from "./path-adapter.ts";
@@ -291,7 +291,7 @@ async function saveRegistration(record: {
   }
 }
 
-async function withInstallLock<T>(
+export async function withAdapterStateLock<T>(
   id: string,
   operation: () => Promise<T>,
   signal?: AbortSignal,
@@ -311,7 +311,7 @@ async function withInstallLock<T>(
       } catch (error) {
         if ((error as { errcode?: number }).errcode !== 5) throw error;
         if (Date.now() >= deadline)
-          throw new Error(`Timed out waiting for the ${id} install lock.`);
+          throw new Error(`Timed out waiting for the ${id} lock.`);
         await delay(100, undefined, { signal });
       }
     }
@@ -396,7 +396,7 @@ export async function repairManagedNpm(
       description: "",
       distribution: { npx: { package: `${name}@${version}` } },
     };
-    await withInstallLock(
+    await withAdapterStateLock(
       id,
       async () => {
         if (!executableOnPath(command, true))
@@ -420,15 +420,16 @@ export async function materializeNpm(
   const { spec } = pinnedPackage(entry, "npx");
   let installing = spec;
   try {
-    return await withInstallLock(
+    return await withAdapterStateLock(
       entry.id,
       async () => {
         const current = await registration(entry.id);
         if (current?.installation) return current.installation;
         // An explicit registration may have changed while we waited.
+        const index = await registryIndex();
         const effective = current?.manifest
-          ? (await registryIndex()).registered(current.manifest)
-          : entry;
+          ? index.registered(current.manifest)
+          : (index.agents.get(entry.id) ?? entry);
         const { "x-taube": _metadata, ...manifest } = effective;
         const pkg = pinnedPackage(manifest, "npx");
         installing = pkg.spec;
@@ -459,25 +460,8 @@ export async function materializeNpm(
   }
 }
 
-export function addAdapter(manifest: Manifest) {
-  return withInstallLock(manifest.id, () => saveAdapter(manifest));
-}
-
-async function saveAdapter(manifest: Manifest) {
-  const current = await registrationForListing(manifest.id);
-  if (current?.configError || !isDeepStrictEqual(current?.manifest, manifest)) {
-    const sameLauncher =
-      current?.manifest?.version === manifest.version &&
-      isDeepStrictEqual(current.manifest.distribution, manifest.distribution);
-    await saveRegistration({
-      manifest,
-      installation: sameLauncher ? current.installation : undefined,
-    });
-  }
-  return { id: manifest.id, version: manifest.version };
-}
 export function install(entry: Manifest, kind: string) {
-  return withInstallLock(entry.id, () => installDistribution(entry, kind));
+  return withAdapterStateLock(entry.id, () => installDistribution(entry, kind));
 }
 
 async function installDistribution(entry: Manifest, kind: string) {

@@ -186,12 +186,10 @@ export async function resolveAdapter(
     signal,
     materialize = true,
     recorded,
-    legacy = false,
   }: {
     signal?: AbortSignal;
     materialize?: boolean;
     recorded?: SessionLauncher;
-    legacy?: boolean;
   } = {},
 ): Promise<Adapter> {
   if (!recorded && target.configError) throw new Error(target.configError);
@@ -246,7 +244,7 @@ export async function resolveAdapter(
     agents &&
     [
       target.typedId ?? target.id,
-      ...(target.profiles ?? []),
+      ...(fields?.profiles ?? []),
       target.registryId ?? target.id,
     ].find((id) => Object.hasOwn(agents, id));
   const worktree =
@@ -295,7 +293,7 @@ export async function resolveAdapter(
       installed.version,
     );
   }
-  if (target.installation && !(legacy && target.installation.managed)) {
+  if (target.installation) {
     if (target.installation.managed)
       await restoreManaged(
         target.installation.command,
@@ -316,10 +314,7 @@ export async function resolveAdapter(
         {
           source: "path",
           command,
-          args:
-            legacy && target.id === "grok" && target.pathArgs
-              ? [...target.pathArgs]
-              : args,
+          args,
           defaults,
           version: installedVersion ?? null,
         },
@@ -332,41 +327,14 @@ export async function resolveAdapter(
     throw new Error(
       `Another registry entry claims the PATH executable for ${target.id}. Use the exact registry ID matching the executable name or configure literal argv.`,
     );
-  const { manifest, pathArgs } = target;
-  const command = pathArgs && executableOnPath(target.launcher, true);
-  if (command && !requiresWindowsShell(command)) {
-    const local =
-      !legacy && manifest?.distribution.npx
-        ? distribution(manifest, "npx")
-        : undefined;
-    return {
-      ...launch({
-        source: "path",
-        command,
-        args: local?.args.length ? local.args : [...pathArgs],
-        defaults: local?.env,
-        version: null,
-      }),
-      verified: false,
-    };
-  }
-  if (legacy && target.legacyNpx) {
-    const spec = target.legacyNpx;
-    const bin = basename(spec.slice(0, spec.lastIndexOf("@")));
-    return launch({
-      source: "pinned-npx",
-      ...(await packageLauncher(spec, bin)),
-      spec,
-      version: spec.slice(spec.lastIndexOf("@") + 1),
-    });
-  }
-  if (!legacy && manifest?.distribution.npx) {
+  const { manifest } = target;
+  if (manifest?.distribution.npx) {
     if (process.platform === "win32")
       return launch(await registryNpx(manifest));
     if (materialize)
       return installedAdapter(await materializeNpm(manifest, signal));
   }
-  if (!legacy && manifest?.distribution.uvx) {
+  if (manifest?.distribution.uvx) {
     const { name, version } = pinnedPackage(manifest, "uvx");
     const runner = executableOnPath("uvx", true);
     if (!runner || requiresWindowsShell(runner))
@@ -384,7 +352,7 @@ export async function resolveAdapter(
       version,
     });
   }
-  if (!legacy && manifest?.distribution.binary)
+  if (manifest?.distribution.binary)
     throw new Error(
       `No matching PATH installation for ${target.id}. Run taube install ${target.registryId ?? target.id} binary or configure literal argv.`,
     );

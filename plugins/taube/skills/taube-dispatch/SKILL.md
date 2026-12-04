@@ -1,6 +1,6 @@
 ---
 name: taube-dispatch
-description: Start Taube coding jobs and send follow-up prompts. Use when asked to start or launch a Taube job, dispatch or delegate work through Taube, use Taube with Codex, Claude Code, or Grok, send a prompt with a Taube session or alias, or resume a Taube run. German examples include „mit Taube starten“ and „Starte einen Taube-Job“. Use when orchestrating-agents or orchestrate-agents starts, or when the user asks to coordinate agents in parallel and the dispatch tool is still open.
+description: Start Taube coding jobs and send follow-up prompts. Use when asked to start or launch a Taube job, dispatch or delegate work through Taube, use Taube with any ACP registry agent, send a prompt with a Taube session or alias, or resume a Taube run. German examples include „mit Taube starten“ and „Starte einen Taube-Job“. Use when orchestrating-agents or orchestrate-agents starts, or when the user asks to coordinate agents in parallel and the dispatch tool is still open.
 ---
 
 # Dispatch coding agents with Taube
@@ -25,7 +25,7 @@ Done when the orchestrator has the available choices or the reason discovery cou
 
 ## 2. Dispatch the task
 
-Use the target, working directory, and settings authorized by the user or the enclosing orchestration workflow. Write a self-contained brief with the task, relevant files, scope, and expected result.
+Use a registry ID or alias as the dispatch target. Browse `taube surfaces --registry` for catalog IDs. Use the target, working directory, and settings authorized by the user or the enclosing orchestration workflow. Write a self-contained brief with the task, relevant files, scope, and expected result.
 
 Try dispatch, resume, and continue without caller flags first. On `caller_required` or `caller_ambiguous`, retry with `--caller-harness NAME --caller-session-id ID`. On a dispatch retry, reuse the same brief and request ID. Use the calling harness label and its actual conversation ID. For CI without conversations, use a stable job ID. If you have no caller ID, report the error. On `caller_conflict`, retry without both flags. Read `errorCode` with `--output json` or read the code in the stderr diagnostic.
 

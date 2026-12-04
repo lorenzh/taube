@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { taubeHome } from "./home.ts";
 import {
@@ -7,16 +7,25 @@ import {
   type Manifest,
   object,
   withSnapshot,
+  writeCacheFile,
 } from "./registry.ts";
 import bundled from "./registry-overlay.json" with { type: "json" };
 import type { Target } from "./targets.ts";
 
 export const targetIdPattern = /^[a-z0-9][a-z0-9_-]*$/;
-const legacyAliases = new Map([
-  ["codex", "codex-acp"],
-  ["claude", "claude-acp"],
-  ["grok", "grok-build"],
-]);
+// Keep the record and auth-cache keys that v0.2.0 uses.
+const legacyAliases = new Map(
+  bundled.flatMap(({ id, "x-taube": { aliases } }) =>
+    aliases
+      .filter((alias) => ["codex", "claude", "grok"].includes(alias))
+      .map((alias) => [alias, id] as const),
+  ),
+);
+const recordIds = new Map([...legacyAliases].map(([alias, id]) => [id, alias]));
+
+export function recordTargetId(id: string) {
+  return recordIds.get(id) ?? id;
+}
 
 export function reservedTargetId(id: string) {
   return legacyAliases.has(id) || id === "grok-build";
@@ -47,12 +56,8 @@ function bundledTaubeFields(id: string): TaubeFields | undefined {
   return bundledById.get(id)?.["x-taube"];
 }
 
-export function bundledProfiles(id: string) {
-  return bundledTaubeFields(id)?.profiles;
-}
-
 export function targetTaubeFields({ manifest, registryId }: Target) {
-  // Legacy launchers can resolve even when their registry entry is unavailable.
+  // A recorded launcher can outlive its registry entry.
   return (
     manifest?.["x-taube"] ??
     (registryId === undefined ? undefined : bundledTaubeFields(registryId))
@@ -165,14 +170,24 @@ function validMetadata(entry: Record<string, unknown>) {
   );
 }
 
-function isFullEntry(value: unknown): value is Manifest {
+function localDistribution(entry: RegistryEntry) {
+  return (
+    literalArgv(entry["x-taube"]?.argv) &&
+    Object.keys(entry.distribution).length === 0
+  );
+}
+
+function isFullEntry(value: unknown): value is RegistryEntry {
   return (
     object(value) &&
-    (value.id === "dimcode" || uri(value.license_url)) &&
-    isManifest(value) &&
+    isManifest(value, targetIdPattern) &&
     Boolean(value.name.length && value.description.length) &&
     validMetadata(value) &&
-    validDistribution(value.distribution)
+    (localDistribution(value) ||
+      (isManifest(value) &&
+        (value.id === "dimcode" ||
+          ("license_url" in value && uri(value.license_url))) &&
+        validDistribution(value.distribution)))
   );
 }
 
@@ -192,8 +207,11 @@ function mergeFields(base: unknown, patch: unknown): unknown {
 function applyPatch(
   base: Manifest,
   patch: Record<string, unknown>,
+  full = false,
 ): RegistryEntry {
-  return mergeFields(base, patch) as RegistryEntry;
+  const entry = mergeFields(base, patch) as RegistryEntry;
+  if (full) entry.distribution = patch.distribution as Manifest["distribution"];
+  return entry;
 }
 
 function applyBundled(manifest: Manifest, official: boolean): RegistryEntry {
@@ -202,30 +220,55 @@ function applyBundled(manifest: Manifest, official: boolean): RegistryEntry {
   return patch ? applyPatch(base, patch) : base;
 }
 
-async function readOverlay(warnings: string[]) {
-  const path = join(taubeHome(), "registry.json");
+function overlayPath() {
+  return join(taubeHome(), "registry.json");
+}
+
+async function readOverlay(warnings?: string[]) {
+  const path = overlayPath();
+  let entries: unknown;
   try {
-    const entries: unknown = JSON.parse(await readFile(path, "utf8"));
-    if (Array.isArray(entries)) return entries as unknown[];
-    warnings.push(`Expected an array in ${path}.`);
+    entries = JSON.parse(await readFile(path, "utf8"));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-      warnings.push(`Could not read registry overlay in ${path}.`);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    const message = `Could not read registry overlay in ${path}.`;
+    if (!warnings) throw new Error(message, { cause: error });
+    warnings.push(message);
+    return [];
   }
+  if (Array.isArray(entries)) return entries as unknown[];
+  const message = `Expected an array in ${path}.`;
+  if (!warnings) throw new Error(message);
+  warnings.push(message);
   return [];
 }
 
-export async function registryIndex({ forDispatch = true } = {}) {
+async function officialEntries(forDispatch: boolean) {
   const official = await catalog({ forDispatch });
-  const warnings = official.warning ? [official.warning] : [];
   const base =
-    !forDispatch && official.warning && !process.env.TAUBE_REGISTRY_FILE
+    !forDispatch && !process.env.TAUBE_REGISTRY_FILE
       ? await withSnapshot(official.agents)
       : official.agents;
+  return { base, warning: official.warning };
+}
+
+export async function registryIndex({ forDispatch = true } = {}) {
+  const { base, warning } = await officialEntries(forDispatch);
+  const warnings = warning ? [warning] : [];
+  const index = mergeRegistry(base, await readOverlay(warnings), warnings);
+  return { ...index, warning: warnings.join(" ") || undefined };
+}
+
+function mergeRegistry(
+  base: Manifest[],
+  overlay: unknown[],
+  warnings: string[] = [],
+) {
   const officialIds = new Set(base.map(({ id }) => id));
-  const agents = new Map(
+  const official = new Map(
     base.map((entry) => [entry.id, applyBundled(entry, true)]),
   );
+  const agents = new Map(official);
   const candidates = new Map<
     string,
     {
@@ -238,7 +281,7 @@ export async function registryIndex({ forDispatch = true } = {}) {
   const errors = new Map<string, string>();
   const userEntries = new Set<string>();
   const seen = new Set<string>();
-  for (const [offset, patch] of (await readOverlay(warnings)).entries()) {
+  for (const [offset, patch] of overlay.entries()) {
     if (
       !object(patch) ||
       typeof patch.id !== "string" ||
@@ -253,18 +296,19 @@ export async function registryIndex({ forDispatch = true } = {}) {
     const existing = agents.get(id);
     const full = isFullEntry(patch);
     const entry = existing
-      ? applyPatch(existing, patch)
+      ? applyPatch(existing, patch, full)
       : full
         ? (patch as RegistryEntry)
         : undefined;
     if (
       seen.has(id) ||
       !entry ||
-      !isManifest(entry) ||
+      !isManifest(entry, targetIdPattern) ||
       !entry.name.length ||
       !entry.description.length ||
       !validMetadata(patch) ||
       (patch.distribution !== undefined &&
+        !localDistribution(entry) &&
         !validDistribution(entry.distribution)) ||
       (fields !== undefined && !validTaubeFields(fields)) ||
       legacyAliases.has(id) ||
@@ -325,15 +369,126 @@ export async function registryIndex({ forDispatch = true } = {}) {
     aliases,
     errors,
     userEntries,
-    warning: warnings.join(" ") || undefined,
+    official,
     registered(manifest: Manifest) {
       const userPatch = patches.get(manifest.id);
-      const base = applyBundled(manifest, officialIds.has(manifest.id));
-      return userPatch ? applyPatch(base, userPatch) : base;
+      const base = applyBundled(
+        manifest,
+        officialIds.has(manifest.id) || recordIds.has(manifest.id),
+      );
+      return userPatch
+        ? applyPatch(base, userPatch, userEntries.has(manifest.id))
+        : base;
     },
   };
 }
 
 export function canonical(id: string, aliases: ReadonlyMap<string, string>) {
   return aliases.get(id) ?? legacyAliases.get(id) ?? id;
+}
+
+function overlayId(entry: unknown) {
+  return object(entry) ? entry.id : undefined;
+}
+
+function localEntry(id: string, argv: [string, ...string[]]): RegistryEntry {
+  return {
+    id,
+    name: id,
+    description: "Local ACP adapter",
+    version: "0.0.0",
+    distribution: {},
+    "x-taube": { argv },
+  };
+}
+
+async function migrateConfig(
+  overlay: unknown[],
+  aliases: ReadonlyMap<string, string>,
+  editedId: string,
+) {
+  const marker = join(taubeHome(), "registry-config-migrated");
+  try {
+    await stat(marker);
+    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const { readAgentConfig } = await import("./adapter.ts");
+  const config = await readAgentConfig(join(taubeHome(), "config.json"));
+  const existing = new Set(overlay.map(overlayId));
+  for (const [id, agent] of Object.entries(config ?? {})) {
+    if (
+      id === editedId ||
+      existing.has(id) ||
+      !targetIdPattern.test(id) ||
+      reservedTargetId(id) ||
+      aliases.has(id) ||
+      !object(agent) ||
+      Object.keys(agent).length !== 1 ||
+      !literalArgv(agent.argv)
+    )
+      continue;
+    overlay.push(localEntry(id, agent.argv));
+  }
+  return marker;
+}
+
+export async function editRegistry(
+  action: "add" | "remove",
+  requested: string,
+  argv?: string[],
+) {
+  if (!targetIdPattern.test(requested)) throw new Error("Invalid registry ID.");
+  let local: RegistryEntry | undefined;
+  if (argv !== undefined) {
+    if (!literalArgv(argv))
+      throw new Error(
+        "--argv needs an absolute executable path or a PATH command.",
+      );
+    if (reservedTargetId(requested))
+      throw new Error(`Target ID ${requested} is reserved.`);
+    local = localEntry(requested, argv);
+  }
+
+  const { base } = await officialEntries(
+    action !== "add" || local !== undefined,
+  );
+  const { withAdapterStateLock } = await import("./install.ts");
+  return withAdapterStateLock(".registry", async () => {
+    const current = await readOverlay();
+    const index = mergeRegistry(base, current);
+    const id =
+      local ||
+      (action === "remove" &&
+        current.some((item) => overlayId(item) === requested))
+        ? requested
+        : canonical(requested, index.aliases);
+    const next = current.filter((entry) => overlayId(entry) !== id);
+    let entry: RegistryEntry | undefined;
+    if (action === "add") {
+      if (local && index.aliases.has(id))
+        throw new Error(
+          `Target ID ${id} is a registry alias for ${index.aliases.get(id)}.`,
+        );
+      entry = local ?? index.official.get(id);
+      if (!entry) {
+        const { unknownTarget } = await import("./targets.ts");
+        throw await unknownTarget(requested, index);
+      }
+      if (!isFullEntry(entry))
+        throw new Error(`Invalid registry entry for ${id}.`);
+      next.push(entry);
+    } else if (current.length === next.length) {
+      throw new Error(`No user registry entry for ${requested}.`);
+    }
+
+    const effective = mergeRegistry(base, next);
+    const error = entry && effective.errors.get(id);
+    if (error) throw new Error(error);
+    const marker = await migrateConfig(next, effective.aliases, id);
+    await writeCacheFile(overlayPath(), `${JSON.stringify(next, null, 2)}\n`);
+    if (marker) await writeCacheFile(marker, "");
+    return entry ? { id, version: entry.version } : { id };
+  });
 }

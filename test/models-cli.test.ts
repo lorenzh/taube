@@ -11,6 +11,10 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
+import overlay from "../src/registry-overlay.json" with { type: "json" };
+import registryFixture from "./fixtures/offline-registry.json" with {
+  type: "json",
+};
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const peer = resolve(import.meta.dir, "../fixtures/model-agent.ts");
@@ -20,14 +24,28 @@ const surfaceDefinitions = [
   ["claude", "claude", "claude-agent-acp"],
   ["grok", "grok-build", "grok"],
 ] as const;
-const ordinaryTargets = surfaceDefinitions.map(([id, profile, launcher]) => ({
-  id,
-  profile,
-  launcher: { command: launcher, onPath: false, source: "worktree-override" },
-  availability: "installed",
-  authenticated: false,
-  checkedAt: null,
-}));
+const ordinaryTargets = surfaceDefinitions.map(
+  ([id, profile, launcher], index) => {
+    const entry = registryFixture.agents[index];
+    return {
+      id,
+      profile,
+      launcher: {
+        command: launcher,
+        onPath: false,
+        source: "worktree-override",
+      },
+      registry: {
+        ...entry,
+        "x-taube": overlay.find((patch) => patch.id === entry.id)?.["x-taube"],
+      },
+      registryVersion: entry.version,
+      availability: "installed",
+      authenticated: false,
+      checkedAt: null,
+    };
+  },
+);
 const probeDetails = {
   agentCapabilities: {},
   commandNames: null,
@@ -258,7 +276,7 @@ test("model discovery distinguishes empty advertisements, missing metadata and u
     availability: "install-required",
     launcher: { ...grok.launcher, source: "unavailable" },
     modelIds: null,
-    modelError: expect.stringMatching(/taube install/i),
+    modelError: expect.stringMatching(/install.*grok/i),
   });
 }, 15_000);
 

@@ -20,11 +20,14 @@ export function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function isManifest(entry: unknown): entry is Manifest {
+export function isManifest(
+  entry: unknown,
+  idPattern = /^[a-z][a-z0-9-]*$/,
+): entry is Manifest {
   return (
     object(entry) &&
     typeof entry.id === "string" &&
-    /^[a-z][a-z0-9-]*$/.test(entry.id) &&
+    idPattern.test(entry.id) &&
     typeof entry.name === "string" &&
     typeof entry.description === "string" &&
     typeof entry.version === "string" &&

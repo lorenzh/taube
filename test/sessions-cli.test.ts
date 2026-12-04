@@ -570,6 +570,17 @@ test.each([
 });
 
 test("a launcher failure before ACP startup remains visible to --all", async () => {
+  const adapter = join(stateHome, "adapters", "codex-acp");
+  await mkdir(adapter, { recursive: true });
+  await writeFile(
+    join(adapter, "active.json"),
+    JSON.stringify({
+      command: process.execPath,
+      args: [peer, "codex"],
+      env: {},
+      version: "2.13.0",
+    }),
+  );
   const result = await runCli(
     ["dispatch", "codex", "--cwd", join(workspace, "missing")],
     "brief",
