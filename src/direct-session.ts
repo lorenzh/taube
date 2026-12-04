@@ -10,6 +10,7 @@ import { ModeError, type PermissionMode } from "./permission.ts";
 import type {
   DispatchProvenance,
   Selection,
+  SelectionConfigIds,
   SessionRecord,
 } from "./sessions.ts";
 import type { Target } from "./targets.ts";
@@ -30,6 +31,7 @@ export type DirectOptions = DispatchProvenance & {
     sourceId: string;
     sourceTarget: string;
     acpSessionId: string;
+    selectionConfigIds?: SelectionConfigIds;
     sourceStatus: "completed" | "failed" | "interrupted";
     launcher?: SessionRecord["launcher"];
   };
@@ -227,16 +229,30 @@ export function verifySelection(
 export function sessionConfiguration(
   session: NewSessionResponse & LegacyModels,
   target: Target,
+  priorConfigIds?: SelectionConfigIds,
 ) {
   let options = session.configOptions ?? [];
+  // Reuse a known setter on the same conversation only when load omitted the
+  // selectors. Its response still has to confirm the requested selection.
+  let fallbackIds = session.configOptions == null ? priorConfigIds : undefined;
+  let configIds = fallbackIds;
   let legacyModel: string | null = null;
   let effectiveMode: string | null = null;
   let modeConfigId: string | undefined;
   function applyOptions(
-    snapshot: SessionConfigOption[],
+    snapshot: SessionConfigOption[] | null | undefined,
     currentModelId?: string | null,
   ) {
-    options = snapshot;
+    options = snapshot ?? [];
+    if (snapshot) {
+      const modelOption = modelSelector(options);
+      const effortOption = effortSelector(options);
+      const model = modelOption?.type === "select" ? modelOption.id : undefined;
+      const effort =
+        effortOption?.type === "select" ? effortOption.id : undefined;
+      configIds = model || effort ? { model, effort } : undefined;
+      fallbackIds = undefined;
+    }
     const mode = modeSelector(options, modeConfigId);
     if (mode || modeConfigId !== undefined) effectiveMode = currentValue(mode);
     const selector = modelSelector(options);
@@ -250,18 +266,18 @@ export function sessionConfiguration(
   }
   async function selectOption(
     agent: ClientContext,
-    selector: SessionConfigOption,
+    configId: string,
     value: string,
   ) {
     const before = options;
     const result = await agent.request("session/set_config_option", {
       sessionId: session.sessionId,
-      configId: selector.id,
+      configId,
       value,
     });
     // A session/update can supply the fresh snapshot before a bare acknowledgement.
     return applyOptions(
-      result?.configOptions ?? (options === before ? [] : options),
+      result?.configOptions ?? (options === before ? undefined : options),
     );
   }
   async function selectLegacyModel(agent: ClientContext, modelId: string) {
@@ -280,7 +296,13 @@ export function sessionConfiguration(
     return { model: legacyModel, effort: null };
   }
   return {
-    initial: applyOptions(options, currentId(session.models?.currentModelId)),
+    get configIds() {
+      return configIds;
+    },
+    initial: applyOptions(
+      session.configOptions,
+      currentId(session.models?.currentModelId),
+    ),
     applyOptions,
     modeChanged(mode: string) {
       effectiveMode = mode;
@@ -346,7 +368,8 @@ export function sessionConfiguration(
           configOptions: options,
           models: session.models,
         });
-        if (!ids?.includes(model)) {
+        const remembered = ids == null ? fallbackIds?.model : undefined;
+        if (!ids?.includes(model) && !remembered) {
           const hint = ids?.length
             ? `Advertised models: ${ids.map((id) => JSON.stringify(id)).join(", ")}.`
             : `Run taube surfaces ${target.id} --models in the dispatch working directory.`;
@@ -354,18 +377,22 @@ export function sessionConfiguration(
             `The adapter does not advertise --model ${JSON.stringify(model)}. ${hint}`,
           );
         }
-        const selector = modelSelector(options);
-        confirmed = selector
-          ? await selectOption(agent, selector, model)
+        const configId = modelSelector(options)?.id ?? remembered;
+        confirmed = configId
+          ? await selectOption(agent, configId, model)
           : await selectLegacyModel(agent, model);
         await report(confirmed);
         verifyValue("model", model, confirmed.model, restore);
       }
       if (effort !== null && (!restore || confirmed.effort !== effort)) {
         const selector = effortSelector(options);
-        if (!selector || !optionValues(selector)?.includes(effort))
+        const configId = selector?.id ?? fallbackIds?.effort;
+        if (
+          !configId ||
+          (selector && !optionValues(selector)?.includes(effort))
+        )
           throw new Error(`The adapter does not advertise --effort ${effort}.`);
-        const confirmed = await selectOption(agent, selector, effort);
+        const confirmed = await selectOption(agent, configId, effort);
         await report(confirmed);
         if (restore) verifyValue("effort", effort, confirmed.effort, restore);
       }

@@ -122,12 +122,21 @@ for await (const line of createInterface({ input: process.stdin })) {
       model = params.value;
       effort = "low";
     } else {
+      if (mode === "selection-auth") {
+        send({
+          id,
+          error: { code: -32000, message: "Authentication required" },
+        });
+        continue;
+      }
       effort = params.value;
+      if (mode === "selection-model-drift") model = "fixture/default";
     }
     send({
       id,
       result:
-        mode === "selection-unconfirmed" && params.configId === "depth"
+        mode === "selection-no-metadata" ||
+        (mode === "selection-unconfirmed" && params.configId === "depth")
           ? {}
           : { configOptions: selectionOptions() },
     });
@@ -162,15 +171,13 @@ for await (const line of createInterface({ input: process.stdin })) {
           },
         });
         send({ id, result: {} });
-      } else if (selectionFixture) {
+      } else if (selectionFixture && mode !== "selection-no-metadata") {
         send({ id, result: { configOptions: selectionOptions() } });
-      } else if (mode === "catalog") {
-        send({ id, result: { configOptions: options } });
       } else if (mode !== "hold-load") send({ id, result: {} });
     }
   } else if (method === "session/prompt") {
     chunk(params.prompt[0].text);
-    if (mode === "selection-change") {
+    if (mode === "selection-change" || mode === "selection-change-fail-turn") {
       model = "fixture/v1";
       effort = "deep thought";
       send({
@@ -205,7 +212,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         id,
         result: {
           stopReason:
-            mode === "fail-turn" || mode === "selection-fail-turn"
+            mode === "fail-turn" ||
+            mode === "selection-fail-turn" ||
+            mode === "selection-change-fail-turn"
               ? "max_tokens"
               : "end_turn",
         },

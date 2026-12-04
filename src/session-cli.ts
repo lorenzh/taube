@@ -220,18 +220,23 @@ async function runResumedSession(
   }
   if (!target) throw new Error(`Unknown source target: ${source.target}.`);
   const { runDirectAcp } = await import("./direct-acp.ts");
+  const goal =
+    source.status === "failed" && source.restoreFailed
+      ? source.selection.requested
+      : source.selection?.confirmed;
   return runDirectAcp(target, {
     ...prompt,
     output,
     cwd: source.cwd,
     dispatcher,
-    model: source.selection?.confirmed?.model ?? undefined,
-    effort: source.selection?.confirmed?.effort ?? undefined,
+    model: goal?.model ?? undefined,
+    effort: goal?.effort ?? undefined,
     permissionMode: permissionMode ?? source.permissionMode,
     ...provenance,
     resume: {
       sourceId: source.id,
       sourceTarget: source.target,
+      selectionConfigIds: source.selectionConfigIds,
       acpSessionId: source.acpSessionId,
       sourceStatus: source.status,
       launcher: source.launcher,

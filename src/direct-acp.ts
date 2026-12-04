@@ -266,6 +266,9 @@ export async function runDirectAcp(
         error: outcome.error,
         failure: outcome.failure,
         reportedModel,
+        restoreFailed:
+          (outcome.status === "failed" && record.restoringSelection) ||
+          undefined,
       });
     } catch (error) {
       const message = `could not finish session record: ${error instanceof Error ? error.message : String(error)}`;
@@ -350,7 +353,7 @@ async function runAdapter(
   let saving: Promise<void> | undefined;
   const report = async (confirmed: Selection["confirmed"]) => {
     if (!finished) {
-      saving = record.confirm(confirmed);
+      saving = record.confirm(confirmed, configuration?.configIds);
       await saving;
     }
   };
@@ -619,14 +622,24 @@ async function runAdapter(
     configuration = sessionConfiguration(
       { ...session, configOptions: session.configOptions ?? loadedOptions },
       target,
+      resume?.selectionConfigIds,
     );
-    saving = record.attach(sessionId, configuration.initial);
+    saving = record.attach(
+      sessionId,
+      configuration.initial,
+      configuration.configIds,
+    );
     await saving;
     const agentName = session.agentInfo?.name;
     if (permissions && !claudeShellInput && typeof agentName === "string")
       claudeShellInput = await agentInfoHasQuirk(agentName, shellInputQuirk);
     if (finished || signal.aborted || permissionDenied) return;
     const restore = resume !== undefined;
+    const restoringSelection =
+      restore &&
+      (record.selection.requested.model !== null ||
+        record.selection.requested.effort !== null);
+    record.restoringSelection = restoringSelection;
     try {
       await configuration.configure(agent, record.selection, report, restore);
     } catch (error) {
@@ -637,13 +650,16 @@ async function runAdapter(
         { cause: error },
       );
     }
+    record.restoringSelection = false;
     if (acceptEdits && !finished && !signal.aborted && !permissionDenied)
       await configuration.configureAcceptEdits(agent, report);
     if (finished || signal.aborted || permissionDenied) return;
     let prompt = instruction;
     let messageId: string | undefined;
     try {
+      record.restoringSelection = restoringSelection;
       verifySelection(record.selection, restore);
+      record.restoringSelection = false;
       for (;;) {
         if (acceptEdits) configuration.verifyAcceptEdits();
         const turnCapture = new FinalResponseCapture();

@@ -216,7 +216,7 @@ Use `--include-final-response` with either wait mode to receive `finalResponse` 
 
 The dispatch JSON reports `selection.requested` for the requested model and effort and `selection.confirmed` for the values the adapter reported. A null value means the corresponding setting was omitted or unreported. This identifies the adapter’s selection, which can be a model alias. Taube verifies requested settings before the first turn of each run. Later turns use the adapter’s current settings, and updates such as an in-session `/model` change are saved in `selection.confirmed`.
 
-When `sessions resume`, `sessions continue`, or a follow-up to a finished run via `dispatch --session` or `dispatch --alias` loads a native session, Taube uses the source’s last confirmed model and effort as `selection.requested`. It restores the model before the effort and checks the adapter’s reported values before sending the prompt. If it cannot restore and confirm a saved value, the follow-up fails with an error. For any setting without a prior confirmation, Taube uses the adapter’s loaded setting.
+When `sessions resume`, `sessions continue`, or a follow-up to a finished run via `dispatch --session` or `dispatch --alias` loads a native session, Taube uses the source’s last confirmed model and effort as `selection.requested`. It restores the model before the effort and checks the adapter’s reported values before sending the prompt. If it cannot restore and confirm a saved value, the follow-up fails with an error. Continuing a failed restoration retries its original requested values. For any setting without a prior confirmation, Taube uses the adapter’s loaded setting.
 
 ## Compact the context of a running session
 

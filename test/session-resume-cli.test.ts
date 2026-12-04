@@ -300,6 +300,111 @@ test.each(["unsupported", "unconfirmed"])(
   30_000,
 );
 
+test.each(["unsupported", "unconfirmed", "auth", "model-drift"])(
+  "retry preserves the restore goal after %s",
+  async (mode) => {
+    await configure("selection");
+    const source = await dispatch(...selectionFlags);
+    await configure(`selection-${mode}`);
+    const first = await json(
+      resume(source.sessionId, "--prompt", "first retry"),
+    );
+    expect(first.status).toBe("failed");
+    expect(first.selection.confirmed).not.toEqual(savedSelection);
+    expect(
+      JSON.parse(await record(first.sessionId)).session.restoreFailed,
+    ).toBe(true);
+    await configure("selection-unsupported");
+    const again = await json(
+      continueRun(first.sessionId, "--prompt", "second retry"),
+    );
+    expect(again.status).toBe("failed");
+    expect(again.selection).toEqual({
+      requested: savedSelection,
+      confirmed: { model: savedSelection.model, effort: "low" },
+    });
+    await configure("selection");
+    const last = await json([
+      "dispatch",
+      "--session",
+      source.sessionId,
+      "--prompt",
+      "recovered",
+      "--output",
+      "json",
+    ]);
+    expect(last.resumedFromSessionId).toBe(again.sessionId);
+    expect(last.status).toBe("completed");
+    expect(last.selection.confirmed).toEqual(savedSelection);
+    expect(
+      JSON.parse(await record(last.sessionId)).session.restoreFailed,
+    ).toBeUndefined();
+    expect(
+      (await trace())
+        .filter((e) => e.method === "session/prompt")
+        .map((e) => e.params.prompt[0].text),
+    ).toEqual(["first", "recovered"]);
+  },
+  30_000,
+);
+
+test.each(["no saved selector", "bare setter acknowledgement"])(
+  "metadata-free load fails before prompting with %s",
+  async (scenario) => {
+    await configure("selection");
+    const source = await dispatch(...selectionFlags);
+    if (scenario === "no saved selector") {
+      const legacy = JSON.parse(await record(source.sessionId));
+      delete legacy.session.selectionConfigIds;
+      await writeFile(
+        join(state, "sessions", `${source.sessionId}.json`),
+        JSON.stringify(legacy),
+      );
+    }
+    await configure("selection-no-metadata");
+    const next = await json(resume(source.sessionId, "--prompt", "next"));
+    expect(next.status).toBe("failed");
+    expect(next.error).toContain("Could not restore");
+    expect(next.selection).toEqual({
+      requested: savedSelection,
+      confirmed: { model: null, effort: null },
+    });
+    const calls = (await trace()).map((e) => e.method);
+    expect(calls.slice(calls.indexOf("session/load"))).toEqual(
+      scenario === "no saved selector"
+        ? ["session/load"]
+        : ["session/load", "session/set_config_option"],
+    );
+  },
+  30_000,
+);
+
+test("continue after a resumed turn fails uses its mid-turn selection", async () => {
+  await configure("selection");
+  const source = await dispatch();
+  await configure("selection-change-fail-turn");
+  const turn = await json(
+    resume(source.sessionId, "--prompt", "change settings"),
+  );
+  expect(turn.status).toBe("failed");
+  expect(turn.selection).toEqual({
+    requested: { model: "fixture/default", effort: "low" },
+    confirmed: savedSelection,
+  });
+  expect(
+    JSON.parse(await record(turn.sessionId)).session.restoreFailed,
+  ).toBeUndefined();
+  await configure("selection");
+  const next = await json(
+    continueRun(turn.sessionId, "--prompt", "retry turn"),
+  );
+  expect(next.status).toBe("completed");
+  expect(next.selection).toEqual({
+    requested: savedSelection,
+    confirmed: savedSelection,
+  });
+}, 30_000);
+
 test("resume uses the latest confirmed settings and leaves matching settings in place", async () => {
   await configure("selection-change");
   const source = await dispatch(
@@ -1230,7 +1335,15 @@ test("user target probes, dispatches and loads the native session in scope", asy
     text: "next",
   });
   const calls = await trace();
-  expect(calls.filter((e) => e.method === "session/load")).toHaveLength(1);
+  expect(next.selection.confirmed).toEqual(savedSelection);
+  const loaded = calls.findIndex((e) => e.method === "session/load");
+  expect(calls.slice(loaded).map((e) => [e.method, e.params.configId])).toEqual(
+    [
+      ["session/load", undefined],
+      ["session/set_config_option", "engine"],
+      ["session/prompt", undefined],
+    ],
+  );
   expect(
     calls.every(
       (e) =>
