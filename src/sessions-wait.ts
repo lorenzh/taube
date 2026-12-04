@@ -8,6 +8,7 @@ import { readLatestTurnText } from "./turn-history.ts";
 
 type WaitOptions = {
   dispatcher: string | null;
+  matchesCaller?: (session: SessionRecord) => boolean;
   ids: string[];
   requestIds: string[];
   aliasIds?: string[];
@@ -32,6 +33,7 @@ type WaitResult = {
 
 export async function waitForSessions({
   dispatcher,
+  matchesCaller,
   ids,
   requestIds,
   aliasIds = [],
@@ -86,16 +88,19 @@ export async function waitForSessions({
         if (
           !session ||
           (scopedIds.has(id) &&
-            dispatcher !== null &&
-            session.dispatcher !== dispatcher)
+            ((dispatcher !== null && session.dispatcher !== dispatcher) ||
+              (matchesCaller && !matchesCaller(session))))
         )
           throw new Error(`Session ${id} was not found in the selected scope.`);
         selected.set(id, session);
       }
       const unregistered: string[] = [];
+      const requestSessions = matchesCaller
+        ? event.sessions.filter(matchesCaller)
+        : event.sessions;
       for (const name of names) {
         const session = findSessionByRequestId(
-          event.sessions,
+          requestSessions,
           name,
           dispatcher,
         );
@@ -103,6 +108,10 @@ export async function waitForSessions({
           selected.set(session.id, session);
         } else {
           await onMissingRequest?.(event.sessions, name);
+          if (matchesCaller)
+            throw new Error(
+              `Request ID ${JSON.stringify(name)} was not found in the selected scope.`,
+            );
           if (dispatcher === null)
             throw new Error(
               `Request ID ${JSON.stringify(name)} was not found. Use --dispatcher ID or --mine to wait for registration.`,

@@ -37,6 +37,11 @@ Merge the release PR when the notes and required statuses are ready.
 Release with the changelog text from that commit. It then opens the next
 patch PR. Wait for successful publication before preparing a second release.
 
+Every other push to `main` publishes the same smoke-tested tarball as
+`X.Y.Z-next.N` under the `next` dist-tag, where `X.Y.Z` is the next patch and
+`N` is the workflow run number. `latest` and the GitHub Release stay with the
+release PR. Install the current `main` with `@losoft/taube@next`.
+
 Keep `prepare-patch.yml` configured as the npm trusted publisher workflow,
 with direct publish permission and no environment name. Only the npm publish
 job requests an OIDC token. Rerun a failed job on the original release commit
