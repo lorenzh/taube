@@ -346,11 +346,17 @@ function newerVersion(current: string, installed: string) {
   return current.localeCompare(installed, "en", { numeric: true }) > 0;
 }
 
-export async function surfaces(probe?: {
-  cwd?: string;
-  signal: AbortSignal;
-  target?: Target;
-}) {
+export async function surfaces({
+  full = false,
+  probe,
+}: {
+  full?: boolean;
+  probe?: {
+    cwd?: string;
+    signal: AbortSignal;
+    target?: Target;
+  };
+} = {}) {
   const discovery = probe ? await import("./model-discovery.ts") : null;
   const cwd = resolve(probe?.cwd ?? ".");
   let registryWarning: string | undefined;
@@ -403,10 +409,10 @@ export async function surfaces(probe?: {
   }
   const entries = await Promise.all(
     [...selected.values()].map(async (target) => {
-      const { id, launcher } = target;
+      const { id, launcher, manifest, registryId } = target;
       const profile =
-        targetTaubeFields(target)?.profiles?.[0] ?? target.registryId ?? id;
-      const auth = await readAuth(id, target.registryId);
+        targetTaubeFields(target)?.profiles?.[0] ?? registryId ?? id;
+      const auth = await readAuth(id, registryId);
       const { source, worktreeCommand, installedVersion, ...models } = discovery
         ? await discovery.discoverModels(target, cwd, probe?.signal)
         : await resolveAdapter(target, cwd, { materialize: false }).then(
@@ -435,7 +441,7 @@ export async function surfaces(probe?: {
       const { registryVersion } = target;
       const receiptVersion = target.installation?.version;
       const status = availability(target, source);
-      const distributions = target.manifest?.distribution;
+      const distributions = manifest?.distribution;
       const binaryInstall =
         status === "install-required" &&
         distributions?.binary !== undefined &&
@@ -444,7 +450,9 @@ export async function surfaces(probe?: {
       return {
         id,
         profile,
-        ...(target.manifest && { registry: target.manifest }),
+        name: manifest?.name ?? id,
+        registryId,
+        ...(full && manifest && { registry: manifest }),
         launcher: {
           command: worktreeCommand ?? launcher,
           onPath,
@@ -458,7 +466,7 @@ export async function surfaces(probe?: {
           detectedFrom: {
             ...target.detectedFrom,
             ...(binaryInstall && {
-              installHint: `taube install ${target.registryId} binary`,
+              installHint: `taube install ${registryId} binary`,
             }),
           },
         }),

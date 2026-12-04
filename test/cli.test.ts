@@ -104,6 +104,11 @@ test("help and invalid invocations", async () => {
   const { out } = await runCli(["--help"]);
   expect(out).toContain("taube dispatch");
   expect(out).toContain("taube --print-home");
+  expect(out).toContain("taube surfaces [--full] [--models [--cwd DIR]]");
+  expect(out).toContain(
+    "taube surfaces <target> --models [--cwd DIR] [--full]",
+  );
+  expect(out).toContain("Use --full if you read targets[].registry.");
   expect(out).toContain("LOSOFT_TAUBE_HOME");
   expect(out).not.toContain("LOSOFT_TABE_HOME");
   for (const args of [
@@ -118,6 +123,16 @@ test("help and invalid invocations", async () => {
     expect((await runCli(args)).status).not.toBe(0);
   }
 }, 30_000);
+test.each(["--registry", "--caller"])(
+  "surfaces rejects --full with %s",
+  async (mode) => {
+    expect(await runCli(["surfaces", mode, "--full"])).toEqual({
+      status: 1,
+      out: "",
+      err: `taube: Usage: taube surfaces ${mode}\n`,
+    });
+  },
+);
 test("the version flags print the package version", async () => {
   for (const flag of ["--version", "-V"]) {
     expect(await runCli([flag])).toEqual({

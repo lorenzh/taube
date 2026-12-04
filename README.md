@@ -35,6 +35,8 @@ Run `taube auth check <target>` for any target Taube can dispatch to, for exampl
 
 ## Add an ACP target
 
+Use `--full` if you read `targets[].registry`.
+
 Run `taube surfaces` to discover local adapters. Taube checks PATH, then `~/.<bin>/bin/<bin>`, `~/.local/bin/<bin>` and any absolute or home-relative paths in the registry entry's `x-taube.paths` array. The standard user-directory candidates use `.exe` on Windows. If registry entries share an executable, only the registry ID that matches its name can auto-detect it. Listing inspects files without starting candidates. For example, an installed OpenCode can be probed directly with `taube surfaces opencode --models`.
 
 Each local surface reports `availability` and, when known, `registryVersion` and `installedVersion`. With `installed`, Taube selected a local launcher. An explicit worktree override can name a missing executable. Check `modelError` after a model probe. Resolution errors happen before dispatch registers a session. A launcher that resolves and then fails to spawn can leave a failed record.

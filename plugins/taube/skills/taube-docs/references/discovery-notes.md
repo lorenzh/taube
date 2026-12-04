@@ -2,6 +2,8 @@
 
 `taube surfaces` lists local targets without starting an adapter. Each entry shows the registry launcher name or configured executable in `launcher.command`. The `launcher.onPath` field reports whether that executable is on `PATH`.
 
+The `name` field shows the registry name or falls back to the target ID. If a target has a registry ID, `registryId` shows it even when you use an alias. Use `--full` if you read `targets[].registry`.
+
 The `launcher.source` field shows how dispatch selects its launcher for the directory.
 
 | Source | Meaning |

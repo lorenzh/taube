@@ -99,7 +99,7 @@ jobs:
           # Smoke-test the catalog bundled with the installed CLI offline.
           TAUBE_OFFLINE=1 \
             LOSOFT_TAUBE_HOME="$RUNNER_TEMP/taube-home" \
-            "$smoke/node_modules/.bin/taube" surfaces | jq -e '
+            "$smoke/node_modules/.bin/taube" surfaces --full | jq -e '
               .targets as $targets
               | all(
                   {id: "codex-acp", alias: "codex"},
