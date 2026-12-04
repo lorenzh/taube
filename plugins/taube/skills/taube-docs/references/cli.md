@@ -237,6 +237,16 @@ With `--apply`, Taube also removes permission descriptors for workers it can con
 
 `taube sessions watch` keeps a single command open. By default it watches your own dispatches. It first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. In the continuous watch, a change in status, `acpSessionId`, context window, confirmed model, confirmed effort, or reported model triggers an update. With `--once`, the command returns on the next matching status event. After records are pruned, the watch sends a replacement snapshot. Listing, watching and waiting need only read access. When the observer cannot verify a worker’s process identity, it preserves the recorded state.
 
+With Claude ACP 0.114.0, `/effort` changes the effort inside the running Claude session, but the adapter does not report that change over ACP. The watch and session record keep the last effort the adapter confirmed.
+
+To check this, start `taube sessions watch --dispatcher effort-check` in one terminal. Then run the following command in another terminal using the same Taube home.
+
+```sh
+taube dispatch claude --dispatcher effort-check --effort low --prompt '/effort high'
+```
+
+Claude confirms the change to `high`. In the watch output, the completed session still shows `"effort":"low"` under `session.selection.confirmed`.
+
 Session records from `list`, `watch`, and `wait` include `contextWindow` once an adapter reports valid ACP context usage. The `used` and `size` fields give the current usage and total capacity in tokens. Finished records keep the last reported values.
 
 ```sh
