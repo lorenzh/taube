@@ -1,6 +1,7 @@
+import { realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import {
+  type Adapter,
   executableOnPath,
   parseArgv,
   readAgentConfig,
@@ -14,12 +15,13 @@ import {
   registrationForListing,
   registrations,
 } from "./install.ts";
+import { npmBins } from "./npm-bins.ts";
 import {
-  detectPathAdapter,
+  detectPathAdapters,
   indexPathExecutables,
   type PathAdapter,
 } from "./path-adapter.ts";
-import { object, registryPackage } from "./registry.ts";
+import { distribution, object, registryPackage } from "./registry.ts";
 import {
   bundledProfiles,
   canonical,
@@ -73,6 +75,8 @@ export type Target = {
   installation?: Registration["installation"];
   argv?: [string, ...string[]];
   configError?: string;
+  overlayError?: string;
+  blockedPath?: boolean;
 };
 
 async function configuredTargets(): Promise<Target[]> {
@@ -122,23 +126,101 @@ export async function sessionTargetAliases() {
   return aliases;
 }
 
-async function registryTarget(
+function registryManifest(
+  index: RegistryIndex,
+  { id, manifest }: Registration,
+) {
+  return manifest ? index.registered(manifest) : index.agents.get(id);
+}
+
+function exactExecutableId(id: string, name: string) {
+  return name.replace(/\.exe$/i, "").toLowerCase() === id;
+}
+
+async function pathDetections(
+  index: RegistryIndex,
+  records: Registration[],
+  forListing: boolean,
+  only?: string,
+) {
+  const manifests = new Map(index.agents);
+  function addRegistration(record: Registration) {
+    if (explicitOverlayArgv(record.id, index)) return;
+    const manifest = registryManifest(index, record);
+    if (manifest) manifests.set(record.id, manifest);
+  }
+  for (const record of records) addRegistration(record);
+  const detectable = (entry: RegistryEntry) =>
+    !entry["x-taube"]?.argv && !index.errors.has(entry.id);
+  const bins = await npmBins(
+    [...manifests.values()].filter(detectable),
+    forListing,
+  );
+  let lookup: Awaited<ReturnType<typeof indexPathExecutables>> | undefined;
+  const candidates = new Map<string, PathAdapter[]>();
+  async function detect(id: string) {
+    const entry = manifests.get(id);
+    if (!entry || !detectable(entry)) return;
+    candidates.set(id, await detectPathAdapters(entry, bins, lookup));
+  }
+  if (only) {
+    await detect(only);
+    const first = candidates.get(only)?.[0];
+    if (!first) return () => ({});
+    if (exactExecutableId(only, first.name)) return () => ({ detected: first });
+    for (const record of await registrations()) {
+      if (record.id !== only) addRegistration(record);
+    }
+  }
+  lookup = await indexPathExecutables();
+  await Promise.all(
+    [...manifests.keys()].filter((id) => id !== only).map(detect),
+  );
+  // Count claims by real executable so symlinked launchers cannot hide collisions.
+  const commands = new Set(
+    [...candidates.values()].flat().map(({ command }) => command),
+  );
+  const resolved = new Map(
+    await Promise.all(
+      [...commands].map(
+        async (command) =>
+          [command, await realpath(command).catch(() => command)] as const,
+      ),
+    ),
+  );
+  const owners = new Map<string, Set<string>>();
+  for (const [id, adapters] of candidates) {
+    for (const { command } of adapters) {
+      const executable = resolved.get(command) ?? command;
+      const ids = owners.get(executable) ?? new Set<string>();
+      ids.add(id);
+      owners.set(executable, ids);
+    }
+  }
+  return (id: string) => {
+    const choices = candidates.get(id);
+    const detected = choices?.find(
+      ({ command, name }) =>
+        owners.get(resolved.get(command) ?? command)?.size === 1 ||
+        exactExecutableId(id, name),
+    );
+    return { detected, blockedPath: !detected && Boolean(choices?.length) };
+  };
+}
+
+function registryTarget(
   index: RegistryIndex,
   { id, manifest: registered, installation, configError }: Registration,
   typedId?: string,
-  lookup?: Awaited<ReturnType<typeof indexPathExecutables>>,
-): Promise<Target> {
+  path: Pick<Target, "detected" | "blockedPath"> = {},
+): Target {
   const compat: Target | undefined = builtinTargets.find(
     (t) => t.registryId === id,
   );
-  const manifest = registered
-    ? index.registered(registered)
-    : index.agents.get(id);
+  const manifest = registryManifest(index, { id, manifest: registered });
   const argv = manifest?.["x-taube"]?.argv;
   const profiles =
     manifest?.["x-taube"]?.profiles ?? (compat && bundledProfiles(id));
-  const detected =
-    manifest && !argv ? await detectPathAdapter(manifest, lookup) : undefined;
   return {
     ...compat,
     legacyNpx:
@@ -151,9 +233,14 @@ async function registryTarget(
     manifest,
     installation,
     configError: index.errors.get(id) ?? configError,
-    detected,
+    overlayError: compat && index.errors.get(compat.id),
+    ...path,
     argv,
-    launcher: argv?.[0] ?? detected?.name ?? compat?.launcher ?? id,
+    launcher:
+      argv?.[0] ??
+      (path.detected?.onPath ? path.detected.name : path.detected?.command) ??
+      compat?.launcher ??
+      id,
   };
 }
 
@@ -219,9 +306,41 @@ export async function findTarget(
     index.agents.has(registryId) ||
     index.errors.has(registryId) ||
     builtinTargets.some((t) => t.registryId === registryId)
-  )
-    return registryTarget(index, selected ?? { id: registryId }, id);
+  ) {
+    const record = selected ?? { id: registryId };
+    const detect = await pathDetections(
+      index,
+      [record],
+      forListing,
+      registryId,
+    );
+    return registryTarget(index, record, id, detect(registryId));
+  }
   if (required) throw unknownTarget(id, index);
+}
+
+function availability(
+  target: Target,
+  source: Adapter["source"] | "unavailable",
+) {
+  if (source !== "unavailable" && source !== "pinned-npx") return "installed";
+  if (source === "pinned-npx") return "npx";
+  const { manifest } = target;
+  if (manifest && !target.configError) {
+    let platformSupported = false;
+    for (const kind of ["npx", "uvx", "binary"] as const) {
+      try {
+        if (kind === "binary") distribution(manifest, kind);
+        else registryPackage(manifest, kind);
+        platformSupported = true;
+        if (kind !== "binary" && executableOnPath(kind, true)) return kind;
+      } catch {
+        // This distribution is absent or unusable on the host.
+      }
+    }
+    if (!platformSupported) return "unsupported-platform";
+  }
+  return "install-required";
 }
 
 export async function surfaces(probe?: {
@@ -241,7 +360,7 @@ export async function surfaces(probe?: {
       configuredTargets(),
     ]);
     registryWarning = index.warning;
-    const lookup = index.agents.size ? await indexPathExecutables() : undefined;
+    const detect = await pathDetections(index, records, true);
     const legacy = new Map<string, Registration>(
       builtinTargets.map((t) => [t.registryId, { id: t.registryId }]),
     );
@@ -249,44 +368,27 @@ export async function surfaces(probe?: {
       if (!explicitOverlayArgv(record.id, index)) legacy.set(record.id, record);
     }
     for (const id of index.errors.keys()) {
-      if (!legacy.has(id)) legacy.set(id, { id });
+      if (!legacy.has(id) && !builtinTargets.some((target) => target.id === id))
+        legacy.set(id, { id });
     }
     for (const record of legacy.values()) {
-      const target = await registryTarget(index, record, undefined, lookup);
+      const target = registryTarget(
+        index,
+        record,
+        undefined,
+        detect(record.id),
+      );
       selected.set(target.id, target);
     }
     for (const target of configured) {
       if (!explicitOverlayArgv(target.id, index))
         selected.set(target.id, target);
     }
-    const available = await Promise.all(
-      [...index.agents.values()].map(async ({ id }) => {
-        if (legacy.has(id) || selected.has(id)) return;
-        const target = await registryTarget(index, { id }, undefined, lookup);
-        if (target.detected || target.argv || index.userEntries.has(id))
-          return target;
-      }),
-    );
-    const discovered = available
-      .filter((target) => target !== undefined)
-      .sort(
-        (a, b) =>
-          Number(b.id === b.detected?.name) - Number(a.id === a.detected?.name),
-      );
-    for (const target of discovered) {
-      // The registry can publish two IDs for the same installed distribution.
-      const duplicate =
-        !selected.has(target.id) &&
-        target.detected &&
-        [...selected.values()].some(
-          (existing) =>
-            existing.detected?.command === target.detected?.command &&
-            isDeepStrictEqual(
-              existing.manifest?.distribution,
-              target.manifest?.distribution,
-            ),
-        );
-      if (!duplicate) selected.set(target.id, target);
+    for (const id of index.agents.keys()) {
+      if (legacy.has(id) || selected.has(id)) continue;
+      const target = registryTarget(index, { id }, undefined, detect(id));
+      if (target.detected || target.argv || index.userEntries.has(id))
+        selected.set(target.id, target);
     }
   }
   const entries = await Promise.all(
@@ -298,9 +400,12 @@ export async function surfaces(probe?: {
         launcher,
       } = target;
       const onPath =
-        target.argv || target.pathArgs
-          ? Boolean(executableOnPath(launcher, true))
-          : Boolean(target.detected);
+        target.detected?.onPath ??
+        Boolean(
+          !target.blockedPath &&
+            (target.argv || target.pathArgs) &&
+            executableOnPath(launcher, true),
+        );
       const auth = await readAuth(id, target.registryId);
       const { source, ...models } = discovery
         ? await discovery.discoverModels(target, cwd, probe?.signal)
@@ -316,7 +421,27 @@ export async function surfaces(probe?: {
         profile,
         effortOption,
         ...(target.manifest && { registry: target.manifest }),
-        launcher: { command: launcher, onPath, source },
+        launcher: {
+          command: launcher,
+          onPath,
+          source,
+          ...(source === "path" && {
+            verified: target.detected?.verified ?? false,
+          }),
+        },
+        availability: availability(target, source),
+        ...(target.manifest && { registryVersion: target.manifest.version }),
+        ...(discovery &&
+          source === "path" &&
+          target.detected?.installedVersion && {
+            installedVersion: target.detected.installedVersion,
+          }),
+        ...(discovery &&
+          source === "registry-install" &&
+          target.installation?.version && {
+            installedVersion: target.installation.version,
+          }),
+        ...(target.overlayError && { overlayError: target.overlayError }),
         ...(target.configError && { configError: target.configError }),
         ...auth,
         ...models,

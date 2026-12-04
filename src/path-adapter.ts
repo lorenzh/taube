@@ -1,4 +1,5 @@
 import { readdir, readFile, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
 import {
   basename,
   delimiter,
@@ -13,16 +14,18 @@ import { executableOnPath } from "./adapter.ts";
 import {
   binaryMember,
   distribution,
-  type Manifest,
   object,
   registryPackage,
 } from "./registry.ts";
+import type { RegistryEntry } from "./registry-overlay.ts";
 
 export type PathAdapter = {
   name: string;
   command: string;
   args: string[];
   env: Record<string, string>;
+  verified: boolean;
+  onPath: boolean;
   installedVersion?: string;
 };
 
@@ -80,7 +83,11 @@ export function packageBin(name: string, bins: unknown) {
     return { name: choice[0], file: choice[1] };
 }
 
-async function npmLauncher(entry: Manifest, lookup: LookupExecutable) {
+async function npmLauncher(
+  entry: RegistryEntry,
+  lookup: LookupExecutable,
+  publishedBin?: string,
+) {
   const { name } = registryPackage(entry, "npx");
   const roots = new Set<string>();
   for (const dir of (process.env.PATH ?? "")
@@ -94,10 +101,11 @@ async function npmLauncher(entry: Manifest, lookup: LookupExecutable) {
       roots.add(join(dir, "node_modules", name));
   }
   // Also recognize symlinked package managers and manual bin links.
-  for (const candidate of new Set([entry.id, basename(name)])) {
+  for (const candidate of new Set([publishedBin ?? basename(name), entry.id])) {
     const file = lookup(candidate);
     if (!file) continue;
-    const dest = await realpath(file);
+    const dest = await realpath(file).catch(() => undefined);
+    if (!dest) continue;
     for (let dir = dirname(dest); dirname(dir) !== dir; dir = dirname(dir))
       if (basename(dir) === basename(name)) roots.add(dir);
   }
@@ -108,7 +116,7 @@ async function npmLauncher(entry: Manifest, lookup: LookupExecutable) {
       );
       if (pkg.name !== name || typeof pkg.version !== "string") continue;
       const bin = packageBin(name, pkg.bin);
-      if (!bin) continue;
+      if (!bin || (publishedBin && bin.name !== publishedBin)) continue;
       const command = lookup(bin.name);
       if (!command || /\.(bat|cmd)$/i.test(command)) continue;
       const declared = await realpath(resolve(root, bin.file));
@@ -126,6 +134,8 @@ async function npmLauncher(entry: Manifest, lookup: LookupExecutable) {
         command,
         args,
         env,
+        verified: true,
+        onPath: true,
         installedVersion: pkg.version,
       };
     } catch {
@@ -134,7 +144,7 @@ async function npmLauncher(entry: Manifest, lookup: LookupExecutable) {
   }
 }
 
-async function uvLauncher(entry: Manifest, lookup: LookupExecutable) {
+async function uvLauncher(entry: RegistryEntry, lookup: LookupExecutable) {
   const { name } = registryPackage(entry, "uvx");
   // uvx runs the package's same-named console script by default. Confirm
   // ownership via the installed wheel's RECORD inside that virtualenv.
@@ -174,60 +184,154 @@ async function uvLauncher(entry: Manifest, lookup: LookupExecutable) {
       )
         continue;
       const { args, env } = distribution(entry, "uvx");
-      return { name, command, args, env, installedVersion: version };
+      return {
+        name,
+        command,
+        args,
+        env,
+        verified: true,
+        onPath: true,
+        installedVersion: version,
+      };
     }
   }
 }
 
-export async function detectPathAdapter(
-  entry: Manifest,
+function binaryLauncher(entry: RegistryEntry) {
+  const { value, args, env } = distribution(entry, "binary");
+  const name = basename(binaryMember(value.cmd));
+  const stem = name.replace(/\.exe$/i, "");
+  // A general CLI needs an ACP invocation and a recognizable command name.
+  const dedicated = stem !== "acp" && /(^|[-_])acp($|[-_])/i.test(stem);
+  const named =
+    stem === entry.id ||
+    entry.id.startsWith(`${stem}-`) ||
+    stem.startsWith(`${entry.id}-`) ||
+    stem.toLowerCase() === entry.name.toLowerCase();
+  // Interpreters and archive-relative arguments require the original archive.
+  const runtime =
+    /^(?:node|bunx?|deno|npm|npx|uvx?|python(?:[0-9.]+)?|sh|bash|env|cmd|pwsh|powershell)$/i.test(
+      stem,
+    );
+  const usesArchivePath = args.some((arg) => /(?:^|=)\.{1,2}[/\\]/.test(arg));
+  if (safeName(name) && !runtime && !usesArchivePath) {
+    const hasArgs = args.some((arg) => arg.trim().length > 0);
+    if (dedicated || hasArgs)
+      return { name, args, env, auto: dedicated || named };
+  }
+}
+
+function nativeCommand(command: string | undefined) {
+  return command && !/\.(bat|cmd)$/i.test(command) ? command : undefined;
+}
+
+function userCommands(home: string, name: string) {
+  const bin = name.replace(/\.exe$/i, "");
+  const executable = process.platform === "win32" ? `${bin}.exe` : name;
+  return [
+    join(home, `.${bin}`, "bin", executable),
+    join(home, ".local", "bin", executable),
+  ];
+}
+
+export async function detectPathAdapters(
+  entry: RegistryEntry,
+  bins: Record<string, unknown>,
   lookup = lookupOnPath,
-): Promise<PathAdapter | undefined> {
+): Promise<PathAdapter[]> {
+  const onPath: PathAdapter[] = [];
+  const offPath: PathAdapter[] = [];
+  const home =
+    (process.platform === "win32"
+      ? process.env.USERPROFILE
+      : process.env.HOME) || homedir();
+  type LaunchFields = Pick<PathAdapter, "args" | "env">;
+  let overlayLaunch: LaunchFields | undefined;
+  function findOffPath(path: string, launch: LaunchFields) {
+    const file = /^~[/\\]/.test(path) ? resolve(home, path.slice(2)) : path;
+    if (!isAbsolute(file)) return;
+    const command = nativeCommand(executableOnPath(file, true));
+    if (command)
+      offPath.push({
+        ...launch,
+        name: basename(command),
+        command,
+        verified: false,
+        onPath: false,
+      });
+  }
+  function findInHome(launch: LaunchFields, name?: string) {
+    overlayLaunch ??= launch;
+    if (name) {
+      for (const path of userCommands(home, name)) findOffPath(path, launch);
+    }
+  }
+
   if (entry.distribution.binary) {
     try {
-      const { value, args, env } = distribution(entry, "binary");
-      const name = basename(binaryMember(value.cmd));
-      const stem = name.replace(/\.exe$/i, "");
-      // A general CLI needs an ACP invocation. A bundled helper called e.g.
-      // "cli" gives too little evidence to identify a system PATH executable.
-      const dedicated = stem !== "acp" && /(^|[-_])acp($|[-_])/i.test(stem);
-      const named =
-        stem === entry.id ||
-        entry.id.startsWith(`${stem}-`) ||
-        stem.toLowerCase() === entry.name.toLowerCase();
-      // Bundled interpreters and package runners do not identify their payload
-      // when found on the system PATH.
-      const runtime =
-        /^(?:node|bunx?|deno|npm|npx|uvx?|python(?:[0-9.]+)?|sh|bash|env|cmd|pwsh|powershell)$/i.test(
-          stem,
-        );
-      const usesArchivePath = args.some((arg) =>
-        /(?:^|=)\.{1,2}[/\\]/.test(arg),
-      );
-      if (
-        safeName(name) &&
-        !runtime &&
-        !usesArchivePath &&
-        (dedicated || (named && args.some((arg) => arg.trim().length > 0)))
-      ) {
-        const command = lookup(name);
-        if (command && !/\.(bat|cmd)$/i.test(command))
-          return { name, command, args, env };
+      const launch = binaryLauncher(entry);
+      if (launch) {
+        const { name, args, env, auto } = launch;
+        const command = auto ? nativeCommand(lookup(name)) : undefined;
+        if (command)
+          onPath.push({
+            name,
+            args,
+            env,
+            command,
+            verified: true,
+            onPath: true,
+          });
+        findInHome({ args, env }, auto ? name : undefined);
       }
     } catch {
-      /* Another distribution may be usable on this host. */
+      // Another distribution may be usable on this host.
     }
   }
-  for (const kind of ["npx", "uvx"] as const) {
-    if (!entry.distribution[kind]) continue;
+  if (entry.distribution.npx) {
     try {
-      const found =
-        kind === "npx"
-          ? await npmLauncher(entry, lookup)
-          : await uvLauncher(entry, lookup);
-      if (found) return found;
+      const { name, version } = registryPackage(entry, "npx");
+      const bin = version
+        ? packageBin(name, bins[`${name}@${version}`])?.name
+        : undefined;
+      const owned =
+        !version || bin ? await npmLauncher(entry, lookup, bin) : undefined;
+      if (owned) onPath.push(owned);
+      const launch = distribution(entry, "npx");
+      if (bin && bin !== owned?.name) {
+        const command = nativeCommand(lookup(bin));
+        const dest =
+          command && (await realpath(command).catch(() => undefined));
+        // An executable belonging to another npm package cannot stand in for this one.
+        if (command && dest && !dest.split(sep).includes("node_modules"))
+          onPath.push({
+            name: bin,
+            args: launch.args,
+            env: launch.env,
+            command,
+            verified: false,
+            onPath: true,
+          });
+      }
+      findInHome({ args: launch.args, env: launch.env }, bin ?? owned?.name);
     } catch {
-      /* Incomplete metadata cannot identify a PATH adapter. */
+      // Incomplete metadata cannot identify a PATH adapter.
     }
   }
+  if (entry.distribution.uvx) {
+    try {
+      const { name } = registryPackage(entry, "uvx");
+      const { args, env } = distribution(entry, "uvx");
+      const owned = await uvLauncher(entry, lookup).catch(() => undefined);
+      if (owned) onPath.push(owned);
+      findInHome({ args, env }, name);
+    } catch {
+      // Incomplete metadata cannot identify a PATH adapter.
+    }
+  }
+  if (overlayLaunch) {
+    for (const path of entry["x-taube"]?.paths ?? [])
+      findOffPath(path, overlayLaunch);
+  }
+  return [...onPath, ...offPath];
 }

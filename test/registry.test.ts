@@ -59,6 +59,8 @@ beforeEach(async () => {
   process.env.TAUBE_OFFLINE = "1";
   process.env.TAUBE_REGISTRY_FILE = file;
   process.env.LOSOFT_TAUBE_HOME = dir;
+  process.env.HOME = dir;
+  process.env.USERPROFILE = dir;
   await index(fixture);
 });
 afterEach(async () => {
@@ -66,6 +68,8 @@ afterEach(async () => {
     "TAUBE_REGISTRY_FILE",
     "TAUBE_OFFLINE",
     "LOSOFT_TAUBE_HOME",
+    "HOME",
+    "USERPROFILE",
     "PATH",
     "npm_config_registry",
     "npm_config_cache",
@@ -321,6 +325,7 @@ test("an expired catalog refresh leaves registered and installed adapters pinned
     expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
       "http://127.0.0.1/fixture.exe",
       "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
+      "https://registry.npmjs.org/example-acp/1.2.3",
     ]);
   } finally {
     fetch.mockRestore();
@@ -428,7 +433,7 @@ test.skipIf(process.platform === "win32")(
 );
 
 test.skipIf(process.platform === "win32")(
-  "local listing prefers the executable ID over an identical registry alias",
+  "a shared executable resolves only for the matching registry ID",
   async () => {
     const entry = {
       ...fixture,
@@ -437,8 +442,26 @@ test.skipIf(process.platform === "win32")(
         binary: { [platformKey()]: { cmd: "./tool", args: ["acp"] } },
       },
     };
-    const alias = { ...entry, id: "tool-legacy" };
-    await index(alias, entry);
+    const alias = {
+      ...entry,
+      id: "tool-legacy",
+      distribution: {
+        binary: { [platformKey()]: { cmd: "./tool", args: ["--other"] } },
+      },
+    };
+    const npm = {
+      ...fixture,
+      id: "tool-from-npm",
+      distribution: { npx: { package: "fixture-tool@1.2.3" } },
+    };
+    await index(alias, npm, entry);
+    await mkdir(join(dir, "cache"));
+    await writeFile(
+      join(dir, "cache", "npm-bins.json"),
+      JSON.stringify({
+        "fixture-tool@1.2.3": { tool: "entry" },
+      }),
+    );
     await symlink(process.execPath, join(dir, "tool"));
     process.env.PATH = dir;
 
@@ -446,13 +469,18 @@ test.skipIf(process.platform === "win32")(
       t.id.startsWith("tool"),
     );
     expect(local.map((t) => t.id)).toEqual(["tool"]);
-    expect((await findTarget(alias.id))?.detected?.args).toEqual(["acp"]);
+    expect((await findTarget(entry.id))?.detected?.args).toEqual(["acp"]);
+    expect((await findTarget(alias.id))?.detected).toBeUndefined();
+    expect((await findTarget(npm.id))?.detected).toBeUndefined();
 
     await addAdapter(alias);
     const explicit = (await surfaces()).targets.filter((t) =>
       t.id.startsWith("tool"),
     );
-    expect(explicit.map((t) => t.id)).toEqual([alias.id]);
+    expect(explicit.map((t) => [t.id, t.availability])).toEqual([
+      [alias.id, "install-required"],
+      [entry.id, "installed"],
+    ]);
   },
 );
 
@@ -686,6 +714,8 @@ test.skipIf(process.platform === "win32")(
     const opencode = binary("opencode", { cmd: "./opencode", args: ["acp"] });
     await index(
       opencode,
+      binary("cursor", { cmd: "./dist-package/cursor-agent", args: ["acp"] }),
+      binary("batch-acp", { cmd: "./batch-acp.cmd", args: ["acp"] }),
       binary("no-command", { args: ["acp"] }),
       binary("node-acp", { cmd: "./node", args: ["-e", "some code"] }),
       binary("sidecar-acp", { cmd: "./sidecar-acp", args: ["./bundled.js"] }),
@@ -700,6 +730,8 @@ test.skipIf(process.platform === "win32")(
       { mode: 0o755 },
     );
     for (const name of [
+      "cursor-agent",
+      "batch-acp.cmd",
       "no-command",
       "node",
       "sidecar-acp",
@@ -720,11 +752,13 @@ test.skipIf(process.platform === "win32")(
       "claude",
       "grok",
       "opencode",
+      "cursor",
     ]);
     expect(local.targets[3].launcher).toEqual({
       command: "opencode",
       source: "path",
       onPath: true,
+      verified: true,
     });
     for (const path of ["invoked", "wrong-launch", "adapters"])
       expect(await readdir(dir)).not.toContain(path);
@@ -794,7 +828,13 @@ test.skipIf(process.platform === "win32")(
       "npm-id",
     ]);
     expect(local.targets[3]).toMatchObject({
-      launcher: { command: "different-launcher", source: "path" },
+      launcher: {
+        command: "different-launcher",
+        source: "path",
+        verified: true,
+      },
+      availability: "installed",
+      registryVersion: "1.2.3",
       installedVersion: "0.8.0",
     });
     const target = await findTarget(entry.id);
@@ -859,6 +899,7 @@ test.skipIf(process.platform === "win32")(
       command: join(dir, "py-tool"),
       args: ["serve"],
       installedVersion: "1.0.0",
+      verified: true,
     });
     const other = join(bin, "other-command");
     await writeFile(other, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
@@ -925,6 +966,13 @@ test.skipIf(process.platform === "win32")(
       { mode: 0o755 },
     );
     await symlink(join(packageRoot, "runner"), join(dir, selected.id));
+    await mkdir(join(dir, "cache"));
+    await writeFile(
+      join(dir, "cache", "npm-bins.json"),
+      JSON.stringify({
+        [`${selected.id}@${selected.version}`]: { [selected.id]: "runner" },
+      }),
+    );
     expect(await readdir(join(dir, "adapters"))).toEqual([selected.id]);
     expect(await readdir(join(dir, "adapters", selected.id))).toEqual([
       "active.json",
@@ -1367,6 +1415,12 @@ test("malformed overlay entries are isolated and unreadable files produce a list
     { id: "../private" },
     {
       ...fixture,
+      id: "invalid-path",
+      license_url: "https://example.com/license",
+      "x-taube": { paths: ["relative"] },
+    },
+    {
+      ...fixture,
       id: "healthy",
       license_url: "https://example.com/license",
       "x-taube": { argv: [process.execPath] },
@@ -1374,7 +1428,12 @@ test("malformed overlay entries are isolated and unreadable files produce a list
   );
   const list = await surfaces();
   expect(list.registryWarning).toContain("position 4");
-  for (const id of [fixture.id, "partial-without-base", "invalid-full"]) {
+  for (const id of [
+    fixture.id,
+    "partial-without-base",
+    "invalid-full",
+    "invalid-path",
+  ]) {
     expect(list.targets.find((target) => target.id === id)).toMatchObject({
       launcher: { source: "unavailable" },
       configError: `Invalid registry overlay entry for ${id}.`,
@@ -1515,3 +1574,283 @@ test("overlay IDs cannot shadow bundled or user aliases in either entry order", 
     );
   }
 });
+
+test.skipIf(process.platform === "win32")(
+  "only listing fetches npm bin maps and dispatch reuses the cached default bin",
+  async () => {
+    const entry = {
+      ...fixture,
+      distribution: {
+        npx: {
+          package: "@fixture/different@1.2.3",
+          args: ["--acp", "$literal"],
+        },
+      },
+    };
+    await index(entry);
+    process.env.PATH = dir;
+    delete process.env.TAUBE_OFFLINE;
+    const command = join(dir, "published-bin");
+    await writeFile(command, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const fetch = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        Response.json({
+          name: "@fixture/different",
+          version: "1.2.3",
+          bin: { "published-bin": "entry", "other-name": "entry" },
+        }),
+      )
+      .mockRejectedValue(new Error("unexpected request"));
+    try {
+      expect((await findTarget(entry.id))?.detected).toBeUndefined();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(
+        (await surfaces()).targets.find(({ id }) => id === entry.id),
+      ).toMatchObject({
+        availability: "installed",
+        registryVersion: entry.version,
+        launcher: {
+          command: "published-bin",
+          onPath: true,
+          source: "path",
+          verified: false,
+        },
+      });
+      const path = join(dir, "cache", "npm-bins.json");
+      expect(JSON.parse(await readFile(path, "utf8"))).toEqual({
+        "@fixture/different@1.2.3": {
+          "published-bin": "entry",
+          "other-name": "entry",
+        },
+      });
+      await utimes(path, 1, 1);
+      const target = await findTarget(entry.id, { required: true });
+      if (!target) throw new Error("Missing npm target");
+      expect(await resolveAdapter(target, dir)).toMatchObject({
+        source: "path",
+        command,
+        args: ["--acp", "$literal"],
+        verified: false,
+      });
+      const root = join(dir, "lib", "node_modules", "@fixture", "different");
+      const bin = join(dir, "bin");
+      await mkdir(root, { recursive: true });
+      await mkdir(bin);
+      await writeFile(
+        join(root, "package.json"),
+        JSON.stringify({
+          name: "@fixture/different",
+          version: "1.0.0",
+          bin: { "published-bin": "entry" },
+        }),
+      );
+      await writeFile(join(root, "entry"), "#!/bin/sh\nexit 1\n", {
+        mode: 0o755,
+      });
+      await symlink(join(root, "entry"), join(bin, "published-bin"));
+      process.env.PATH = bin;
+      expect((await findTarget(entry.id))?.detected).toMatchObject({
+        command: join(bin, "published-bin"),
+        installedVersion: "1.0.0",
+        verified: true,
+      });
+      await surfaces();
+      expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+        "https://registry.npmjs.org/%40fixture%2Fdifferent/1.2.3",
+      ]);
+    } finally {
+      fetch.mockRestore();
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "finds Grok and other user-directory launchers off PATH without executing them",
+  async () => {
+    const grok = snapshot.agents.find(({ id }) => id === "grok-build");
+    if (!grok) throw new Error("Missing Grok snapshot");
+    const binary = (id: string) => ({
+      ...fixture,
+      id,
+      distribution: {
+        binary: { [platformKey()]: { cmd: id, args: ["acp"] } },
+      },
+    });
+    const commands = [
+      ["grok", ".grok/bin/grok"],
+      ["local-tool", ".local/bin/local-tool"],
+      ["tilde-tool", "my-tools/tilde"],
+      ["absolute-tool", "my-tools/absolute"],
+    ];
+    await index(grok, ...commands.slice(1).map(([id]) => binary(id)));
+    await userOverlay(
+      { id: "tilde-tool", "x-taube": { paths: ["~/my-tools/tilde"] } },
+      {
+        id: "absolute-tool",
+        "x-taube": { paths: [join(dir, "my-tools/absolute")] },
+      },
+    );
+    await mkdir(join(dir, ".grok", "bin"), { recursive: true });
+    await mkdir(join(dir, ".local", "bin"), { recursive: true });
+    await mkdir(join(dir, "my-tools"));
+    for (const [, path] of commands)
+      await writeFile(
+        join(dir, path),
+        "#!/bin/sh\necho launched > unexpected\n",
+        { mode: 0o755 },
+      );
+    process.env.PATH = dir;
+    const local = (await surfaces()).targets;
+    for (const [id, path] of commands) {
+      expect(local.find((target) => target.id === id)).toMatchObject({
+        availability: "installed",
+        launcher: {
+          command: join(dir, path),
+          source: "path",
+          onPath: false,
+          verified: false,
+        },
+      });
+      const target = await findTarget(id, { required: true });
+      if (!target) throw new Error(`Missing ${id}`);
+      expect(await resolveAdapter(target, dir)).toMatchObject({
+        command: join(dir, path),
+        args: id === "grok" ? ["agent", "stdio"] : ["acp"],
+        verified: false,
+      });
+    }
+    await writeFile(join(dir, "grok"), "", { mode: 0o755 });
+    expect((await findTarget("grok"))?.detected).toMatchObject({
+      command: join(dir, "grok"),
+      args: ["agent", "stdio"],
+      onPath: true,
+      verified: false,
+    });
+    expect(await readdir(dir)).not.toContain("unexpected");
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "reports runner, missing install and unsupported-platform availability without starting a runner",
+  async () => {
+    const python = {
+      ...fixture,
+      id: "python",
+      distribution: { uvx: { package: "python-fixture==1.2.3" } },
+    };
+    const binary = (id: string, platform: string) => ({
+      ...fixture,
+      id,
+      distribution: { binary: { [platform]: { cmd: id, args: ["acp"] } } },
+    });
+    const entries = [
+      fixture,
+      python,
+      binary("supported", platformKey()),
+      binary(
+        "foreign",
+        platformKey() === "darwin-aarch64" ? "linux-x86_64" : "darwin-aarch64",
+      ),
+    ];
+    await index(...entries);
+    for (const entry of entries) await addAdapter(entry);
+    for (const runner of ["npx", "uvx"])
+      await writeFile(
+        join(dir, runner),
+        "#!/bin/sh\necho launched > unexpected\n",
+        { mode: 0o755 },
+      );
+    process.env.PATH = dir;
+    const local = (await surfaces()).targets;
+    for (const [i, status] of [
+      "npx",
+      "uvx",
+      "install-required",
+      "unsupported-platform",
+    ].entries())
+      expect(local.find(({ id }) => id === entries[i].id)).toMatchObject({
+        availability: status,
+        registryVersion: fixture.version,
+        launcher: { source: "unavailable" },
+      });
+    await rm(join(dir, "uvx"));
+    expect(
+      (await surfaces()).targets.find(({ id }) => id === python.id)
+        ?.availability,
+    ).toBe("install-required");
+    expect(await readdir(dir)).not.toContain("unexpected");
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "a rejected reserved overlay reports its error on the working Codex surface",
+  async () => {
+    const codex = {
+      ...fixture,
+      id: "codex-acp",
+      distribution: {
+        binary: { [platformKey()]: { cmd: "codex-acp", args: ["catalog"] } },
+      },
+    };
+    await index(codex);
+    await userOverlay({ id: "codex", "x-taube": { argv: ["invalid"] } });
+    process.env.PATH = dir;
+    await writeFile(
+      join(dir, "codex-acp"),
+      `#!${process.execPath}\nimport ${JSON.stringify(peer)};\n`,
+      { mode: 0o755 },
+    );
+    const listed = (await invoke("surfaces")).targets.filter(
+      ({ id }: { id: string }) => id === "codex",
+    );
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toMatchObject({
+      overlayError: "Invalid registry overlay entry for codex.",
+      availability: "installed",
+      launcher: { source: "path", command: "codex-acp" },
+    });
+    expect(listed[0].configError).toBeUndefined();
+    const result = await invoke(
+      "dispatch",
+      "codex",
+      "--prompt",
+      "overlay regression",
+      "--output",
+      "json",
+    );
+    expect(result.text).toBe("overlay regression");
+  },
+  15000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "reports the failing PATH candidate and argv overrides without trying the pinned fallback",
+  async () => {
+    await index({
+      ...fixture,
+      id: "codex-acp",
+      distribution: {
+        binary: { [platformKey()]: { cmd: "codex-acp" } },
+      },
+    });
+    process.env.PATH = dir;
+    const command = join(dir, "codex-acp");
+    await writeFile(command, "#!/bin/sh\nexit 17\n", { mode: 0o755 });
+    await writeFile(join(dir, "npx"), "#!/bin/sh\necho launched > fallback\n", {
+      mode: 0o755,
+    });
+    const result = await runCli("dispatch", "codex", "--prompt", "initialize");
+    expect(result.status).toBe(1);
+    expect(result.err).toContain(`ACP initialize failed for ${command}`);
+    expect(result.err).toContain("agents.codex.argv in .acpxrc.json");
+    expect(result.err).toContain("x-taube.argv");
+    const model = await invoke("surfaces", "codex", "--models");
+    expect(model.targets[0].modelError).toContain(
+      `ACP initialize failed for ${command}`,
+    );
+    const auth = await runCli("auth", "check", "codex");
+    expect(auth.err).toContain(`ACP initialize failed for ${command}`);
+    expect(await readdir(dir)).not.toContain("fallback");
+  },
+  30000,
+);

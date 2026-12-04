@@ -35,7 +35,9 @@ Run `taube auth check <target>` for any target Taube can dispatch to, for exampl
 
 ## Add an ACP target
 
-Run `taube surfaces` to discover local adapters, including registry launchers already on PATH. Listing inspects files without starting candidates. For example, an installed OpenCode can be probed directly with `taube surfaces opencode --models`.
+Run `taube surfaces` to discover local adapters. Taube checks PATH, then `~/.<bin>/bin/<bin>`, `~/.local/bin/<bin>` and any absolute or home-relative paths in the registry entry's `x-taube.paths` array. The standard user-directory candidates use `.exe` on Windows. If registry entries share an executable, only the registry ID that matches its name can auto-detect it. Listing inspects files without starting candidates. For example, an installed OpenCode can be probed directly with `taube surfaces opencode --models`.
+
+Each local surface reports `availability` and, when known, `registryVersion` and `installedVersion`. The values are `installed` for a usable local launcher, `npx` or `uvx` when a registry distribution has its download runner on PATH, `install-required` when a local install or runner is needed, and `unsupported-platform` when the entry has no distribution for the host. Runner availability describes how the distribution is obtained. Generic npx and uvx launch support is a separate step. `launcher.verified` is false for off-PATH discoveries and standalone executables matched to an npm bin name. If a candidate fails ACP initialization, Taube reports its path and the launcher override settings.
 
 If an adapter receipt is malformed, `surfaces` and `surfaces --models` still list the targets and exit successfully. The affected entry has `launcher.source` set to `"unavailable"` and a `configError` describing the receipt problem.
 
@@ -43,7 +45,9 @@ Run `taube surfaces --registry` to browse the full stable ACP Registry. Run `tau
 
 Registry listings and commands that select an entry refresh the local registry cache after one hour. On refresh failure, Taube reuses any stale cache and waits five minutes before trying again. `taube surfaces --registry` includes the refresh warning in its output. Dispatch and session follow-ups use cached entries at any age and fill missing IDs from the bundled snapshot. These lookups work offline.
 
-To update the bundled registry, run `bun run registry:snapshot` and include `src/registry-snapshot.json` in the change. The script replaces the snapshot after a successful, validated download. `bun run build` embeds the checked-in snapshot and overlay in the packaged CLI and works offline.
+Listing uses the published npm manifest to identify each exact package version's default executable. It fetches missing bin maps with a short deadline and caches successful results indefinitely in `cache/npm-bins.json` under the Taube home. Dispatch uses the bundled and cached bin maps for pinned npm distributions. A local npm manifest can verify ownership and provide the installed version.
+
+To update the bundled registry, run `bun run registry:snapshot` and include both `src/registry-snapshot.json` and `src/npm-bins.json` in the change. The script downloads the registry and its pinned npm bin maps together. `bun run build` embeds the checked-in data and overlay and works offline.
 
 | Alias | Registry ID |
 | --- | --- |
@@ -78,7 +82,7 @@ Save user overrides in `registry.json` under `taube --print-home`, normally `~/.
 ]
 ```
 
-Use a literal argument array for `x-taube.argv`. Its first entry must be an absolute executable path or a command on `PATH`. The legacy aliases `codex`, `claude` and `grok` always resolve. An overlay entry ID cannot match an alias. An exact `config.json` agent ID can shadow an alias. A configured `argv` takes precedence over worktree launcher profiles. Taube reserves `codex`, `claude`, `grok` and `grok-build` in user launcher settings. Invalid overlay entries with a valid ID show a `configError` in `taube surfaces`. File-level errors and entries without a usable ID appear in `registryWarning`.
+Use a literal argument array for `x-taube.argv`. Its first entry must be an absolute executable path or a command on `PATH`. The legacy aliases `codex`, `claude` and `grok` always resolve. An overlay entry ID cannot match an alias. An exact `config.json` agent ID can shadow an alias. A configured `argv` takes precedence over worktree launcher profiles. Taube reserves `codex`, `claude`, `grok` and `grok-build` in user launcher settings. Invalid overlay entries with a valid ID show a `configError` in `taube surfaces`. If an overlay entry tries to use a reserved alias such as `codex`, the working surface shows the diagnostic in `overlayError`. File-level errors and entries without a usable ID appear in `registryWarning`.
 
 For registry agents, Taube checks `.acpxrc.json` in the dispatch working directory. It tries the typed ID first, followed by each `x-taube.profiles` key in order and the registry ID. The first matching `agents` entry supplies the launcher.
 

@@ -47,6 +47,7 @@ export interface AcpClient {
 }
 export class GenericAcpClient implements AcpClient {
   private agent: ClientContext;
+  initialized = false;
   constructor(agent: ClientContext) {
     this.agent = agent;
   }
@@ -59,6 +60,7 @@ export class GenericAcpClient implements AcpClient {
       throw new Error(
         `Unsupported ACP protocol version: ${init?.protocolVersion}.`,
       );
+    this.initialized = true;
     return init;
   }
   async newSession(cwd: string) {

@@ -69,7 +69,7 @@ async function readTimedFile(path: string) {
   }
 }
 
-async function writeCacheFile(path: string, text: string) {
+export async function writeCacheFile(path: string, text: string) {
   await mkdir(dirname(path), { recursive: true });
   const tmp = `${path}.${randomUUID()}`;
   try {

@@ -17,7 +17,10 @@ export function executableOnPath(command: string, configured = false) {
     process.platform === "win32" && !(configured && extname(command))
       ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";")
       : [""];
-  for (const directory of (process.env.PATH ?? "").split(delimiter)) {
+  const directories = isAbsolute(command)
+    ? [""]
+    : (process.env.PATH ?? "").split(delimiter);
+  for (const directory of directories) {
     if (configured && !isAbsolute(directory) && !isAbsolute(command)) continue;
     for (const extension of extensions) {
       const candidate = resolve(directory, command + extension);
@@ -112,7 +115,17 @@ export type Adapter = {
   args: string[];
   env: NodeJS.ProcessEnv;
   installedVersion?: string;
+  verified?: boolean;
 };
+
+export class PathInitializationError extends Error {
+  constructor(adapter: Adapter, target: Target, cause: unknown) {
+    super(
+      `ACP initialize failed for ${adapter.command}: ${cause instanceof Error ? cause.message : String(cause)} Configure agents.${target.typedId ?? target.id}.argv in .acpxrc.json or x-taube.argv in the registry overlay for ${target.registryId ?? target.id}.`,
+      { cause },
+    );
+  }
+}
 
 export async function resolveAdapter(
   target: Target,
@@ -188,20 +201,32 @@ export async function resolveAdapter(
     };
   }
   if (target.detected) {
-    const { command, args, env: defaults, installedVersion } = target.detected;
+    const {
+      command,
+      args,
+      env: defaults,
+      installedVersion,
+      verified,
+    } = target.detected;
     return {
       source: "path",
       command,
       args,
       env: { ...env, ...defaults },
       installedVersion,
+      verified,
     };
   }
   if (!target.pathArgs)
     throw new Error(
-      `No matching PATH installation for ${target.id}. Configure literal argv or run taube install ${target.id} <npx|binary>.`,
+      (target.blockedPath
+        ? `Another registry entry claims the PATH executable for ${target.id}. Use the exact registry ID matching the executable name.`
+        : `No matching PATH installation for ${target.id}.`) +
+        ` Configure literal argv or run taube install ${target.id} <npx|binary>.`,
     );
-  const command = executableOnPath(target.launcher, true);
+  const command = target.blockedPath
+    ? undefined
+    : executableOnPath(target.launcher, true);
   if (!command || requiresWindowsShell(command)) {
     if (target.legacyNpx)
       return {
@@ -220,6 +245,7 @@ export async function resolveAdapter(
     source: "path",
     command,
     args: local?.args.length ? local.args : [...target.pathArgs],
+    verified: false,
     env: { ...env, ...local?.env },
   };
 }
