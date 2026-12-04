@@ -372,23 +372,32 @@ export async function surfaces(probe?: {
       const { id, launcher } = target;
       const profile =
         targetTaubeFields(target)?.profiles?.[0] ?? target.registryId ?? id;
-      const onPath =
-        target.detected?.onPath ??
-        Boolean(
-          !target.blockedPath &&
-            target.argv &&
-            executableOnPath(launcher, true),
-        );
       const auth = await readAuth(id, target.registryId);
-      const { source, installedVersion, ...models } = discovery
+      const { source, worktreeCommand, installedVersion, ...models } = discovery
         ? await discovery.discoverModels(target, cwd, probe?.signal)
         : await resolveAdapter(target, cwd, { materialize: false }).then(
-            ({ source, installedVersion }) => ({ source, installedVersion }),
+            ({ source, command, installedVersion }) => ({
+              source,
+              worktreeCommand:
+                source === "worktree-override" ? command : undefined,
+              installedVersion,
+            }),
             () => ({
               source: "unavailable" as const,
+              worktreeCommand: undefined,
               installedVersion: undefined,
             }),
           );
+      const onPath =
+        worktreeCommand !== undefined
+          ? basename(worktreeCommand) === worktreeCommand &&
+            Boolean(executableOnPath(worktreeCommand, true))
+          : (target.detected?.onPath ??
+            Boolean(
+              !target.blockedPath &&
+                target.argv &&
+                executableOnPath(launcher, true),
+            ));
       const { registryVersion } = target;
       const receiptVersion = target.installation?.version;
       return {
@@ -396,7 +405,7 @@ export async function surfaces(probe?: {
         profile,
         ...(target.manifest && { registry: target.manifest }),
         launcher: {
-          command: launcher,
+          command: worktreeCommand ?? launcher,
           onPath,
           source,
           ...(source === "path" && {

@@ -7,7 +7,7 @@ The `launcher.source` field shows how dispatch selects its launcher for the dire
 | Source | Meaning |
 | --- | --- |
 | `user-config` | Dispatch uses the configured target’s literal argument array from the user registry overlay or legacy `config.json`. |
-| `worktree-override` | Dispatch uses the target's `argv` from the local `.acpxrc.json`. Discovery keeps the command arguments and environment private. |
+| `worktree-override` | Dispatch uses the target's `argv` from the local `.acpxrc.json`. Discovery shows the configured executable, even if it is missing. Discovery keeps its arguments and environment private. |
 | `path` | Dispatch uses the matching executable found on `PATH` or in an off-PATH user directory. |
 | `registry-install` | Dispatch uses the active private install selected by `taube install`. |
 | `managed` | Dispatch runs the pinned npm bin from Taube’s managed installation. |
