@@ -318,6 +318,7 @@ async function runAdapter(
   const child = spawnAdapter(adapter, cwd, {
     ...adapter.env,
     TAUBE_DISPATCHER: record.id,
+    ...(process.platform === "linux" && { TAUBE_PROCESS_OWNER: record.id }),
     TAUBE_INHERITED_CALLER_SIGNALS: adapterCallerBaseline(adapter.env),
   });
   const { promise: failed, reject: fail } = Promise.withResolvers<never>();
@@ -690,7 +691,7 @@ async function runAdapter(
     exitSignal = child.signalCode;
     status = child.exitCode;
     try {
-      await stopAdapter(child, exited);
+      await stopAdapter(child, exited, record.id);
     } finally {
       child.stdin.destroy();
       child.stdout.destroy();

@@ -1,5 +1,6 @@
 // Minimal local ACP peer for end-to-end dispatch tests.
-import { closeSync, existsSync, writeSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { closeSync, existsSync, writeFileSync, writeSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -102,6 +103,27 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case "session/prompt": {
       const instruction = params.prompt[0].text;
+      if (
+        instruction === "background sleep" ||
+        instruction === "hold background sleep"
+      ) {
+        promptId = id;
+        const tag = `taube-fixture-${sessionId}`;
+        const child = spawn("sleep", ["100"], {
+          argv0: tag,
+          detached: true,
+          stdio: "ignore",
+        });
+        writeFileSync(
+          "background.json",
+          JSON.stringify({ pid: child.pid, tag }),
+        );
+        child.unref();
+        chunk("ready");
+        if (instruction === "background sleep")
+          send({ id, result: { stopReason: "end_turn" } });
+        break;
+      }
       const withCwd = instruction === "bash with cwd";
       stopPendingPermission = instruction === "stop caller permission";
       cancelOnRejection = instruction === "cancel on reject";

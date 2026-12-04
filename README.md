@@ -117,6 +117,8 @@ Send another prompt to an existing conversation with `taube dispatch --session I
 
 Stop a running dispatch with `taube sessions stop ID` or `taube sessions stop --request-id NAME`. An accepted stop prints a stopping receipt. The interrupted foreground dispatch exits 130 and keeps its partial output.
 
+On Linux, when a dispatch finishes or stops, Taube also terminates background processes that keep its run marker, including shells in a separate process group. This requires readable process environments in `/proc`. On other platforms, or when the marker is removed or inaccessible, a detached shell can outlive the dispatch. To stop it, verify the PID against the command and working directory, then use `kill PID` on Unix or `Stop-Process -Id PID` in PowerShell.
+
 See [Send a prompt to an existing conversation](plugins/taube/skills/taube-docs/references/cli.md#send-a-prompt-to-an-existing-conversation) and the stop notes in [Coordinate parallel dispatches](plugins/taube/skills/taube-docs/references/cli.md#coordinate-parallel-dispatches).
 
 ## Review a delegated permission in Claude Code
