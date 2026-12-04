@@ -673,6 +673,95 @@ test.skipIf(process.platform === "win32")(
   },
 );
 
+test("refresh skips a retired distribution and restores its saved overrides if it returns", async () => {
+  const distribution = { uvx: { args: ["--configured"] } };
+  await index({
+    ...fixture,
+    distribution: { uvx: { package: "example-acp==1.2.3" } },
+  });
+  await userOverlay({ id: fixture.id, distribution });
+  await invoke("registry", "add", fixture.id);
+
+  await index(nextRelease);
+  expect(await invoke("registry", "add", fixture.id)).toEqual({
+    id: fixture.id,
+    version: "2.0.0",
+  });
+  const target = await findTarget(fixture.id);
+  expect(target?.manifest?.distribution).toEqual(nextRelease.distribution);
+  expect(target?.manifest).toMatchObject({
+    "x-taube": { pinOverrides: { distribution } },
+  });
+
+  await index({
+    ...fixture,
+    version: "3.0.0",
+    distribution: { uvx: { package: "example-acp==3.0.0" } },
+  });
+  await invoke("registry", "add", fixture.id);
+  expect((await findTarget(fixture.id))?.manifest?.distribution).toEqual({
+    uvx: { package: "example-acp==3.0.0", args: ["--configured"] },
+  });
+});
+
+test("refresh uses the catalog version when all saved distribution overrides are inactive", async () => {
+  const distribution = { uvx: { args: ["--configured"] } };
+  await index({
+    ...fixture,
+    distribution: { uvx: { package: "example-acp==1.2.3" } },
+  });
+  await userOverlay({ id: fixture.id, version: fixture.version, distribution });
+  await invoke("registry", "add", fixture.id);
+
+  await index(nextRelease);
+  expect(await invoke("registry", "add", fixture.id)).toEqual({
+    id: fixture.id,
+    version: nextRelease.version,
+  });
+  const target = await findTarget(fixture.id, { required: true });
+  if (!target?.manifest) throw new Error("Missing pinned target");
+  expect(pinnedPackage(target.manifest, "npx").version).toBe(
+    nextRelease.version,
+  );
+  expect(target.manifest).toMatchObject({
+    "x-taube": { pinOverrides: { distribution, version: fixture.version } },
+  });
+});
+
+test("refresh skips a retired binary platform but keeps a complete custom target", async () => {
+  const linux = { archive: "https://example.com/linux.tar.gz", cmd: "./agent" };
+  const mac = { archive: "https://example.com/mac.tar.gz", cmd: "./agent" };
+  const windows = {
+    archive: "https://example.com/windows.zip",
+    cmd: "agent.exe",
+  };
+  const distribution = {
+    binary: {
+      "linux-x86_64": { args: ["--linux"] },
+      "windows-x86_64": windows,
+    },
+  };
+  await index({
+    ...fixture,
+    distribution: { binary: { "linux-x86_64": linux, "darwin-aarch64": mac } },
+  });
+  await userOverlay({ id: fixture.id, distribution });
+  await invoke("registry", "add", fixture.id);
+
+  await index({
+    ...nextRelease,
+    distribution: { binary: { "darwin-aarch64": mac } },
+  });
+  await invoke("registry", "add", fixture.id);
+  const target = await findTarget(fixture.id);
+  expect(target?.manifest?.distribution).toEqual({
+    binary: { "darwin-aarch64": mac, "windows-x86_64": windows },
+  });
+  expect(target?.manifest).toMatchObject({
+    "x-taube": { pinOverrides: { distribution } },
+  });
+});
+
 test("refreshing keeps an explicitly overridden package version", async () => {
   const distribution = { npx: { package: "example-acp@1.2.2" } };
   await userOverlay({ id: fixture.id, version: "1.2.2", distribution });

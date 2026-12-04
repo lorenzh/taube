@@ -312,7 +312,7 @@ Use a literal argument array for `x-taube.argv`. Its first entry must be an abso
 
 Browse `taube surfaces --registry` for registry IDs. Run `taube registry add ID` to pin the current catalog entry in the user overlay and include it in local listings. Repeat it to refresh the pin. Run `taube registry remove ID` to remove a pin or local entry, including pins saved in older receipts. Any installed launcher stays active. `taube adapters add` accepts the same arguments as `taube registry add`.
 
-When you pin a partial entry, Taube saves its distribution overrides under `x-taube.pinOverrides`. Taube applies those overrides again when you refresh the pin.
+When you pin a partial entry, Taube saves its distribution overrides under `x-taube.pinOverrides`. On refresh, Taube applies overrides to matching catalog distributions and platforms. A complete override can also supply its own distribution or platform. If a partial override needs a missing catalog entry, Taube keeps it for future refreshes. If all saved distribution overrides are inactive, Taube uses the catalog version.
 
 A configured `x-taube.argv` supplies the launcher. Otherwise Taube checks `.acpxrc.json` in the working directory, then an install receipt, PATH and off-PATH user directories, then the registry distribution.
 

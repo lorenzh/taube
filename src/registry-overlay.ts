@@ -228,6 +228,32 @@ function applyPatch(
   return entry;
 }
 
+function applicableDistributionOverrides(
+  base: Manifest["distribution"],
+  overrides: Manifest["distribution"],
+): Manifest["distribution"] {
+  const applicable: Manifest["distribution"] = {};
+  for (const [kind, spec] of Object.entries(overrides)) {
+    if (kind === "binary" && object(spec)) {
+      const basePlatforms = base.binary;
+      const platforms = Object.fromEntries(
+        Object.entries(spec).filter(
+          ([platform, target]) =>
+            (object(basePlatforms) && Object.hasOwn(basePlatforms, platform)) ||
+            validDistribution({ binary: { [platform]: target } }),
+        ),
+      );
+      if (Object.keys(platforms).length) applicable.binary = platforms;
+    } else if (
+      (kind === "npx" || kind === "uvx") &&
+      (Object.hasOwn(base, kind) || validDistribution({ [kind]: spec }))
+    ) {
+      applicable[kind] = spec;
+    }
+  }
+  return applicable;
+}
+
 function refreshPin(
   entry: RegistryEntry,
   fields: TaubeFields | undefined,
@@ -245,12 +271,25 @@ function refreshPin(
           }),
         }
       : undefined);
-  if (overrides)
-    return {
-      ...applyPatch(entry, overrides),
-      "x-taube": { ...fields, pinOverrides: overrides },
-    };
-  return fields ? { ...entry, "x-taube": fields } : entry;
+  if (!overrides) return fields ? { ...entry, "x-taube": fields } : entry;
+
+  const applicable = applicableDistributionOverrides(
+    entry.distribution,
+    overrides.distribution,
+  );
+  // Use the catalog version when every saved distribution override is inactive.
+  const useSavedVersion =
+    Object.keys(applicable).length > 0 ||
+    Object.keys(overrides.distribution).length === 0;
+  return {
+    ...applyPatch(entry, {
+      distribution: applicable,
+      ...(useSavedVersion && overrides.version !== undefined
+        ? { version: overrides.version }
+        : {}),
+    }),
+    "x-taube": { ...fields, pinOverrides: overrides },
+  };
 }
 
 function applyBundled(manifest: Manifest, official: boolean): RegistryEntry {
