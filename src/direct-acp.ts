@@ -335,6 +335,11 @@ async function runAdapter(
     TAUBE_INHERITED_CALLER_SIGNALS: adapterCallerBaseline(adapter.env),
   });
   const { promise: failed, reject: fail } = Promise.withResolvers<never>();
+  const adapterTransportErrors = new WeakSet<Error>();
+  const failTransport = (error: Error) => {
+    adapterTransportErrors.add(error);
+    fail(error);
+  };
   const exited = new Promise<void>((done) => {
     child.once("exit", () => done());
     child.once("error", (error) => {
@@ -414,7 +419,12 @@ async function runAdapter(
   const output = new WritableStream<Uint8Array>({
     write(bytes) {
       return new Promise<void>((done, reject) => {
-        child.stdin.write(bytes, (error) => (error ? reject(error) : done()));
+        child.stdin.write(bytes, (error) => {
+          if (error) {
+            adapterTransportErrors.add(error);
+            reject(error);
+          } else done();
+        });
       });
     },
   });
@@ -587,8 +597,8 @@ async function runAdapter(
   };
   signal.addEventListener("abort", cancel, { once: true });
   process.stdout.on("error", fail);
-  child.stdin.on("error", fail);
-  child.stdout.on("error", fail);
+  child.stdin.on("error", failTransport);
+  child.stdout.on("error", failTransport);
   const onExit = async () => {
     permissions?.close();
     // A launcher can exit with its output still buffered or with a descendant
@@ -608,7 +618,9 @@ async function runAdapter(
       (pending !== flushed || writing !== persisted || savingRecord !== saving)
     );
     if (!finished)
-      fail(new Error("The adapter exited before completing the ACP exchange."));
+      failTransport(
+        new Error("The adapter exited before completing the ACP exchange."),
+      );
   };
   child.once("exit", onExit);
 
@@ -796,22 +808,38 @@ async function runAdapter(
   }
   if (failure && adapter.source === "path" && !acp.initialized)
     throw new PathInitializationError(adapter, target, failure);
-  if (failure instanceof ModeError) throw failure;
+  // Node also uses negative errno values when the child could not start.
+  const failedExitCode = status !== null && status > 0 ? status : undefined;
   if (failure instanceof RequestError && failure.code === -32000) {
     await rememberAuth(target, false);
-    throw new Error(
-      `Authentication required. Sign in to ${target.id} before dispatching.`,
-    );
+    if (failedExitCode === undefined)
+      throw new Error(
+        `Authentication required. Sign in to ${target.id} before dispatching.`,
+      );
   }
-  if (exitSignal) return signalOutcome(exitSignal);
-  // Node also uses negative errno values when the child could not start.
-  if (status !== null && status > 0) {
+  if (failedExitCode !== undefined) {
+    // Restore errors wrap the original cause. The SDK's EOF error is also
+    // stored on its signal, so an RPC reply with the same text still counts.
+    const cause =
+      failure instanceof Error ? (failure.cause ?? failure) : failure;
+    const disconnected =
+      cause instanceof Error &&
+      (adapterTransportErrors.has(cause) ||
+        (cause === connection.signal.reason &&
+          cause.message === "ACP connection closed"));
+    const message =
+      failure instanceof Error ? failure.message : String(failure ?? "");
     return {
       status: "failed",
-      exitCode: status,
-      error: `adapter exited with status ${status}`,
+      exitCode: failedExitCode,
+      error:
+        (!disconnected && message) ||
+        `adapter exited with status ${failedExitCode}`,
+      failure: failure instanceof ModeError ? failure.failure : undefined,
     };
   }
+  if (failure instanceof ModeError) throw failure;
+  if (exitSignal) return signalOutcome(exitSignal);
   if (failure) throw failure;
   if (!stopReason)
     throw new Error("The adapter returned an incomplete prompt response.");

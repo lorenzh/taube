@@ -25,3 +25,6 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (notify) send({ method: "session/update", params: notify });
   send(rpcError ? { id, error: rpcError } : { id, result });
 }
+
+// Wait for stdin to close before reporting the configured shutdown status.
+process.exitCode = Number(process.argv[3] ?? 0);

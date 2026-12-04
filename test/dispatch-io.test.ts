@@ -206,6 +206,42 @@ test("dispatch --output json reports runtime failures and preserves partial assi
   }
 }, 12_000);
 
+test.each([
+  { stage: "at startup", script: "process.exit(3)" },
+  {
+    stage: "after initialize",
+    script: `
+const { writeSync } = require("node:fs");
+const { createInterface } = require("node:readline");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (method === "session/new") process.exit(3);
+  if (method !== "initialize") throw new Error("Unexpected request: " + method);
+  const result = { protocolVersion: 1, agentCapabilities: {} };
+  writeSync(1, JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+});`,
+  },
+])(
+  "dispatch reports the adapter exit status for a crash $stage",
+  async ({ script }) => {
+    await writeFile(
+      join(workspace, ".acpxrc.json"),
+      JSON.stringify({
+        agents: { codex: { argv: [process.execPath, "-e", script] } },
+      }),
+    );
+    const { status, out } = await result(
+      await startCli([...jsonDispatch, "--prompt", "test"]),
+    );
+    expect(status).toBe(3);
+    expect(JSON.parse(out)).toMatchObject({
+      status: "failed",
+      exitCode: 3,
+      error: "adapter exited with status 3",
+    });
+  },
+);
+
 test("dispatch rejects an invalid output format and malformed flags before registering a session", async () => {
   const [invalid, malformed] = await Promise.all([
     startCli([...dispatch, "--output", "invalid"], { input: "hello" }).then(
@@ -447,23 +483,62 @@ test.each([
     confirmed: { model: "standard", effort: null },
     error: /--model fast.*standard/,
   },
+  {
+    name: "model mismatch survives adapter exit status 1",
+    flags: ["--model", "fast"],
+    replies: [legacy, { currentModelId: "standard" }],
+    methods: ["session/set_model"],
+    requested: { model: "fast", effort: null },
+    confirmed: { model: "standard", effort: null },
+    adapterExitCode: 1,
+    error: /^Requested --model fast, but the adapter confirmed standard\.$/,
+  },
+  {
+    name: "adapter RPC error survives exit even when it matches the close error",
+    flags: ["--model", "fast"],
+    replies: [
+      legacy,
+      { rpcError: { code: -32603, message: "ACP connection closed" } },
+    ],
+    methods: ["session/set_model"],
+    requested: { model: "fast", effort: null },
+    confirmed: { model: "standard", effort: null },
+    adapterExitCode: 4,
+    error: /^ACP connection closed$/,
+  },
 ])(
   "dispatch selection: $name",
-  async ({ flags, replies, methods, requested, confirmed, error }) => {
+  async ({
+    flags,
+    replies,
+    methods,
+    requested,
+    confirmed,
+    error,
+    adapterExitCode = 0,
+  }) => {
     const adapter = resolve(import.meta.dir, "../fixtures/selection-agent.ts");
     await writeFile(
       join(workspace, ".acpxrc.json"),
       JSON.stringify({
         agents: {
-          codex: { argv: [process.execPath, adapter, JSON.stringify(replies)] },
+          codex: {
+            argv: [
+              process.execPath,
+              adapter,
+              JSON.stringify(replies),
+              String(adapterExitCode),
+            ],
+          },
         },
       }),
     );
     const { out, status } = await result(
       await startCli([...jsonDispatch, ...flags, "--prompt", "test"]),
     );
-    expect(status).toBe(error ? 1 : 0);
+    expect(status).toBe(adapterExitCode || (error ? 1 : 0));
     const envelope = JSON.parse(out);
+    expect(envelope.exitCode).toBe(status);
     expect(envelope.selection).toEqual({ requested, confirmed });
     if (error) expect(envelope.error).toMatch(error);
     const stored = await Bun.file(
