@@ -20,32 +20,30 @@ const cli = resolve(import.meta.dir, "../src/cli.ts");
 const peer = resolve(import.meta.dir, "../fixtures/model-agent.ts");
 const node = Bun.which("node") ?? "node";
 const surfaceDefinitions = [
-  ["codex", "codex", "codex-acp"],
-  ["claude", "claude", "claude-agent-acp"],
-  ["grok", "grok-build", "grok"],
+  ["codex", "codex"],
+  ["claude", "claude"],
+  ["grok", "grok-build"],
 ] as const;
-const ordinaryTargets = surfaceDefinitions.map(
-  ([id, profile, launcher], index) => {
-    const entry = registryFixture.agents[index];
-    return {
-      id,
-      profile,
-      launcher: {
-        command: launcher,
-        onPath: false,
-        source: "worktree-override",
-      },
-      registry: {
-        ...entry,
-        "x-taube": overlay.find((patch) => patch.id === entry.id)?.["x-taube"],
-      },
-      registryVersion: entry.version,
-      availability: "installed",
-      authenticated: false,
-      checkedAt: null,
-    };
-  },
-);
+const ordinaryTargets = surfaceDefinitions.map(([id, profile], index) => {
+  const entry = registryFixture.agents[index];
+  return {
+    id,
+    profile,
+    launcher: {
+      command: process.execPath,
+      onPath: false,
+      source: "worktree-override",
+    },
+    registry: {
+      ...entry,
+      "x-taube": overlay.find((patch) => patch.id === entry.id)?.["x-taube"],
+    },
+    registryVersion: entry.version,
+    availability: "installed",
+    authenticated: false,
+    checkedAt: null,
+  };
+});
 const probeDetails = {
   agentCapabilities: {},
   commandNames: null,
@@ -92,8 +90,9 @@ beforeEach(async () => {
 afterEach(() => rm(temporary, { recursive: true, force: true }));
 
 async function runSurfaces(cwd: string, ...args: string[]) {
-  const stdout = Bun.file(join(temporary, "stdout"));
-  const stderr = Bun.file(join(temporary, "stderr"));
+  const output = await mkdtemp(join(temporary, "output-"));
+  const stdout = Bun.file(join(output, "stdout"));
+  const stderr = Bun.file(join(output, "stderr"));
   const child = Bun.spawn(
     [
       node,
@@ -147,7 +146,11 @@ test.skipIf(process.platform === "win32")(
     expect(
       targets.map((target: { launcher: object }) => target.launcher),
     ).toEqual([
-      { command: "codex-acp", onPath: true, source: "worktree-override" },
+      {
+        command: process.execPath,
+        onPath: false,
+        source: "worktree-override",
+      },
       { command: "claude-agent-acp", onPath: false, source: "unavailable" },
       { command: "grok", onPath: true, source: "path", verified: false },
     ]);
@@ -186,19 +189,23 @@ test("targeted discovery opens one session in the requested worktree", async () 
   expect(await readdir(state)).toEqual([]);
 });
 
-test("a broken override keeps its source and its launch details private", async () => {
-  const argv = ["missing-private-launcher", "private-argument"];
+test("surfaces reports the missing override command without its arguments", async () => {
+  const command = join(workspace, "missing-launcher");
   await writeFile(
     join(workspace, ".acpxrc.json"),
     JSON.stringify({
-      agents: { codex: { argv } },
+      agents: { codex: { argv: [command, "private-argument"] } },
     }),
   );
+  const launcher = { ...ordinaryTargets[0].launcher, command };
+  const plain = await runSurfaces(workspace);
+  expect(plain.targets[0].launcher).toEqual(launcher);
   const result = await runSurfaces(workspace, "codex", "--models");
   expect(result).toEqual({
     targets: [
       {
         ...ordinaryTargets[0],
+        launcher,
         modelIds: null,
         modelError:
           "Could not start the adapter. Check the launcher and working directory.",
@@ -206,7 +213,7 @@ test("a broken override keeps its source and its launch details private", async 
     ],
   });
   expect(await readdir(trace)).toEqual([]);
-});
+}, 15_000);
 
 test("model discovery reports model IDs and isolates adapter failures", async () => {
   const response = await runSurfaces(
@@ -274,7 +281,7 @@ test("model discovery distinguishes empty advertisements, missing metadata and u
   expect(targets[2]).toEqual({
     ...grok,
     availability: "install-required",
-    launcher: { ...grok.launcher, source: "unavailable" },
+    launcher: { command: "grok", onPath: false, source: "unavailable" },
     modelIds: null,
     modelError: expect.stringMatching(/install.*grok/i),
   });

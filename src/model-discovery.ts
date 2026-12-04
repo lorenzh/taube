@@ -118,12 +118,14 @@ export async function discoverModels(
   let modelError =
     "Could not resolve the adapter. Check the launcher and .acpxrc.json.";
   let source: Adapter["source"] | "unavailable" = "unavailable";
+  let worktreeCommand: string | undefined;
   let installedVersion: string | undefined;
   let details: ReturnType<typeof sessionSurfaces> | undefined;
   try {
     signal?.throwIfAborted();
     const adapter = await resolveAdapter(target, directory, { signal });
     source = adapter.source;
+    if (source === "worktree-override") worktreeCommand = adapter.command;
     installedVersion = adapter.installedVersion;
     signal?.throwIfAborted();
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -137,12 +139,13 @@ export async function discoverModels(
     return modelIds === null
       ? {
           source,
+          worktreeCommand,
           installedVersion,
           ...details,
           modelIds,
           modelError: "The adapter did not advertise model IDs.",
         }
-      : { source, installedVersion, ...details, modelIds };
+      : { source, worktreeCommand, installedVersion, ...details, modelIds };
   } catch (error) {
     if (signal?.aborted) modelError = "Model discovery was interrupted.";
     else if (error instanceof PathInitializationError)
@@ -156,7 +159,14 @@ export async function discoverModels(
       modelError =
         "Could not start the adapter. Check the launcher and working directory.";
     else if (error instanceof Error) modelError = error.message;
-    return { source, installedVersion, ...details, modelIds: null, modelError };
+    return {
+      source,
+      worktreeCommand,
+      installedVersion,
+      ...details,
+      modelIds: null,
+      modelError,
+    };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);
