@@ -35,10 +35,13 @@ test("a watcher observes new sessions and pending changes between reads", async 
     type: "status",
     session: { id: mine.id, status: "running" },
   });
-  const update = events.next();
   await mine.attach("acp-123");
+  expect((await events.next()).value).toMatchObject({
+    type: "status",
+    session: { id: mine.id, status: "running", acpSessionId: "acp-123" },
+  });
   await mine.finish("completed", 0);
-  expect((await update).value).toMatchObject({
+  expect((await events.next()).value).toMatchObject({
     type: "status",
     session: { id: mine.id, status: "completed", acpSessionId: "acp-123" },
   });

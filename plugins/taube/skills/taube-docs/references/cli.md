@@ -102,16 +102,19 @@ A session is `running` until the dispatch ends. The `finished` filter matches `c
 
 ### Read sessions by caller
 
-Use the caller pair with `sessions list` and `sessions turns` to read work for one conversation across dispatchers in the selected Taube home. Taube Monitor uses this scope for its list and transcript reads.
+Use the caller pair with `sessions list`, `sessions turns`, and `sessions wait`. The pair selects work for one conversation across dispatchers in the selected Taube home. Taube Monitor uses this scope for its list and transcript reads.
 
 ```sh
 taube sessions list --caller-harness claude --caller-session-id "$conversation_id"
 taube sessions turns "$session_id" --caller-harness claude --caller-session-id "$conversation_id"
+taube sessions wait "$session_id" --caller-harness claude --caller-session-id "$conversation_id"
 ```
 
 Taube matches the exact stored host and conversation ID from a `detected` or `provided` caller. For an older record with no `caller` field, Taube matches only the exact dispatcher `NAME:ID`, such as `claude:CONVERSATION_ID`. A null, unknown, incomplete, or different caller cannot match through the dispatcher. The query uses the supplied pair regardless of the invoking shell's caller or dispatcher.
 
 Supply both flags exactly once and omit `--mine`, `--dispatcher`, and `--all`. Combine the caller scope with `--status` for lists or `--watch` for turn history. If a request ID is shared by several matching sessions, use the Taube session ID. Caller filtering uses the same local file permissions as dispatcher filtering.
+
+With caller scope, `sessions wait` accepts an existing Taube session ID or request ID. Use a dispatcher scope to wait for a request ID to register.
 
 ### Choose the dispatcher
 
@@ -228,9 +231,11 @@ taube sessions prune --dispatcher review --older-than 30d --apply
 
 The first command previews the finished sessions eligible for removal. The second removes the selected local session records and their recorded conversations. The default scope is the caller’s dispatcher. Use `--all` to include other dispatchers. Age is measured from the recorded finish time. Sessions still running or without a reliable finish time are skipped. The working directories shown in Flugbuch are outside the scope of pruning.
 
+With `--apply`, Taube also removes permission descriptors for workers it can confirm have stopped in the selected dispatcher scope. This cleanup applies at any session age.
+
 ## Watch sessions
 
-`taube sessions watch` keeps a single command open. By default it watches your own dispatches. It first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. In the continuous watch, a change in status, context window, confirmed model, confirmed effort, or reported model triggers an update. With `--once`, the command returns on the next matching status event. After records are pruned, the watch sends a replacement snapshot. Listing, watching and waiting need only read access. When the observer cannot verify a worker’s process identity, it preserves the recorded state.
+`taube sessions watch` keeps a single command open. By default it watches your own dispatches. It first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. In the continuous watch, a change in status, `acpSessionId`, context window, confirmed model, confirmed effort, or reported model triggers an update. With `--once`, the command returns on the next matching status event. After records are pruned, the watch sends a replacement snapshot. Listing, watching and waiting need only read access. When the observer cannot verify a worker’s process identity, it preserves the recorded state.
 
 Session records from `list`, `watch`, and `wait` include `contextWindow` once an adapter reports valid ACP context usage. The `used` and `size` fields give the current usage and total capacity in tokens. Finished records keep the last reported values.
 
@@ -243,7 +248,9 @@ taube sessions watch --request-id tests --once  # Select a registered job by nam
 
 With `--once`, the command waits silently, prints one matching status event, and exits. With `--id`, a session that already finished returns its outcome immediately. Use the Taube `id` from `sessions`. The usual `--dispatcher ID`, `--all`, and `--status` filters also apply. Read `session.status` and `session.exitCode` for the dispatch outcome. The watch command’s own exit code reports whether it delivered the event successfully.
 
-A shell tool that returns output only when a command exits can use `--once`. A tool that consumes streaming stdout can use the continuous form. The watcher reports the latest observed state, so a short dispatch may first appear as finished. Stop a continuous watch with Ctrl-C.
+When the selected session finishes, a continuous watch with `--id` exits with code 0. Only if the final record matches `--status` does the watch print it. A matching final record appears in the initial snapshot or a status event.
+
+A shell tool that returns output only when a command exits can use `--once`. A tool that consumes streaming stdout can use the continuous form. The watcher reports the latest observed state, so a short dispatch may first appear as finished. Press Ctrl-C to stop a watch early.
 
 ## Inspect a conversation
 
@@ -406,6 +413,12 @@ A successful decision prints `{"accepted":true}`. Each request accepts one decis
 If the caller selects a `reject_once` or `reject_always` option and the adapter ends that turn with `cancelled`, Taube records `failed` with exit code 1, `failure.code: "permission_rejected"`, and any available `failure.toolKind` and `failure.toolTitle`. If the adapter continues the turn, it can finish normally. An explicit `taube sessions stop` records `interrupted` with exit code 130.
 
 The runner keeps pending requests in memory. An aborted or finished dispatch cannot accept a decision. Older runners and dispatches in deny mode have no permission channel.
+
+If a permission descriptor remains after the worker stops, Taube reports that the worker is no longer running when it can confirm this.
+
+Permission commands report invalid session IDs and unavailable channels. They also report unknown or expired requests and options the request did not offer.
+
+If the permission channel is unavailable, `taube sessions permissions ID --report-finished` checks the job record. Taube prints `{"finished":true}` for a finished job in the same caller and dispatcher scope. Claude Code uses this result to tell you the job is finished.
 
 ## Configured targets
 

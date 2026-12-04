@@ -743,15 +743,15 @@ async function waitSessions(args: string[], help: string) {
   const { waitForSessions } = await import("./sessions-wait.ts");
   const aliases = values.alias ?? [];
   const requestIds = values["request-id"] ?? [];
-  if (!aliases.length) rejectCallerOptions(values);
-  const dispatcher =
+  const { dispatcher, matchesCaller } =
     aliases.length && !positionals.length && !requestIds.length
-      ? null
-      : sessionScope(values);
+      ? { dispatcher: null }
+      : readScope(values);
   const result = await waitForSessions({
     ids: positionals,
     requestIds,
     dispatcher,
+    matchesCaller,
     aliasIds: aliases.length
       ? (await resolveAliases(aliases, values)).map(({ id }) => id)
       : [],
@@ -804,6 +804,7 @@ async function sessionPermission(list: boolean, args: string[], help: string) {
       dispatcher: scopeOptions.dispatcher,
       wait: { type: "boolean" },
       "include-action": { type: "boolean" },
+      "report-finished": { type: "boolean" },
       option: { type: "string", multiple: true },
       cancel: { type: "boolean", multiple: true },
       help: { type: "boolean", short: "h" },
@@ -815,7 +816,8 @@ async function sessionPermission(list: boolean, args: string[], help: string) {
   }
   const choices = (values.option?.length ?? 0) + (values.cancel?.length ?? 0);
   if (
-    (!list && (values.wait || values["include-action"])) ||
+    (!list &&
+      (values.wait || values["include-action"] || values["report-finished"])) ||
     positionals.length !== (list ? 1 : 2) ||
     choices !== (list ? 0 : 1)
   )
@@ -824,22 +826,51 @@ async function sessionPermission(list: boolean, args: string[], help: string) {
     );
   const caller = resolveCaller(process.env, values);
   const dispatcher = currentDispatcher(values.dispatcher, caller);
-  const { permissionCommand } = await import("./permission-channel.ts");
+  const { permissionCommand, PermissionChannelUnavailable } = await import(
+    "./permission-channel.ts"
+  );
   const [id, requestId] = positionals;
   if (list) {
-    // Stay within a foreground host tool call. A closed endpoint ends the wait.
+    // Stay within a foreground host tool call.
     const deadline = performance.now() + 15_000;
     while (true) {
-      const result = (await permissionCommand(id, caller, dispatcher, {
-        action: values["include-action"] ? "list-actions" : "list",
-      })) as { requests: unknown[] };
-      if (
-        !values.wait ||
-        result.requests.length ||
-        performance.now() >= deadline
-      ) {
-        console.log(JSON.stringify(result));
-        return 0;
+      try {
+        const result = (await permissionCommand(id, caller, dispatcher, {
+          action: values["include-action"] ? "list-actions" : "list",
+        })) as { requests: unknown[] };
+        if (
+          !values.wait ||
+          result.requests.length ||
+          performance.now() >= deadline
+        ) {
+          console.log(JSON.stringify(result));
+          return 0;
+        }
+      } catch (error) {
+        if (
+          !(error instanceof PermissionChannelUnavailable) ||
+          !values["report-finished"]
+        )
+          throw error;
+        const sessions = await listSessions().catch(() => []);
+        const session = sessions.find(
+          (entry) =>
+            entry.id === id &&
+            entry.dispatcher === dispatcher &&
+            entry.caller?.host === caller.host &&
+            entry.caller.conversationId === caller.conversationId,
+        );
+        if (session && matchesStatus(session, "finished")) {
+          console.log(JSON.stringify({ finished: true }));
+          return 0;
+        }
+        // The channel can close before the worker records its final status.
+        if (
+          !values.wait ||
+          session?.permissionMode !== "caller" ||
+          performance.now() >= deadline
+        )
+          throw error;
       }
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
@@ -932,7 +963,14 @@ export async function showSessions(args: string[], help: string) {
             )
           ).id;
     return streamJson((signal) =>
-      watchSessions({ dispatcher, status, id, once: values.once, signal }),
+      watchSessions({
+        dispatcher,
+        status,
+        id,
+        once: values.once,
+        signal,
+        exitOnFinish: values.id !== undefined,
+      }),
     );
   }
   if (requestId !== undefined)
