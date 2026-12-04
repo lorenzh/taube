@@ -465,7 +465,7 @@ export async function materializeNpm(
     signal?.throwIfAborted();
     const detail = installDetail(cause);
     throw new Error(
-      `Could not install ${installing}. Install it manually with npm install -g ${installing} and put its bin on PATH or configure literal argv. ${detail}`,
+      `Could not install ${installing}. Run taube install ${entry.id} npx with npm on PATH, install it manually with npm install -g ${installing} and put its bin on PATH, or configure literal argv. ${detail}`,
       { cause },
     );
   }

@@ -298,7 +298,7 @@ The queue lives in the dispatch process and accepts up to 16 waiting messages of
 | `amp` | `amp-acp` |
 | `mistral` | `mistral-vibe` |
 
-Dispatch accepts any registry ID or alias. Target IDs match `^[a-z0-9][a-z0-9_-]*$`.
+Dispatch and install accept registry IDs and aliases. Install hints use registry IDs. For Grok, run `taube install grok-build npx`. Target IDs match `^[a-z0-9][a-z0-9_-]*$`.
 
 1. Use an exact full user overlay entry with `x-taube.argv` or an exact legacy `config.json` agent.
 2. Resolve a registry alias, or use the supplied registry ID.
@@ -334,6 +334,8 @@ When you pin a partial entry, Taube saves its distribution overrides under `x-ta
 A configured `x-taube.argv` supplies the launcher. Otherwise Taube checks `.acpxrc.json` in the working directory, then an install receipt, PATH and off-PATH user directories, then the registry distribution.
 
 When no local launcher is available for an npm distribution, the first dispatch, auth check or model probe runs npm and writes a receipt under `~/.taube/adapters/ID`. Later launches execute the installed bin directly from the version directory. The install prints a short progress line on stderr. On Windows Taube uses `npx --yes --package SPEC -- BIN` with the registry arguments. For Python distributions Taube uses `uvx --from NAME==VERSION TOOL` with the registry arguments and requires uvx on PATH. Binary-only distributions require an explicit `taube install ID binary`.
+
+If Taube cannot resolve a launcher, dispatch exits with an error before writing a session record.
 
 Taube keeps the receipt’s version across registry updates and overlay edits. Run `taube install ID npx` to install the selected version. New session records store their resolved launcher so follow-ups continue with the same command and arguments after an update. Records without a launcher use the current target resolution. Taube keeps the historical `codex`, `claude` and `grok` IDs in records and auth caches.
 
