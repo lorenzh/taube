@@ -29,6 +29,7 @@ type FinishedStatus = "completed" | "failed" | "interrupted";
 const oscSequence = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c\x9d]*(?:\x07|\x1b\\|\x9c)/gu;
 
 type SelectionValues = { model: string | null; effort: string | null };
+export type SelectionConfigIds = { model?: string; effort?: string };
 export type Selection = {
   requested: SelectionValues;
   confirmed: SelectionValues;
@@ -65,6 +66,8 @@ export interface SessionRecord extends Partial<DispatcherLocation> {
   permissionPending?: true;
   acpSessionId: string | null;
   selection: Selection;
+  selectionConfigIds?: SelectionConfigIds;
+  restoreFailed?: true;
   contextWindow?: ContextWindow;
   reportedModel?: string;
   target: string;
@@ -354,6 +357,7 @@ export async function startSession(
   }
   return {
     id,
+    restoringSelection: false,
     get acpSessionId() {
       return session.acpSessionId;
     },
@@ -362,10 +366,24 @@ export async function startSession(
     },
     setLauncher: (launcher: NonNullable<SessionRecord["launcher"]>) =>
       update({ launcher }),
-    attach: (acpSessionId: string, confirmed = session.selection.confirmed) =>
-      update({ acpSessionId, selection: { ...session.selection, confirmed } }),
-    confirm: (confirmed: SelectionValues) =>
-      update({ selection: { ...session.selection, confirmed } }),
+    attach: (
+      acpSessionId: string,
+      confirmed = session.selection.confirmed,
+      selectionConfigIds?: SelectionConfigIds,
+    ) =>
+      update({
+        acpSessionId,
+        selectionConfigIds,
+        selection: { ...session.selection, confirmed },
+      }),
+    confirm: (
+      confirmed: SelectionValues,
+      selectionConfigIds?: SelectionConfigIds,
+    ) =>
+      update({
+        selectionConfigIds,
+        selection: { ...session.selection, confirmed },
+      }),
     setPermissionPending(pending: boolean) {
       const permissionPending = pending ? true : undefined;
       if (
@@ -393,7 +411,10 @@ export async function startSession(
       {
         error,
         ...details
-      }: Pick<SessionRecord, "reportedModel" | "failure" | "error"> = {},
+      }: Pick<
+        SessionRecord,
+        "reportedModel" | "failure" | "error" | "restoreFailed"
+      > = {},
     ) => {
       const message =
         status === "completed" || error == null

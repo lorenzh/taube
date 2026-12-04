@@ -142,6 +142,7 @@ test("concurrent dispatchers see their own running sessions by default", async (
           requested: { model: null, effort: null },
           confirmed: { model: "standard", effort: "low" },
         },
+        selectionConfigIds: { model: "model", effort: "reasoning_effort" },
         target: "codex",
         targetId: "codex-acp",
         launcher: {
