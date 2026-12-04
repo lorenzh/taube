@@ -41,6 +41,10 @@ If an adapter receipt is malformed, `surfaces` and `surfaces --models` still lis
 
 Run `taube surfaces --registry` to browse the full stable ACP Registry. Run `taube adapters add opencode` to save its current entry and launcher arguments. The saved entry remains available offline. If you also need the executable, run `taube install opencode binary`. For an npm distribution, use a command such as `taube install pi-acp npx`. For `dispatch codex` and `dispatch claude`, Taube can run the deployed pinned adapter through npx when there is no local launcher or registration.
 
+Registry listings and commands that select an entry refresh the local registry cache after one hour. On refresh failure, Taube reuses any stale cache and waits five minutes before trying again. `taube surfaces --registry` includes the refresh warning in its output. Dispatch and session follow-ups read the local cache at any age and fall back to the bundled snapshot when no valid cache is available. These lookups work offline.
+
+To update the bundled registry, run `bun run registry:snapshot` and include `src/registry-snapshot.json` in the change. The script replaces the snapshot after a successful, validated download. `bun run build` embeds the checked-in snapshot in the packaged CLI and works offline.
+
 To override a registry launcher or add an unlisted adapter, save a literal argument array like this in `config.json` in the directory printed by `taube --print-home` (normally `~/.taube`).
 
 ```json

@@ -134,7 +134,8 @@ export async function findTarget(
   );
   if (selected) return registryTarget(selected);
   const legacy = alias ?? builtinTargets.find((t) => t.registryId === id);
-  const entry = (await catalog()).agents.find((e) => e.id === registryId);
+  const { agents } = await catalog({ forDispatch: !forListing });
+  const entry = agents.find((e) => e.id === registryId);
   if (entry) {
     const target = await registryTarget(
       { id: entry.id, manifest: entry },
