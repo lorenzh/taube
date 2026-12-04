@@ -60,15 +60,18 @@ function stringMap(value: unknown) {
 
 function validTaubeFields(value: unknown): value is TaubeFields {
   if (!object(value)) return false;
-  const { aliases, argv, envFromPath } = value;
+  const { aliases, argv, envFromPath, paths } = value;
   return (
     (aliases === undefined ||
       (strings(aliases) &&
         aliases.every((alias) => targetIdPattern.test(alias)) &&
         new Set(aliases).size === aliases.length)) &&
     (argv === undefined || literalArgv(argv)) &&
+    (paths === undefined ||
+      (strings(paths) &&
+        paths.every((path) => isAbsolute(path) || /^~[/\\]./.test(path)))) &&
     (envFromPath === undefined || stringMap(envFromPath)) &&
-    ["profiles", "quirks", "agentInfoNames", "paths"].every(
+    ["profiles", "quirks", "agentInfoNames"].every(
       (key) => value[key] === undefined || strings(value[key]),
     )
   );

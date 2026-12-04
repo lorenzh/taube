@@ -69,7 +69,7 @@ async function readTimedFile(path: string) {
   }
 }
 
-async function writeCacheFile(path: string, text: string) {
+export async function writeCacheFile(path: string, text: string) {
   await mkdir(dirname(path), { recursive: true });
   const tmp = `${path}.${randomUUID()}`;
   try {
@@ -113,6 +113,8 @@ export async function catalog({ forDispatch = false } = {}): Promise<Catalog> {
         throw error;
       },
     );
+    const { npmBins } = await import("./npm-bins.ts");
+    await npmBins(agents, true);
     try {
       await writeCacheFile(path, text);
     } catch {

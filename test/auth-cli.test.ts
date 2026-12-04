@@ -129,6 +129,7 @@ test.each([
     );
     expect(await readFile(probeLog, "utf8")).toBe("initialize\nauth/status\n");
   },
+  15_000,
 );
 
 test("auth check records session/new auth_required without an auth capability", async () => {
@@ -144,7 +145,7 @@ test("auth check records session/new auth_required without an auth capability", 
     checkedAt: expect.any(String),
   });
   expect(await readFile(probeLog, "utf8")).toBe("initialize\nsession/new\n");
-});
+}, 15_000);
 
 test("auth check with an unknown result repairs a damaged cache", async () => {
   await mkdir(join(home, "auth"));

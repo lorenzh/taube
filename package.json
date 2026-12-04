@@ -27,7 +27,7 @@
   "scripts": {
     "check": "biome check . && tsc --noEmit",
     "test": "bun test",
-    "registry:snapshot": "bun scripts/registry-snapshot.ts && biome format --write src/registry-snapshot.json",
+    "registry:snapshot": "bun scripts/registry-snapshot.ts && biome format --write src/registry-snapshot.json src/npm-bins.json",
     "build": "bun build src/cli.ts --target=node --packages=external --outdir=dist",
     "prepare": "bun run build"
   },

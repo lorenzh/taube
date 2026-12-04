@@ -7,10 +7,14 @@ import {
   spawnAdapter,
   stopAdapter,
 } from "./acp-process.ts";
-import { type Adapter, resolveAdapter } from "./adapter.ts";
+import {
+  type Adapter,
+  PathInitializationError,
+  resolveAdapter,
+} from "./adapter.ts";
 import { recordAuth } from "./auth-state.ts";
 import { GenericAcpClient } from "./direct-session.ts";
-import { findTarget } from "./targets.ts";
+import { findTarget, type Target } from "./targets.ts";
 
 export const DEFAULT_AUTH_PROBE_TIMEOUT_MS = 30_000;
 
@@ -28,11 +32,12 @@ function finalState(reply: unknown) {
 }
 
 async function probeAdapter(
-  id: string,
+  target: Target,
   adapter: Adapter,
   cwd: string,
   failure: PromiseWithResolvers<never>,
 ) {
+  const id = target.typedId ?? target.id;
   const child = spawnAdapter(adapter, cwd);
   const exitError = (status: number) =>
     new Error(
@@ -116,8 +121,10 @@ async function probeAdapter(
     } catch (error) {
       // The pipe can close before Node reports the child's exit status.
       await Promise.race([exited, delay(shutdownGrace)]);
-      if (child.exitCode !== null) throw exitError(child.exitCode);
-      throw error;
+      const cause = child.exitCode !== null ? exitError(child.exitCode) : error;
+      if (adapter.source === "path" && !acp.initialized)
+        throw new PathInitializationError(adapter, target, cause);
+      throw cause;
     } finally {
       connection.close();
     }
@@ -163,7 +170,7 @@ export async function checkAuth(
       failure.promise,
     ]);
     invocation = [adapter.command, ...adapter.args].join(" ");
-    const { state, method } = await probeAdapter(id, adapter, cwd, failure);
+    const { state, method } = await probeAdapter(target, adapter, cwd, failure);
     return {
       target: target.id,
       ...(await recordAuth(target.id, state, method, target.registryId)),

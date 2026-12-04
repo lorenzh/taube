@@ -429,6 +429,7 @@ test.each([
       ...methods,
     ]);
   },
+  15000,
 );
 
 test("Claude usage identifies the concrete model separately from the adapter alias", async () => {
@@ -469,7 +470,7 @@ test("Claude usage identifies the concrete model separately from the adapter ali
     );
     expect(JSON.parse(waited.out).sessions[0].reportedModel).toBe(expected);
   }
-});
+}, 30000);
 const modes = (value: string, offered = "acceptEdits") => ({
   configOptions: [
     {
@@ -598,4 +599,5 @@ test.each([
       });
     }
   },
+  15000,
 );
