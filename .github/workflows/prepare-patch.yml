@@ -61,6 +61,7 @@ jobs:
           node-version: 24.16.0
       - name: Build, pack, and test the release tarball
         id: pack
+        shell: bash
         env:
           VERSION: ${{ needs.classify.outputs.version }}
           PRERELEASE: ${{ needs.classify.outputs.prerelease }}
@@ -81,8 +82,8 @@ jobs:
           mv "$out"/*.tgz "$archive"
           smoke="$RUNNER_TEMP/consumer"
           npm install --prefix "$smoke" --ignore-scripts --no-audit --no-fund "$archive"
-          # Use the checked-in catalog to smoke-test the installed CLI offline.
-          TAUBE_OFFLINE=1 TAUBE_REGISTRY_FILE="$PWD/src/registry-snapshot.json" \
+          # Smoke-test the catalog bundled with the installed CLI offline.
+          TAUBE_OFFLINE=1 \
             LOSOFT_TAUBE_HOME="$RUNNER_TEMP/taube-home" \
             "$smoke/node_modules/.bin/taube" surfaces | jq -e '
               .targets as $targets
