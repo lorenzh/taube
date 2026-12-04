@@ -38,7 +38,8 @@ async function probeAdapter(
   failure: PromiseWithResolvers<never>,
 ) {
   const id = target.typedId ?? target.id;
-  const child = spawnAdapter(adapter, cwd);
+  const { child, finishStderr } = spawnAdapter(adapter, cwd);
+  let completed = false;
   const exitError = (status: number) =>
     new Error(
       `Could not check ${id} authentication: adapter exited with status ${status}.`,
@@ -117,7 +118,9 @@ async function probeAdapter(
       return { state: "unknown", method: "session/new" } as const;
     };
     try {
-      return await Promise.race([observe(), failure.promise]);
+      const result = await Promise.race([observe(), failure.promise]);
+      completed = true;
+      return result;
     } catch (error) {
       // The pipe can close before Node reports the child's exit status.
       await Promise.race([exited, delay(shutdownGrace)]);
@@ -134,6 +137,7 @@ async function probeAdapter(
     } finally {
       child.stdin.destroy();
       child.stdout.destroy();
+      await finishStderr(!completed);
     }
   }
 }

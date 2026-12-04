@@ -324,7 +324,7 @@ async function runAdapter(
   signal.throwIfAborted();
   await record.setLauncher(adapter.launcher);
   signal.throwIfAborted();
-  const child = spawnAdapter(adapter, cwd, {
+  const { child, finishStderr } = spawnAdapter(adapter, cwd, {
     ...adapter.env,
     TAUBE_DISPATCHER: record.id,
     TAUBE_INHERITED_CALLER_SIGNALS: adapterCallerBaseline(adapter.env),
@@ -714,6 +714,11 @@ async function runAdapter(
     } finally {
       child.stdin.destroy();
       child.stdout.destroy();
+      await finishStderr(
+        !signal.aborted &&
+          !permissionDenied &&
+          (!!failure || !!exitSignal || !!status || !stopReason),
+      );
       clearTimeout(graceTimer);
       if (!chunks && signal.aborted && process.stdout.writableLength)
         process.stdout.destroy();

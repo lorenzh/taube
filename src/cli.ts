@@ -87,7 +87,7 @@ Every pending request includes a description of what needs approval.
 --report-finished returns {"finished":true} when the channel has closed and the job is known to have finished in this scope.
 sessions compact queues the adapter's advertised /compact command. Match the receipt's messageId to its turn in sessions turns output to check completion.
 dispatch starts a conversation or sends a follow-up with --session or --alias.
-Assistant text streams to stdout. Diagnostics go to stderr. Partial turns and
+Assistant text streams to stdout. Foreground adapter failures print recent stderr. Set TAUBE_DEBUG=1 to stream adapter stderr live. Partial turns and
 unanswered permission requests exit nonzero.
 
   --cwd DIR       Run the adapter in DIR (default: current directory).

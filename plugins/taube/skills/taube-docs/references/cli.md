@@ -468,7 +468,7 @@ Taube accepts only the `argv` key in the selected launcher profile. Taube uses t
 
 ## Output and exit status
 
-Taube sends the prompt as one ACP text block in `session/prompt`. For example, `taube dispatch claude --prompt-file task.md` and `taube dispatch claude < task.md` both send the full file contents. Taube preserves line breaks and sends text only. `--prompt` accepts a short instruction directly. By default, Taube streams the target’s answer to stdout and sends diagnostics to stderr. A calling agent receives stdout through its shell tool, which determines when the agent sees the output.
+Taube sends the prompt as one ACP text block in `session/prompt`. For example, `taube dispatch claude --prompt-file task.md` and `taube dispatch claude < task.md` both send the full file contents. Taube preserves line breaks and sends text only. `--prompt` accepts a short instruction directly. By default, Taube streams the target’s answer to stdout and writes its own diagnostics to stderr. If the adapter exits abnormally or the ACP exchange fails, a foreground run also prints the last 8 KiB of adapter stderr. Set `TAUBE_DEBUG=1` to stream all adapter stderr live during a foreground run. A calling agent receives stdout through its shell tool, which determines when the agent sees the output.
 
 ```sh
 taube dispatch claude --prompt 'List the changed files.' --output json
