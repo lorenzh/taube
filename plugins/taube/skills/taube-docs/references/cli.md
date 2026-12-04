@@ -302,7 +302,7 @@ Save user overrides in `registry.json` under `taube --print-home`, normally `~/.
 ]
 ```
 
-Use a literal argument array for `x-taube.argv`. Its first entry must be an absolute executable path or a command on `PATH`. Existing `config.json` agents remain supported. Taube reserves `codex`, `claude`, `grok` and `grok-build` in user launcher settings. Invalid overlay entries with a valid ID show a `configError` in `taube surfaces`. File-level errors and entries without a usable ID appear in `registryWarning`.
+Use a literal argument array for `x-taube.argv`. Its first entry must be an absolute executable path or a command on `PATH`. The legacy aliases `codex`, `claude` and `grok` always resolve. An overlay entry ID cannot match an alias. An exact `config.json` agent ID can shadow an alias. A configured `argv` takes precedence over worktree launcher profiles. Taube reserves `codex`, `claude`, `grok` and `grok-build` in user launcher settings. Invalid overlay entries with a valid ID show a `configError` in `taube surfaces`. File-level errors and entries without a usable ID appear in `registryWarning`.
 
 Codex, Claude and Grok retain local launcher support offline. When an unregistered `codex` or `claude` target lacks its ACP launcher, dispatch uses the deployed pinned adapter through npx. The first use can require an npm download. For additional targets, browse `taube surfaces --registry` and select one with `taube adapters add ID`. If an adapter is missing, use `taube install TARGET npx` or `taube install TARGET binary` for a distribution declared by the registry.
 
@@ -394,7 +394,7 @@ A configured ID always uses its user entry. Worktree files can override legacy p
 
 ## Local launcher override
 
-For registry targets, Taube reads `.acpxrc.json` directly in the working directory set by `--cwd`. The first matching key in `agents` supplies the launcher. Taube checks the typed ID, then each `x-taube.profiles` key in order, then the registry ID. Legacy `config.json` agents use their configured launcher. The first array item is the executable. The remaining items are arguments. Taube starts the executable directly, with no shell expansion.
+For registry targets, Taube reads `.acpxrc.json` directly in the working directory set by `--cwd`. The first matching key in `agents` supplies the launcher. Taube checks the typed ID, then each `x-taube.profiles` key in order, then the registry ID. Agents with configured `argv` use that launcher. The first array item is the executable. The remaining items are arguments. Taube starts the executable directly, with no shell expansion.
 
 ```json
 {

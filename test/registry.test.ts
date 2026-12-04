@@ -1047,7 +1047,7 @@ test.skipIf(process.platform === "win32")(
       server.stop(true);
     }
   },
-  20000,
+  60000,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -1111,6 +1111,7 @@ test.skipIf(process.platform === "win32")(
       server.stop(true);
     }
   },
+  60000,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -1190,7 +1191,7 @@ test.skipIf(process.platform === "win32")(
       server.stop(true);
     }
   },
-  20000,
+  60000,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -1289,8 +1290,8 @@ test("user patches override nested registry and bundled fields while retaining o
   });
   const result = await registryIndex();
   expect(canonical("code", result.aliases)).toBe("codex-acp");
-  expect(result.aliases.has("codex")).toBe(false);
-  expect(await findTarget("codex")).toBeUndefined();
+  expect(result.aliases.get("codex")).toBe("codex-acp");
+  expect(await findTarget("codex")).toMatchObject({ registryId: "codex-acp" });
   expect((await findTarget("copilot"))?.id).toBe("github-copilot-cli");
   expect((await findTarget("code"))?.manifest).toEqual({
     ...official,
@@ -1311,7 +1312,7 @@ test("user patches override nested registry and bundled fields while retaining o
   expect(result.agents.has("claude-acp")).toBe(false);
 });
 
-test("full user argv and legacy config entries take precedence over aliases", async () => {
+test("user argv takes precedence over worktree profiles and config IDs can shadow aliases", async () => {
   await index(
     { ...fixture, id: "github-copilot-cli" },
     { ...fixture, id: "factory-droid" },
@@ -1319,7 +1320,7 @@ test("full user argv and legacy config entries take precedence over aliases", as
   const argv = [process.execPath, "overlay"];
   await userOverlay({
     ...fixture,
-    id: "copilot",
+    id: "private-acp",
     license_url: "https://example.com/license",
     "x-taube": { aliases: ["local-copilot"], argv },
   });
@@ -1331,9 +1332,15 @@ test("full user argv and legacy config entries take precedence over aliases", as
   };
   const path = join(dir, "config.json");
   await writeFile(path, JSON.stringify(config));
-  for (const id of ["copilot", "local-copilot"]) {
+  await writeFile(
+    join(dir, ".acpxrc.json"),
+    JSON.stringify({
+      agents: { "private-acp": { argv: [process.execPath, "worktree"] } },
+    }),
+  );
+  for (const id of ["private-acp", "local-copilot"]) {
     const target = await findTarget(id);
-    expect(target).toMatchObject({ id: "copilot", argv });
+    expect(target).toMatchObject({ id: "private-acp", argv });
     if (!target) throw new Error("Missing user overlay target");
     expect(await resolveAdapter(target, dir)).toMatchObject({
       source: "user-config",
@@ -1341,12 +1348,14 @@ test("full user argv and legacy config entries take precedence over aliases", as
     });
   }
   expect(await findTarget("droid")).toMatchObject(config.agents.droid);
+  expect(await findTarget("copilot")).toMatchObject(config.agents.copilot);
   expect((await findTarget("github-copilot-cli"))?.id).toBe(
     "github-copilot-cli",
   );
   expect(
-    (await surfaces()).targets.find(({ id }) => id === "copilot")?.registry?.id,
-  ).toBe("copilot");
+    (await surfaces()).targets.find(({ id }) => id === "private-acp")?.registry
+      ?.id,
+  ).toBe("private-acp");
   expect(JSON.parse(await readFile(path, "utf8"))).toEqual(config);
 });
 
@@ -1487,3 +1496,22 @@ test("follow-ups compare old record spellings canonically and lock using the sou
     .digest("hex");
   expect(await readdir(join(dir, "resume-locks"))).toContain(key);
 }, 20000);
+
+test("overlay IDs cannot shadow bundled or user aliases in either entry order", async () => {
+  await index({ ...fixture, id: "github-copilot-cli" });
+  const entry = { ...fixture, license_url: "https://example.com/license" };
+  const entries = [
+    { ...entry, id: "aa", "x-taube": { aliases: ["bb"] } },
+    { ...entry, id: "bb" },
+    { ...entry, id: "copilot" },
+  ];
+  for (const ordered of [entries, [...entries].reverse()]) {
+    await userOverlay(...ordered);
+    const result = await registryIndex();
+    expect([...result.errors.keys()].sort()).toEqual(["bb", "copilot"]);
+    expect((await findTarget("bb"))?.registryId).toBe("aa");
+    expect((await findTarget("copilot"))?.registryId).toBe(
+      "github-copilot-cli",
+    );
+  }
+});

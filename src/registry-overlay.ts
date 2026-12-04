@@ -201,9 +201,14 @@ export async function registryIndex({ forDispatch = true } = {}) {
   const agents = new Map(
     base.map((entry) => [entry.id, applyBundled(entry, true)]),
   );
-  const aliases = new Map<string, string>();
-  for (const [id, entry] of agents)
-    for (const alias of entry["x-taube"]?.aliases ?? []) aliases.set(alias, id);
+  const candidates = new Map<
+    string,
+    {
+      entry: RegistryEntry;
+      patch: Record<string, unknown>;
+      full: boolean;
+    }
+  >();
   const patches = new Map<string, Record<string, unknown>>();
   const errors = new Map<string, string>();
   const userEntries = new Set<string>();
@@ -238,27 +243,58 @@ export async function registryIndex({ forDispatch = true } = {}) {
         !validDistribution(entry.distribution)) ||
       (fields !== undefined && !validTaubeFields(fields)) ||
       legacyAliases.has(id) ||
-      (entry["x-taube"]?.argv && reservedTargetId(id)) ||
-      entry["x-taube"]?.aliases?.some(
-        (alias) =>
-          alias === id ||
-          agents.has(alias) ||
-          (aliases.has(alias) && aliases.get(alias) !== id) ||
-          (reservedTargetId(alias) && aliases.get(alias) !== id),
-      )
+      (entry["x-taube"]?.argv && reservedTargetId(id))
     ) {
       seen.add(id);
       errors.set(id, `Invalid registry overlay entry for ${id}.`);
       continue;
     }
     seen.add(id);
-    for (const alias of existing?.["x-taube"]?.aliases ?? [])
-      aliases.delete(alias);
-    for (const alias of entry["x-taube"]?.aliases ?? []) aliases.set(alias, id);
+    candidates.set(id, { entry, patch, full });
+  }
+  let rejected: boolean;
+  do {
+    rejected = false;
+    const claims = new Map<string, Set<string>>();
+    const merged = new Map(agents);
+    for (const [id, { entry }] of candidates) {
+      if (!errors.has(id)) merged.set(id, entry);
+    }
+    for (const [id, entry] of merged) {
+      for (const alias of entry["x-taube"]?.aliases ?? []) {
+        const owners = claims.get(alias) ?? new Set<string>();
+        owners.add(id);
+        claims.set(alias, owners);
+      }
+    }
+    for (const [id, { entry }] of candidates) {
+      if (errors.has(id)) continue;
+      if (
+        claims.has(id) ||
+        entry["x-taube"]?.aliases?.some(
+          (alias) =>
+            officialIds.has(alias) ||
+            (claims.get(alias)?.size ?? 0) > 1 ||
+            (reservedTargetId(alias) && legacyAliases.get(alias) !== id),
+        )
+      ) {
+        errors.set(id, `Invalid registry overlay entry for ${id}.`);
+        rejected = true;
+      }
+    }
+  } while (rejected);
+  for (const [id, { entry, patch, full }] of candidates) {
+    if (errors.has(id)) continue;
     agents.set(id, entry);
     patches.set(id, patch);
     if (full) userEntries.add(id);
   }
+  const aliases = new Map<string, string>();
+  for (const [id, entry] of agents)
+    for (const alias of entry["x-taube"]?.aliases ?? [])
+      if (!agents.has(alias)) aliases.set(alias, id);
+  for (const [alias, id] of legacyAliases)
+    if (agents.has(id)) aliases.set(alias, id);
   return {
     agents,
     aliases,

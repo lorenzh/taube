@@ -129,8 +129,7 @@ export async function resolveAdapter(
 
   if (target.configError) throw new Error(target.configError);
   const path = join(cwd, ".acpxrc.json");
-  const agents =
-    target.argv && !target.registryId ? undefined : await readAgentConfig(path);
+  const agents = target.argv ? undefined : await readAgentConfig(path);
   const profile =
     agents &&
     [

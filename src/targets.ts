@@ -109,10 +109,7 @@ function explicitOverlayArgv(id: string, index: RegistryIndex) {
 
 export function resolvedRegistryId(id: string, index: RegistryIndex) {
   if (explicitOverlayArgv(id, index)) return id;
-  const registryId = canonical(id, index.aliases);
-  return index.aliases.has(id) || !index.agents.has(registryId)
-    ? registryId
-    : id;
+  return canonical(id, index.aliases);
 }
 
 export async function sessionTargetAliases() {
@@ -213,7 +210,7 @@ export async function findTarget(
     const manual = (await configuredTargets()).find((t) => t.id === id);
     if (manual) return manual;
   }
-  const registryId = index.errors.has(id) ? id : resolvedRegistryId(id, index);
+  const registryId = resolvedRegistryId(id, index);
   const selected = await (forListing ? registrationForListing : registration)(
     registryId,
   );

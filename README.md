@@ -78,7 +78,7 @@ Save user overrides in `registry.json` under `taube --print-home`, normally `~/.
 ]
 ```
 
-Use a literal argument array for `x-taube.argv`. Its first entry must be an absolute executable path or a command on `PATH`. Existing `config.json` agents remain supported. Taube reserves `codex`, `claude`, `grok` and `grok-build` in user launcher settings. Invalid overlay entries with a valid ID show a `configError` in `taube surfaces`. File-level errors and entries without a usable ID appear in `registryWarning`.
+Use a literal argument array for `x-taube.argv`. Its first entry must be an absolute executable path or a command on `PATH`. The legacy aliases `codex`, `claude` and `grok` always resolve. An overlay entry ID cannot match an alias. An exact `config.json` agent ID can shadow an alias. A configured `argv` takes precedence over worktree launcher profiles. Taube reserves `codex`, `claude`, `grok` and `grok-build` in user launcher settings. Invalid overlay entries with a valid ID show a `configError` in `taube surfaces`. File-level errors and entries without a usable ID appear in `registryWarning`.
 
 For registry agents, Taube checks `.acpxrc.json` in the dispatch working directory. It tries the typed ID first, followed by each `x-taube.profiles` key in order and the registry ID. The first matching `agents` entry supplies the launcher.
 
