@@ -154,6 +154,45 @@ const recordByRequest = (dispatcher: string, requestId: string) =>
     "utf8",
   );
 
+test("dispatch reports the adapter stderr tail on initialization failure", async () => {
+  await configure("broken-config");
+  const { code, out, err } = await start(
+    ["dispatch", "claude", "--prompt", "first", "--output", "json"],
+    "",
+    { TAUBE_DEBUG: undefined },
+  ).result;
+  expect(code).toBe(23);
+  expect(JSON.parse(out)).toMatchObject({ status: "failed", exitCode: 23 });
+  expect(err).toContain(
+    "Cannot read adapter configuration: missing config.toml",
+  );
+  expect(err).not.toContain("fixture startup chatter");
+  expect(Buffer.byteLength(err)).toBeLessThan(9 * 1024);
+}, 30_000);
+
+test("detached adapter failure leaves the registration receipt quiet", async () => {
+  await configure("broken-config");
+  const { code, out, err } = await start(
+    ["dispatch", "claude", "--prompt", "first", "--detach"],
+    "",
+    { TAUBE_DEBUG: "1" },
+  ).result;
+  expect(code).toBe(0);
+  expect(err).toBe("");
+  const receipt = JSON.parse(out);
+  expect(receipt.status).toBe("registered");
+  const waited = await start(
+    ["sessions", "wait", receipt.sessionId],
+    "",
+    cliEnv(true),
+    workspace,
+  ).result;
+  expect(waited.code, waited.err).toBe(0);
+  expect(JSON.parse(waited.out).sessions).toMatchObject([
+    { id: receipt.sessionId, status: "failed", exitCode: 23 },
+  ]);
+}, 30_000);
+
 test("successful resume only forwards adapter stderr in debug mode", async () => {
   await configure("noisy");
   const source = await dispatch();
