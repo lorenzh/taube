@@ -1,49 +1,36 @@
-# Taube repository instructions
+# Agent Instructions
 
-Taube provides native plugins for Codex, Claude Code, and Grok. The Taube CLI connects to coding agents over the Agent Client Protocol (ACP).
+Taube provides native plugins for Codex, Claude Code and Grok; its CLI dispatches to coding agents over ACP.
 
-- Use the native plugin format for each host.
-- Use the pinned ACP SDK for dispatch. Each invocation starts an adapter and opens a fresh session.
-- Write TypeScript. Use Bun to install dependencies, build and run tests.
-- Run `bun run check` for Biome and TypeScript checks.
+## Package Manager
+- Use **Bun** (version in `package.json` `packageManager`): `bun install --frozen-lockfile`
 
-## Merging a change
+## Commands
+| Task | Command |
+|------|---------|
+| Test file | `bun test test/<name>.test.ts` |
+| Biome + TypeScript | `bun run check` |
+| Build `dist/` | `bun run build` |
+| All tests | `bun test` |
+| Native plugin install tests | `TAUBE_TEST_NATIVE_PLUGINS=1 bun test test/plugins.test.ts` |
+| Claude terminal test (Linux, tmux) | `TAUBE_TEST_CLAUDE_TUI=1 bun test test/detach.test.ts -t 'Claude terminal forwards'` |
 
-Open a conventional pull request against `main` and use a squash merge.
-Require the `CI guard` and `Conventional PR title` statuses.
+Run `bun run build`, `bun run check` and `bun test` before proposing a change.
 
-## Release pull request
+## External References
+| Need | File |
+|------|------|
+| Contributing, PR rules | `CONTRIBUTING.md` |
+| Development, opt-in tests | `docs/development.md` |
+| Release, merging, publishing | `docs/releasing.md` |
+| Security policy | `SECURITY.md` |
 
-Leave versions and `CHANGELOG.md` to the release workflow. Ordinary pushes to
-`main` refresh the bot-owned PR from `release/next` and dispatch CI and title
-checks. The PR contains the next version and notes for every change since the
-last published release. A PR with an empty release range stays a draft.
-
-To change the next version, run **Release** from `main` with `bump` set to
-`patch`, `minor`, or `major`. The selection persists on the release branch
-until merge. Run the workflow with the default `patch` to reset the selection.
-
-Require branches to be up to date before merging to `main`, and enable **Allow
-GitHub Actions to create and approve pull requests** in the repository Actions
-settings. Use squash merges and keep `release/next` reserved for the workflow.
-When deploying this workflow, update any open PR branches that still carry an
-old automatic version bump.
-
-## Publishing
-
-Merge the release PR when the notes and required statuses are ready.
-`prepare-patch.yml` packs and smoke-tests the exact release commit and publishes
-the stable version of `@losoft/taube` to `latest`. After verifying the tarball's
-SHA-512 integrity on npm, it creates the GitHub Release with the approved
-changelog text. It then opens the next patch PR. Wait for successful publication
-before preparing a second release.
-
-Ordinary pushes to `main` attempt to publish a smoke-tested `X.Y.Z-next.N`
-build to `next`. `X.Y.Z` is the next patch and `N` is the workflow run number.
-`@losoft/taube@next` points to the last successfully published prerelease from
-an ordinary push to `main`. Install `@losoft/taube@latest` for the stable version.
-
-Keep `prepare-patch.yml` configured as the npm trusted publisher workflow,
-with direct publish permission and no environment name. Only the npm publish
-job requests an OIDC token. Rerun a failed job on the original release commit
-to retry with the same artifact or finish creating the GitHub Release.
+## Key Conventions
+- Write TypeScript: CLI in `src/` with tests in `test/`; plugins in `plugins/taube/`.
+- `bun test` only runs `test/`; `plugins/taube/tests/` uses Claude Code's `claude-code/testing` runtime and is not covered.
+- Use each host's native plugin format.
+- Use the pinned ACP SDK for dispatch; each invocation starts an adapter and opens a fresh session.
+- Edit user guides in `plugins/taube/skills/taube-docs/references/`; the files in `docs/` are symlinks to them.
+- Do not edit versions, plugin versions or `CHANGELOG.md`; the release workflow owns them.
+- Do not push to `release/next`; the release workflow owns it.
+- PR title: `type(scope)!: description`; scope optional; `!` only for breaking changes; it becomes the squash subject.
