@@ -570,6 +570,54 @@ test("registry add pins the official entry by alias and remove reveals the catal
   expect((await findTarget("copilot"))?.manifest).toMatchObject(updated);
 });
 
+test.each(["manifest only", "installed", "add then remove"])(
+  "registry remove clears a v0.2.0 receipt pin (%s)",
+  async (kind) => {
+    const manifest = { ...fixture, id: "github-copilot-cli" };
+    const catalogEntry = { ...nextRelease, id: manifest.id };
+    await index(catalogEntry);
+    const installation = {
+      command: process.execPath,
+      args: [peer],
+      env: {},
+      version: manifest.version,
+    };
+    const installed = kind !== "manifest only";
+    await registerLegacy(manifest);
+    const path = join(dir, "adapters", manifest.id, "active.json");
+    if (installed)
+      await writeFile(path, JSON.stringify({ manifest, installation }));
+    expect((await findTarget("copilot"))?.manifest?.version).toBe(
+      manifest.version,
+    );
+
+    if (kind === "add then remove") {
+      await invoke("registry", "add", "copilot");
+      expect((await findTarget("copilot"))?.manifest?.version).toBe(
+        catalogEntry.version,
+      );
+    }
+    expect(await invoke("registry", "remove", "copilot")).toEqual({
+      id: manifest.id,
+    });
+    const target = await findTarget("copilot");
+    expect(target?.manifest?.version).toBe(catalogEntry.version);
+    if (installed && target) {
+      // v0.2.0 reads the installation fields at the top level.
+      expect(JSON.parse(await readFile(path, "utf8"))).toEqual(installation);
+      expect(await resolveAdapter(target, dir)).toMatchObject({
+        source: "registry-install",
+        installedVersion: manifest.version,
+        command: installation.command,
+        args: installation.args,
+      });
+    } else {
+      await expect(stat(path)).rejects.toHaveProperty("code", "ENOENT");
+    }
+  },
+  15_000,
+);
+
 test("registry writes copy legacy argv once and adapters add uses the same syntax", async () => {
   const path = join(dir, "config.json");
   const legacyArgv: [string, ...string[]] = [

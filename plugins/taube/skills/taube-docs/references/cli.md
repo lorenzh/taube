@@ -310,7 +310,7 @@ Save user overrides in `registry.json` under `taube --print-home`, normally `~/.
 
 Use a literal argument array for `x-taube.argv`. Its first entry must be an absolute executable path or a command on `PATH`. The short names `codex`, `claude` and `grok` are registry aliases. An overlay entry ID cannot match an alias. An exact `config.json` agent ID can shadow an alias. A configured `argv` takes precedence over worktree launcher profiles. Taube reserves `codex`, `claude`, `grok` and `grok-build` in user launcher settings. Invalid overlay entries with a valid ID show a `configError` in `taube surfaces`. If an overlay entry tries to use a reserved alias such as `codex`, the working surface shows the diagnostic in `overlayError`. File-level errors and entries without a usable ID appear in `registryWarning`.
 
-Browse `taube surfaces --registry` for registry IDs. Run `taube registry add ID` to pin the current catalog entry in the user overlay and include it in local listings. Repeat it to refresh the pin. Run `taube registry remove ID` to remove a pin or local entry. `taube adapters add` accepts the same arguments as `taube registry add`.
+Browse `taube surfaces --registry` for registry IDs. Run `taube registry add ID` to pin the current catalog entry in the user overlay and include it in local listings. Repeat it to refresh the pin. Run `taube registry remove ID` to remove a pin or local entry, including pins saved in older receipts. Any installed launcher stays active. `taube adapters add` accepts the same arguments as `taube registry add`.
 
 A configured `x-taube.argv` supplies the launcher. Otherwise Taube checks `.acpxrc.json` in the working directory, then an install receipt, PATH and off-PATH user directories, then the registry distribution.
 

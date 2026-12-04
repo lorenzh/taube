@@ -454,7 +454,11 @@ export async function editRegistry(
   const { base } = await officialEntries(
     action !== "add" || local !== undefined,
   );
-  const { withAdapterStateLock } = await import("./install.ts");
+  const {
+    registrationForListing,
+    removeReceiptManifest,
+    withAdapterStateLock,
+  } = await import("./install.ts");
   return withAdapterStateLock(".registry", async () => {
     const current = await readOverlay();
     const index = mergeRegistry(base, current);
@@ -465,30 +469,44 @@ export async function editRegistry(
         ? requested
         : canonical(requested, index.aliases);
     const next = current.filter((entry) => overlayId(entry) !== id);
-    let entry: RegistryEntry | undefined;
-    if (action === "add") {
-      if (local && index.aliases.has(id))
-        throw new Error(
-          `Target ID ${id} is a registry alias for ${index.aliases.get(id)}.`,
-        );
-      entry = local ?? index.official.get(id);
-      if (!entry) {
-        const { unknownTarget } = await import("./targets.ts");
-        throw await unknownTarget(requested, index);
-      }
-      if (!isFullEntry(entry))
-        throw new Error(`Invalid registry entry for ${id}.`);
-      next.push(entry);
-    } else if (current.length === next.length) {
-      throw new Error(`No user registry entry for ${requested}.`);
+    if (action === "remove") {
+      return withAdapterStateLock(id, async () => {
+        const receipt = await registrationForListing(id);
+        if (current.length === next.length && !receipt?.manifest)
+          throw new Error(`No user registry entry for ${requested}.`);
+        if (receipt?.manifest && receipt.configError)
+          throw new Error(receipt.configError);
+        await save(next, id, mergeRegistry(base, next).aliases);
+        if (receipt) await removeReceiptManifest(receipt);
+        return { id };
+      });
     }
-
+    if (local && index.aliases.has(id))
+      throw new Error(
+        `Target ID ${id} is a registry alias for ${index.aliases.get(id)}.`,
+      );
+    const entry = local ?? index.official.get(id);
+    if (!entry) {
+      const { unknownTarget } = await import("./targets.ts");
+      throw await unknownTarget(requested, index);
+    }
+    if (!isFullEntry(entry))
+      throw new Error(`Invalid registry entry for ${id}.`);
+    next.push(entry);
     const effective = mergeRegistry(base, next);
-    const error = entry && effective.errors.get(id);
+    const error = effective.errors.get(id);
     if (error) throw new Error(error);
-    const marker = await migrateConfig(next, effective.aliases, id);
+    await save(next, id, effective.aliases);
+    return { id, version: entry.version };
+  });
+
+  async function save(
+    next: unknown[],
+    id: string,
+    aliases: ReadonlyMap<string, string>,
+  ) {
+    const marker = await migrateConfig(next, aliases, id);
     await writeCacheFile(overlayPath(), `${JSON.stringify(next, null, 2)}\n`);
     if (marker) await writeCacheFile(marker, "");
-    return entry ? { id, version: entry.version } : { id };
-  });
+  }
 }

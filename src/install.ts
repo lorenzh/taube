@@ -28,6 +28,7 @@ import {
   type Manifest,
   object,
   pinnedPackage,
+  writeCacheFile,
 } from "./registry.ts";
 import { type RegistryEntry, registryIndex } from "./registry-overlay.ts";
 
@@ -276,6 +277,16 @@ export async function registration(id: string) {
   if (record?.configError) throw new Error(record.configError);
   return record;
 }
+// The v0.2.0 reader accepts a bare installation object.
+export async function removeReceiptManifest(record: Registration) {
+  if (!record.manifest) return;
+  if (record.configError) throw new Error(record.configError);
+  const path = receiptPath(record.id);
+  if (record.installation)
+    await writeCacheFile(path, JSON.stringify(record.installation));
+  else await rm(path, { force: true });
+}
+
 async function saveRegistration(record: {
   manifest: Manifest;
   installation?: Installation;
