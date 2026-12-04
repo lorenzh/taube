@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-const mode = process.argv[2];
+const mode =
+  process.argv[2] === "mode-from-file"
+    ? readFileSync(".fixture-mode", "utf8")
+    : process.argv[2];
 let permissionPromptId: number | undefined;
 let native =
   mode === "unique" ? `fixture/${randomUUID()}` : "fixture/native-session";

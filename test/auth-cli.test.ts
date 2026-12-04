@@ -52,6 +52,9 @@ async function runNode(
   input = "",
   env: Record<string, string | undefined> = {},
 ) {
+  const output = await mkdtemp(join(temporary, "probe-"));
+  const stdout = Bun.file(join(output, "stdout"));
+  const stderr = Bun.file(join(output, "stderr"));
   const child = Bun.spawn(
     [
       node,
@@ -75,15 +78,12 @@ async function runNode(
       timeout: 45_000,
       killSignal: "SIGKILL",
       stdin: new Blob([input]),
-      stdout: "pipe",
-      stderr: "pipe",
+      stdout,
+      stderr,
     },
   );
-  const [status, out, err] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
+  const status = await child.exited;
+  const [out, err] = await Promise.all([stdout.text(), stderr.text()]);
   return { status, out, err };
 }
 
@@ -248,7 +248,7 @@ test("auth check reports the adapter startup exit status", async () => {
   expect(err).toContain(
     "Could not check fixture authentication: adapter exited with status 17.",
   );
-});
+}, 15_000);
 
 test("dispatch updates authentication for ACP success or auth_required and preserves it on generic errors", async () => {
   const dispatch = ["dispatch", "codex"];

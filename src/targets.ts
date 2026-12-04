@@ -21,7 +21,12 @@ import {
   indexPathExecutables,
   type PathAdapter,
 } from "./path-adapter.ts";
-import { distribution, object, registryPackage } from "./registry.ts";
+import {
+  distribution,
+  object,
+  pinnedPackage,
+  registryPackage,
+} from "./registry.ts";
 import {
   bundledProfiles,
   canonical,
@@ -67,6 +72,7 @@ export type Target = {
   pathArgs?: readonly string[];
   registryId?: string;
   manifest?: RegistryEntry;
+  registryVersion?: string;
   detected?: PathAdapter;
   installation?: Registration["installation"];
   argv?: [string, ...string[]];
@@ -219,14 +225,13 @@ function registryTarget(
     manifest?.["x-taube"]?.profiles ?? (compat && bundledProfiles(id));
   return {
     ...compat,
-    legacyNpx:
-      registered || installation || configError ? undefined : compat?.legacyNpx,
     id: compat?.id ?? id,
     typedId,
     profile: profiles?.[0] ?? id,
     profiles,
     registryId: id,
     manifest,
+    registryVersion: index.agents.get(id)?.version ?? manifest?.version,
     installation,
     configError: index.errors.get(id) ?? configError,
     overlayError: compat && index.errors.get(compat.id),
@@ -319,17 +324,19 @@ function availability(
   target: Target,
   source: Adapter["source"] | "unavailable",
 ) {
-  if (source !== "unavailable" && source !== "pinned-npx") return "installed";
-  if (source === "pinned-npx") return "npx";
+  if (source === "npx" || source === "uvx") return source;
+  if (source !== "unavailable") return "installed";
   const { manifest } = target;
   if (manifest && !target.configError) {
     let platformSupported = false;
     for (const kind of ["npx", "uvx", "binary"] as const) {
       try {
         if (kind === "binary") distribution(manifest, kind);
-        else registryPackage(manifest, kind);
+        else pinnedPackage(manifest, kind);
         platformSupported = true;
-        if (kind !== "binary" && executableOnPath(kind, true)) return kind;
+        const runner =
+          kind === "npx" && process.platform !== "win32" ? "npm" : kind;
+        if (kind !== "binary" && executableOnPath(runner, true)) return kind;
       } catch {
         // This distribution is absent or unusable on the host.
       }
@@ -337,6 +344,10 @@ function availability(
     if (!platformSupported) return "unsupported-platform";
   }
   return "install-required";
+}
+
+function newerVersion(current: string, installed: string) {
+  return current.localeCompare(installed, "en", { numeric: true }) > 0;
 }
 
 export async function surfaces(probe?: {
@@ -398,15 +409,17 @@ export async function surfaces(probe?: {
             executableOnPath(launcher, true),
         );
       const auth = await readAuth(id, target.registryId);
-      const { source, ...models } = discovery
+      const { source, installedVersion, ...models } = discovery
         ? await discovery.discoverModels(target, cwd, probe?.signal)
-        : await resolveAdapter(target, cwd).then(
-            ({ source, installedVersion }) => ({
-              source,
-              ...(installedVersion && { installedVersion }),
+        : await resolveAdapter(target, cwd, { materialize: false }).then(
+            ({ source, installedVersion }) => ({ source, installedVersion }),
+            () => ({
+              source: "unavailable" as const,
+              installedVersion: undefined,
             }),
-            () => ({ source: "unavailable" as const }),
           );
+      const { registryVersion } = target;
+      const receiptVersion = target.installation?.version;
       return {
         id,
         profile,
@@ -420,16 +433,12 @@ export async function surfaces(probe?: {
           }),
         },
         availability: availability(target, source),
-        ...(target.manifest && { registryVersion: target.manifest.version }),
-        ...(discovery &&
-          source === "path" &&
-          target.detected?.installedVersion && {
-            installedVersion: target.detected.installedVersion,
-          }),
-        ...(discovery &&
-          source === "registry-install" &&
-          target.installation?.version && {
-            installedVersion: target.installation.version,
+        ...(registryVersion && { registryVersion }),
+        ...(installedVersion && { installedVersion }),
+        ...(registryVersion &&
+          receiptVersion &&
+          newerVersion(registryVersion, receiptVersion) && {
+            updateAvailable: registryVersion,
           }),
         ...(target.overlayError && { overlayError: target.overlayError }),
         ...(target.configError && { configError: target.configError }),

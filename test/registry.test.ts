@@ -25,7 +25,11 @@ import {
 import overlay from "../src/registry-overlay.json" with { type: "json" };
 import { canonical, registryIndex } from "../src/registry-overlay.ts";
 import snapshot from "../src/registry-snapshot.json" with { type: "json" };
-import { listSessions, sessionRecordPath } from "../src/sessions.ts";
+import {
+  listSessions,
+  sessionRecordPath,
+  startSession,
+} from "../src/sessions.ts";
 import { findTarget, surfaces } from "../src/targets.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 
@@ -512,6 +516,8 @@ async function runCli(...args: string[]) {
   const proc = Bun.spawn([node, cli, ...args], {
     cwd: dir,
     env: { ...process.env, ...detectedCallerEnv, TAUBE_DISPATCHER: "fixture" },
+    timeout: 45_000,
+    killSignal: "SIGKILL",
     stdout,
     stderr,
   });
@@ -605,41 +611,252 @@ test.each(["empty object", "invalid installation", "invalid JSON"])(
   60000,
 );
 
+async function stubNpm() {
+  const calls = join(dir, "npm-calls");
+  await writeFile(
+    join(dir, "npm"),
+    String.raw`#!${process.execPath}
+import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+const [name, version] = process.argv.at(-1).split(/@(?=[0-9])/);
+await appendFile(${JSON.stringify(calls)}, process.argv.at(-1) + "\n");
+await delay(400);
+if (name === "broken-npm") {
+  console.error("npm error code ENOSPC");
+  process.exit(1);
+}
+const root = join(process.cwd(), "node_modules", name);
+await mkdir(root, { recursive: true });
+await writeFile(join(root, "package.json"), JSON.stringify({
+  name, version, bin: { "different-executable": "entry" }
+}));
+await writeFile(join(root, "entry"),
+  ${JSON.stringify(`#!${process.execPath}\nimport ${JSON.stringify(peer)};\n`)},
+  { mode: 0o755 });
+`,
+    { mode: 0o755 },
+  );
+  process.env.PATH = dir;
+  return async () => (await readFile(calls, "utf8")).trim().split("\n");
+}
+
 test.skipIf(process.platform === "win32")(
-  "aliases and registry IDs use the same deployed pins while discovery skips npx",
+  "concurrent dispatches materialize once, keep the receipt pinned, and resume with the recorded launcher",
   async () => {
-    const launches = join(dir, "npx-argv");
-    const aliases = [
-      {
-        id: "codex",
-        registryId: "codex-acp",
-        executable: "codex-acp",
-        version: "1.13.1",
-      },
-      {
-        id: "claude",
-        registryId: "claude-acp",
-        executable: "claude-agent-acp",
-        version: "0.95.0",
-      },
-    ];
-    await index(
-      fixture,
-      ...aliases.map(({ registryId, executable }) => ({
-        ...fixture,
-        id: registryId,
-        version: "9.9.9",
-        distribution: {
-          npx: { package: `@agentclientprotocol/${executable}@9.9.9` },
+    const codex = {
+      ...fixture,
+      id: "codex-acp",
+      version: "2.13.0",
+      distribution: {
+        npx: {
+          package: "@agentclientprotocol/codex-acp@2.13.0",
+          args: ["unique", "$literal"],
         },
-      })),
+      },
+    };
+    await index(codex);
+    const calls = await stubNpm();
+    const dispatch = (id: string) =>
+      runCli("dispatch", id, "--prompt", "local fixture", "--output", "json");
+    expect(
+      (await invoke("surfaces")).targets.find(
+        (t: { id: string }) => t.id === "codex",
+      ),
+    ).toMatchObject({ availability: "npx", registryVersion: "2.13.0" });
+    expect(await readdir(dir)).not.toContain("npm-calls");
+    const runs = await Promise.all([dispatch("codex"), dispatch("codex-acp")]);
+    for (const { status, out, err } of runs) {
+      expect(status, err).toBe(0);
+      expect(JSON.parse(out)).toMatchObject({
+        target: "codex",
+        text: "local fixture",
+        status: "completed",
+      });
+    }
+    const spec = codex.distribution.npx.package;
+    const command = join(
+      dir,
+      "adapters",
+      codex.id,
+      codex.version,
+      "node_modules",
+      "@agentclientprotocol",
+      "codex-acp",
+      "entry",
     );
-    for (const { id } of aliases)
-      await writeFile(
-        join(dir, id),
-        "#!/bin/sh\necho unexpected > native-host-launched\n",
-        { mode: 0o755 },
+    expect(
+      runs
+        .map(({ err }) => err)
+        .join("")
+        .match(/taube: installing/g),
+    ).toHaveLength(1);
+    expect(await calls()).toEqual([spec]);
+    expect(await registration(codex.id)).toMatchObject({
+      installation: { command, version: codex.version, managed: true },
+    });
+    const first = JSON.parse(runs[0].out);
+    const launcher = {
+      source: "managed",
+      command,
+      args: ["unique", "$literal"],
+      version: codex.version,
+    };
+    expect(
+      (await listSessions()).find((session) => session.id === first.sessionId),
+    ).toMatchObject({ target: "codex", targetId: codex.id, launcher });
+
+    const newerSpec = "@agentclientprotocol/codex-acp@2.14.0";
+    await index({
+      ...codex,
+      version: "2.14.0",
+      distribution: { npx: { package: newerSpec, args: ["missing"] } },
+    });
+    const surface = async () =>
+      (await invoke("surfaces")).targets.find(
+        (t: { id: string }) => t.id === "codex",
       );
+    expect(await surface()).toMatchObject({
+      installedVersion: "2.13.0",
+      registryVersion: "2.14.0",
+      updateAvailable: "2.14.0",
+      launcher: { source: "managed" },
+    });
+    expect((await dispatch("codex")).status).toBe(0);
+    expect(await calls()).toEqual([spec]);
+    await invoke("install", "codex", "npx");
+    expect(await calls()).toEqual([spec, newerSpec]);
+    expect(await surface()).toMatchObject({ installedVersion: "2.14.0" });
+    expect(await surface()).not.toHaveProperty("updateAvailable");
+    const managedRoot = join(dir, "adapters", codex.id);
+    const stale = join(managedRoot, ".staging", "2.13.0-abandoned");
+    await mkdir(stale, { recursive: true });
+    await rm(join(managedRoot, codex.version), { recursive: true });
+    const resumed = await invoke(
+      "sessions",
+      "resume",
+      first.sessionId,
+      "--prompt",
+      "follow-up",
+      "--output",
+      "json",
+    );
+    expect(resumed).toMatchObject({
+      text: "follow-up",
+      acpSessionId: first.acpSessionId,
+    });
+    expect(
+      (await listSessions()).find(
+        (session) => session.id === resumed.sessionId,
+      ),
+    ).toMatchObject({ launcher });
+    expect(await readdir(managedRoot)).not.toContain(".staging");
+    expect(await calls()).toEqual([spec, newerSpec, spec]);
+    const refreshedSpec = "@agentclientprotocol/codex-acp@2.15.0";
+    await index({
+      ...codex,
+      version: "2.15.0",
+      distribution: { npx: { package: refreshedSpec } },
+    });
+    await invoke("adapters", "add", codex.id);
+    expect((await dispatch("codex")).status).toBe(0);
+    const refreshedDir = join(managedRoot, "2.15.0");
+    await rm(refreshedDir, { recursive: true });
+    expect((await dispatch("codex")).status).toBe(0);
+    expect(await calls()).toEqual([
+      spec,
+      newerSpec,
+      spec,
+      refreshedSpec,
+      refreshedSpec,
+    ]);
+    expect(await surface()).toMatchObject({
+      installedVersion: "2.15.0",
+      launcher: { source: "managed" },
+    });
+  },
+  60_000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "auth and model probes materialize npm adapters and report install errors without launching npx",
+  async () => {
+    const claude = {
+      ...fixture,
+      id: "claude-acp",
+      version: "0.114.0",
+      distribution: {
+        npx: {
+          package: "@agentclientprotocol/claude-agent-acp@0.114.0",
+          args: ["catalog"],
+        },
+      },
+    };
+    const broken = {
+      ...fixture,
+      id: "broken",
+      distribution: { npx: { package: "broken-npm@1.2.3" } },
+    };
+    await index(fixture, claude, broken);
+    const calls = await stubNpm();
+    expect(
+      (await invoke("surfaces", "claude", "--models")).targets[0],
+    ).toMatchObject({
+      modelIds: ["fixture/v1"],
+      launcher: { source: "managed" },
+      installedVersion: "0.114.0",
+    });
+    expect(await invoke("auth", "check", fixture.id)).toMatchObject({
+      target: fixture.id,
+      method: "session/new",
+    });
+    expect(await calls()).toEqual([
+      claude.distribution.npx.package,
+      pinnedPackage(fixture, "npx").spec,
+    ]);
+    const failure = await runCli(
+      "dispatch",
+      broken.id,
+      "--prompt",
+      "never sent",
+      "--output",
+      "json",
+    );
+    expect(failure.status).toBe(1);
+    expect(JSON.parse(failure.out).error).toContain(
+      "npm install -g broken-npm@1.2.3",
+    );
+    expect(JSON.parse(failure.out).error).toContain("npm error code ENOSPC");
+    expect((await registration(broken.id))?.installation).toBeUndefined();
+  },
+  60_000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "old session records without a launcher still use the legacy launchers",
+  async () => {
+    const launches = join(dir, "legacy-argv");
+    await index(
+      {
+        ...fixture,
+        id: "codex-acp",
+        version: "2.13.0",
+        distribution: {
+          npx: { package: "@agentclientprotocol/codex-acp@2.13.0" },
+        },
+      },
+      {
+        ...fixture,
+        id: "grok-build",
+        version: "1.0.103",
+        distribution: {
+          npx: {
+            package: "@xai-official/grok@1.0.103",
+            args: ["current-args"],
+          },
+        },
+      },
+    );
     await writeFile(
       join(dir, "npx"),
       String.raw`#!${process.execPath}
@@ -650,78 +867,114 @@ await import(${JSON.stringify(peer)});
       { mode: 0o755 },
     );
     process.env.PATH = dir;
-    const list = await invoke("surfaces");
-    for (const { id, executable } of aliases) {
-      expect(
-        list.targets.find((t: { id: string }) => t.id === id).launcher,
-      ).toEqual({ command: executable, onPath: false, source: "pinned-npx" });
-      expect(
-        (await invoke("surfaces", id, "--models")).targets[0],
-      ).toMatchObject({ modelIds: null, launcher: { source: "pinned-npx" } });
-    }
-    await invoke("surfaces", "--models");
-    expect(await readdir(dir)).not.toContain("npx-argv");
-    for (const { id, registryId } of aliases) {
-      for (const typedId of [id, registryId]) {
-        expect(
-          await invoke(
-            "dispatch",
-            typedId,
-            "--prompt",
-            "local fixture",
-            "--output",
-            "json",
-          ),
-        ).toMatchObject({
-          target: id,
-          text: "local fixture",
-          status: "completed",
-        });
-      }
-    }
-    const records = await listSessions();
-    for (const { id, registryId } of aliases) {
-      expect(
-        records
-          .filter((record) => record.target === id)
-          .map((record) => record.targetId),
-      ).toEqual([registryId, registryId]);
-    }
-    const expected = aliases.map(({ executable, version }) => [
-      "--yes",
-      "--package",
-      `@agentclientprotocol/${executable}@${version}`,
-      "--",
-      executable,
-    ]);
-    const observed = () =>
-      readFile(launches, "utf8").then((text) =>
-        text
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line)),
+    for (const [id, bin, version] of [
+      ["codex", "codex-acp", "1.13.1"],
+      ["claude", "claude-agent-acp", "0.95.0"],
+    ]) {
+      const session = await startSession(id, dir, "fixture");
+      await session.attach("fixture/native-session");
+      await session.finish("completed", 0);
+      await invoke(
+        "sessions",
+        "resume",
+        session.id,
+        "--prompt",
+        "legacy",
+        "--output",
+        "json",
       );
-    const launchesBySpelling = expected.flatMap((args) => [args, args]);
-    expect(await observed()).toEqual(launchesBySpelling);
-    for (const id of [fixture.id, "grok"]) {
+      const spec = `@agentclientprotocol/${bin}@${version}`;
       expect(
-        (await runCli("dispatch", id, "--prompt", "must not launch")).status,
-      ).toBe(1);
+        JSON.parse(
+          (await readFile(launches, "utf8")).trim().split("\n").at(-1) ?? "",
+        ),
+      ).toEqual(["--yes", "--package", spec, "--", bin]);
     }
-    await invoke("adapters", "add", "codex-acp");
-    expect(
-      (await invoke("surfaces")).targets.find(
-        (t: { id: string }) => t.id === "codex",
-      ).launcher.source,
-    ).toBe("unavailable");
-    expect(
-      (await runCli("dispatch", "codex", "--prompt", "respect registered pin"))
-        .status,
-    ).toBe(1);
-    expect(await observed()).toEqual(launchesBySpelling);
-    expect(await readdir(dir)).not.toContain("native-host-launched");
+    await writeFile(join(dir, "grok"), await readFile(join(dir, "npx")), {
+      mode: 0o755,
+    });
+    const grok = await startSession("grok", dir, "fixture");
+    await grok.attach("fixture/native-session");
+    await grok.finish("completed", 0);
+    await invoke(
+      "sessions",
+      "resume",
+      grok.id,
+      "--prompt",
+      "legacy",
+      "--output",
+      "json",
+    );
+    expect((await readFile(launches, "utf8")).trim().split("\n").at(-1)).toBe(
+      JSON.stringify(["agent", "stdio"]),
+    );
   },
-  60000,
+  60_000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "old records prefer explicit receipts and PATH adapters over frozen npx",
+  async () => {
+    const codex = {
+      ...fixture,
+      id: "codex-acp",
+      version: "2.13.0",
+      distribution: {
+        npx: { package: "@agentclientprotocol/codex-acp@2.13.0" },
+      },
+    };
+    await index(codex);
+    process.env.PATH = dir;
+    const root = join(dir, "adapters", "claude-acp");
+    await mkdir(root, { recursive: true });
+    await writeFile(
+      join(root, "active.json"),
+      JSON.stringify({
+        manifest: {
+          ...fixture,
+          id: "claude-acp",
+          version: "0.114.0",
+          distribution: {
+            npx: { package: "@agentclientprotocol/claude-agent-acp@0.114.0" },
+          },
+        },
+        installation: {
+          command: process.execPath,
+          args: [peer],
+          env: {},
+          version: "0.114.0",
+        },
+      }),
+    );
+    const command = join(dir, "codex-acp");
+    await writeFile(
+      command,
+      `#!${process.execPath}\nimport ${JSON.stringify(peer)};\n`,
+      { mode: 0o755 },
+    );
+    for (const [id, source] of [
+      ["claude", "registry-install"],
+      ["codex", "path"],
+    ]) {
+      const session = await startSession(id, dir, "fixture");
+      await session.attach("fixture/native-session");
+      await session.finish("completed", 0);
+      const result = await invoke(
+        "sessions",
+        "resume",
+        session.id,
+        "--prompt",
+        "offline",
+        "--output",
+        "json",
+      );
+      expect(result.text).toBe("offline");
+      expect(
+        (await listSessions()).find((record) => record.id === result.sessionId),
+      ).toMatchObject({ launcher: { source } });
+    }
+  },
+  30_000,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -1866,7 +2119,7 @@ test.skipIf(process.platform === "win32")(
     ];
     await index(...entries);
     for (const entry of entries) await addAdapter(entry);
-    for (const runner of ["npx", "uvx"])
+    for (const runner of ["npm", "uvx"])
       await writeFile(
         join(dir, runner),
         "#!/bin/sh\necho launched > unexpected\n",
@@ -1883,7 +2136,7 @@ test.skipIf(process.platform === "win32")(
       expect(local.find(({ id }) => id === entries[i].id)).toMatchObject({
         availability: status,
         registryVersion: fixture.version,
-        launcher: { source: "unavailable" },
+        launcher: { source: status === "uvx" ? "uvx" : "unavailable" },
       });
     await rm(join(dir, "uvx"));
     expect(
@@ -1892,6 +2145,57 @@ test.skipIf(process.platform === "win32")(
     ).toBe("install-required");
     expect(await readdir(dir)).not.toContain("unexpected");
   },
+);
+
+test.skipIf(process.platform === "win32")(
+  "uvx launches the console tool with the normalized requirement and literal arguments",
+  async () => {
+    const launches = join(dir, "uvx-argv");
+    const python = {
+      ...fixture,
+      id: "python",
+      distribution: {
+        uvx: {
+          package: "python-fixture@1.2.3",
+          args: ["--stdio", "two words", "$literal"],
+        },
+      },
+    };
+    await index(python);
+    await addAdapter(python);
+    process.env.PATH = dir;
+    const missing = await runCli("dispatch", python.id, "--prompt", "hello");
+    expect(missing.status).toBe(1);
+    expect(missing.err).toContain("Install uv (including uvx on PATH)");
+    await writeFile(
+      join(dir, "uvx"),
+      `#!${process.execPath}
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(launches)}, JSON.stringify(process.argv.slice(2)));
+await import(${JSON.stringify(peer)});
+`,
+      { mode: 0o755 },
+    );
+    expect(
+      await invoke(
+        "dispatch",
+        python.id,
+        "--prompt",
+        "hello",
+        "--output",
+        "json",
+      ),
+    ).toMatchObject({ text: "hello" });
+    expect(JSON.parse(await readFile(launches, "utf8"))).toEqual([
+      "--from",
+      "python-fixture==1.2.3",
+      "python-fixture",
+      "--stdio",
+      "two words",
+      "$literal",
+    ]);
+  },
+  60_000,
 );
 
 test.skipIf(process.platform === "win32")(

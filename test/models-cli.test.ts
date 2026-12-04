@@ -130,7 +130,7 @@ test.skipIf(process.platform === "win32")(
       targets.map((target: { launcher: object }) => target.launcher),
     ).toEqual([
       { command: "codex-acp", onPath: true, source: "worktree-override" },
-      { command: "claude-agent-acp", onPath: false, source: "pinned-npx" },
+      { command: "claude-agent-acp", onPath: false, source: "unavailable" },
       { command: "grok", onPath: true, source: "path", verified: false },
     ]);
     expect(await readdir(trace)).toEqual([]);

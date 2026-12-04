@@ -304,7 +304,11 @@ Save user overrides in `registry.json` under `taube --print-home`, normally `~/.
 
 Use a literal argument array for `x-taube.argv`. Its first entry must be an absolute executable path or a command on `PATH`. The legacy aliases `codex`, `claude` and `grok` always resolve. An overlay entry ID cannot match an alias. An exact `config.json` agent ID can shadow an alias. A configured `argv` takes precedence over worktree launcher profiles. Taube reserves `codex`, `claude`, `grok` and `grok-build` in user launcher settings. Invalid overlay entries with a valid ID show a `configError` in `taube surfaces`. If an overlay entry tries to use a reserved alias such as `codex`, the working surface shows the diagnostic in `overlayError`. File-level errors and entries without a usable ID appear in `registryWarning`.
 
-Codex, Claude and Grok retain local launcher support offline. When an unregistered `codex` or `claude` target lacks its ACP launcher, dispatch uses the deployed pinned adapter through npx. The first use can require an npm download. For additional targets, browse `taube surfaces --registry` and select one with `taube adapters add ID`. If an adapter is missing, use `taube install TARGET npx` or `taube install TARGET binary` for a distribution declared by the registry.
+Browse `taube surfaces --registry` for registry IDs. Run `taube adapters add ID` to save a registry entry and include it in local listings. Taube checks a worktree override first, followed by an install receipt, PATH, and off-PATH user directories. Registry entries with configured `x-taube.argv` use that command.
+
+When no local launcher is available for an npm distribution, the first dispatch, auth check or model probe runs npm and writes a receipt under `~/.taube/adapters/ID`. Later launches execute the installed bin directly from the version directory. The install prints a short progress line on stderr. On Windows Taube uses `npx --yes --package SPEC -- BIN` with the registry arguments. For Python distributions Taube uses `uvx --from NAME==VERSION TOOL` with the registry arguments and requires uvx on PATH. Binary-only distributions require an explicit `taube install ID binary`.
+
+Taube keeps the receipt's version across registry updates. Run `taube install ID npx` to install the current registry version, or `taube adapters add ID` to refresh the registration for the next launch. New session records store their resolved launcher so follow-ups continue with the same command and arguments after an update. Older Codex and Claude records use their legacy package pins when no worktree override applies. Older Grok records use the installed Grok launcher.
 
 `surfaces`, `surfaces --registry`, `adapters add`, and `install` refresh the official index when they need it and the local `registry-v1.json` cache is missing or at least an hour old. A failed refresh produces a warning and uses the stale cache if available. The next refresh can run after five minutes. Dispatch and session follow-ups use cached entries at any age and fill missing IDs from the bundled snapshot without contacting the registry.
 
@@ -312,16 +316,16 @@ Taube detects registry launchers on PATH by the platform binary command, the npm
 
 The bundled npm bin maps come from the snapshot's pinned npm manifests and refresh with `bun run registry:snapshot`. When listing, Taube fetches missing maps with a short deadline and keeps successful results by exact `package@version` in `cache/npm-bins.json` under the Taube home. Dispatch reads bundled or cached maps and local install metadata. When an exact map is missing, Taube can verify an npm install using its local manifest and uses the newest known bin map for standalone discovery.
 
-Each target includes an `availability` value. `registryVersion` is the effective registry entry's version. `installedVersion` appears when Taube knows the local version, for example from an npm manifest, a Python wheel or an install receipt.
+Each target includes an `availability` value. `registryVersion` is the current registry entry's version. `updateAvailable` gives the registry version when it is newer than the receipt. `installedVersion` appears when Taube knows the local version, for example from an npm manifest, a Python wheel or an install receipt.
 
 | Availability | Meaning |
 | --- | --- |
 | `installed` | A local launcher was resolved. |
-| `npx` or `uvx` | The distribution's runner is on PATH. The runner downloads the adapter on first use if needed. |
+| `npx` or `uvx` | The necessary tool is on PATH. Taube uses npm on Linux and macOS, npx on Windows, and uvx for Python packages. |
 | `install-required` | An adapter or its runner needs to be installed or configured. |
 | `unsupported-platform` | The entry has no distribution for this platform. |
 
-`launcher.source` describes the effective launch method in the current release. Generic npx and uvx launches are a separate step.
+`launcher.source` is `managed` for a materialized npm install, `registry-install` for an explicit install, `path` for a detected executable, `npx` or `uvx` for runner launches, `worktree-override` or `user-config` for configured commands, and `unavailable` when no launcher has resolved.
 
 For the effective launch method and native mode IDs, see [Surface discovery](discovery-notes.md). Each `surfaces` entry includes the target ID, launcher profile, and launcher command. `launcher.onPath` reports whether that executable is on `PATH`. With `--models`, `effortOption` names the discovered effort setting when available, and `effortIds` lists its advertised values. Taube checks model IDs and effort values against the options the adapter advertises for the session. A confirmed model such as `opus` identifies the selected adapter option. When an adapter supplies a single concrete model ID in the completed turn’s ACP usage metadata under `_claude/model`, `reportedModel` records it separately. The foreground JSON and session record expose the last completed turn’s value, and `sessions turns` retains each turn’s value. Records without a single concrete model ID omit this optional field.
 
@@ -333,7 +337,7 @@ To see which models each target advertises for a workspace, run:
 npx @losoft/taube surfaces --models --cwd "$PWD"
 ```
 
-With `--models`, Taube opens an ACP session for each available local launcher to read its model options. To probe a single target, use `taube surfaces ID --models`. Both forms skip the pinned npx fallback. It sends no prompt and creates no Taube dispatch record. Each adapter has up to 15 seconds to report its models. The working directory and launcher overrides follow the same rules as `dispatch`. Copy an ID from the target’s `modelIds` array into `dispatch <target> --model ID`. An empty array means the adapter advertised an empty list. A `null` value comes with a `modelError` explaining why the list is unavailable. The other targets still return their results.
+With `--models`, Taube resolves the same launcher as dispatch, including first-use installation, and opens an ACP session to read its model options. To probe a single target, use `taube surfaces ID --models`. Model probes send no prompt and create no Taube dispatch record. Each adapter has up to 15 seconds after launcher resolution to report its models. The working directory and launcher overrides follow the same rules as `dispatch`. Copy an ID from the target’s `modelIds` array into `dispatch <target> --model ID`. An empty array means the adapter advertised an empty list. A `null` value comes with a `modelError` explaining why the list is unavailable. The other targets still return their results.
 
 ## Authentication and permissions
 
@@ -347,7 +351,7 @@ The check launches any resolvable target as dispatch would from the current dire
 
 The JSON result includes `target`, `authenticated`, `state`, `method`, and `checkedAt`. The check exits 0 for `authenticated` or `not_required`, and 1 for `unauthenticated`. If a session opens and login remains unverified, Taube reports `authenticated: null` and `state: "unknown"`, prints a note on stderr, and exits 0. `surfaces` shows the last observed value and timestamp.
 
-The check has a 30-second deadline. On timeout or another check error, Taube reports the reason on stderr, exits 1, and preserves the previous result.
+The ACP probe has a 30-second deadline after launcher resolution. On timeout or another check error, Taube reports the reason on stderr, exits 1, and preserves the previous result.
 
 A completed dispatch turn also records `authenticated: true` and refreshes the timestamp. If the adapter returns ACP error `-32000` (authentication required), Taube records `false`. To sign in, use the target CLI.
 

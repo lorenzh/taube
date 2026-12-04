@@ -150,12 +150,21 @@ test("dispatch --output json preserves stdin and returns the raw text and both s
 }, 12_000);
 
 test("dispatch --output json reports runtime failures and preserves partial assistant text", async () => {
+  const broken = join(home, "broken");
+  const missingLauncher = join(broken, "missing-launcher");
+  await mkdir(broken);
+  await writeFile(
+    join(broken, ".acpxrc.json"),
+    JSON.stringify({
+      agents: { codex: { argv: [missingLauncher] } },
+    }),
+  );
   const [cancelled, signedOut, setup, empty, blankPrompt] = await Promise.all([
     startCli([...jsonDispatch, "--prompt", "cancelled"]).then(result),
     startCli([...jsonDispatch, "--prompt", "hello"], { signedOut: true }).then(
       result,
     ),
-    startCli([...jsonDispatch, "--cwd", join(workspace, "missing")], {
+    startCli([...jsonDispatch, "--cwd", broken], {
       input: "setup failure",
     }).then(result),
     startCli(jsonDispatch).then(result),
@@ -176,7 +185,7 @@ test("dispatch --output json reports runtime failures and preserves partial assi
   });
   for (const [run, sessionId, message] of [
     [signedOut, expect.any(String), /auth|sign in/i],
-    [setup, expect.any(String), /ENOENT|cwd|directory|start|adapter|launch/i],
+    [setup, expect.any(String), /spawn .*missing-launcher ENOENT/i],
     [empty, null, /instruction|prompt/i],
     [blankPrompt, null, /instruction|prompt/i],
   ] as const) {

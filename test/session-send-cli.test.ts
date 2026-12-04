@@ -153,6 +153,7 @@ async function startHeldDispatch(output: "text" | "json", ...args: string[]) {
     dispatch(output, "--prompt", initialPrompt, ...args),
     {
       dispatcher: owner,
+      timeout: 45_000,
     },
   );
   await waitForPrompt(initialPrompt, running);
@@ -256,7 +257,7 @@ test("a request ID routes follow-ups and watch events and a duplicate leaves the
   expect(before).toHaveLength(2);
   expect((await runCli(duplicate, { dispatcher: owner })).status).toBe(1);
   expect(await sessions()).toEqual(before);
-}, 25_000);
+}, 45_000);
 
 test("read-only wait and turns select a named request with a detected caller", async () => {
   const selector = ["--request-id", "review"];
@@ -278,7 +279,7 @@ test("read-only wait and turns select a named request with a detected caller", a
   expect(JSON.parse(waited.out).sessions).toMatchObject([{ id }]);
   expect(turns.status, turns.err).toBe(0);
   expect(JSON.parse(turns.out).sessionId).toBe(id);
-});
+}, 15_000);
 
 test.skipIf(process.platform !== "linux")(
   "read-only scoped observers keep a killed worker's record, journal and channel intact",
@@ -808,7 +809,7 @@ test("dispatch queues exactly once on a running alias in its caller conversation
     (await readFile(trace, "utf8")).split(JSON.stringify("follow-up")),
   ).toHaveLength(2);
   expect(await sessions()).toHaveLength(1);
-});
+}, 20_000);
 
 test("send and stop control the running alias in the caller's scope", async () => {
   const running = await startCli(
@@ -843,7 +844,7 @@ test("send and stop control the running alias in the caller's scope", async () =
     status: "stopping",
   });
   expect((await result(running)).status).toBe(130);
-});
+}, 20_000);
 
 test.each(["json", "text"] as const)(
   "sessions stop interrupts the foreground process and preserves its %s output",

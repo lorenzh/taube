@@ -113,30 +113,21 @@ export async function discoverModels(
   const directory = resolve(cwd);
   const failure = Promise.withResolvers<never>();
   const onAbort = () => failure.reject(signal?.reason);
-  signal?.addEventListener("abort", onAbort, { once: true });
   const timeoutError = new Error("Model discovery timed out after 15 seconds.");
-  const timer = setTimeout(
-    () => failure.reject(timeoutError),
-    discoveryTimeout,
-  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let modelError =
     "Could not resolve the adapter. Check the launcher and .acpxrc.json.";
   let source: Adapter["source"] | "unavailable" = "unavailable";
+  let installedVersion: string | undefined;
   let details: ReturnType<typeof sessionSurfaces> | undefined;
   try {
     signal?.throwIfAborted();
-    const adapter = await Promise.race([
-      resolveAdapter(target, directory),
-      failure.promise,
-    ]);
+    const adapter = await resolveAdapter(target, directory, { signal });
     source = adapter.source;
+    installedVersion = adapter.installedVersion;
     signal?.throwIfAborted();
-    if (source === "pinned-npx")
-      return {
-        source,
-        modelIds: null,
-        modelError: `Model discovery requires a local adapter. Run taube install ${target.id} npx or configure literal argv.`,
-      };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(() => failure.reject(timeoutError), discoveryTimeout);
     modelError = "Could not open an ACP session to discover model IDs.";
     const probe = await probeSession(adapter, directory, failure, target);
     details = sessionSurfaces(probe);
@@ -146,11 +137,12 @@ export async function discoverModels(
     return modelIds === null
       ? {
           source,
+          installedVersion,
           ...details,
           modelIds,
           modelError: "The adapter did not advertise model IDs.",
         }
-      : { source, ...details, modelIds };
+      : { source, installedVersion, ...details, modelIds };
   } catch (error) {
     if (signal?.aborted) modelError = "Model discovery was interrupted.";
     else if (error instanceof PathInitializationError)
@@ -164,7 +156,7 @@ export async function discoverModels(
       modelError =
         "Could not start the adapter. Check the launcher and working directory.";
     else if (error instanceof Error) modelError = error.message;
-    return { source, ...details, modelIds: null, modelError };
+    return { source, installedVersion, ...details, modelIds: null, modelError };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);

@@ -16,7 +16,9 @@ import {
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual, promisify } from "node:util";
+import { executableOnPath } from "./adapter.ts";
 import { taubeHome } from "./home.ts";
 import { packageBin } from "./path-adapter.ts";
 import {
@@ -27,6 +29,7 @@ import {
   object,
   pinnedPackage,
 } from "./registry.ts";
+import { type RegistryEntry, registryIndex } from "./registry-overlay.ts";
 
 const run = promisify(execFile);
 
@@ -128,21 +131,29 @@ async function installBinary(entry: Manifest, dir: string) {
   return command;
 }
 
-async function installPackage(entry: Manifest, dir: string) {
+async function installPackage(
+  entry: Manifest,
+  dir: string,
+  { signal, npm = "npm" }: { signal?: AbortSignal; npm?: string } = {},
+) {
   const { name, spec } = pinnedPackage(entry, "npx");
   if (process.platform === "win32")
     throw new Error("Configure an installed npm adapter on Windows.");
   await writeFile(join(dir, "package.json"), '{"private":true}');
   await run(
-    "npm",
+    npm,
     ["install", "--prefix", dir, "--no-audit", "--no-fund", "--", spec],
-    { cwd: dir, timeout: 180000 },
+    { cwd: dir, timeout: 180000, signal },
   );
-  const pkg = join(dir, "node_modules", name);
+  return installedPackageBin(name, entry.version, dir);
+}
+
+async function installedPackageBin(name: string, version: string, dir: string) {
+  const pkg = join(await realpath(dir), "node_modules", name);
   const manifest = JSON.parse(
     await readFile(join(pkg, "package.json"), "utf8"),
   );
-  if (manifest.name !== name || manifest.version !== entry.version)
+  if (manifest.name !== name || manifest.version !== version)
     throw new Error(
       "Installed package identity differs from the registry pin.",
     );
@@ -184,6 +195,7 @@ type Installation = {
   env: Record<string, string>;
   version: string;
   binDirectory?: string;
+  managed?: true;
 };
 export type Registration = {
   id: string;
@@ -194,7 +206,7 @@ export type Registration = {
 
 function isInstallation(value: unknown): value is Installation {
   if (!object(value)) return false;
-  const { command, args, env, version, binDirectory } = value;
+  const { command, args, env, version, binDirectory, managed } = value;
   return (
     typeof command === "string" &&
     isAbsolute(command) &&
@@ -210,6 +222,7 @@ function isInstallation(value: unknown): value is Installation {
         !val.includes("\0"),
     ) &&
     typeof version === "string" &&
+    (managed === undefined || managed === true) &&
     (binDirectory === undefined ||
       (typeof binDirectory === "string" && !binDirectory.includes("\0")))
   );
@@ -278,7 +291,179 @@ async function saveRegistration(record: {
   }
 }
 
-export async function addAdapter(manifest: Manifest) {
+async function withInstallLock<T>(
+  id: string,
+  operation: () => Promise<T>,
+  signal?: AbortSignal,
+) {
+  const directory = join(taubeHome(), "adapter-locks");
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  // Keep the lock file in place. SQLite releases the OS lock on process death.
+  const { DatabaseSync } = await import("node:sqlite");
+  const lock = new DatabaseSync(join(directory, id));
+  try {
+    const deadline = Date.now() + 360_000;
+    for (;;) {
+      signal?.throwIfAborted();
+      try {
+        lock.exec("BEGIN IMMEDIATE");
+        break;
+      } catch (error) {
+        if ((error as { errcode?: number }).errcode !== 5) throw error;
+        if (Date.now() >= deadline)
+          throw new Error(`Timed out waiting for the ${id} install lock.`);
+        await delay(100, undefined, { signal });
+      }
+    }
+    return await operation();
+  } finally {
+    lock.close();
+  }
+}
+
+// Keep disposable trees separate from explicit installs, which also have
+// version-suffixed names and may still be referenced by session records.
+async function ensureManagedPackage(
+  entry: Manifest,
+  signal?: AbortSignal,
+  expected?: string,
+) {
+  const { name, spec } = pinnedPackage(entry, "npx");
+  const root = join(taubeHome(), "adapters", entry.id);
+  const dir = join(root, entry.version);
+  const existing = await installedPackageBin(name, entry.version, dir).catch(
+    () => undefined,
+  );
+  if (existing && (!expected || existing === expected)) return existing;
+  const npm = executableOnPath("npm", true);
+  if (!npm) throw new Error("npm is required on PATH.");
+  const stagingRoot = join(root, ".staging");
+  await rm(stagingRoot, { recursive: true, force: true });
+  await mkdir(stagingRoot, { recursive: true, mode: 0o700 });
+  const staging = await mkdtemp(join(stagingRoot, `${entry.version}-`));
+  console.error(`taube: installing ${spec}`);
+  try {
+    const bin = await installPackage(entry, staging, { signal, npm });
+    signal?.throwIfAborted();
+    const command = join(dir, relative(await realpath(staging), bin));
+    if (expected && command !== expected)
+      throw new Error(
+        "The installed package bin differs from the recorded path.",
+      );
+    if (expected) await rm(dir, { recursive: true, force: true });
+    await rename(staging, dir);
+    return command;
+  } finally {
+    await rm(stagingRoot, { recursive: true, force: true });
+  }
+}
+
+function installDetail(cause: unknown) {
+  const stderr = (cause as { stderr?: unknown } | null)?.stderr;
+  const diagnostic =
+    typeof stderr === "string"
+      ? stderr
+          .split(/\r?\n/)
+          .find((line) => /^npm (?:error|ERR!)(?: |$)/i.test(line))
+      : undefined;
+  const message =
+    cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
+  return [message, diagnostic].filter(Boolean).join(" ");
+}
+
+export async function repairManagedNpm(
+  id: string,
+  command: string,
+  version: string | null,
+  signal?: AbortSignal,
+) {
+  try {
+    if (
+      !/^[a-z][a-z0-9-]*$/.test(id) ||
+      !version ||
+      !/^\d+\.\d+\.\d+$/.test(version)
+    )
+      throw new Error("Invalid managed adapter identity.");
+    const modules = join(taubeHome(), "adapters", id, version, "node_modules");
+    const parts = relative(modules, command).split(sep);
+    const name = parts.splice(0, parts[0]?.startsWith("@") ? 2 : 1).join("/");
+    if (parts.length === 0 || !command.startsWith(modules + sep))
+      throw new Error("The command is outside the managed package directory.");
+    const manifest = {
+      id,
+      version,
+      name,
+      description: "",
+      distribution: { npx: { package: `${name}@${version}` } },
+    };
+    await withInstallLock(
+      id,
+      async () => {
+        if (!executableOnPath(command, true))
+          await ensureManagedPackage(manifest, signal, command);
+      },
+      signal,
+    );
+  } catch (cause) {
+    signal?.throwIfAborted();
+    throw new Error(
+      `Could not restore managed adapter at ${command}. Run taube install ${id} npx to install the current version. ${installDetail(cause)}`,
+      { cause },
+    );
+  }
+}
+
+export async function materializeNpm(
+  entry: RegistryEntry,
+  signal?: AbortSignal,
+) {
+  const { spec } = pinnedPackage(entry, "npx");
+  let installing = spec;
+  try {
+    return await withInstallLock(
+      entry.id,
+      async () => {
+        const current = await registration(entry.id);
+        if (current?.installation) return current.installation;
+        // An explicit registration may have changed while we waited.
+        const effective = current?.manifest
+          ? (await registryIndex()).registered(current.manifest)
+          : entry;
+        const { "x-taube": _metadata, ...manifest } = effective;
+        const pkg = pinnedPackage(manifest, "npx");
+        installing = pkg.spec;
+        const { args, env } = distribution(manifest, "npx");
+        const root = join(taubeHome(), "adapters", entry.id);
+        const dir = join(root, manifest.version);
+        const command = await ensureManagedPackage(manifest, signal);
+        const receipt: Installation = {
+          command,
+          args,
+          env,
+          version: manifest.version,
+          binDirectory: join(dir, "node_modules", ".bin"),
+          managed: true,
+        };
+        await saveRegistration({ manifest, installation: receipt });
+        return receipt;
+      },
+      signal,
+    );
+  } catch (cause) {
+    signal?.throwIfAborted();
+    const detail = installDetail(cause);
+    throw new Error(
+      `Could not install ${installing}. Install it manually with npm install -g ${installing} and put its bin on PATH or configure literal argv. ${detail}`,
+      { cause },
+    );
+  }
+}
+
+export function addAdapter(manifest: Manifest) {
+  return withInstallLock(manifest.id, () => saveAdapter(manifest));
+}
+
+async function saveAdapter(manifest: Manifest) {
   const current = await registrationForListing(manifest.id);
   if (current?.configError || !isDeepStrictEqual(current?.manifest, manifest)) {
     const sameLauncher =
@@ -291,7 +476,11 @@ export async function addAdapter(manifest: Manifest) {
   }
   return { id: manifest.id, version: manifest.version };
 }
-export async function install(entry: Manifest, kind: string) {
+export function install(entry: Manifest, kind: string) {
+  return withInstallLock(entry.id, () => installDistribution(entry, kind));
+}
+
+async function installDistribution(entry: Manifest, kind: string) {
   if (kind === "uvx") {
     const { name } = pinnedPackage(entry, kind);
     throw new Error(
