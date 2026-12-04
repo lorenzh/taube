@@ -102,16 +102,19 @@ A session is `running` until the dispatch ends. The `finished` filter matches `c
 
 ### Read sessions by caller
 
-Use the caller pair with `sessions list` and `sessions turns` to read work for one conversation across dispatchers in the selected Taube home. Taube Monitor uses this scope for its list and transcript reads.
+Use the caller pair with `sessions list`, `sessions turns`, and `sessions wait`. The pair selects work for one conversation across dispatchers in the selected Taube home. Taube Monitor uses this scope for its list and transcript reads.
 
 ```sh
 taube sessions list --caller-harness claude --caller-session-id "$conversation_id"
 taube sessions turns "$session_id" --caller-harness claude --caller-session-id "$conversation_id"
+taube sessions wait "$session_id" --caller-harness claude --caller-session-id "$conversation_id"
 ```
 
 Taube matches the exact stored host and conversation ID from a `detected` or `provided` caller. For an older record with no `caller` field, Taube matches only the exact dispatcher `NAME:ID`, such as `claude:CONVERSATION_ID`. A null, unknown, incomplete, or different caller cannot match through the dispatcher. The query uses the supplied pair regardless of the invoking shell's caller or dispatcher.
 
 Supply both flags exactly once and omit `--mine`, `--dispatcher`, and `--all`. Combine the caller scope with `--status` for lists or `--watch` for turn history. If a request ID is shared by several matching sessions, use the Taube session ID. Caller filtering uses the same local file permissions as dispatcher filtering.
+
+With caller scope, `sessions wait` accepts an existing Taube session ID or request ID. Use a dispatcher scope to wait for a request ID to register.
 
 ### Choose the dispatcher
 

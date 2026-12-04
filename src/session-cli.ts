@@ -743,15 +743,15 @@ async function waitSessions(args: string[], help: string) {
   const { waitForSessions } = await import("./sessions-wait.ts");
   const aliases = values.alias ?? [];
   const requestIds = values["request-id"] ?? [];
-  if (!aliases.length) rejectCallerOptions(values);
-  const dispatcher =
+  const { dispatcher, matchesCaller } =
     aliases.length && !positionals.length && !requestIds.length
-      ? null
-      : sessionScope(values);
+      ? { dispatcher: null }
+      : readScope(values);
   const result = await waitForSessions({
     ids: positionals,
     requestIds,
     dispatcher,
+    matchesCaller,
     aliasIds: aliases.length
       ? (await resolveAliases(aliases, values)).map(({ id }) => id)
       : [],
