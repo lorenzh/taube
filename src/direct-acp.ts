@@ -267,7 +267,7 @@ export async function runDirectAcp(
         failure: outcome.failure,
         reportedModel,
         restoreFailed:
-          (outcome.status === "failed" && record.restoringSelection) ||
+          (outcome.status !== "completed" && record.restoringSelection) ||
           undefined,
       });
     } catch (error) {

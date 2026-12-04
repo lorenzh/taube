@@ -35,7 +35,9 @@ Taube starts a fresh adapter for the original target in the original working dir
 
 ACP loads the adapter’s latest state. An earlier Taube ID cannot restore a historical checkpoint. Taube checks its local records and rejects a superseded source. A failed load leaves the source eligible for another attempt. If a run fails after loading the session, use `sessions continue` with that failed run’s Taube ID. A load error ends the attempt without starting a fresh conversation.
 
-Taube restores the source run’s last confirmed model and effort before it sends the new prompt. It restores the model first because changing it can change which effort values are available. If the adapter cannot restore and confirm a saved value, Taube reports the error and ends the run before sending the prompt. Use `sessions continue` on that failed run to retry the same restore goal. Its `selection.confirmed` still shows the values the adapter actually reported.
+Taube restores the source run’s last confirmed model and effort before it sends the new prompt. It restores the model first because changing it can change which effort values are available. If the adapter cannot restore and confirm a saved value, Taube reports the error and ends the run before sending the prompt.
+
+When Taube records a failed or interrupted restoration, `sessions continue` retries the original goal in `selection.requested`. The record’s `selection.confirmed` shows the values the adapter last reported. After a turn starts, `sessions continue` uses that run’s last confirmed values.
 
 When load omits selection metadata, Taube can reuse a configuration option ID previously advertised for the same native session. The setter must confirm the selection in its response or a session update. Older records may lack option IDs. If Taube has neither a usable setter nor confirmation of a saved value, the run ends before the prompt.
 

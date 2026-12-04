@@ -379,6 +379,84 @@ test.each(["no saved selector", "bare setter acknowledgement"])(
   30_000,
 );
 
+test.skipIf(process.platform === "win32")(
+  "continue retries the restore goal after SIGTERM interrupts effort restoration",
+  async () => {
+    await configure("selection");
+    const source = await dispatch(...selectionFlags);
+    expect(source.selection.confirmed).toEqual(savedSelection);
+
+    await configure("selection-hang-effort");
+    const { child, result } = start(
+      resume(source.sessionId, "--prompt", "interrupted restore"),
+    );
+    const deadline = Date.now() + 10_000;
+    let effortRequest: unknown;
+    while (Date.now() < deadline) {
+      effortRequest = (await trace()).find(
+        (event) =>
+          event.dispatcher !== source.sessionId &&
+          event.method === "session/set_config_option" &&
+          event.params.configId === "depth",
+      );
+      if (effortRequest) break;
+      await Bun.sleep(15);
+    }
+    expect(effortRequest).toMatchObject({
+      params: { value: savedSelection.effort },
+    });
+    child.kill("SIGTERM");
+    const { code, out } = await result;
+    const interrupted = JSON.parse(out);
+    expect(code).toBe(143);
+    const interruptedSelection = {
+      requested: savedSelection,
+      confirmed: { model: savedSelection.model, effort: "low" },
+    };
+    expect(interrupted).toMatchObject({
+      status: "interrupted",
+      exitCode: 143,
+      text: "",
+      selection: interruptedSelection,
+    });
+
+    await configure("selection");
+    const next = await json(
+      continueRun(interrupted.sessionId, "--prompt", "after interrupt"),
+    );
+    expect(next).toMatchObject({
+      status: "completed",
+      resumedFromSessionId: interrupted.sessionId,
+      selection: { requested: savedSelection, confirmed: savedSelection },
+    });
+    expect(
+      JSON.parse(await record(interrupted.sessionId)).session,
+    ).toMatchObject({
+      status: "interrupted",
+      selection: interruptedSelection,
+      restoreFailed: true,
+    });
+    const calls = await trace();
+    expect(
+      calls
+        .filter((event) => event.method === "session/prompt")
+        .map((event) => event.params.prompt[0].text),
+    ).toEqual(["first", "after interrupt"]);
+    expect(
+      calls
+        .filter((event) => event.dispatcher === next.sessionId)
+        .map((event) => [event.method, event.params?.configId]),
+    ).toEqual([
+      ["initialize", undefined],
+      ["session/load", undefined],
+      ["session/set_config_option", "engine"],
+      ["session/set_config_option", "depth"],
+      ["session/prompt", undefined],
+    ]);
+  },
+  25_000,
+);
+
 test("continue after a resumed turn fails uses its mid-turn selection", async () => {
   await configure("selection");
   const source = await dispatch();

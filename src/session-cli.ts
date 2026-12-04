@@ -220,10 +220,9 @@ async function runResumedSession(
   }
   if (!target) throw new Error(`Unknown source target: ${source.target}.`);
   const { runDirectAcp } = await import("./direct-acp.ts");
-  const goal =
-    source.status === "failed" && source.restoreFailed
-      ? source.selection.requested
-      : source.selection?.confirmed;
+  const goal = source.restoreFailed
+    ? source.selection.requested
+    : source.selection?.confirmed;
   return runDirectAcp(target, {
     ...prompt,
     output,

@@ -122,6 +122,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       model = params.value;
       effort = "low";
     } else {
+      if (mode === "selection-hang-effort") continue;
       if (mode === "selection-auth") {
         send({
           id,
