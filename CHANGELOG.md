@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.0
+
+<!-- release-pr minor 9d7cd1858ac876d2e82f01f13e58f15a96ef7cda 6b8ec0afd972b3a21e6704447fcbe22609c8b971 -->
+
+## Features
+
+- **surfaces**: detect registry agents from required commands (#127) (c8b0570f7f34)
+- **dispatch**: list advertised values in the unsupported --effort error (#128) (51866eb70b17)
+- **Breaking** **surfaces**: compact default listing, --full adds the registry entry (#129) (2e1ed78076af)
+- include the cause in registry and model-discovery errors (#130) (b5d5a89136e7)
+
+## Fixes
+
+- **dispatch**: report the recorded failure when the adapter exits non-zero (#125) (cfb0583ff3ea)
+- **release**: wait for npm registry metadata after publishing (#132) (78291bbcfec3)
+
+## Documentation
+
+- update guides, skills and README for 0.4.0 (#133) (9d7cd1858ac8)
+
 ## 0.3.0
 
 <!-- release-pr minor deda28a76a4bb7884e50a0a8511d15edcae9eebf 13a59a083a44a3909889fd6b0abaea0702f3ed00 -->
