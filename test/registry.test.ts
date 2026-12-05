@@ -1004,7 +1004,7 @@ test.each(["empty object", "invalid installation", "invalid JSON"])(
   60000,
 );
 
-async function stubNpm() {
+async function stubNpm(bridgePrelude = "") {
   const calls = join(dir, "npm-calls");
   await writeFile(
     join(dir, "npm"),
@@ -1025,7 +1025,7 @@ await writeFile(join(root, "package.json"), JSON.stringify({
   name, version, bin: { "different-executable": "entry" }
 }));
 await writeFile(join(root, "entry"),
-  ${JSON.stringify(`#!${process.execPath}\nimport ${JSON.stringify(peer)};\n`)},
+  ${JSON.stringify(`#!${process.execPath}\n${bridgePrelude}\nawait import(${JSON.stringify(peer)});\n`)},
   { mode: 0o755 });
 `,
     { mode: 0o755 },
@@ -2003,7 +2003,7 @@ test("bundled aliases are unique and distinct from every registry ID", () => {
   const aliases = new Set<string>();
   for (const { id, "x-taube": fields } of overlay) {
     expect(ids.has(id)).toBe(true);
-    for (const alias of fields.aliases) {
+    for (const alias of fields.aliases ?? []) {
       expect(ids.has(alias)).toBe(false);
       expect(aliases.has(alias)).toBe(false);
       aliases.add(alias);
@@ -2014,6 +2014,302 @@ test("bundled aliases are unique and distinct from every registry ID", () => {
 async function userOverlay(...entries: unknown[]) {
   await writeFile(join(dir, "registry.json"), JSON.stringify(entries));
 }
+
+test("requires.commands rejects empty, duplicate and unsafe command lists", async () => {
+  const invalid = [
+    null,
+    "pi",
+    [],
+    [42],
+    [""],
+    ["pi", "pi"],
+    ["/usr/bin/pi"],
+    ["sub\\pi"],
+    ["C:pi"],
+    ["pi --acp"],
+    ["pi;echo"],
+    ["$(pi)"],
+    ["pi\n"],
+  ];
+  const entries = invalid.map((_, i) => ({ ...fixture, id: `invalid-${i}` }));
+  await index(...entries);
+  await userOverlay(
+    ...entries.map(({ id }, i) => ({
+      id,
+      "x-taube": { requires: { commands: invalid[i] } },
+    })),
+  );
+  const { errors } = await registryIndex();
+  expect([...errors.keys()]).toEqual(entries.map(({ id }) => id));
+});
+
+async function commandStub(path: string) {
+  await writeFile(
+    path,
+    `#!/bin/sh\necho launched > "${join(dir, "unexpected-launch")}"\nexit 0\n`,
+    { mode: 0o755 },
+  );
+}
+
+function snapshotEntry(id: string) {
+  const entry = snapshot.agents.find((entry) => entry.id === id);
+  if (!entry) throw new Error(`Missing ${id} in the registry snapshot`);
+  return entry;
+}
+
+test.skipIf(process.platform === "win32")(
+  "discovers pi as a prerequisite and dispatches the pinned pi-acp bridge with PI_ACP_PI_COMMAND",
+  async () => {
+    const pi = snapshotEntry("pi-acp");
+    await index(pi);
+    const piCommand = join(dir, "pi");
+    await commandStub(piCommand);
+    const envLog = join(dir, "bridge-pi-command");
+    const npmCalls = await stubNpm(
+      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(envLog)}, process.env.PI_ACP_PI_COMMAND ?? "");`,
+    );
+    const original = process.env.PI_ACP_PI_COMMAND;
+    delete process.env.PI_ACP_PI_COMMAND;
+    try {
+      expect((await invoke("surfaces")).targets).toMatchObject([
+        {
+          id: "pi-acp",
+          detectedFrom: { command: "pi", verified: false },
+          launcher: { command: "pi-acp", onPath: false, source: "unavailable" },
+          availability: "npx",
+        },
+      ]);
+      const target = await findTarget("pi-acp");
+      if (!target) throw new Error("Missing pi-acp");
+      expect(target.detected).toBeUndefined();
+      expect(await readdir(dir)).not.toContain("npm-calls");
+      const result = await invoke(
+        "dispatch",
+        "pi-acp",
+        "--prompt",
+        "pinned bridge",
+        "--output",
+        "json",
+      );
+      expect(result.text).toBe("pinned bridge");
+      expect(await npmCalls()).toEqual([pinnedPackage(pi, "npx").spec]);
+      expect(await readFile(envLog, "utf8")).toBe(piCommand);
+      expect(await readdir(dir)).not.toContain("unexpected-launch");
+    } finally {
+      if (original !== undefined) process.env.PI_ACP_PI_COMMAND = original;
+    }
+  },
+  15_000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "pi-acp bridge on PATH wins and pi-acp is absent with neither executable",
+  async () => {
+    await index(snapshotEntry("pi-acp"));
+    process.env.PATH = dir;
+    expect((await invoke("surfaces")).targets).toEqual([]);
+    await commandStub(join(dir, "pi"));
+    await commandStub(join(dir, "pi-acp"));
+    const {
+      targets: [target],
+    } = await invoke("surfaces");
+    expect(target).toMatchObject({
+      id: "pi-acp",
+      availability: "installed",
+      launcher: { command: "pi-acp", onPath: true, source: "path" },
+    });
+    expect(target.detectedFrom).toBeUndefined();
+    expect((await findTarget("pi-acp"))?.detected?.command).toBe(
+      join(dir, "pi-acp"),
+    );
+    expect(await readdir(dir)).not.toContain("unexpected-launch");
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "top-level requires.commands takes precedence over the overlay",
+  async () => {
+    const entry = { ...fixture, requires: { commands: ["primary-cli"] } };
+    await index(entry);
+    await userOverlay({
+      id: entry.id,
+      "x-taube": { requires: { commands: ["overlay-cli"] } },
+    });
+    process.env.PATH = dir;
+    await commandStub(join(dir, "overlay-cli"));
+    expect((await surfaces()).targets).toEqual([]);
+    await commandStub(join(dir, "primary-cli"));
+    expect((await surfaces()).targets[0]).toMatchObject({
+      id: entry.id,
+      detectedFrom: { command: "primary-cli", verified: false },
+    });
+    expect(await readdir(dir)).not.toContain("unexpected-launch");
+  },
+);
+
+function hostBridge(id: string, command: string, args: string[] = []) {
+  return {
+    ...snapshotEntry(id),
+    distribution: {
+      binary: {
+        [platformKey()]: {
+          archive: "https://example.com/bridge",
+          cmd: command,
+          args,
+        },
+      },
+    },
+  };
+}
+
+test.skipIf(process.platform === "win32")(
+  "lists amp-acp with a binary install hint when only amp is present",
+  async () => {
+    await index(hostBridge("amp-acp", "amp-acp"));
+    process.env.PATH = dir;
+    await commandStub(join(dir, "amp"));
+    expect((await invoke("surfaces")).targets).toMatchObject([
+      {
+        id: "amp-acp",
+        launcher: { command: "amp-acp", source: "unavailable", onPath: false },
+        availability: "install-required",
+        detectedFrom: {
+          command: "amp",
+          verified: false,
+          installHint: "taube install amp-acp binary",
+        },
+      },
+    ]);
+    const result = await runCli("dispatch", "amp-acp", "--prompt", "hello");
+    expect(result.status).toBe(1);
+    expect(result.err).toContain("Run taube install amp-acp binary");
+    expect(await readdir(dir)).not.toContain("unexpected-launch");
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "npm ownership outranks an exact executable ID and dispatches kimi-code",
+  async () => {
+    const kimiCode = snapshotEntry("kimi-code");
+    const legacy = hostBridge("kimi", "kimi", ["acp"]);
+    await index(legacy, kimiCode);
+    const pkg = join(dir, "lib", "node_modules", "@moonshot-ai", "kimi-code");
+    const bin = join(dir, "bin");
+    await mkdir(pkg, { recursive: true });
+    await mkdir(bin);
+    process.env.PATH = bin;
+    await writeFile(
+      join(pkg, "package.json"),
+      JSON.stringify({
+        name: "@moonshot-ai/kimi-code",
+        version: kimiCode.version,
+        bin: { kimi: "entry" },
+      }),
+    );
+    const executable = join(pkg, "entry");
+    await commandStub(executable);
+    await symlink(executable, join(bin, "kimi"));
+    const expectOwner = async () => {
+      expect((await invoke("surfaces")).targets).toMatchObject([
+        {
+          id: "kimi-code",
+          installedVersion: kimiCode.version,
+          launcher: { command: "kimi", source: "path", verified: true },
+        },
+      ]);
+      expect(await readdir(dir)).not.toContain("unexpected-launch");
+    };
+    await expectOwner();
+    await writeFile(
+      executable,
+      `#!${process.execPath}\nimport ${JSON.stringify(peer)};\n`,
+    );
+    const result = await invoke(
+      "dispatch",
+      "kimi-code",
+      "--prompt",
+      "owned executable",
+      "--output",
+      "json",
+    );
+    expect(result.text).toBe("owned executable");
+
+    // Keep both entries in automatic discovery to test ranking independently.
+    await userOverlay({ id: "kimi", "x-taube": { retired: false } });
+    await expectOwner();
+    expect((await findTarget("kimi"))?.blockedPath).toBe(true);
+  },
+  15_000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "retired Kimi and OpenCode IDs skip PATH claims but keep dispatch, receipts and recorded launchers",
+  async () => {
+    await index(
+      hostBridge("kimi", "kimi", ["acp"]),
+      snapshotEntry("kimi-code"),
+      hostBridge("opencode", "opencode", ["acp"]),
+      hostBridge("opencode-v2", "opencode", ["acp"]),
+    );
+    process.env.PATH = dir;
+    for (const command of ["kimi", "opencode"])
+      await commandStub(join(dir, command));
+    const { agents } = await registryIndex();
+    for (const id of ["kimi", "opencode-v2"])
+      expect(agents.get(id)?.["x-taube"]).toHaveProperty("retired", true);
+    expect((await surfaces()).targets.map(({ id }) => id)).toEqual([
+      "kimi-code",
+      "opencode",
+    ]);
+    expect(await readdir(dir)).not.toContain("unexpected-launch");
+    for (const command of ["kimi", "opencode"])
+      await writeFile(
+        join(dir, command),
+        `#!${process.execPath}\nimport ${JSON.stringify(peer)};\n`,
+      );
+    for (const id of ["kimi", "opencode-v2"]) {
+      const result = await invoke(
+        "dispatch",
+        id,
+        "--prompt",
+        "legacy PATH",
+        "--output",
+        "json",
+      );
+      expect(result.text).toBe("legacy PATH");
+      const active = join(dir, "adapters", id);
+      await mkdir(active, { recursive: true });
+      await writeFile(
+        join(active, "active.json"),
+        JSON.stringify({
+          command: process.execPath,
+          args: [peer],
+          env: {},
+          version: "1.2.3",
+        }),
+      );
+      const receipt = (await surfaces()).targets.find(
+        (target) => target.id === id,
+      );
+      expect(receipt?.launcher.source).toBe("registry-install");
+      const resumed = await invoke(
+        "sessions",
+        "resume",
+        result.sessionId,
+        "--prompt",
+        "legacy recorded",
+        "--output",
+        "json",
+      );
+      expect(resumed.text).toContain("legacy recorded");
+      expect(
+        (await listSessions()).find((record) => record.id === resumed.sessionId)
+          ?.launcher?.source,
+      ).toBe("path");
+    }
+  },
+  20_000,
+);
 
 test("user patches override nested registry and bundled fields while retaining other metadata", async () => {
   const official = {

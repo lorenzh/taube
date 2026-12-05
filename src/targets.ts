@@ -18,6 +18,7 @@ import {
 import { npmBins } from "./npm-bins.ts";
 import {
   detectPathAdapters,
+  detectRequiredCommand,
   indexPathExecutables,
   type PathAdapter,
   registryBinNames,
@@ -28,6 +29,7 @@ import {
   type RegistryEntry,
   recordTargetId,
   registryIndex,
+  requiredCommands,
   reservedTargetId,
   targetIdPattern,
   targetTaubeFields,
@@ -41,6 +43,7 @@ export type Target = {
   manifest?: RegistryEntry;
   registryVersion?: string;
   detected?: PathAdapter;
+  detectedFrom?: { command: string; verified: false };
   installation?: Registration["installation"];
   argv?: [string, ...string[]];
   configError?: string;
@@ -74,6 +77,9 @@ async function configuredTargets(): Promise<Target[]> {
 }
 
 type RegistryIndex = Awaited<ReturnType<typeof registryIndex>>;
+type TargetDetection = Partial<
+  Pick<Target, "detected" | "detectedFrom" | "blockedPath" | "launcher">
+>;
 
 function explicitOverlayArgv(id: string, index: RegistryIndex) {
   return index.userEntries.has(id) && index.agents.get(id)?.["x-taube"]?.argv;
@@ -101,8 +107,10 @@ function registryManifest(
   return manifest ? index.registered(manifest) : index.agents.get(id);
 }
 
-function exactExecutableId(id: string, name: string) {
-  return name.replace(/\.exe$/i, "").toLowerCase() === id;
+function claimRank(id: string, adapter: PathAdapter) {
+  const exact = adapter.name.replace(/\.exe$/i, "").toLowerCase() === id;
+  // Only matches backed by npm or wheel ownership carry an installed version.
+  return (adapter.installedVersion !== undefined ? 2 : 0) + Number(exact);
 }
 
 async function pathDetections(
@@ -120,26 +128,45 @@ async function pathDetections(
   for (const record of records) addRegistration(record);
   const detectable = (entry: RegistryEntry) =>
     !entry["x-taube"]?.argv && !index.errors.has(entry.id);
+  const eligible = (entry: RegistryEntry) =>
+    detectable(entry) && (!entry["x-taube"]?.retired || entry.id === only);
   const bins = await npmBins(
-    [...manifests.values()].filter(detectable),
+    [...manifests.values()].filter(eligible),
     forListing,
   );
   let lookup: Awaited<ReturnType<typeof indexPathExecutables>> | undefined;
   const candidates = new Map<string, PathAdapter[]>();
   async function detect(id: string) {
     const entry = manifests.get(id);
-    if (!entry || !detectable(entry)) return;
+    if (!entry || !eligible(entry)) return;
     candidates.set(id, await detectPathAdapters(entry, bins, lookup));
   }
   const launcher = (id: string) => {
     const entry = manifests.get(id);
     return entry && registryBinNames(entry, bins)[0];
   };
+  function detection(id: string, detected?: PathAdapter): TargetDetection {
+    const entry = manifests.get(id);
+    const command =
+      forListing &&
+      !detected &&
+      entry &&
+      detectable(entry) &&
+      !entry["x-taube"]?.retired
+        ? detectRequiredCommand(requiredCommands(entry), lookup)
+        : undefined;
+    return {
+      detected,
+      launcher: launcher(id),
+      ...(command && { detectedFrom: { command, verified: false } }),
+    };
+  }
   if (only) {
     await detect(only);
     const first = candidates.get(only)?.[0];
-    if (!first) return () => ({ launcher: launcher(only) });
-    if (exactExecutableId(only, first.name)) return () => ({ detected: first });
+    // Explicit requests can still use a retired entry's own launcher.
+    if (!first || manifests.get(only)?.["x-taube"]?.retired)
+      return () => detection(only, first);
     for (const record of await registrations()) {
       if (record.id !== only) addRegistration(record);
     }
@@ -160,25 +187,27 @@ async function pathDetections(
       ),
     ),
   );
-  const owners = new Map<string, Set<string>>();
+  const owners = new Map<string, { rank: number; ids: Set<string> }>();
   for (const [id, adapters] of candidates) {
-    for (const { command } of adapters) {
+    for (const adapter of adapters) {
+      const { command } = adapter;
       const executable = resolved.get(command) ?? command;
-      const ids = owners.get(executable) ?? new Set<string>();
-      ids.add(id);
-      owners.set(executable, ids);
+      const rank = claimRank(id, adapter);
+      const owner = owners.get(executable);
+      if (!owner || rank > owner.rank)
+        owners.set(executable, { rank, ids: new Set([id]) });
+      else if (rank === owner.rank) owner.ids.add(id);
     }
   }
   return (id: string) => {
     const choices = candidates.get(id);
-    const detected = choices?.find(
-      ({ command, name }) =>
-        owners.get(resolved.get(command) ?? command)?.size === 1 ||
-        exactExecutableId(id, name),
-    );
+    const detected = choices?.find((adapter) => {
+      const { command } = adapter;
+      const owner = owners.get(resolved.get(command) ?? command);
+      return owner?.ids.size === 1 && owner.rank === claimRank(id, adapter);
+    });
     return {
-      detected,
-      launcher: launcher(id),
+      ...detection(id, detected),
       blockedPath: !detected && Boolean(choices?.length),
     };
   };
@@ -188,7 +217,7 @@ function registryTarget(
   index: RegistryIndex,
   { id, manifest: registered, installation, configError }: Registration,
   typedId?: string,
-  path: Partial<Pick<Target, "detected" | "blockedPath" | "launcher">> = {},
+  path: TargetDetection = {},
 ): Target {
   const manifest = registryManifest(index, { id, manifest: registered });
   const argv = manifest?.["x-taube"]?.argv;
@@ -363,7 +392,12 @@ export async function surfaces(probe?: {
     for (const id of index.agents.keys()) {
       if (local.has(id) || selected.has(id)) continue;
       const target = registryTarget(index, { id }, undefined, detect(id));
-      if (target.detected || target.argv || index.userEntries.has(id))
+      if (
+        target.detected ||
+        target.detectedFrom ||
+        target.argv ||
+        index.userEntries.has(id)
+      )
         selected.set(target.id, target);
     }
   }
@@ -400,6 +434,13 @@ export async function surfaces(probe?: {
             ));
       const { registryVersion } = target;
       const receiptVersion = target.installation?.version;
+      const status = availability(target, source);
+      const distributions = target.manifest?.distribution;
+      const binaryInstall =
+        status === "install-required" &&
+        distributions?.binary !== undefined &&
+        !distributions.npx &&
+        !distributions.uvx;
       return {
         id,
         profile,
@@ -412,7 +453,15 @@ export async function surfaces(probe?: {
             verified: target.detected?.verified ?? false,
           }),
         },
-        availability: availability(target, source),
+        availability: status,
+        ...(target.detectedFrom && {
+          detectedFrom: {
+            ...target.detectedFrom,
+            ...(binaryInstall && {
+              installHint: `taube install ${target.registryId} binary`,
+            }),
+          },
+        }),
         ...(registryVersion && { registryVersion }),
         ...(installedVersion && { installedVersion }),
         ...(registryVersion &&
