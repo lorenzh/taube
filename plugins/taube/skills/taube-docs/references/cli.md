@@ -500,7 +500,7 @@ Some adapters put provider errors in the answer and report a complete turn.
 | `130` | The dispatch was stopped by `sessions stop` or `SIGINT`, or the adapter cancelled the turn on its own. |
 | Other nonzero status | An adapter exited with an error or the process received another signal. Taube reports signal exits as `128` plus the signal number. |
 
-If an initialized adapter exits with a nonzero status, Taube returns that exit code and keeps any dispatch failure message. If the adapter only disconnects, Taube reports its exit status in the message. Permission failures keep their own exit code and details.
+If an initialized adapter exits with a nonzero status, Taube returns that exit code and keeps any dispatch failure message. If the adapter only disconnects, Taube reports its exit status in the message. If the adapter exits with a nonzero status after its prompt response ended the turn, the dispatch stays `completed` with exit code 0 and Taube writes a warning to stderr. Permission failures keep their own exit code and details.
 
 If Taube reports an empty instruction, send a non-empty brief on stdin. If the adapter rejects a model or effort value, select a value it advertises. If a launcher fails to start, check `PATH` and the local launcher override. For a missing Codex or Claude adapter, run `taube install codex npx` or `taube install claude npx`.
 

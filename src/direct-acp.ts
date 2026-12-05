@@ -818,7 +818,14 @@ async function runAdapter(
       error: `Authentication required. Sign in to ${target.id} before dispatching.`,
     };
   }
-  if (failedExitCode !== undefined) {
+  // The prompt response is the result of the turn. An adapter that fails its
+  // own shutdown afterwards must not turn a finished answer into a failure.
+  const completed = stopReason === "end_turn" && !failure;
+  if (completed && failedExitCode !== undefined)
+    console.error(
+      `taube: warning: adapter exited with status ${failedExitCode} after the turn completed`,
+    );
+  if (failedExitCode !== undefined && !completed) {
     // Restore errors wrap the original cause. The SDK's EOF error is also
     // stored on its signal, so an RPC reply with the same text still counts.
     const cause =
