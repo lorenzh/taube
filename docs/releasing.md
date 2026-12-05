@@ -28,10 +28,15 @@ old automatic version bump.
 
 Merge the release PR when the notes and required statuses are ready.
 `prepare-patch.yml` packs and smoke-tests the exact release commit and publishes
-the stable version of `@losoft/taube` to `latest`. After verifying the tarball's
-SHA-512 integrity on npm, it creates the GitHub Release with the approved
-changelog text. It then opens the next patch PR. Wait for successful publication
-before preparing a second release.
+the stable version of `@losoft/taube` to `latest`. After any upload, the publish
+job waits for npm to report the version's SHA-512 integrity. The job makes up
+to eight checks when the metadata is missing or the lookup fails.
+It fails immediately if the reported integrity differs
+from the packed tarball's.
+
+Once the stable publish job succeeds, the workflow creates the GitHub Release
+with the approved changelog text. It then opens the next patch PR. Wait for
+successful publication before preparing a second release.
 
 The **Release** workflow runs a nightly build at 02:17 UTC. It publishes
 `X.Y.Z-next.N` to `@losoft/taube@next` when `main` has a new source commit.
@@ -50,5 +55,7 @@ release PR version, leave `publish_next` cleared and select a `bump`.
 
 Keep `prepare-patch.yml` configured as the npm trusted publisher workflow,
 with direct publish permission and no environment name. Only the npm publish
-job requests an OIDC token. Rerun a failed job on the original release commit
-to retry with the same artifact or finish creating the GitHub Release.
+job requests an OIDC token. If npm accepts the upload but verification times
+out, rerun the publish job on the original commit. A matching published
+version lets the job finish without uploading again. You can also rerun a
+failed GitHub Release job on the original commit.

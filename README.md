@@ -35,9 +35,11 @@ Run `taube auth check <target>` for any target Taube can dispatch to, for exampl
 
 ## Add an ACP target
 
-Use `--full` if you read `targets[].registry`.
+Starting in 0.4.0, `taube surfaces` uses compact output. Use `taube surfaces --full` if your scripts read `targets[].registry`. The compact output includes each target's `name` and its `registryId` when available.
 
-Run `taube surfaces` to discover local adapters. Taube checks PATH, then `~/.<bin>/bin/<bin>`, `~/.local/bin/<bin>` and any absolute or home-relative paths in the registry entry's `x-taube.paths` array. The standard user-directory candidates use `.exe` on Windows. If registry entries share an executable, only the registry ID that matches its name can auto-detect it. Listing inspects files without starting candidates. For example, an installed OpenCode can be probed directly with `taube surfaces opencode --models`.
+Run `taube surfaces` to discover local adapters. Taube checks PATH, then `~/.<bin>/bin/<bin>`, `~/.local/bin/<bin>` and any absolute or home-relative paths in the registry entry's `x-taube.paths` array. The standard user-directory candidates use `.exe` on Windows. Listing inspects files without starting candidates. For example, an installed OpenCode can be probed directly with `taube surfaces opencode --models`.
+
+Taube can list an adapter when it finds the command the adapter needs. For example, `pi` on PATH can make `pi-acp` appear with `detectedFrom.command: "pi"`. An Amp entry found through `amp` can include the hint `taube install amp-acp binary`. See [Surface discovery](plugins/taube/skills/taube-docs/references/discovery-notes.md#registry-and-installation) for shared executables and retired entries.
 
 Each local surface reports `availability` and, when known, `registryVersion` and `installedVersion`. With `installed`, Taube selected a local launcher. An explicit worktree override can name a missing executable. Check `modelError` after a model probe. Resolution errors happen before dispatch registers a session. A launcher that resolves and then fails to spawn can leave a failed record.
 
@@ -51,7 +53,7 @@ For binary-only agents, install the executable explicitly, for example with `tau
 
 An active install receipt keeps its version across catalog refreshes and overlay edits. When `surfaces` reports an `updateAvailable`, refresh any user pin with `taube registry add <id>` and run the corresponding `taube install` command to update the active executable. Follow-ups use the launcher recorded when the session started. Records without a launcher use the current target resolution.
 
-Registry listings and commands that select an entry refresh the local registry cache after one hour. On refresh failure, Taube reuses any stale cache and waits five minutes before trying again. `taube surfaces --registry` includes the refresh warning in its output. Dispatch and session follow-ups use cached entries at any age and fill missing IDs from the bundled snapshot. These lookups work offline.
+Registry listings and commands that select an entry refresh the local registry cache after one hour. On refresh failure, Taube reuses any stale cache and waits five minutes before trying again. `taube surfaces --registry` includes the refresh warning and any recognized fetch error code. Dispatch and session follow-ups use cached entries at any age and fill missing IDs from the bundled snapshot. These lookups work offline.
 
 Listing uses the published npm manifest to identify each exact package version's default executable. It fetches missing bin maps with a short deadline and caches successful results indefinitely in `cache/npm-bins.json` under the Taube home. Dispatch uses the bundled and cached bin maps for pinned npm distributions. A local npm manifest can verify ownership and provide the installed version. When an exact map is missing, Taube can verify an npm install using its local manifest and uses the newest known bin map for standalone discovery.
 

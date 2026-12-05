@@ -2,7 +2,7 @@
 
 `taube surfaces` lists local targets without starting an adapter. Each entry shows the registry launcher name or configured executable in `launcher.command`. The `launcher.onPath` field reports whether that executable is on `PATH`.
 
-The `name` field shows the registry name or falls back to the target ID. If a target has a registry ID, `registryId` shows it even when you use an alias. Use `--full` if you read `targets[].registry`.
+The `name` field shows the registry name or falls back to the target ID. If a target has a registry ID, `registryId` shows it even when you use an alias. Starting in 0.4.0, use `--full` to include `targets[].registry` for targets with a registry entry. This flag also works with `--models`.
 
 The `launcher.source` field shows how dispatch selects its launcher for the directory.
 
@@ -29,13 +29,15 @@ taube surfaces claude --models --cwd "/path/to/worktree"
 
 The output contains one entry in the usual `targets` array. Omit the target name to probe the locally detected and configured targets, plus the Codex, Claude and Grok registry aliases when available. Each probe opens an ACP session in the specified directory and sends no prompt.
 
-`modelIds` lists the IDs the adapter advertised. An empty array means the adapter advertised an empty list. A null value comes with a `modelError` that explains why the list is unavailable.
+`modelIds` lists the IDs the adapter advertised. An empty array means the adapter advertised an empty list. A null value comes with a `modelError` that explains why the list is unavailable. If the adapter exits before it opens a session, this field can show its exit status or signal. The probe still returns the other targets' results.
 
 When the adapter advertises native modes, `modeIds` lists their IDs. Discovery does not test which filesystem or process restrictions a mode enforces.
 
 ## Registry and installation
 
-`taube surfaces --registry` prints only catalog metadata. The stable ACP index supplies target names, descriptions, versions and distributions. Taube caches the validated index under its home. The first registry read after one hour refreshes it. Refresh requests time out after three seconds. A failed refresh serves the previous valid index with a warning and leaves its timestamp intact for the next attempt. Catalog refreshes leave registered versions and installed executables untouched. Set `TAUBE_OFFLINE=1` to skip index refreshes or `TAUBE_REGISTRY_FILE` to use a local index exclusively. [Stable ACP Registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json)
+`taube surfaces --registry` prints the stable ACP index as `version` and `agents`. The index supplies target names, descriptions, versions and distributions. Taube caches the validated index under its home. The first registry read after one hour refreshes it. Refresh requests time out after three seconds. After a failed refresh, Taube reuses any stale index and waits five minutes before trying again. Catalog refreshes leave registered versions and installed executables untouched.
+
+On refresh failure, the catalog lists a `warning`. The local listing reports it in `registryWarning`. Fetch warnings include a recognized cause code when available, such as `Fetch failed (ENOTFOUND).` If the catalog has a warning and no entries, `surfaces --registry` exits 1. Set `TAUBE_OFFLINE=1` to skip refreshes or `TAUBE_REGISTRY_FILE` to use a local index. The local target listing can use the bundled snapshot with a cold cache in offline mode. [Stable ACP Registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json)
 
 Local listing also uses the stable index to recognize executables already on PATH. Only absolute PATH directories participate. Detection reads files and never runs a candidate or package manager.
 
@@ -43,11 +45,13 @@ Local listing also uses the stable index to recognize executables already on PAT
 - For npm, Taube checks installed package metadata in standard global prefixes, local `node_modules/.bin` layouts and recognizable package symlinks. The package name and declared default bin must match the executable that PATH resolves. For uvx packages, Taube checks whether the Python environment's installed distribution owns the same-named executable in its wheel RECORD. For either match, `installedVersion` reports the local package version.
 - When the launcher is ambiguous, uses an unsupported shim, or needs arguments the registry cannot supply, configure its literal argv. Having `npx` or `uvx` on PATH alone supplies no evidence that an adapter is installed.
 
-Taube uses `x-taube.requires.commands` to discover a target from the CLI that its bridge needs. The list must contain unique executable basenames. It must contain at least one name. If the registry entry supplies top-level `requires.commands`, Taube uses that list first.
+Taube can discover a target from a command its bridge needs. It reads the registry entry's top-level `requires.commands`, or `x-taube.requires.commands` if the top-level list is absent. Use a nonempty list of unique executable basenames.
 
-If Taube finds a bridge on PATH, that bridge takes precedence over a prerequisite match. Otherwise the first prerequisite command found on PATH appears in `detectedFrom.command` with `verified: false`. Taube uses its usual launcher rules. For example, `pi` makes `pi-acp` visible and dispatch can start the pinned bridge. If only `amp` is present, `detectedFrom.installHint` shows `taube install amp-acp binary` on supported platforms.
+If Taube detects the bridge itself, that match takes precedence. Otherwise the first prerequisite found on PATH appears in `detectedFrom.command` with `verified: false`. This field describes the prerequisite. Check `availability` and `launcher.source` to see how Taube can start the adapter.
 
-If registry entries share an executable, Taube prefers the entry whose npm package or Python wheel owns the file. An exact registry ID match breaks a tie in ownership. Entries marked `x-taube.retired`, such as `kimi` and `opencode-v2`, skip automatic PATH claims. Explicit dispatch can still use those entries. Taube also honors their receipts and recorded launchers.
+For example, `pi` can make `pi-acp` visible. Taube can install the pinned npm bridge on first use. When `PI_ACP_PI_COMMAND` is unset, Taube sets it for the bridge to the path of `pi` found on PATH. If Taube finds `amp` and needs to install the binary bridge, `detectedFrom.installHint` shows `taube install amp-acp binary` on supported platforms.
+
+If registry entries share an executable, Taube prefers the entry whose npm package or Python wheel owns the file. Among claims with the same ownership rank, Taube prefers an exact match between the executable name and registry ID. If the top claims still tie, Taube leaves the executable unclaimed. Entries marked `x-taube.retired`, such as `kimi` and `opencode-v2`, skip automatic launcher and prerequisite detection. Explicit dispatch can still use those entries. Taube also honors their receipts and recorded launchers.
 
 Use `taube registry add TARGET` to pin a catalog entry and include it in local discovery. Use `taube registry add TARGET --argv CMD [ARGS...]` for a local launcher. `taube adapters add` accepts the same arguments. Use `taube registry remove TARGET` to remove the user overlay entry. See the [configured targets reference](cli.md#configured-targets) for legacy config migration.
 

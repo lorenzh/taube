@@ -30,7 +30,7 @@
 | `npx @losoft/taube --print-home` | Prints the absolute Taube home path on one line. |
 | `npx @losoft/taube --help` | Shows usage. You can also use `-h`, `dispatch --help`, or `dispatch <target> --help`. |
 
-Use `--full` if you read `targets[].registry`.
+Starting in 0.4.0, use `--full` if you read `targets[].registry`. The default output includes `name` and, for registry targets, `registryId`.
 
 If `taube` is on `PATH`, use `command -v taube` and `taube --version` to identify it. Check `taube --help` for the command and flags you need. A development symlink can have features from a different release. The 0.1.8 release added `sessions wait --any --include-result`. The 0.1.11 release added `sessions continue`. If your local CLI lacks a feature, check `npx --yes @losoft/taube@latest --help` before using that invocation.
 
@@ -219,6 +219,8 @@ Use `--include-final-response` with either wait mode to receive `finalResponse` 
 
 The dispatch JSON reports `selection.requested` for the requested model and effort and `selection.confirmed` for the values the adapter reported. A null value means the corresponding setting was omitted or unreported. This identifies the adapter’s selection, which can be a model alias. Taube verifies requested settings before the first turn of each run. Later turns use the adapter’s current settings, and updates such as an in-session `/model` change are saved in `selection.confirmed`.
 
+Use a value from the target's `effortIds`. If Taube rejects an unsupported `--effort`, the error lists the advertised values. If the adapter advertises no values, the error says whether it supplied an effort option.
+
 When `sessions resume`, `sessions continue`, or a follow-up to a finished run via `dispatch --session` or `dispatch --alias` loads a native session, Taube uses the source’s last confirmed model and effort as `selection.requested`. It restores the model before the effort and checks the adapter’s reported values before sending the prompt. If it cannot restore and confirm a saved value, the follow-up fails with an error. When Taube records a failed or interrupted restoration, `sessions continue` retries the original requested values. For any setting without a prior confirmation, Taube uses the adapter’s loaded setting.
 
 ## Compact the context of a running session
@@ -348,11 +350,11 @@ If Taube cannot resolve a launcher, dispatch exits with an error before writing 
 
 Taube keeps the receipt’s version across registry updates and overlay edits. Run `taube install ID npx` to install the selected version. New session records store their resolved launcher so follow-ups continue with the same command and arguments after an update. Records without a launcher use the current target resolution. Taube keeps the historical `codex`, `claude` and `grok` IDs in records and auth caches.
 
-`surfaces`, `surfaces --registry`, `registry add ID`, and `install` refresh the official index when they need it and the local `registry-v1.json` cache is missing or at least an hour old. A failed refresh produces a warning and uses the stale cache if available. If the fetch error has a code, the warning includes it. The next refresh can run after five minutes. Dispatch and session follow-ups use cached entries at any age and fill missing IDs from the bundled snapshot without contacting the registry.
+`surfaces`, `surfaces --registry`, `registry add ID`, and `install` read the official index when they need it. Taube refreshes it if the local `registry-v1.json` cache is missing or at least an hour old. A failed refresh produces a warning and uses the stale cache if available. The warning includes a recognized fetch error code when available. The next refresh can run after five minutes. Dispatch and session follow-ups use cached entries at any age and fill missing IDs from the bundled snapshot without contacting the registry.
 
 Taube detects registry launchers on PATH by the platform binary command, the npm package's default bin, or the uvx package's console script. After PATH, Taube checks `~/.<bin>/bin/<bin>` and `~/.local/bin/<bin>`, with an `.exe` suffix on Windows, followed by any absolute or `~/`-prefixed executable paths in `x-taube.paths`. These discoveries use `launcher.source: "path"` and `launcher.verified: false`. A standalone executable matched by its npm bin name is also unverified. If a PATH candidate fails ACP initialization, the error includes the path and the relevant `argv` override settings.
 
-See [Surface discovery](discovery-notes.md#registry-and-installation) for shared executables, `x-taube.requires.commands`, and the `detectedFrom` field.
+See [Surface discovery](discovery-notes.md#registry-and-installation) for shared executables, retired entries, prerequisite commands, and the `detectedFrom` field.
 
 The bundled npm bin maps come from the snapshot's pinned npm manifests and refresh with `bun run registry:snapshot`. When listing, Taube fetches missing maps with a short deadline and keeps successful results by exact `package@version` in `cache/npm-bins.json` under the Taube home. Dispatch reads bundled or cached maps and local install metadata. When an exact map is missing, Taube can verify an npm install using its local manifest and uses the newest known bin map for standalone discovery.
 
@@ -395,7 +397,7 @@ The ACP probe has a 30-second deadline after launcher resolution. On timeout or 
 
 A completed dispatch turn also records `authenticated: true` and refreshes the timestamp. If the adapter returns ACP error `-32000` (authentication required), Taube records `false`. To sign in, use the target CLI.
 
-The resolved registry entry’s `x-taube.envFromPath` maps environment variable names to executable names. Before launching the adapter, Taube fills an unset variable if it finds the executable on `PATH`. The bundled Codex entry uses this hook to set `CODEX_PATH` from `codex`.
+The resolved registry entry’s `x-taube.envFromPath` maps environment variable names to executable names. Before launching the adapter, Taube fills an unset variable if it finds the executable on `PATH`. The bundled Codex entry uses this hook to set `CODEX_PATH` from `codex`. The bundled Pi entry uses it to set `PI_ACP_PI_COMMAND` from `pi`.
 
 By default, Taube cancels ACP permission requests and fails the dispatch. For a tool permission failure, foreground JSON and the saved record include `failure.code: "permission_required"` and the available tool action or kind. A detached worker exposes the same fields through `sessions wait`. For an authorized editing task, pass `--accept-edits` to request the adapter’s advertised `acceptEdits` mode. Taube launches the adapter and opens an ACP session to check the available modes. If the adapter does not advertise `acceptEdits`, the run fails with `mode_unavailable` before sending the prompt. If the adapter cannot confirm the mode switch, the run fails with `mode_unconfirmed`. With `--detach`, the CLI can exit 0 with a registration receipt before the worker checks the mode. Use `sessions wait` to see the run’s outcome. The target controls permissions for its built-in tools. The calling host's Auto mode does not apply to the target. The calling host still controls access to the provider and local session files. Taube supplies no ACP file or terminal operations.
 
@@ -498,6 +500,8 @@ Some adapters put provider errors in the answer and report a complete turn.
 | `130` | The dispatch was stopped by `sessions stop` or `SIGINT`, or the adapter cancelled the turn on its own. |
 | Other nonzero status | An adapter exited with an error or the process received another signal. Taube reports signal exits as `128` plus the signal number. |
 
-If Taube reports an empty instruction, send a non-empty brief on stdin. If the adapter rejects a model or effort value, select a value it advertises. When the adapter advertises effort values, an unsupported `--effort` error lists those values. If a launcher fails to start, check `PATH` and the local launcher override. For a missing Codex or Claude adapter, run `taube install codex npx` or `taube install claude npx`.
+If an initialized adapter exits with a nonzero status, Taube returns that exit code and keeps any dispatch failure message. If the adapter only disconnects, Taube reports its exit status in the message. Permission failures keep their own exit code and details.
+
+If Taube reports an empty instruction, send a non-empty brief on stdin. If the adapter rejects a model or effort value, select a value it advertises. If a launcher fails to start, check `PATH` and the local launcher override. For a missing Codex or Claude adapter, run `taube install codex npx` or `taube install claude npx`.
 
 [Installation](installation.md)
