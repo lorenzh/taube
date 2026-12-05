@@ -44,7 +44,7 @@ For a short brief, use `--prompt TEXT`. For an existing UTF-8 text file, use `--
 
 When a model or effort is selected, pass it explicitly. Omit an optional setting only when the target default is acceptable to the caller. If Taube rejects an unsupported effort, report the advertised values from the error when present. If the target cannot select a required setting, report the limit and ask for a supported choice.
 
-For parallel jobs, use `dispatch --detach` and give each dispatch a unique `--request-id NAME` under the same dispatcher. The receipt confirms registration only. Taube sends no separate completion notification for a detached dispatch.
+To start new conversations in parallel, use `dispatch --detach` and give each dispatch a unique `--request-id NAME` under the same dispatcher. The receipt confirms registration only. Taube sends no separate completion notification for a detached dispatch.
 
 **If the detached work is part of the current task, run `sessions wait --include-result` immediately after registration, or after the last registration in the batch.** On every wait, use the original `--dispatcher ID` and the exact Taube session IDs or `--request-id` values. If the receipt has no dispatcher, use `--all` with the exact Taube session IDs.
 
@@ -59,6 +59,8 @@ Add `--any` to handle results as they arrive. Process every returned terminal re
 
 If the shell tool yields a command session for a still-running waiter, resume that same command session on this turn until the wait returns. A shell time slice gives you a handle to the running command. Completion arrives through the waiter's output.
 
+If `sessions wait` may outlast the harness's foreground limit (for example, 10 minutes), run it as a background job with a long harness timeout. Collect output from that same job and keep only one active waiter per request.
+
 Use `sessions send --request-id NAME` for a targeted follow-up and `sessions turns --request-id NAME` for earlier turns. Match a follow-up receipt's `messageId` to its turn, or check `messages` for queued or discarded delivery. Later turns respect model and effort changes made in the conversation. Report the latest adapter selection from `selection.confirmed`. When present, `reportedModel` identifies the concrete model reported for the turn.
 
 Done when the foreground dispatch returns, the detached wait has started, or Taube reports a dispatch error. Registration alone suffices only for an explicitly start-only request.
@@ -68,6 +70,10 @@ Done when the foreground dispatch returns, the detached wait has started, or Tau
 Run `taube sessions` or `npx --yes @losoft/taube@latest sessions` to see the current dispatcher’s jobs. Use `--dispatcher ID` if the dispatch used a different dispatcher. Add `--status running` for active work or `--status finished` for all terminal outcomes. Read each record’s `status` and `exitCode` before reporting success. Use `--all` when the user asks for an overview across dispatchers. For a read-only request about existing results, collect from the original dispatcher and leave its jobs running.
 
 For a new instruction in an existing conversation, use `taube dispatch --session ID --prompt TEXT` or `taube dispatch --alias NAME --prompt TEXT` when the installed CLI supports it. A new alias also needs a target. Alias lookup uses the caller conversation and invocation project. Check delivery with `taube sessions turns --alias NAME`.
+
+Follow-up dispatch runs in the foreground. For parallel follow-ups, run each foreground call as a background job in the calling harness and collect each job's output.
+
+Reserve `--detach`, `--model`, `--effort`, `--cwd`, and `--accept-edits` for new conversations. A follow-up using one of these options returns `Use launch options only when starting a new conversation.` The same error applies to `--request-id` with `--session`. With `--alias`, `--request-id` fails with `Use --alias with a non-empty name and no --request-id.` With `--session`, a target fails with `Use --session with a Taube session ID and no target.` An existing alias accepts an optional target that matches its recorded target.
 
 A running adapter returns a queue receipt. A finished run loads its ACP conversation and returns the new run ID. If delivery is unknown, report it and retry only after checking the turn history.
 
@@ -96,6 +102,8 @@ In caller permission mode, `permission_rejected` means the caller selected a rej
 ## 3. Report the result
 
 For a foreground dispatch, read the result when the command exits. For detached work, check each terminal record’s status and exit code, then read `result.text` when available. If you need details, open `sessions turns` in the same scope. Report the result and the agent’s verification. For a failed or interrupted run, report the record’s `error` when present, or use the available stop reason.
+
+If the result output is lost or truncated, recover the matching turn's `response` with `taube sessions turns ID` in the original dispatcher scope. Reuse the recorded response to avoid sending the prompt twice.
 
 Done when the caller has each requested job’s terminal outcome and available result, or the concrete error preventing collection. For an explicitly start-only request, report the registration receipts.
 
