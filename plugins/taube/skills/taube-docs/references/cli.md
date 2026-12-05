@@ -3,12 +3,13 @@
 | Command | What it does |
 | --- | --- |
 | `npx @losoft/taube surfaces` | Lists detected adapters, private installs, configured targets and legacy aliases with their availability, launchers and last authentication check. |
+| `taube surfaces --full` | Adds the registry entry for each target that has one. |
 | `taube surfaces --registry` | Prints stable registry metadata. |
 | `taube registry add ID [--argv CMD [ARGS...]]` | Pins a catalog entry or defines a local adapter. `taube adapters add` is an alias. |
 | `taube registry remove ID` | Removes an entry from the user overlay. |
 | `taube install TARGET npx\|binary` | Installs one explicitly selected registry distribution under the Taube home. |
 | `npx @losoft/taube surfaces --caller` | Prints the caller detected in the current environment. Reads no session or authentication data and starts no adapter. |
-| `npx @losoft/taube surfaces [TARGET] --models [--cwd DIR]` | Queries the selected adapter, or all local targets when TARGET is omitted, for model IDs you can pass to `dispatch --model`. |
+| `npx @losoft/taube surfaces [TARGET] --models [--cwd DIR] [--full]` | Queries the selected adapter, or all local targets when TARGET is omitted, for model IDs you can pass to `dispatch --model`. |
 | `npx @losoft/taube dispatch <target> [options]` | Sends an instruction from stdin, `--prompt`, or `--prompt-file` to a fresh target session. |
 | `npx @losoft/taube dispatch --session ID --prompt TEXT` | Sends a follow-up to an existing conversation by Taube ID. |
 | `npx @losoft/taube dispatch [<target>] --alias NAME --prompt TEXT` | Finds or starts a conversation by alias in the calling conversation and project. |
@@ -28,6 +29,8 @@
 | `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
 | `npx @losoft/taube --print-home` | Prints the absolute Taube home path on one line. |
 | `npx @losoft/taube --help` | Shows usage. You can also use `-h`, `dispatch --help`, or `dispatch <target> --help`. |
+
+Use `--full` if you read `targets[].registry`.
 
 If `taube` is on `PATH`, use `command -v taube` and `taube --version` to identify it. Check `taube --help` for the command and flags you need. A development symlink can have features from a different release. The 0.1.8 release added `sessions wait --any --include-result`. The 0.1.11 release added `sessions continue`. If your local CLI lacks a feature, check `npx --yes @losoft/taube@latest --help` before using that invocation.
 
@@ -347,7 +350,9 @@ Taube keeps the receipt’s version across registry updates and overlay edits. R
 
 `surfaces`, `surfaces --registry`, `registry add ID`, and `install` refresh the official index when they need it and the local `registry-v1.json` cache is missing or at least an hour old. A failed refresh produces a warning and uses the stale cache if available. If the fetch error has a code, the warning includes it. The next refresh can run after five minutes. Dispatch and session follow-ups use cached entries at any age and fill missing IDs from the bundled snapshot without contacting the registry.
 
-Taube detects registry launchers on PATH by the platform binary command, the npm package's default bin, or the uvx package's console script. If multiple registry entries claim an executable, its name must match the registry ID for automatic selection. After PATH, Taube checks `~/.<bin>/bin/<bin>` and `~/.local/bin/<bin>`, with an `.exe` suffix on Windows, followed by any absolute or `~/`-prefixed executable paths in `x-taube.paths`. These discoveries use `launcher.source: "path"` and `launcher.verified: false`. A standalone executable matched by its npm bin name is also unverified. If a PATH candidate fails ACP initialization, the error includes the path and the relevant `argv` override settings.
+Taube detects registry launchers on PATH by the platform binary command, the npm package's default bin, or the uvx package's console script. After PATH, Taube checks `~/.<bin>/bin/<bin>` and `~/.local/bin/<bin>`, with an `.exe` suffix on Windows, followed by any absolute or `~/`-prefixed executable paths in `x-taube.paths`. These discoveries use `launcher.source: "path"` and `launcher.verified: false`. A standalone executable matched by its npm bin name is also unverified. If a PATH candidate fails ACP initialization, the error includes the path and the relevant `argv` override settings.
+
+See [Surface discovery](discovery-notes.md#registry-and-installation) for shared executables, `x-taube.requires.commands`, and the `detectedFrom` field.
 
 The bundled npm bin maps come from the snapshot's pinned npm manifests and refresh with `bun run registry:snapshot`. When listing, Taube fetches missing maps with a short deadline and keeps successful results by exact `package@version` in `cache/npm-bins.json` under the Taube home. Dispatch reads bundled or cached maps and local install metadata. When an exact map is missing, Taube can verify an npm install using its local manifest and uses the newest known bin map for standalone discovery.
 
@@ -493,6 +498,6 @@ Some adapters put provider errors in the answer and report a complete turn.
 | `130` | The dispatch was stopped by `sessions stop` or `SIGINT`, or the adapter cancelled the turn on its own. |
 | Other nonzero status | An adapter exited with an error or the process received another signal. Taube reports signal exits as `128` plus the signal number. |
 
-If Taube reports an empty instruction, send a non-empty brief on stdin. If the adapter rejects a model or effort value, select a value it advertises. If a launcher fails to start, check `PATH` and the local launcher override. For a missing Codex or Claude adapter, run `taube install codex npx` or `taube install claude npx`.
+If Taube reports an empty instruction, send a non-empty brief on stdin. If the adapter rejects a model or effort value, select a value it advertises. When the adapter advertises effort values, an unsupported `--effort` error lists those values. If a launcher fails to start, check `PATH` and the local launcher override. For a missing Codex or Claude adapter, run `taube install codex npx` or `taube install claude npx`.
 
 [Installation](installation.md)

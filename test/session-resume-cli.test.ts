@@ -287,8 +287,11 @@ test.each(["unsupported", "unconfirmed"])(
             : { model: null, effort: null },
       },
     });
-    expect(result.error).toContain("Could not restore");
-    expect(result.error).toContain("effort");
+    expect(result.error).toBe(
+      failure === "unsupported"
+        ? 'Could not restore the source selection: The adapter does not advertise --effort "deep thought". Advertised efforts: "low".'
+        : 'Could not restore the source selection: The adapter did not confirm a value while restoring the source effort "deep thought".',
+    );
     const calls = await trace();
     expect(
       calls.filter((event) => event.method === "session/prompt"),

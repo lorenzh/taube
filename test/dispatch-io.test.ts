@@ -6,6 +6,10 @@ import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const peer = resolve(import.meta.dir, "../fixtures/agent.ts");
+const selectionAgent = resolve(
+  import.meta.dir,
+  "../fixtures/selection-agent.ts",
+);
 const node = Bun.which("node") ?? "node";
 const dispatch = ["dispatch", "codex"];
 const jsonDispatch = [...dispatch, "--output", "json"];
@@ -93,6 +97,15 @@ async function result({
   const status = await child.exited;
   const [out, err] = await Promise.all([stdout.text(), stderr.text()]);
   return { status, out, err };
+}
+
+function selectionAdapterArgv(replies: readonly unknown[], exitCode = 0) {
+  return [
+    process.execPath,
+    selectionAgent,
+    JSON.stringify(replies),
+    String(exitCode),
+  ];
 }
 
 test("dispatch takes --prompt verbatim without waiting for stdin", async () => {
@@ -206,6 +219,71 @@ test("dispatch --output json reports runtime failures and preserves partial assi
   }
 }, 12_000);
 
+test.each([0, 1, 4])(
+  "dispatch keeps the sign-in hint when the adapter exits with status %i",
+  async (adapterExitCode) => {
+    const replies = [
+      { rpcError: { code: -32000, message: "Authentication required" } },
+    ];
+    await writeFile(
+      join(workspace, ".acpxrc.json"),
+      JSON.stringify({
+        agents: {
+          codex: { argv: selectionAdapterArgv(replies, adapterExitCode) },
+        },
+      }),
+    );
+    const { status, out } = await result(
+      await startCli([...jsonDispatch, "--prompt", "test"]),
+    );
+    expect(status).toBe(adapterExitCode || 1);
+    expect(JSON.parse(out)).toMatchObject({
+      status: "failed",
+      exitCode: status,
+      error: "Authentication required. Sign in to codex before dispatching.",
+    });
+    expect(
+      await Bun.file(join(home, "state", "auth", "codex.json")).json(),
+    ).toMatchObject({ authenticated: false, method: "dispatch" });
+  },
+);
+
+test.each([
+  { stage: "at startup", script: "process.exit(3)" },
+  {
+    stage: "after initialize",
+    script: `
+const { writeSync } = require("node:fs");
+const { createInterface } = require("node:readline");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (method === "session/new") process.exit(3);
+  if (method !== "initialize") throw new Error("Unexpected request: " + method);
+  const result = { protocolVersion: 1, agentCapabilities: {} };
+  writeSync(1, JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+});`,
+  },
+])(
+  "dispatch reports the adapter exit status for a crash $stage",
+  async ({ script }) => {
+    await writeFile(
+      join(workspace, ".acpxrc.json"),
+      JSON.stringify({
+        agents: { codex: { argv: [process.execPath, "-e", script] } },
+      }),
+    );
+    const { status, out } = await result(
+      await startCli([...jsonDispatch, "--prompt", "test"]),
+    );
+    expect(status).toBe(3);
+    expect(JSON.parse(out)).toMatchObject({
+      status: "failed",
+      exitCode: 3,
+      error: "adapter exited with status 3",
+    });
+  },
+);
+
 test("dispatch rejects an invalid output format and malformed flags before registering a session", async () => {
   const [invalid, malformed] = await Promise.all([
     startCli([...dispatch, "--output", "invalid"], { input: "hello" }).then(
@@ -279,6 +357,61 @@ test.each([
     requested: { model: "unknown", effort: null },
     confirmed: { model: null, effort: null },
     error: /taube surfaces codex --models/,
+  },
+  {
+    name: "an unsupported effort reports the advertised values from groups",
+    flags: ["--effort", "max"],
+    replies: [
+      {
+        ...modern,
+        configOptions: [
+          modern.configOptions[0],
+          {
+            ...modern.configOptions[1],
+            options: [
+              {
+                group: "effort-levels",
+                name: "Effort levels",
+                options: modern.configOptions[1].options,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    methods: [],
+    requested: { model: null, effort: "max" },
+    confirmed: { model: "standard", effort: "low" },
+    error:
+      'The adapter does not advertise --effort "max". Advertised efforts: "low", "high".',
+  },
+  {
+    name: "an unsupported effort with no option points to targeted discovery",
+    flags: ["--effort", "max"],
+    replies: [{ ...modern, configOptions: modern.configOptions.slice(0, 1) }],
+    methods: [],
+    requested: { model: null, effort: "max" },
+    confirmed: { model: "standard", effort: null },
+    error:
+      'The adapter does not advertise --effort "max". The adapter advertises no effort option. Run taube surfaces codex --models in the dispatch working directory.',
+  },
+  {
+    name: "an unsupported effort reports an option with no values",
+    flags: ["--effort", "max"],
+    replies: [
+      {
+        ...modern,
+        configOptions: [
+          modern.configOptions[0],
+          { ...modern.configOptions[1], options: [] },
+        ],
+      },
+    ],
+    methods: [],
+    requested: { model: null, effort: "max" },
+    confirmed: { model: "standard", effort: "low" },
+    error:
+      'The adapter does not advertise --effort "max". The effort option advertises no values.',
   },
   {
     name: "model and effort are both confirmed after the model enables an effort selector",
@@ -447,25 +580,57 @@ test.each([
     confirmed: { model: "standard", effort: null },
     error: /--model fast.*standard/,
   },
+  {
+    name: "model mismatch survives adapter exit status 1",
+    flags: ["--model", "fast"],
+    replies: [legacy, { currentModelId: "standard" }],
+    methods: ["session/set_model"],
+    requested: { model: "fast", effort: null },
+    confirmed: { model: "standard", effort: null },
+    adapterExitCode: 1,
+    error: /^Requested --model fast, but the adapter confirmed standard\.$/,
+  },
+  {
+    name: "adapter RPC error survives exit even when it matches the close error",
+    flags: ["--model", "fast"],
+    replies: [
+      legacy,
+      { rpcError: { code: -32603, message: "ACP connection closed" } },
+    ],
+    methods: ["session/set_model"],
+    requested: { model: "fast", effort: null },
+    confirmed: { model: "standard", effort: null },
+    adapterExitCode: 4,
+    error: /^ACP connection closed$/,
+  },
 ])(
   "dispatch selection: $name",
-  async ({ flags, replies, methods, requested, confirmed, error }) => {
-    const adapter = resolve(import.meta.dir, "../fixtures/selection-agent.ts");
+  async ({
+    flags,
+    replies,
+    methods,
+    requested,
+    confirmed,
+    error,
+    adapterExitCode = 0,
+  }) => {
     await writeFile(
       join(workspace, ".acpxrc.json"),
       JSON.stringify({
         agents: {
-          codex: { argv: [process.execPath, adapter, JSON.stringify(replies)] },
+          codex: { argv: selectionAdapterArgv(replies, adapterExitCode) },
         },
       }),
     );
     const { out, status } = await result(
       await startCli([...jsonDispatch, ...flags, "--prompt", "test"]),
     );
-    expect(status).toBe(error ? 1 : 0);
+    expect(status).toBe(adapterExitCode || (error ? 1 : 0));
     const envelope = JSON.parse(out);
+    expect(envelope.exitCode).toBe(status);
     expect(envelope.selection).toEqual({ requested, confirmed });
-    if (error) expect(envelope.error).toMatch(error);
+    if (typeof error === "string") expect(envelope.error).toBe(error);
+    else if (error) expect(envelope.error).toMatch(error);
     const stored = await Bun.file(
       join(home, "state", "sessions", `${envelope.sessionId}.json`),
     ).json();
@@ -559,6 +724,13 @@ test.each([
     code: "mode_unconfirmed",
   },
   {
+    name: "setter rejection followed by adapter exit status 1",
+    initial: modes("default"),
+    reply: { rpcError: { code: -32602, message: "PRIVATE_ERROR" } },
+    code: "mode_unconfirmed",
+    adapterExitCode: 1,
+  },
+  {
     name: "conflicting effective mode reports",
     initial: modes("default"),
     reply: { ...changed("acp", "bypassPermissions"), ...modes("acceptEdits") },
@@ -595,8 +767,7 @@ test.each([
   },
 ])(
   "--accept-edits on a custom target requires exact advertisement and confirmation: $name",
-  async ({ initial, reply, code }) => {
-    const adapter = resolve(import.meta.dir, "../fixtures/selection-agent.ts");
+  async ({ initial, reply, code, adapterExitCode = 0 }) => {
     const replies = [{ sessionId: "acp", ...initial }, reply];
     await mkdir(join(home, "state"));
     await writeFile(
@@ -604,7 +775,7 @@ test.each([
       JSON.stringify({
         agents: {
           custom: {
-            argv: [process.execPath, adapter, JSON.stringify(replies)],
+            argv: selectionAdapterArgv(replies, adapterExitCode),
           },
         },
       }),
@@ -620,15 +791,20 @@ test.each([
         "test",
       ]),
     );
-    expect(run.status).toBe(code ? 1 : 0);
+    expect(run.status).toBe(adapterExitCode || (code ? 1 : 0));
     const envelope = JSON.parse(run.out);
+    expect(envelope.exitCode).toBe(run.status);
     expect(envelope.failure?.code).toBe(code);
     if (code === "mode_unavailable")
       expect(envelope.error).toContain(
         "does not advertise the acceptEdits mode",
       );
+    if (code === "mode_unconfirmed")
+      expect(envelope.error).toBe(
+        "The adapter did not confirm the acceptEdits mode.",
+      );
     if (reply && "rpcError" in reply) {
-      expect(envelope.failure.acpErrorCode).toBe(-32602);
+      expect(envelope.failure).toEqual({ code, acpErrorCode: -32602 });
       expect(run.out + run.err).not.toContain("PRIVATE_ERROR");
     }
     const trace = (await Bun.file(join(workspace, "methods")).text())

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
@@ -104,6 +105,152 @@ test("verifies retries and preserves latest when backfilling an older version", 
   );
   expect(publishTag("0.1.9", "sha512-other", pkg)).toBe("backfill");
   expect(publishTag("0.2.0", "sha512-other", pkg)).toBe("latest");
+});
+
+const releaseVersion = "0.1.10";
+
+function runPublish(metadata: (string | null)[]) {
+  const root = mkdtempSync(join(tmpdir(), "taube-publish-"));
+  try {
+    mkdirSync(join(root, "package"));
+    writeFileSync(
+      join(root, "package", "package.json"),
+      JSON.stringify({ name: "@losoft/taube", version: releaseVersion }),
+    );
+    const tar = Bun.spawnSync(["tar", "-czf", "taube.tgz", "package"], {
+      cwd: root,
+    });
+    expect(tar.exitCode, tar.stderr.toString()).toBe(0);
+    const integrity = `sha512-${createHash("sha512")
+      .update(readFileSync(join(root, "taube.tgz")))
+      .digest("base64")}`;
+
+    const preload = join(root, "mock-registry.ts");
+    writeFileSync(
+      preload,
+      `
+      import { mock } from "bun:test";
+      import { execFileSync } from "node:child_process";
+
+      const metadata = JSON.parse(process.env.TEST_REGISTRY_METADATA);
+      globalThis.fetch = async () => {
+        console.log("lookup");
+        const integrity = metadata.shift();
+        return Response.json({
+          versions: integrity == null ? {} : {
+            [process.env.EXPECTED_VERSION]: {
+              dist: { integrity: integrity === "expected" ? process.env.INTEGRITY : integrity },
+            },
+          },
+          "dist-tags": {},
+        });
+      };
+      const run = execFileSync;
+      mock.module("node:child_process", () => ({
+        execFileSync(command, args, options) {
+          if (command === "tar") return run(command, args, options);
+          if (command === "npm" && args[0] === "publish") {
+            console.log("publish");
+            return;
+          }
+          throw new Error("Unexpected command: " + command);
+        },
+      }));
+      globalThis.setTimeout = (callback, ms) => {
+        console.log("wait " + ms);
+        callback();
+      };
+    `,
+    );
+    const output = join(root, "github-output");
+    writeFileSync(output, "");
+    const result = Bun.spawnSync(
+      [
+        process.execPath,
+        "--preload",
+        preload,
+        join(import.meta.dir, "../.github/scripts/publish-npm.ts"),
+      ],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          EXPECTED_VERSION: releaseVersion,
+          GITHUB_OUTPUT: output,
+          INTEGRITY: integrity,
+          TEST_REGISTRY_METADATA: JSON.stringify(metadata),
+        },
+        timeout: 5_000,
+      },
+    );
+    return {
+      exitCode: result.exitCode,
+      events: result.stdout.toString().trim().split("\n"),
+      error: result.stderr.toString(),
+      output: readFileSync(output, "utf8"),
+    };
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+}
+
+test("waits for npm metadata after uploading the tarball once", () => {
+  const result = runPublish([null, null, "expected"]);
+  expect(result.exitCode, result.error).toBe(0);
+  expect(result.events).toEqual([
+    "lookup",
+    "publish",
+    "lookup",
+    "wait 2000",
+    "lookup",
+  ]);
+  expect(result.output).toBe(`version=${releaseVersion}\n`);
+});
+
+test("fails immediately when npm reports different integrity after upload", () => {
+  const result = runPublish([null, "sha512-other", "expected"]);
+  expect(result.exitCode).toBe(1);
+  expect(result.error).toContain(
+    `Published @losoft/taube@${releaseVersion} has different integrity`,
+  );
+  expect(result.events).toEqual(["lookup", "publish", "lookup"]);
+  expect(result.output).toBe("");
+});
+
+test("fails after exhausting the wait for npm metadata", () => {
+  const result = runPublish([]);
+  expect(result.exitCode).toBe(1);
+  expect(result.error).toContain("It is safe to rerun this job.");
+  expect(result.events).toEqual([
+    "lookup",
+    "publish",
+    "lookup",
+    "wait 2000",
+    "lookup",
+    "wait 4000",
+    "lookup",
+    "wait 8000",
+    "lookup",
+    "wait 16000",
+    "lookup",
+    "wait 30000",
+    "lookup",
+    "wait 30000",
+    "lookup",
+    "wait 30000",
+    "lookup",
+  ]);
+  expect(result.output).toBe("");
+});
+
+test("verifies an already-published release on rerun without another upload", () => {
+  const result = runPublish(["expected"]);
+  expect(result.exitCode, result.error).toBe(0);
+  expect(result.events).toEqual([
+    "lookup",
+    `Verified existing @losoft/taube@${releaseVersion}`,
+  ]);
+  expect(result.output).toBe(`version=${releaseVersion}\n`);
 });
 
 test("publishes prereleases under next without moving latest", () => {

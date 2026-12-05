@@ -41,14 +41,14 @@ const permissionModeUsage = "[--permission-mode deny|caller]";
 const help = `Usage:
   taube --version
   taube --print-home
-  taube surfaces [--models [--cwd DIR]]
+  taube surfaces [--full] [--models [--cwd DIR]]
   taube surfaces --registry
   taube registry add <id> [--argv <cmd> [args...]]
   taube registry remove <id>
   taube adapters add <id> [--argv <cmd> [args...]]
   taube install <target> <npx|binary>
   taube surfaces --caller
-  taube surfaces <target> --models [--cwd DIR]
+  taube surfaces <target> --models [--cwd DIR] [--full]
   taube auth check <target>
   taube sessions [list] ${readScopeUsage} [--status STATUS]
   taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]
@@ -70,6 +70,7 @@ const help = `Usage:
   taube dispatch <target> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] ${permissionModeUsage} [--cwd DIR] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}
 
 surfaces lists local targets and their last known authentication status.
+Use --full if you read targets[].registry. It also works with --models.
 surfaces --registry browses the stable ACP catalog. registry add saves a pin or a local command.
 adapters add is an alias for registry add.
 install prepares one registry distribution for future dispatches.
@@ -142,6 +143,7 @@ async function showSurfaces(args: string[]) {
     allowPositionals: true,
     options: {
       models: { type: "boolean" },
+      full: { type: "boolean" },
       registry: { type: "boolean" },
       caller: { type: "boolean" },
       cwd: { type: "string" },
@@ -155,6 +157,7 @@ async function showSurfaces(args: string[]) {
   if (values.registry) {
     if (
       values.models ||
+      values.full ||
       values.caller ||
       values.cwd !== undefined ||
       positionals.length
@@ -166,7 +169,12 @@ async function showSurfaces(args: string[]) {
     return index.warning && !index.agents.length ? 1 : 0;
   }
   if (values.caller) {
-    if (values.models || values.cwd !== undefined || positionals.length)
+    if (
+      values.models ||
+      values.full ||
+      values.cwd !== undefined ||
+      positionals.length
+    )
       throw new Error("Usage: taube surfaces --caller");
     console.log(JSON.stringify({ caller: probeCaller(process.env) }));
     return 0;
@@ -179,11 +187,13 @@ async function showSurfaces(args: string[]) {
     positionals.length &&
     (positionals.length !== 1 || !target || !values.models)
   )
-    throw new Error("Usage: taube surfaces <target> --models [--cwd DIR]");
+    throw new Error(
+      "Usage: taube surfaces <target> --models [--cwd DIR] [--full]",
+    );
   if (values.cwd !== undefined && (!values.models || !values.cwd.trim()))
-    throw new Error("Usage: taube surfaces --models --cwd DIR");
+    throw new Error("Usage: taube surfaces --models --cwd DIR [--full]");
   if (!values.models) {
-    console.log(JSON.stringify(await surfaces(), null, 2));
+    console.log(JSON.stringify(await surfaces({ full: values.full }), null, 2));
     return 0;
   }
   const controller = new AbortController();
@@ -192,9 +202,8 @@ async function showSurfaces(args: string[]) {
   for (const signal of signals) process.on(signal, interrupt);
   try {
     const result = await surfaces({
-      target,
-      cwd: values.cwd,
-      signal: controller.signal,
+      full: values.full,
+      probe: { target, cwd: values.cwd, signal: controller.signal },
     });
     if (controller.signal.aborted) {
       const signal: NodeJS.Signals = controller.signal.reason;

@@ -24,19 +24,21 @@ const surfaceDefinitions = [
   ["claude", "claude"],
   ["grok", "grok-build"],
 ] as const;
+const registryEntries = registryFixture.agents.map((entry) => ({
+  ...entry,
+  "x-taube": overlay.find((patch) => patch.id === entry.id)?.["x-taube"],
+}));
 const ordinaryTargets = surfaceDefinitions.map(([id, profile], index) => {
   const entry = registryFixture.agents[index];
   return {
     id,
     profile,
+    name: entry.name,
+    registryId: entry.id,
     launcher: {
       command: process.execPath,
       onPath: false,
       source: "worktree-override",
-    },
-    registry: {
-      ...entry,
-      "x-taube": overlay.find((patch) => patch.id === entry.id)?.["x-taube"],
     },
     registryVersion: entry.version,
     availability: "installed",
@@ -125,10 +127,47 @@ async function runSurfaces(cwd: string, ...args: string[]) {
   return JSON.parse(out);
 }
 
-test("plain surfaces preserves its output and never launches configured adapters", async () => {
+test("plain surfaces lists compact entries without launching adapters", async () => {
   expect(await runSurfaces(workspace)).toEqual({ targets: ordinaryTargets });
   expect(await readdir(trace)).toEqual([]);
   expect(await readdir(state)).toEqual([]);
+});
+
+test.each([
+  { listing: "plain listing", args: [] },
+  { listing: "bulk model discovery", args: ["--models"] },
+  { listing: "targeted model discovery", args: ["claude", "--models"] },
+])("surfaces --full adds only registry data to $listing", async ({ args }) => {
+  const compact = await runSurfaces(workspace, ...args);
+  const full = await runSurfaces(workspace, ...args, "--full");
+  expect(full.targets.length).toBeGreaterThan(0);
+  expect({
+    ...full,
+    targets: full.targets.map(
+      ({ registry, ...target }: { registry: unknown; registryId: string }) => {
+        expect(registry).toBeDefined();
+        expect(registry).toEqual(
+          registryEntries.find(({ id }) => id === target.registryId),
+        );
+        return target;
+      },
+    ),
+  }).toEqual(compact);
+});
+
+test("a configured target uses its ID as its name in both views", async () => {
+  await writeFile(
+    join(state, "config.json"),
+    JSON.stringify({ agents: { lab: { argv: [process.execPath, peer] } } }),
+  );
+  const compact = await runSurfaces(workspace);
+  const full = await runSurfaces(workspace, "--full");
+  const findLab = (target: { id: string }) => target.id === "lab";
+  const lab = compact.targets.find(findLab);
+  expect(lab).toMatchObject({ id: "lab", profile: "lab", name: "lab" });
+  expect(lab).not.toHaveProperty("registryId");
+  expect(lab).not.toHaveProperty("registry");
+  expect(full.targets.find(findLab)).toEqual(lab);
 });
 
 test.skipIf(process.platform === "win32")(

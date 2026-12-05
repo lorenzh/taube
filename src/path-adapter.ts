@@ -253,6 +253,13 @@ function nativeCommand(command: string | undefined) {
   return command && !/\.(bat|cmd)$/i.test(command) ? command : undefined;
 }
 
+export function detectRequiredCommand(
+  commands: string[],
+  lookup = lookupOnPath,
+) {
+  return commands.find((command) => nativeCommand(lookup(command)));
+}
+
 function userCommands(home: string, name: string) {
   const bin = name.replace(/\.exe$/i, "");
   const executable = process.platform === "win32" ? `${bin}.exe` : name;

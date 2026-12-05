@@ -2,6 +2,8 @@
 
 `taube surfaces` lists local targets without starting an adapter. Each entry shows the registry launcher name or configured executable in `launcher.command`. The `launcher.onPath` field reports whether that executable is on `PATH`.
 
+The `name` field shows the registry name or falls back to the target ID. If a target has a registry ID, `registryId` shows it even when you use an alias. Use `--full` if you read `targets[].registry`.
+
 The `launcher.source` field shows how dispatch selects its launcher for the directory.
 
 | Source | Meaning |
@@ -40,6 +42,12 @@ Local listing also uses the stable index to recognize executables already on PAT
 - For platform binaries, Taube checks the host manifest's command basename. A dedicated ACP name such as `vendor-acp` can run directly. A general CLI needs a name matching the registry ID, its leading component, or the product name, plus a nonempty manifest argument list. Shared runtimes and commands requiring archive-relative arguments need an explicit launcher. For OpenCode the declared invocation is `opencode acp`. A binary PATH match identifies a launcher by name and arguments. Its version and publisher remain unverified.
 - For npm, Taube checks installed package metadata in standard global prefixes, local `node_modules/.bin` layouts and recognizable package symlinks. The package name and declared default bin must match the executable that PATH resolves. For uvx packages, Taube checks whether the Python environment's installed distribution owns the same-named executable in its wheel RECORD. For either match, `installedVersion` reports the local package version.
 - When the launcher is ambiguous, uses an unsupported shim, or needs arguments the registry cannot supply, configure its literal argv. Having `npx` or `uvx` on PATH alone supplies no evidence that an adapter is installed.
+
+Taube uses `x-taube.requires.commands` to discover a target from the CLI that its bridge needs. The list must contain unique executable basenames. It must contain at least one name. If the registry entry supplies top-level `requires.commands`, Taube uses that list first.
+
+If Taube finds a bridge on PATH, that bridge takes precedence over a prerequisite match. Otherwise the first prerequisite command found on PATH appears in `detectedFrom.command` with `verified: false`. Taube uses its usual launcher rules. For example, `pi` makes `pi-acp` visible and dispatch can start the pinned bridge. If only `amp` is present, `detectedFrom.installHint` shows `taube install amp-acp binary` on supported platforms.
+
+If registry entries share an executable, Taube prefers the entry whose npm package or Python wheel owns the file. An exact registry ID match breaks a tie in ownership. Entries marked `x-taube.retired`, such as `kimi` and `opencode-v2`, skip automatic PATH claims. Explicit dispatch can still use those entries. Taube also honors their receipts and recorded launchers.
 
 Use `taube registry add TARGET` to pin a catalog entry and include it in local discovery. Use `taube registry add TARGET --argv CMD [ARGS...]` for a local launcher. `taube adapters add` accepts the same arguments. Use `taube registry remove TARGET` to remove the user overlay entry. See the [configured targets reference](cli.md#configured-targets) for legacy config migration.
 
