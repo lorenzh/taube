@@ -370,12 +370,17 @@ export async function startSession(
       acpSessionId: string,
       confirmed = session.selection.confirmed,
       selectionConfigIds?: SelectionConfigIds,
+      restoring = false,
     ) =>
       update({
         acpSessionId,
         selectionConfigIds,
         selection: { ...session.selection, confirmed },
+        // A killed process cannot write its terminal record, so the running
+        // record already marks a restore whose goal is not yet confirmed.
+        restoreFailed: restoring || undefined,
       }),
+    restored: () => update({ restoreFailed: undefined }),
     confirm: (
       confirmed: SelectionValues,
       selectionConfigIds?: SelectionConfigIds,
