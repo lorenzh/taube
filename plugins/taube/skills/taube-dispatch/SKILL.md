@@ -95,6 +95,21 @@ When the calling host’s policy permits delegated permission decisions, use `--
 
 For a job started with `--permission-mode caller`, a foreground dispatch prints `taube sessions permissions ID` on stderr when a request is pending. Treat the printed command as shorthand. Reuse the original Taube home, caller identity, and dispatcher for permission commands. Repeat any explicit caller or dispatcher flags from dispatch. For a detached job, watch for `permissionPending: true` or poll with `taube sessions permissions ID --wait`.
 
+In Claude Code, the permission commands run through the Bash tool. Without an allow rule, Claude Code asks for approval on every 15-second poll. If the prompts repeat, tell the user to add both rules to the calling session’s Claude Code settings, for example `.claude/settings.json` in the project. Change settings only when the user asks.
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "Bash(taube sessions permissions *)",
+      "Bash(taube sessions permission *)"
+    ]
+  }
+}
+```
+
+The first rule covers the poll and the second covers the answer. They allow the Taube commands only, not the delegated command.
+
 Add `--include-action` for the structured shell or edit payload. The native Claude Code `/taube-permissions ID` pane can grant a complete Codex shell command under the caller’s policy and shows other requests, including Claude Bash requests without a reported directory, for refusal or cancellation.
 
 In caller permission mode, `permission_rejected` means the caller selected a reject option and the adapter ended that turn with `cancelled`. If the adapter continues after the rejection, use the eventual run outcome.
