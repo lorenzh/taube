@@ -334,7 +334,7 @@ test("an expired catalog refresh leaves registered and installed adapters pinned
       JSON.stringify({ version: "1.0.0", agents: [fixture, binary] }),
     );
     await utimes(cache, 1, 1);
-    const local = await surfaces();
+    const local = await surfaces({ full: true });
     expect((await catalog()).agents.map((e) => e.version)).toEqual([
       "2.0.0",
       "2.0.0",
@@ -373,8 +373,7 @@ test.skipIf(process.platform === "win32")(
     );
     process.env.PATH = dir;
     const result = await surfaces({
-      cwd: dir,
-      signal: new AbortController().signal,
+      probe: { cwd: dir, signal: new AbortController().signal },
     });
     expect(result.targets).toEqual([]);
     expect(await readdir(dir)).not.toContain("unexpected");
@@ -389,7 +388,7 @@ test("catalog keeps official metadata and stable aliases; package pins must matc
   ]);
   expect((await findTarget(fixture.id))?.id).toBe(fixture.id);
   await invoke("adapters", "add", fixture.id);
-  const list = await surfaces();
+  const list = await surfaces({ full: true });
   expect(
     list.targets.find((t) => t.id === "example-acp")?.registry,
   ).toMatchObject({ name: "Example", version: "1.2.3" });
@@ -1687,7 +1686,7 @@ test.skipIf(process.platform === "win32")(
       "2.0.0",
     );
     await rm(file);
-    const list = await invoke("surfaces");
+    const list = await invoke("surfaces", "--full");
     expect(list.targets.map((t: { id: string }) => t.id)).toEqual([
       selected.id,
     ]);
@@ -2071,14 +2070,20 @@ test.skipIf(process.platform === "win32")(
     const original = process.env.PI_ACP_PI_COMMAND;
     delete process.env.PI_ACP_PI_COMMAND;
     try {
-      expect((await invoke("surfaces")).targets).toMatchObject([
-        {
-          id: "pi-acp",
-          detectedFrom: { command: "pi", verified: false },
-          launcher: { command: "pi-acp", onPath: false, source: "unavailable" },
-          availability: "npx",
-        },
-      ]);
+      for (const flags of [[], ["--full"]]) {
+        expect((await invoke("surfaces", ...flags)).targets).toMatchObject([
+          {
+            id: "pi-acp",
+            detectedFrom: { command: "pi", verified: false },
+            launcher: {
+              command: "pi-acp",
+              onPath: false,
+              source: "unavailable",
+            },
+            availability: "npx",
+          },
+        ]);
+      }
       const target = await findTarget("pi-acp");
       if (!target) throw new Error("Missing pi-acp");
       expect(target.detected).toBeUndefined();
@@ -2168,18 +2173,24 @@ test.skipIf(process.platform === "win32")(
     await index(hostBridge("amp-acp", "amp-acp"));
     process.env.PATH = dir;
     await commandStub(join(dir, "amp"));
-    expect((await invoke("surfaces")).targets).toMatchObject([
-      {
-        id: "amp-acp",
-        launcher: { command: "amp-acp", source: "unavailable", onPath: false },
-        availability: "install-required",
-        detectedFrom: {
-          command: "amp",
-          verified: false,
-          installHint: "taube install amp-acp binary",
+    for (const flags of [[], ["--full"]]) {
+      expect((await invoke("surfaces", ...flags)).targets).toMatchObject([
+        {
+          id: "amp-acp",
+          launcher: {
+            command: "amp-acp",
+            source: "unavailable",
+            onPath: false,
+          },
+          availability: "install-required",
+          detectedFrom: {
+            command: "amp",
+            verified: false,
+            installHint: "taube install amp-acp binary",
+          },
         },
-      },
-    ]);
+      ]);
+    }
     const result = await runCli("dispatch", "amp-acp", "--prompt", "hello");
     expect(result.status).toBe(1);
     expect(result.err).toContain("Run taube install amp-acp binary");
@@ -2398,8 +2409,9 @@ test("user argv takes precedence over worktree profiles and config IDs can shado
     "github-copilot-cli",
   );
   expect(
-    (await surfaces()).targets.find(({ id }) => id === "private-acp")?.registry
-      ?.id,
+    (await surfaces({ full: true })).targets.find(
+      ({ id }) => id === "private-acp",
+    )?.registry?.id,
   ).toBe("private-acp");
   expect(JSON.parse(await readFile(path, "utf8"))).toEqual(config);
 });

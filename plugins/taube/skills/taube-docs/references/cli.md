@@ -3,12 +3,13 @@
 | Command | What it does |
 | --- | --- |
 | `npx @losoft/taube surfaces` | Lists detected adapters, private installs, configured targets and legacy aliases with their availability, launchers and last authentication check. |
+| `taube surfaces --full` | Adds the registry entry for each target that has one. |
 | `taube surfaces --registry` | Prints stable registry metadata. |
 | `taube registry add ID [--argv CMD [ARGS...]]` | Pins a catalog entry or defines a local adapter. `taube adapters add` is an alias. |
 | `taube registry remove ID` | Removes an entry from the user overlay. |
 | `taube install TARGET npx\|binary` | Installs one explicitly selected registry distribution under the Taube home. |
 | `npx @losoft/taube surfaces --caller` | Prints the caller detected in the current environment. Reads no session or authentication data and starts no adapter. |
-| `npx @losoft/taube surfaces [TARGET] --models [--cwd DIR]` | Queries the selected adapter, or all local targets when TARGET is omitted, for model IDs you can pass to `dispatch --model`. |
+| `npx @losoft/taube surfaces [TARGET] --models [--cwd DIR] [--full]` | Queries the selected adapter, or all local targets when TARGET is omitted, for model IDs you can pass to `dispatch --model`. |
 | `npx @losoft/taube dispatch <target> [options]` | Sends an instruction from stdin, `--prompt`, or `--prompt-file` to a fresh target session. |
 | `npx @losoft/taube dispatch --session ID --prompt TEXT` | Sends a follow-up to an existing conversation by Taube ID. |
 | `npx @losoft/taube dispatch [<target>] --alias NAME --prompt TEXT` | Finds or starts a conversation by alias in the calling conversation and project. |
@@ -28,6 +29,8 @@
 | `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
 | `npx @losoft/taube --print-home` | Prints the absolute Taube home path on one line. |
 | `npx @losoft/taube --help` | Shows usage. You can also use `-h`, `dispatch --help`, or `dispatch <target> --help`. |
+
+Use `--full` if you read `targets[].registry`.
 
 If `taube` is on `PATH`, use `command -v taube` and `taube --version` to identify it. Check `taube --help` for the command and flags you need. A development symlink can have features from a different release. The 0.1.8 release added `sessions wait --any --include-result`. The 0.1.11 release added `sessions continue`. If your local CLI lacks a feature, check `npx --yes @losoft/taube@latest --help` before using that invocation.
 
