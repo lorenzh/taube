@@ -10,6 +10,9 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { patchVersion } from "../scripts/version";
+import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 const script = resolve(import.meta.dir, "../scripts/version.ts");
 const manifests = ["codex", "claude", "grok"].map(

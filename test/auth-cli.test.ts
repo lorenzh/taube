@@ -5,6 +5,9 @@ import { join, resolve } from "node:path";
 import { DEFAULT_AUTH_PROBE_TIMEOUT_MS } from "../src/auth-check.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 import "./fixtures/offline-registry.ts";
+import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const authCheckModule = new URL("../src/auth-check.ts", import.meta.url).href;

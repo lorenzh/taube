@@ -11,6 +11,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SessionRecord as Session } from "../src/sessions.ts";
 import { detectedCallerEnv, noCaller } from "./fixtures/caller-env.ts";
+import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const peer = resolve(import.meta.dir, "../fixtures/agent.ts");

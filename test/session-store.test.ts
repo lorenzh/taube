@@ -9,6 +9,9 @@ import {
   readCurrentSession,
   startSession,
 } from "../src/sessions.ts";
+import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 const { mkdtemp, readFile, rm, stat, writeFile } = fs;
 

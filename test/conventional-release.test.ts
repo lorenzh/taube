@@ -6,6 +6,9 @@ import { join } from "node:path";
 import { parseSubject } from "../.github/scripts/conventional";
 import { createRelease, previousBase } from "../.github/scripts/github-release";
 import { validTitles } from "../.github/scripts/pr-title";
+import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 test("the title reporter selects the run head independently of display metadata", async () => {
   const workflow = async (name: string) =>

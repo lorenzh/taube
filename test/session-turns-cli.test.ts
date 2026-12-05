@@ -14,6 +14,9 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { sessionRecordPath, startSession } from "../src/sessions.ts";
 import { noCaller } from "./fixtures/caller-env.ts";
+import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 let home: string;
