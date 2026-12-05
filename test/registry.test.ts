@@ -261,19 +261,20 @@ test("registry access reuses a fresh cache and replaces an hour-old index only a
     const validTime = (await stat(cache)).mtimeMs;
     clock.mockReturnValue(now);
     const failed = await catalog();
-    expect(failed.warning).toContain("Malformed");
+    expect(failed.warning).toBe(
+      "Using stale registry. Malformed ACP registry JSON.",
+    );
     const failureTime = (await stat(`${cache}.error`)).mtimeMs;
     clock.mockReturnValue(failureTime + 299_999);
     expect(await catalog()).toEqual(failed);
     expect(fetch).toHaveBeenCalledTimes(5);
 
     clock.mockReturnValue(failureTime + 300_000);
-    for (const warning of ["network unavailable", "Offline mode"]) {
-      if (warning === "Offline mode") process.env.TAUBE_OFFLINE = "1";
+    for (const warning of ["Fetch failed.", "Offline mode."]) {
+      if (warning === "Offline mode.") process.env.TAUBE_OFFLINE = "1";
       const result = await catalog();
       expect(result.agents).toEqual([newer]);
-      expect(result.warning).toContain("Using stale registry");
-      expect(result.warning).toContain(warning);
+      expect(result.warning).toBe(`Using stale registry. ${warning}`);
       expect(await readFile(cache, "utf8")).toBe(validText);
       expect((await stat(cache)).mtimeMs).toBe(validTime);
     }
@@ -281,6 +282,88 @@ test("registry access reuses a fresh cache and replaces an hour-old index only a
   } finally {
     fetch.mockRestore();
     clock.mockRestore();
+  }
+});
+
+test.each([
+  {
+    runtime: "Node",
+    error: (detail: string) =>
+      new TypeError("fetch failed", {
+        cause: Object.assign(new Error(detail), { code: "ENOTFOUND" }),
+      }),
+    message: "Fetch failed (ENOTFOUND).",
+  },
+  {
+    runtime: "Bun",
+    error: (detail: string) =>
+      Object.assign(new Error(detail), { code: "ECONNREFUSED" }),
+    message: "Fetch failed (ECONNREFUSED).",
+  },
+  {
+    runtime: "timeout",
+    error: (detail: string) => new DOMException(detail, "TimeoutError"),
+    message: "Fetch timed out after 3 seconds.",
+  },
+  {
+    runtime: "invalid code",
+    error: (detail: string) =>
+      Object.assign(new TypeError(detail), { code: detail }),
+    message: "Fetch failed.",
+  },
+])(
+  "registry fetch failures use safe text for $runtime",
+  async ({ error, message }) => {
+    delete process.env.TAUBE_REGISTRY_FILE;
+    delete process.env.TAUBE_OFFLINE;
+    const host = "registry.example.invalid";
+    const fetch = spyOn(globalThis, "fetch").mockRejectedValue(
+      error(`Cannot reach ${host} from ${dir}`),
+    );
+    try {
+      const warning = (await catalog()).warning;
+      const cachedError = await readFile(
+        join(dir, "registry-v1.json.error"),
+        "utf8",
+      );
+      for (const text of [warning, cachedError]) {
+        expect(text).not.toContain(host);
+        expect(text).not.toContain(dir);
+      }
+      expect(warning).toBe(`Registry unavailable. ${message}`);
+      expect(cachedError).toBe(message);
+
+      file = join(dir, "registry-v1.json");
+      await index(fixture);
+      await utimes(file, 1, 1);
+      expect(await catalog()).toEqual({
+        agents: [fixture],
+        warning: `Using stale registry. ${message}`,
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      fetch.mockRestore();
+    }
+  },
+);
+
+test("registry refreshes a legacy error cache that could contain private data", async () => {
+  delete process.env.TAUBE_REGISTRY_FILE;
+  delete process.env.TAUBE_OFFLINE;
+  const host = "registry.example.invalid";
+  const cache = join(dir, "registry-v1.json.error");
+  await writeFile(cache, `Could not reach ${host} from ${dir}`);
+  const fetch = spyOn(globalThis, "fetch").mockRejectedValue(
+    new TypeError("fetch failed"),
+  );
+  try {
+    expect((await catalog()).warning).toBe(
+      "Registry unavailable. Fetch failed.",
+    );
+    expect(await readFile(cache, "utf8")).toBe("Fetch failed.");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    fetch.mockRestore();
   }
 });
 
@@ -3006,9 +3089,10 @@ test.skipIf(process.platform === "win32")(
     expect(result.err).toContain("agents.codex.argv in .acpxrc.json");
     expect(result.err).toContain("x-taube.argv");
     const model = await invoke("surfaces", "codex", "--models");
-    expect(model.targets[0].modelError).toContain(
-      `ACP initialize failed for ${command}`,
+    expect(model.targets[0].modelError).toBe(
+      "The adapter exited with status 17 before it opened an ACP session.",
     );
+    expect(model.targets[0].modelError).not.toContain(dir);
     const auth = await runCli("auth", "check", "codex");
     expect(auth.err).toContain(`ACP initialize failed for ${command}`);
     expect(await readdir(dir)).not.toContain("fallback");

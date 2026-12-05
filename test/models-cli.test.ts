@@ -326,6 +326,47 @@ test("model discovery distinguishes empty advertisements, missing metadata and u
   });
 }, 15_000);
 
+test("model discovery reports an exit status without exposing adapter stderr", async () => {
+  await configureAdapters({ codex: "exit-before-session" });
+  const {
+    targets: [target],
+  } = await runSurfaces(workspace, "codex", "--models");
+  expect(target.modelIds).toBeNull();
+  expect(target.modelError).toBe(
+    "The adapter exited with status 3 before it opened an ACP session.",
+  );
+  for (const detail of [
+    "fixture-secret-from-stderr",
+    "adapter.example.invalid",
+    temporary,
+  ]) {
+    expect(target.modelError).not.toContain(detail);
+  }
+});
+
+test.skipIf(process.platform === "win32")(
+  "model discovery reports the signal that ended the adapter",
+  async () => {
+    await configureAdapters({ codex: "signal-before-session" });
+    const {
+      targets: [target],
+    } = await runSurfaces(workspace, "codex", "--models");
+    expect(target.modelIds).toBeNull();
+    expect(target.modelError).toBe(
+      "The adapter was terminated by SIGTERM before it opened an ACP session.",
+    );
+  },
+);
+
+test("model discovery reports a closed connection when cleanup ends a live adapter", async () => {
+  await configureAdapters({ codex: "close-stdout" });
+  const {
+    targets: [target],
+  } = await runSurfaces(workspace, "codex", "--models");
+  expect(target.modelIds).toBeNull();
+  expect(target.modelError).toBe("ACP connection closed");
+});
+
 test("configured probes isolate invalid, missing, unknown, empty and ACP error results", async () => {
   const agent = (scenario: string) => ({
     argv: [process.execPath, peer, scenario, scenario],
