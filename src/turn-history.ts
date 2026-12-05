@@ -345,6 +345,7 @@ export async function* turnHistory(
   signal.addEventListener("abort", wake);
   try {
     let first = true;
+    let printed: string | undefined;
     let session = selected;
     while (!signal.aborted) {
       if (!pending)
@@ -374,8 +375,13 @@ export async function* turnHistory(
         changed ||
         terminal ||
         permissionPending !== session.permissionPending
-      )
-        yield journal.snapshot(session);
+      ) {
+        const snapshot = journal.snapshot(session);
+        // The terminal poll often sees the state the last journal record gave.
+        const serialized = JSON.stringify(snapshot);
+        if (serialized !== printed) yield snapshot;
+        printed = serialized;
+      }
       if (terminal) return;
       first = false;
     }
