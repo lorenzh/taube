@@ -4,13 +4,16 @@ import { appendFileSync, readFileSync } from "node:fs";
 
 const name = "@losoft/taube";
 const registry = "https://registry.npmjs.org";
+const verificationDelays = [
+  0, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000,
+];
 const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 // Builds from merged pull requests, published under the next dist-tag.
 export const prerelease =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-next\.(0|[1-9]\d*)$/;
 
 interface RegistryPackage {
-  versions: Record<string, { dist: { integrity: string }; gitHead?: string }>;
+  versions: Record<string, { dist?: { integrity?: string }; gitHead?: string }>;
   "dist-tags": { latest?: string; next?: string };
 }
 
@@ -24,7 +27,7 @@ export function publishTag(
     throw new Error("Expected a stable or next package version");
   const published = pkg?.versions[version];
   if (published) {
-    if (published.dist.integrity !== integrity) {
+    if (published.dist?.integrity !== integrity) {
       throw new Error(`Published ${name}@${version} has different integrity`);
     }
     return undefined;
@@ -44,14 +47,41 @@ export async function publishedNextHead(lookup = registryPackage) {
   return next ? pkg.versions[next]?.gitHead : undefined;
 }
 
-async function registryPackage(): Promise<RegistryPackage | undefined> {
+async function registryPackage(
+  signal?: AbortSignal,
+): Promise<RegistryPackage | undefined> {
   const response = await fetch(`${registry}/@losoft%2Ftaube`, {
     cache: "no-store",
+    signal,
   });
   if (response.status === 404) return undefined;
   if (!response.ok)
     throw new Error(`Registry returned HTTP ${response.status}`);
   return response.json() as Promise<RegistryPackage>;
+}
+
+async function verifyUpload(version: string, integrity: string) {
+  let lookupError: unknown;
+  for (const delay of verificationDelays) {
+    if (delay > 0)
+      await new Promise<void>((resolve) => setTimeout(resolve, delay));
+    const pkg = await registryPackage(AbortSignal.timeout(5_000)).catch(
+      (error: unknown) => {
+        lookupError = error;
+        return undefined;
+      },
+    );
+    const publishedIntegrity = pkg?.versions[version]?.dist?.integrity;
+    if (publishedIntegrity === undefined) continue;
+    if (publishedIntegrity !== integrity) {
+      throw new Error(`Published ${name}@${version} has different integrity`);
+    }
+    return;
+  }
+  throw new Error(
+    `npm accepted ${name}@${version}, but registry integrity could not be confirmed within the retry window. It is safe to rerun this job.`,
+    { cause: lookupError },
+  );
 }
 
 async function publish() {
@@ -95,14 +125,7 @@ async function publish() {
     ],
     { stdio: "inherit" },
   );
-  if (
-    (await registryPackage())?.versions[manifest.version]?.dist.integrity !==
-    integrity
-  ) {
-    throw new Error(
-      "Published tarball integrity has not been confirmed. Rerun this job.",
-    );
-  }
+  await verifyUpload(manifest.version, integrity);
   return manifest.version;
 }
 
