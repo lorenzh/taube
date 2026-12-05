@@ -33,7 +33,10 @@ for (const scenario of [
   "user allows",
   "legacy CLI",
   "user allows after a slow approval",
-  "user allows Claude Bash",
+  // A hypothetical Claude adapter that reports a cwd for Bash.
+  "user allows Claude Bash from an adapter that reports a cwd",
+  // The real claude-agent-acp reports no cwd, so the CLI sends no action.
+  "user rejects Claude Bash without cwd",
   "user rejects edit",
   "user rejects unknown tool",
   "user rejects truncated command",
@@ -81,12 +84,14 @@ for (const scenario of [
     const edit = scenario === "user rejects edit";
     const unknown = scenario === "user rejects unknown tool";
     const truncated = scenario === "user rejects truncated command";
+    const noCwd = scenario === "user rejects Claude Bash without cwd";
     const preview =
-      edit || truncated || unknown || scenario === "missing action";
+      edit || truncated || unknown || noCwd || scenario === "missing action";
     const shell = {
       command,
       cwd: scenario === "different directory" ? "/elsewhere" : cwd,
-      ...(scenario === "user allows Claude Bash"
+      ...(scenario ===
+      "user allows Claude Bash from an adapter that reports a cwd"
         ? { title: command, description: "Publish fixture branch" }
         : {}),
     };
@@ -94,7 +99,7 @@ for (const scenario of [
       ? { paths: ["/fixture/file.txt"] }
       : truncated
         ? { command: `${command} [truncated]`, cwd, truncated: true }
-        : unknown || scenario === "missing action"
+        : unknown || noCwd || scenario === "missing action"
           ? undefined
           : shell;
     const toolKind = edit ? "edit" : unknown ? "other" : "execute";
@@ -102,7 +107,7 @@ for (const scenario of [
       ? "Write file (edit)\nPaths: /fixture/file.txt"
       : unknown
         ? 'Look up fixture (other)\nInput: {"query": "widget"}'
-        : `Run command (execute)\nCommand: ${truncated ? `${command} [truncated]` : command}\nDirectory: ${shell.cwd}`;
+        : `Run command (execute)\nCommand: ${truncated ? `${command} [truncated]` : command}\nDirectory: ${noCwd ? "unknown (adapter did not report it)" : shell.cwd}`;
     let opened = false;
     on("session.id", () => ({ value: caller }));
     on("session.cwd", () => ({ value: cwd }));
@@ -221,6 +226,14 @@ for (const scenario of [
         expect(
           await ui.find({ key: `${requestId}:custom-code` }),
         ).toBeUndefined();
+      if (noCwd) {
+        expect((await ui.find({ type: "Text" }))?.text).toContain(
+          `Directory: unknown (adapter did not report it)\nThe adapter did not supply a grantable shell action. The relay requires an explicit directory`,
+        );
+        expect((await ui.find({ text: /^allow_once / }))?.text).toBe(
+          "allow_once (option ID: custom-code, unavailable in this relay)",
+        );
+      }
       const press = ui.press({
         key: cancel
           ? `cancel-${requestId}`
