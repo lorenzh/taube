@@ -1,5 +1,18 @@
 import { expect, test } from "claude-code/testing";
 
+// `claude plugin validate` type-checks this file without timer globals or
+// ES2024 library types; the test runtime provides the timers.
+declare function setTimeout(callback: () => void, ms: number): unknown;
+declare function clearTimeout(timer: unknown): void;
+
+function withResolvers<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
 const session = "c1328466-d061-4ecc-aaab-559a94a5de05";
 const caller = "b1328466-d061-4ecc-aaab-559a94a5de05";
 const requestId = "f1328466-d061-4ecc-aaab-559a94a5de05";
@@ -57,11 +70,11 @@ for (const scenario of [
     const commands: string[] = [];
     const checks: unknown[] = [];
     const gates: unknown[] = [];
-    const logged = Promise.withResolvers<string>();
-    const approvalStarted = Promise.withResolvers<void>();
+    const logged = withResolvers<string>();
+    const approvalStarted = withResolvers<void>();
     const releaseApproval =
       scenario === "user allows after a slow approval"
-        ? Promise.withResolvers<void>()
+        ? withResolvers<void>()
         : undefined;
     const legacy = scenario === "legacy CLI";
     const polls = legacy ? [list, legacyList, legacyList] : [list, list];
@@ -160,7 +173,9 @@ for (const scenario of [
       if (e.tool !== "Bash") throw new Error("unexpected tool");
       commands.push(String(e.input.command));
       if (legacy && e.input.command === list)
-        return { value: { isError: true, text: legacyError } };
+        return {
+          value: { isError: true, result: undefined, text: legacyError },
+        };
       if (commands.length <= polls.length) {
         const options = [
           { optionId: "forever", kind: "allow_always" },
@@ -228,7 +243,7 @@ for (const scenario of [
       });
       if (releaseApproval) {
         await approvalStarted.promise;
-        let timeout: ReturnType<typeof setTimeout> | undefined;
+        let timeout: unknown;
         const returnedWhilePending = await Promise.race([
           press.then(() => true),
           new Promise<false>((resolve) => {
