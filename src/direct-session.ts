@@ -387,11 +387,18 @@ export function sessionConfiguration(
       if (effort !== null && (!restore || confirmed.effort !== effort)) {
         const selector = effortSelector(options);
         const configId = selector?.id ?? fallbackIds?.effort;
-        if (
-          !configId ||
-          (selector && !optionValues(selector)?.includes(effort))
-        )
-          throw new Error(`The adapter does not advertise --effort ${effort}.`);
+        const ids = selector ? optionValues(selector) : null;
+        if (!configId || (selector && !ids?.includes(effort))) {
+          let hint = "The effort option advertises no values.";
+          if (!selector) {
+            hint = `The adapter advertises no effort option. Run taube surfaces ${target.id} --models in the dispatch working directory.`;
+          } else if (ids?.length) {
+            hint = `Advertised efforts: ${ids.map((id) => JSON.stringify(id)).join(", ")}.`;
+          }
+          throw new Error(
+            `The adapter does not advertise --effort ${JSON.stringify(effort)}. ${hint}`,
+          );
+        }
         const confirmed = await selectOption(agent, configId, effort);
         await report(confirmed);
         if (restore) verifyValue("effort", effort, confirmed.effort, restore);
