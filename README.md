@@ -163,6 +163,12 @@ On Linux, when a dispatch finishes or stops, Taube also terminates background pr
 
 See [Send a prompt to an existing conversation](plugins/taube/skills/taube-docs/references/cli.md#send-a-prompt-to-an-existing-conversation) and the stop notes in [Coordinate parallel dispatches](plugins/taube/skills/taube-docs/references/cli.md#coordinate-parallel-dispatches).
 
+## Store and remove session data
+
+Taube keeps session records, authentication results, and recorded conversations in its home directory, `~/.taube` by default. Set `LOSOFT_TAUBE_HOME` to move it. Run `taube --print-home` to check the resolved path. See [Choose the dispatcher](plugins/taube/skills/taube-docs/references/cli.md#choose-the-dispatcher) for relative paths and the notes on follow-up commands.
+
+Remove old data with `taube sessions prune --older-than 30d`. The command previews the finished sessions it would remove. Add `--apply` to delete their records and recorded conversations. See [Prune old local sessions](plugins/taube/skills/taube-docs/references/cli.md#prune-old-local-sessions) for the dispatcher scope and the sessions it skips.
+
 ## Review a delegated permission in Claude Code
 
 In the Claude Code terminal, start an authorized job with `taube dispatch TARGET --detach --permission-mode caller --prompt "…"`. Enter `/taube-permissions SESSION_ID` with the ID from the registration receipt. If dispatch used a custom dispatcher, type its ID after the session ID. Both commands need the same Taube home and a compatible `taube` executable on PATH.
