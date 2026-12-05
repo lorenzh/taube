@@ -6,7 +6,7 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Taube",
-    "shortDescription": "Dispatch Codex, Claude Code, or Grok",
+    "shortDescription": "Discover and dispatch ACP coding agents",
     "category": "Productivity"
   }
 }

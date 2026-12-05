@@ -32,6 +32,6 @@ The bot prepares the release notes in its release PR before publication. It grou
 
 The nightly **Release** workflow runs at 02:17 UTC and publishes new builds of `main` to `@losoft/taube@next`. For an earlier build, run **Release** from `main` with `publish_next` selected. See the [release instructions](releasing.md#publishing) for the command.
 
-Merging the bot's release PR publishes the stable package to `@losoft/taube@latest`. The workflow verifies the tarball's integrity on npm and creates the GitHub Release from the approved notes.
+Merging the bot's release PR publishes the stable package to `@losoft/taube@latest`. The publish job waits for npm's version metadata and verifies the tarball's integrity. Then the workflow creates the GitHub Release from the approved notes.
 
 [Taube README](../README.md) · [Installation](installation.md) · [CLI reference](cli.md)
