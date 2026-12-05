@@ -16,7 +16,7 @@ export const targetIdPattern = /^[a-z0-9][a-z0-9_-]*$/;
 // Keep the record and auth-cache keys that v0.2.0 uses.
 const legacyAliases = new Map(
   bundled.flatMap(({ id, "x-taube": { aliases } }) =>
-    aliases
+    (aliases ?? [])
       .filter((alias) => ["codex", "claude", "grok"].includes(alias))
       .map((alias) => [alias, id] as const),
   ),
@@ -51,15 +51,21 @@ type TaubeFields = {
   quirks?: string[];
   agentInfoNames?: string[];
   paths?: string[];
+  requires?: Requirements;
+  retired?: boolean;
   argv?: [string, ...string[]];
   pinOverrides?: PinOverrides;
 };
 
-export type RegistryEntry = Manifest & { "x-taube"?: TaubeFields };
+type Requirements = { commands: string[] };
+export type RegistryEntry = Manifest & {
+  requires?: Requirements;
+  "x-taube"?: TaubeFields;
+};
 const bundledById = new Map(bundled.map((patch) => [patch.id, patch]));
 
 function bundledTaubeFields(id: string): TaubeFields | undefined {
-  return bundledById.get(id)?.["x-taube"];
+  return bundledById.get(id)?.["x-taube"] as TaubeFields | undefined;
 }
 
 export function targetTaubeFields({ manifest, registryId }: Target) {
@@ -72,8 +78,9 @@ export function targetTaubeFields({ manifest, registryId }: Target) {
 
 export async function agentInfoHasQuirk(name: string, quirk: string) {
   const { agents } = await registryIndex();
-  const matches = (fields: TaubeFields | undefined) =>
-    fields?.quirks?.includes(quirk) && fields.agentInfoNames?.includes(name);
+  const matches = (
+    fields: Pick<TaubeFields, "quirks" | "agentInfoNames"> | undefined,
+  ) => fields?.quirks?.includes(quirk) && fields.agentInfoNames?.includes(name);
   return (
     [...agents.values()].some((entry) => matches(entry["x-taube"])) ||
     bundled.some((patch) => !agents.has(patch.id) && matches(patch["x-taube"]))
@@ -91,9 +98,29 @@ function stringMap(value: unknown) {
   return object(value) && strings(Object.values(value));
 }
 
+function validCommands(commands: unknown): commands is string[] {
+  return (
+    strings(commands) &&
+    commands.length > 0 &&
+    commands.every((command) => /^[a-z0-9_][a-z0-9._+-]*$/i.test(command)) &&
+    new Set(commands).size === commands.length
+  );
+}
+
+function validRequires(value: unknown) {
+  return object(value) && validCommands(value.commands);
+}
+
+export function requiredCommands(entry: RegistryEntry) {
+  const commands =
+    entry.requires?.commands ?? entry["x-taube"]?.requires?.commands;
+  return validCommands(commands) ? commands : [];
+}
+
 function validTaubeFields(value: unknown): value is TaubeFields {
   if (!object(value)) return false;
-  const { aliases, argv, envFromPath, paths, pinOverrides } = value;
+  const { aliases, argv, envFromPath, paths, pinOverrides, requires, retired } =
+    value;
   return (
     (aliases === undefined ||
       (strings(aliases) &&
@@ -104,6 +131,8 @@ function validTaubeFields(value: unknown): value is TaubeFields {
       (strings(paths) &&
         paths.every((path) => isAbsolute(path) || /^~[/\\]./.test(path)))) &&
     (envFromPath === undefined || stringMap(envFromPath)) &&
+    (requires === undefined || validRequires(requires)) &&
+    (retired === undefined || typeof retired === "boolean") &&
     (pinOverrides === undefined ||
       (object(pinOverrides) &&
         Object.keys(pinOverrides).every(
@@ -173,6 +202,7 @@ function validMetadata(entry: Record<string, unknown>) {
       (key) => entry[key] === undefined || typeof entry[key] === "string",
     ) &&
     (entry.authors === undefined || strings(entry.authors)) &&
+    (entry.requires === undefined || validRequires(entry.requires)) &&
     (preview === undefined ||
       (object(preview) &&
         Object.keys(preview).every(

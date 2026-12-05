@@ -325,7 +325,7 @@ export async function resolveAdapter(
   }
   if (target.blockedPath)
     throw new Error(
-      `Another registry entry claims the PATH executable for ${target.id}. Use the exact registry ID matching the executable name or configure literal argv.`,
+      `Another registry entry claims the PATH executable for ${target.id}. Check taube surfaces for the matching registry ID or configure literal argv.`,
     );
   const { manifest } = target;
   if (manifest?.distribution.npx) {
