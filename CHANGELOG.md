@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.4.1
+
+<!-- release-pr patch a879b4ebf715ed84b2b1e751152c21ab4752288d 0f16b9ed7baf705696ad659f48f66888d925a823 -->
+
+## Fixes
+
+- list all commands in the unknown-command error (#140) (29a92d3ebe49)
+- **sessions**: keep the tail of long session errors (#144) (a4a80d3fd58e)
+- **plugin**: label permission options by kind in the Claude Code pane (#145) (d7cbadcb43f0)
+- **claude**: make the source plugin pass strict validation (#146) (b8b9dd1e3780)
+- **sessions**: retain the restore goal when the Taube process is killed (#147) (0f96ef46fa12)
+- print the final snapshot of sessions turns --watch once (#154) (f5af3c805e1b)
+- **dispatch**: keep a completed turn when the adapter exits with status 1 afterwards (#156) (0fb8c821402c)
+
+## Documentation
+
+- **skills**: document follow-up and long-wait limits in taube-dispatch (#135) (b658006cc0c2)
+- mention --alias in the sessions wait prose of the CLI reference (#139) (a09555c90c24)
+- list the Bash allow rules a caller needs for the permission commands (#155) (c7502bc4f5a5)
+- mention sessions prune and LOSOFT\_TAUBE\_HOME in the README (#142) (daf834759a55)
+- **permissions**: state that the caller sees the exact command and URL (#143) (22c4b82d9cd6)
+- make the README friendlier for new users (#159) (41a93c7f5d65)
+- put the plugin path first in the README quick start (#160) (a879b4ebf715)
+
+## Tests
+
+- **plugin**: cover the display-only Claude Bash permission path (#141) (b2f60b94b7c5)
+- make the suite robust on slow hosts (#157) (85836f54c890)
+
 ## 0.4.0
 
 <!-- release-pr minor 9d7cd1858ac876d2e82f01f13e58f15a96ef7cda 6b8ec0afd972b3a21e6704447fcbe22609c8b971 -->
