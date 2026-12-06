@@ -41,7 +41,8 @@
     "prepare": "bun run build"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "1.9.0"
+    "@agentclientprotocol/sdk": "1.9.0",
+    "jsonata": "2.3.1"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

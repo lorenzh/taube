@@ -66,6 +66,8 @@ const help = `Usage:
   taube sessions continue (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}
   taube sessions stop (ID | --request-id NAME | --alias NAME) [--dispatcher ID | --mine | --all] [${callerPair}]
   taube sessions compact (ID | --request-id NAME) [--dispatcher ID | --mine | --all]
+  taube workflow plan (FILE | -)
+  taube workflow run (FILE | -) [--input NAME=VALUE ...] [--cwd DIR] ${permissionModeUsage} ${fallbackUsage}
   taube dispatch --session ID [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}
   taube dispatch [<target>] --alias NAME [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}
   taube dispatch <target> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] ${permissionModeUsage} [--cwd DIR] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}
@@ -90,6 +92,7 @@ Every pending request includes a description of what needs approval.
 --include-action also includes a structured shell or edit payload when supported.
 --report-finished returns {"finished":true} when the channel has closed and the job is known to have finished in this scope.
 sessions compact queues the adapter's advertised /compact command. Match the receipt's messageId to its turn in sessions turns output to check completion.
+workflow is a prototype. plan checks a JSON workflow and prints its steps. run executes its agent steps as dispatches under one dispatcher and prints one JSON result.
 dispatch starts a conversation or sends a follow-up with --session or --alias.
 Assistant text streams to stdout. Taube writes its own notices to stderr.
 Foreground adapter failures can print buffered adapter stderr. Permission denials and interruptions discard the buffer.
@@ -325,9 +328,16 @@ async function main([command, targetId, ...args]: string[]) {
       targetId === undefined ? [] : [targetId, ...args],
       help,
     );
+  if (command === "workflow") {
+    const { workflowCommand } = await import("./workflow.ts");
+    return workflowCommand(
+      targetId === undefined ? [] : [targetId, ...args],
+      help,
+    );
+  }
   if (command !== "dispatch")
     throw new Error(
-      "Expected registry, adapters, install, surfaces, auth, sessions or dispatch, or the flag --version or --print-home. See taube --help.",
+      "Expected registry, adapters, install, surfaces, auth, sessions, workflow or dispatch, or the flag --version or --print-home. See taube --help.",
     );
   const targetArg = targetId?.startsWith("-") ? undefined : targetId;
   const target = await findTarget(targetArg, { required: true });
