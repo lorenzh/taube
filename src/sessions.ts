@@ -31,6 +31,7 @@ const oscSequence = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c\x9d]*(?:\x07|\x1b\\|\x9c)/gu;
 type SelectionValues = { model: string | null; effort: string | null };
 export type SelectionConfigIds = { model?: string; effort?: string };
 export type Selection = {
+  confirmedAt?: string;
   requested: SelectionValues;
   confirmed: SelectionValues;
 };
@@ -76,6 +77,11 @@ export interface SessionRecord extends Partial<DispatcherLocation> {
   cwd: string;
   dispatcher: string | null;
   status: "running" | FinishedStatus;
+  timing?: {
+    firstOutputAt: string | null;
+    permissionWaitMs: number;
+    queueWaitMs: number;
+  };
   startedAt: string;
   finishedAt: string | null;
   exitCode: number | null;
@@ -310,6 +316,11 @@ export async function startSession(
   )
     throw new Error("An alias requires a caller conversation and project.");
   const owner = await currentOwner();
+  const initialTiming = {
+    firstOutputAt: null,
+    permissionWaitMs: 0,
+    queueWaitMs: 0,
+  };
   let session: SessionRecord = {
     id,
     requestId,
@@ -327,6 +338,7 @@ export async function startSession(
     dispatcherCwd,
     dispatcherProject,
     status: "running",
+    timing: initialTiming,
     startedAt: new Date().toISOString(),
     finishedAt: null,
     exitCode: null,
@@ -358,9 +370,32 @@ export async function startSession(
     pending = write.catch(() => {});
     return write;
   }
+  function confirmedAt(
+    values: SelectionValues,
+    source?: Selection,
+    at = new Date().toISOString(),
+  ) {
+    return source?.confirmedAt &&
+      source.confirmed.model === values.model &&
+      source.confirmed.effort === values.effort
+      ? source.confirmedAt
+      : at;
+  }
   return {
     id,
     restoringSelection: false,
+    get times() {
+      const { startedAt, finishedAt, timing } = session;
+      return { startedAt, finishedAt, timing };
+    },
+    updateTiming(change: Partial<NonNullable<SessionRecord["timing"]>>) {
+      return update({
+        timing: {
+          ...(session.timing ?? initialTiming),
+          ...change,
+        },
+      });
+    },
     get acpSessionId() {
       return session.acpSessionId;
     },
@@ -372,23 +407,44 @@ export async function startSession(
       confirmed = session.selection.confirmed,
       selectionConfigIds?: SelectionConfigIds,
       restoring = false,
+      source?: Selection,
     ) =>
       update({
         acpSessionId,
         selectionConfigIds,
-        selection: { ...session.selection, confirmed },
+        selection: {
+          ...session.selection,
+          confirmed,
+          confirmedAt: restoring
+            ? undefined
+            : confirmedAt(confirmed, source ?? session.selection),
+        },
         // A killed process cannot write its terminal record, so the running
         // record already marks a restore whose goal is not yet confirmed.
         restoreFailed: restoring || undefined,
       }),
-    restored: () => update({ restoreFailed: undefined }),
+    restored: (source?: Selection) =>
+      update({
+        restoreFailed: undefined,
+        selection: {
+          ...session.selection,
+          confirmedAt: confirmedAt(session.selection.confirmed, source),
+        },
+      }),
     confirm: (
       confirmed: SelectionValues,
       selectionConfigIds?: SelectionConfigIds,
+      at?: string,
     ) =>
       update({
         selectionConfigIds,
-        selection: { ...session.selection, confirmed },
+        selection: {
+          ...session.selection,
+          confirmed,
+          confirmedAt: session.restoreFailed
+            ? undefined
+            : confirmedAt(confirmed, session.selection, at),
+        },
       }),
     setPermissionPending(pending: boolean) {
       const permissionPending = pending ? true : undefined;

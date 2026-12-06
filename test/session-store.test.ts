@@ -90,6 +90,7 @@ test("session updates retain the ACP ID, selection, context and outcome under co
         contextWindow: { used: 0, size: 200 },
         selection: {
           requested: { model: null, effort: null },
+          confirmedAt: expect.any(String),
           confirmed: { model: "adapter-default", effort: null },
         },
         status: "failed",

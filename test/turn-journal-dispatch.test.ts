@@ -189,11 +189,18 @@ test.each(["text", "json"])(
         startedAt: expect.any(String),
         prompt: first,
       },
-      { type: "text", number: 1, text: "α\r\n" },
+      expect.objectContaining({
+        type: "tool",
+        toolCallId: "tool",
+        finishedAt: null,
+      }),
+      { type: "text", at: expect.any(String), number: 1, text: "α\r\n" },
     ]);
     const deliveredId = await sendTracked(id, second);
     const abandonedId = await sendTracked(id, "abandoned");
-    const queueRecords = [deliveredId, abandonedId].map((messageId) => ({
+    const queueRecords = [deliveredId, abandonedId].map((messageId, i) => ({
+      prompt: i === 0 ? second : "abandoned",
+      queuedAt: expect.any(String),
       type: "queued",
       messageId,
     }));
@@ -214,7 +221,9 @@ test.each(["text", "json"])(
     expect(session.status).toBe("failed");
     expect(JSON.stringify(session)).not.toContain("initial");
     const lines = entries(await journalText(id));
-    expect(lines.filter((line) => line.type !== "text")).toEqual([
+    expect(
+      lines.filter((line) => line.type !== "text" && line.type !== "tool"),
+    ).toEqual([
       {
         type: "start",
         number: 1,
@@ -245,6 +254,16 @@ test.each(["text", "json"])(
         stopReason: "max_tokens",
       },
     ]);
+    const turns = (await snapshot()).turns;
+    const queued = lines.find((line) => line.messageId === deliveredId);
+    expect(session.timing).toEqual({
+      firstOutputAt: turns[0].firstOutputAt,
+      permissionWaitMs: 0,
+      queueWaitMs: Date.parse(turns[1].startedAt) - Date.parse(queued.queuedAt),
+    });
+    expect(turns[0].firstOutputAt).toBe(
+      lines.find((line) => line.type === "tool").at,
+    );
     const replies = [1, 2].map((n) =>
       lines
         .filter((line) => line.number === n && line.type === "text")
@@ -254,6 +273,12 @@ test.each(["text", "json"])(
     expect(replies).toEqual([`α\r\n${first}`, `α\r\n${second}`]);
     const [code, out, err] = await result;
     expect(code).toBe(1);
+    if (output === "json")
+      expect(JSON.parse(out)).toMatchObject({
+        startedAt: session.startedAt,
+        finishedAt: session.finishedAt,
+        timing: session.timing,
+      });
     expect(output === "json" ? JSON.parse(out).text : out).toBe(
       replies.join("\n"),
     );
@@ -309,7 +334,15 @@ test("permission denial during setup discards a follow-up queued before any turn
     sessionId: id,
     available: true,
     turns: [],
-    messages: [{ messageId, status: "queued", turnNumber: null }],
+    messages: [
+      {
+        messageId,
+        prompt: "early follow-up",
+        queuedAt: expect.any(String),
+        status: "queued",
+        turnNumber: null,
+      },
+    ],
   });
   await writeFile(join(home, "release"), "");
   const [code, , err] = await result;
@@ -319,7 +352,25 @@ test("permission denial during setup discards a follow-up queued before any turn
     sessionId: id,
     available: true,
     turns: [],
-    messages: [{ messageId, status: "discarded", turnNumber: null }],
+    runEvents: [
+      expect.objectContaining({
+        type: "permission",
+        outcome: "denied",
+        decidedBy: "deny",
+        expiresAt: null,
+        at: expect.any(String),
+        decidedAt: expect.any(String),
+      }),
+    ],
+    messages: [
+      {
+        messageId,
+        prompt: "early follow-up",
+        queuedAt: expect.any(String),
+        status: "discarded",
+        turnNumber: null,
+      },
+    ],
   });
 }, 12000);
 
@@ -341,7 +392,13 @@ test("a queued prompt that cannot be written to the adapter has no turn", async 
     stopReason: "end_turn",
   });
   expect((await snapshot()).messages).toEqual([
-    { messageId, status: "discarded", turnNumber: null },
+    {
+      messageId,
+      prompt: "undeliverable",
+      queuedAt: expect.any(String),
+      status: "discarded",
+      turnNumber: null,
+    },
   ]);
 }, 12000);
 
@@ -353,7 +410,12 @@ test.each(["SIGTERM", "SIGKILL"] as const)(
     child?.kill(signal);
     await result;
     const lines = entries(await journalText(id));
-    expect(lines[1]).toEqual({ type: "text", number: 1, text: "ready" });
+    expect(lines[1]).toEqual({
+      type: "text",
+      at: expect.any(String),
+      number: 1,
+      text: "ready",
+    });
     if (signal === "SIGKILL") expect(lines).toHaveLength(2);
     else
       expect(lines[2]).toMatchObject({
@@ -372,4 +434,94 @@ test.each(["SIGTERM", "SIGKILL"] as const)(
     ]);
   },
   12000,
+);
+
+test("adapter withdrawal replaces the pending permission in place", async () => {
+  const running = dispatch("withdraw permission", "json", peer, [
+    "--permission-mode",
+    "caller",
+  ]);
+  await waitForText('"pending"');
+  const before = (await snapshot()).turns[0].events;
+  expect(before).toMatchObject([
+    {
+      type: "permission",
+      requestId: expect.any(String),
+      expiresAt: expect.any(String),
+      outcome: "pending",
+      decidedAt: null,
+    },
+  ]);
+  await writeFile(join(home, "withdraw"), "");
+  await running;
+  const after = (await snapshot()).turns[0].events;
+  expect(after?.[0]).toMatchObject({
+    ...before?.[0],
+    outcome: "cancelled",
+    decidedBy: "adapter",
+    decidedAt: expect.any(String),
+  });
+}, 12000);
+
+test("between-turn selection belongs to the next delivered prompt", async () => {
+  const running = dispatch("between turns");
+  const id = await waitForText('"ready"');
+  await sendTracked(id, "next");
+  await writeFile(join(home, "release"), "");
+  expect((await running)[0]).toBe(0);
+  const [first, second] = (await snapshot()).turns;
+  expect(first.events?.map((e) => e.type)).toEqual(["text"]);
+  expect(second.events?.[0]).toMatchObject({
+    type: "selection",
+    effort: { from: "low", to: "high" },
+  });
+  const change = second.events?.[0];
+  expect(change?.type === "selection" && change.at <= second.startedAt).toBe(
+    true,
+  );
+});
+
+test("tool and permission names and descriptions exclude private adapter data", async () => {
+  const [, out] = await dispatch("permission by id");
+  const journal = await journalText(JSON.parse(out).sessionId);
+  expect(journal).not.toContain("PRIVATE");
+  expect((await snapshot()).turns[0].events).toMatchObject([
+    { type: "tool", toolName: "Bash", title: "Bash" },
+    { type: "tool", toolName: "Read" },
+    {
+      type: "permission",
+      toolName: "Bash",
+      description: "Bash",
+      expiresAt: null,
+      outcome: "denied",
+    },
+  ]);
+});
+
+test.each([true, false])(
+  "setup events keep their session and arrival order (delivered %s)",
+  async (delivered) => {
+    await writeFile(join(home, "early-events"), "");
+    await writeFile(join(home, "release"), "");
+    const [code, out] = await dispatch(
+      "test",
+      "json",
+      barrierPeer,
+      delivered ? [] : ["--model", "unsupported"],
+    );
+    expect(code).toBe(delivered ? 0 : 1);
+    const history = await snapshot();
+    const events = delivered ? history.turns[0].events : history.runEvents;
+    expect(events?.slice(0, 3)).toMatchObject([
+      { type: "text", text: "before" },
+      { type: "tool", toolCallId: "early", toolName: "Read" },
+      { type: "text", text: "after" },
+    ]);
+    expect(JSON.stringify(history)).not.toContain("foreign");
+    const first = events?.[0];
+    expect(JSON.parse(out).timing.firstOutputAt).toBe(
+      delivered && first?.type === "text" ? first.at : null,
+    );
+    if (!delivered) expect(history.turns).toEqual([]);
+  },
 );

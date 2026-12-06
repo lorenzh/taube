@@ -127,6 +127,8 @@ test("scoped snapshots preserve full text, UTF-8, turn order and terminal outcom
     turns: [
       {
         number: 1,
+        firstOutputAt: null,
+        omittedEvents: 0,
         prompt,
         response: `${response}end `,
         startedAt: start(1, "").startedAt,
@@ -136,6 +138,8 @@ test("scoped snapshots preserve full text, UTF-8, turn order and terminal outcom
       },
       {
         number: 2,
+        firstOutputAt: null,
+        omittedEvents: 0,
         prompt: "next\n",
         response: "partial",
         startedAt: start(2, "").startedAt,
@@ -417,7 +421,8 @@ test("watch follows a late journal across partial UTF-8 records and drains a nam
   await writeFile(join(home, "sessions", "unrelated.json"), "{");
   await mkdir(directory());
   const path = journal(session.id);
-  const bytes = Buffer.from(ndjson(text(1, "🌱\n")));
+  const at = new Date().toISOString();
+  const bytes = Buffer.from(ndjson({ ...text(1, "🌱\n"), at }));
   const split = bytes.indexOf(Buffer.from("🌱")) + 1;
   await writeFile(
     path,
@@ -434,7 +439,11 @@ test("watch follows a late journal across partial UTF-8 records and drains a nam
     }),
   ]);
   await appendFile(path, bytes.subarray(split));
-  expect((await next()).turns[0].response).toBe("🌱\n");
+  expect((await next()).turns[0]).toMatchObject({
+    response: "🌱\n",
+    firstOutputAt: at,
+    events: [{ type: "text", text: "🌱\n", at }],
+  });
 
   await appendFile(path, `${ndjson(text(1, "last"), end(1))}{"unfinished":`);
   await session.finish("completed", 0);
@@ -637,4 +646,25 @@ test("turns resolves the latest linked run in the alias caller and project", asy
   expect(JSON.parse(waited.out).sessions).toMatchObject([
     { id: failed.id, status: "failed", acpSessionId: null },
   ]);
+});
+
+test("CLI reference documents timeline, queue and timing fields", async () => {
+  const reference = await Bun.file(
+    new URL(
+      "../plugins/taube/skills/taube-docs/references/cli.md",
+      import.meta.url,
+    ),
+  ).text();
+  for (const field of [
+    "events",
+    "runEvents",
+    "messages[].prompt",
+    "messages[].queuedAt",
+    "selection.confirmedAt",
+    "timing",
+    "firstOutputAt",
+    "permissionWaitMs",
+    "queueWaitMs",
+  ])
+    expect(reference).toContain(`\`${field}\``);
 });

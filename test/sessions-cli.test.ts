@@ -141,8 +141,14 @@ test("concurrent dispatchers see their own running sessions by default", async (
         id: expect.any(String),
         acpSessionId: expect.any(String),
         permissionMode: "deny",
+        timing: {
+          firstOutputAt: expect.any(String),
+          permissionWaitMs: 0,
+          queueWaitMs: 0,
+        },
         selection: {
           requested: { model: null, effort: null },
+          confirmedAt: expect.any(String),
           confirmed: { model: "standard", effort: "low" },
         },
         selectionConfigIds: { model: "model", effort: "reasoning_effort" },
@@ -168,6 +174,15 @@ test("concurrent dispatchers see their own running sessions by default", async (
     expect(rightSessions).toEqual([
       {
         ...leftSessions[0],
+        selection: {
+          ...leftSessions[0].selection,
+          confirmedAt: expect.any(String),
+        },
+        timing: {
+          permissionWaitMs: 0,
+          queueWaitMs: 0,
+          firstOutputAt: expect.any(String),
+        },
         dispatcher: rightDispatcher,
         caller: { host: "codex", conversationId: "right", source: "detected" },
         id: expect.any(String),

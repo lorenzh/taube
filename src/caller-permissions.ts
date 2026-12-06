@@ -226,9 +226,97 @@ function displayCommand(command: unknown) {
   return words.join(" ");
 }
 
-function permissionSubject(call: ToolCallUpdate, kind: ToolKind) {
+// Parse argument boundaries only. No expansion or command execution takes place.
+function journalCommand(command: unknown) {
+  if (typeof command !== "string") return displayCommand(command);
+  let result = "";
+  let redactNext = false;
+  let index = 0;
+  while (index < command.length) {
+    // A standalone line continuation is whitespace formatting, not a flag value.
+    if (command.startsWith("\\\n", index)) {
+      result += command.slice(index, index + 2);
+      index += 2;
+      continue;
+    }
+    if (/\s/u.test(command[index])) {
+      result += command[index++];
+      continue;
+    }
+    const start = index;
+    let quote = "";
+    let word = "";
+    while (index < command.length) {
+      const ch = command[index];
+      if (!quote && /\s/u.test(ch)) break;
+      index++;
+      // A nested shell expression can contain its own quoting and word boundaries.
+      if (
+        quote !== "'" &&
+        (ch === "`" ||
+          (ch === "$" && (command[index] === "(" || command[index] === "{")))
+      )
+        return;
+      if (ch === "\\" && quote !== "'") {
+        if (index === command.length) return;
+        if (command[index] === "\n") {
+          index++;
+          continue;
+        }
+        // Inside double quotes a backslash before an ordinary character is literal.
+        if (quote && !['"', "\\", "$", "`", "\n"].includes(command[index]))
+          word += ch;
+        word += command[index++];
+      } else if (quote && ch === quote) quote = "";
+      else if (!quote && (ch === "'" || ch === '"')) quote = ch;
+      else word += ch;
+    }
+    if (quote) return;
+    if (redactNext) result += "[redacted]";
+    else if (word.includes("=") && sensitiveFlag(word))
+      result += redactInlineFlag(word);
+    else result += command.slice(start, index);
+    redactNext = takesSensitiveValue(word);
+  }
+  return result.trim() ? result : undefined;
+}
+
+export function journalSubject(
+  call: ToolCallUpdate,
+  kind: ToolKind,
+  fallback: string,
+) {
   const input = inputObject(call.rawInput);
-  const command = kind === "execute" && displayCommand(input?.command);
+  const command =
+    kind === "execute" ? journalCommand(input?.command) : undefined;
+  const files =
+    kind === "execute"
+      ? undefined
+      : editAction(
+          call,
+          input,
+          kind === "edit" || kind === "delete" || kind === "move",
+        );
+  const title = command
+    ? escapeControls(command)
+    : (files?.paths[0] ?? fallback);
+  const description =
+    permissionSubject(call, kind, { command, files }) ?? fallback;
+  return {
+    title: boundedText(title, maxTitleBytes),
+    description: boundedText(description, maxSubjectBytes),
+  };
+}
+
+function permissionSubject(
+  call: ToolCallUpdate,
+  kind: ToolKind,
+  journal?: { command?: string; files?: EditAction },
+) {
+  const input = inputObject(call.rawInput);
+  const command =
+    kind === "execute" &&
+    (journal ? journal.command : displayCommand(input?.command));
   if (input && command) {
     const directory =
       typeof input.cwd === "string" && input.cwd.trim()
@@ -238,14 +326,16 @@ function permissionSubject(call: ToolCallUpdate, kind: ToolKind) {
     delete extra.command;
     const extraInput = Object.keys(extra).length > 0;
     const subject = `Command: ${boundedText(escapeControls(command), extraInput ? 250 : 550)}\nDirectory: ${directory}`;
-    return extraInput
+    return extraInput && !journal
       ? `${subject}\nInput: ${boundedText(escapeControls(previewInput(extra)), 300)}`
       : subject;
   }
   if (kind === "fetch" && typeof input?.url === "string" && input.url.trim())
-    return `URL: ${escapeControls(input.url)}`;
+    return journal ? undefined : `URL: ${escapeControls(input.url)}`;
   const fileOperation = kind === "edit" || kind === "delete" || kind === "move";
-  const files = editAction(call, input, fileOperation);
+  const files = journal
+    ? journal.files
+    : editAction(call, input, fileOperation);
   const paths = files
     ? `Paths: ${files.paths.join(", ")}${files.pathsOmitted ? truncation : ""}`
     : undefined;
@@ -257,7 +347,7 @@ function permissionSubject(call: ToolCallUpdate, kind: ToolKind) {
     (typeof raw !== "string" || raw.trim()) &&
     (typeof raw !== "object" || Object.keys(raw).length)
   )
-    return `Input: ${escapeControls(previewInput(raw))}`;
+    return journal ? undefined : `Input: ${escapeControls(previewInput(raw))}`;
   return paths;
 }
 
@@ -299,6 +389,7 @@ export type PermissionCommand =
   | { action: "select"; requestId: string; optionId: string }
   | { action: "cancel"; requestId: string };
 
+export type BrokerDecision = "adapter" | "runner" | "expiry" | "caller";
 export class CallerPermissions {
   private pending = new Map<
     string,
@@ -306,7 +397,7 @@ export class CallerPermissions {
       view: Pending;
       action?: PermissionAction;
       deadline: number;
-      finish: (option?: string) => void;
+      finish: (by: BrokerDecision, option?: string) => void;
     }
   >();
   private closed = false;
@@ -324,6 +415,11 @@ export class CallerPermissions {
     options: PermissionOption[],
     signal: AbortSignal,
     action?: PermissionAction,
+    requestId: string = randomUUID(),
+    observer?: {
+      admitted(expiresAt: string): void;
+      decided(by: BrokerDecision, option?: string): void;
+    },
   ): Promise<string | undefined> | undefined {
     if (
       this.closed ||
@@ -343,7 +439,6 @@ export class CallerPermissions {
       new Set(options.map((option) => option.optionId)).size !== options.length
     )
       return;
-    const requestId = randomUUID();
     const { toolTitle, toolKind, subject } = presentation;
     const view = {
       toolTitle,
@@ -357,27 +452,29 @@ export class CallerPermissions {
       options: options.map(({ kind, optionId }) => ({ kind, optionId })),
     };
     return new Promise((resolve) => {
-      const finish = (option?: string) => {
+      const finish = (by: BrokerDecision, option?: string) => {
         this.pending.delete(requestId);
         clearTimeout(timer);
         signal.removeEventListener("abort", cancel);
+        observer?.decided(by, option);
         resolve(option);
       };
-      const cancel = () => finish();
-      const timer = setTimeout(cancel, this.timeoutMs);
+      const cancel = () => finish("adapter");
+      const timer = setTimeout(() => finish("expiry"), this.timeoutMs);
       this.pending.set(requestId, {
         view,
         action,
         deadline: performance.now() + this.timeoutMs,
         finish,
       });
+      observer?.admitted(view.expiresAt);
       signal.addEventListener("abort", cancel, { once: true });
     });
   }
 
   handle(command: PermissionCommand) {
     for (const entry of this.pending.values())
-      if (performance.now() >= entry.deadline) entry.finish();
+      if (performance.now() >= entry.deadline) entry.finish("expiry");
     const fields = Object.keys(command).length;
     if (command.action === "list" || command.action === "list-actions") {
       if (fields !== 1) return;
@@ -398,7 +495,7 @@ export class CallerPermissions {
       return;
     const entry = this.pending.get(command.requestId);
     if (!entry) return { error: "unknown_request" } as const;
-    if (command.action === "cancel") entry.finish();
+    if (command.action === "cancel") entry.finish("caller");
     else {
       if (
         !entry.view.options.some(
@@ -406,13 +503,13 @@ export class CallerPermissions {
         )
       )
         return { error: "option_not_offered" } as const;
-      entry.finish(command.optionId);
+      entry.finish("caller", command.optionId);
     }
     return { accepted: true };
   }
 
   close() {
     this.closed = true;
-    for (const entry of this.pending.values()) entry.finish();
+    for (const entry of this.pending.values()) entry.finish("runner");
   }
 }

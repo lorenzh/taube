@@ -9,7 +9,12 @@ import {
   sessionRecordPath,
 } from "./sessions.ts";
 
+import type { TurnEvent } from "./turn-events.ts";
+
 type Turn = {
+  firstOutputAt: string | null;
+  omittedEvents: number;
+  events?: TurnEvent[];
   number: number;
   messageId?: string;
   startedAt: string;
@@ -31,6 +36,13 @@ type TurnResult = { source: "final" | "transcript"; text: string };
 
 class TurnJournal {
   private readonly turns: Turn[] = [];
+  private runEvents: TurnEvent[] = [];
+  private indices = new Map<string, number>();
+  private continuingText = false;
+  private messageInfo = new Map<
+    string,
+    { prompt?: string; queuedAt?: string }
+  >();
   private messageKey?: string;
   private lastTurn?: Turn;
   // Insertion order is queue order. Only an observed turn start assigns a number.
@@ -64,6 +76,13 @@ class TurnJournal {
         this.messages.has(messageId)
       )
         invalidRecord();
+      const { prompt, queuedAt } = entry;
+      if (
+        (prompt !== undefined && typeof prompt !== "string") ||
+        (queuedAt !== undefined && typeof queuedAt !== "string")
+      )
+        invalidRecord();
+      this.messageInfo.set(messageId, { prompt, queuedAt });
       this.messages.set(messageId, null);
       return true;
     }
@@ -106,7 +125,11 @@ class TurnJournal {
         this.messages.set(messageId, entry.number);
       }
       this.messageKey = undefined;
+      this.indices.clear();
+      this.continuingText = false;
       this.lastTurn = {
+        firstOutputAt: null,
+        omittedEvents: 0,
         number: entry.number,
         ...(messageId === undefined ? {} : { messageId }),
         startedAt: entry.startedAt,
@@ -119,8 +142,57 @@ class TurnJournal {
       if (this.view === "history") this.turns.push(this.lastTurn);
       return true;
     }
-    if (last?.status !== "running" || entry?.number !== last.number)
+    if (!entry || typeof entry.type !== "string") invalidRecord();
+    if (
+      !["text", "tool", "permission", "selection", "omitted", "end"].includes(
+        entry.type,
+      )
+    )
+      return false;
+    const run = entry.number === 0 && !last && entry.type !== "end";
+    if (!run && (last?.status !== "running" || entry.number !== last.number))
       invalidRecord();
+    const events = () => {
+      if (!last) return this.runEvents;
+      last.events ??= [];
+      return last.events;
+    };
+    const output = (at: string) => {
+      if (last && (!last.firstOutputAt || at < last.firstOutputAt))
+        last.firstOutputAt = at;
+    };
+    if (entry.type === "omitted") {
+      this.continuingText = false;
+      if (last) last.omittedEvents++;
+      return true;
+    }
+    if (
+      entry.type === "tool" ||
+      entry.type === "permission" ||
+      entry.type === "selection"
+    ) {
+      if (this.view !== "history") return false;
+      const { number, at, ...rest } = entry;
+      if (typeof at !== "string") invalidRecord();
+      const event = (
+        entry.type === "tool" ? rest : { ...rest, at }
+      ) as TurnEvent;
+      this.continuingText = false;
+      let key: string | undefined;
+      if (event.type === "tool") {
+        output(event.startedAt);
+        key = `tool:${event.toolCallId}`;
+      }
+      if (event.type === "permission") key = `permission:${event.requestId}`;
+      const list = events();
+      const index = key === undefined ? undefined : this.indices.get(key);
+      if (index !== undefined) list[index] = event;
+      else {
+        if (key !== undefined) this.indices.set(key, list.length);
+        list.push(event);
+      }
+      return true;
+    }
     if (entry.type === "text" && typeof entry.text === "string") {
       const { messageKey } = entry;
       if (messageKey !== undefined && typeof messageKey !== "string")
@@ -130,13 +202,28 @@ class TurnJournal {
         this.messageKey !== undefined &&
         this.messageKey !== messageKey;
       if (messageKey !== undefined) this.messageKey = messageKey;
-      if (this.view !== "finalResponse") {
+      if (entry.at !== undefined && typeof entry.at !== "string")
+        invalidRecord();
+      if (this.view === "history" && typeof entry.at === "string") {
+        output(entry.at);
+        const list = events();
+        const previous = list.at(-1);
+        if (this.continuingText && !boundary && previous?.type === "text")
+          list[list.length - 1] = {
+            ...previous,
+            text: previous.text + entry.text,
+          };
+        else list.push({ type: "text", at: entry.at, text: entry.text });
+        this.continuingText = true;
+      }
+      if (last && this.view !== "finalResponse") {
         if (boundary) last.response += "\n\n";
         last.response += entry.text;
       }
-      return boundary || entry.text.length > 0;
+      return entry.at !== undefined || boundary || entry.text.length > 0;
     }
     if (
+      !last ||
       entry.type !== "end" ||
       !(
         entry.status === "completed" ||
@@ -264,10 +351,32 @@ class TurnJournal {
       last.status = session.status;
       last.finishedAt = session.finishedAt;
     }
+    const project = (events: TurnEvent[], finishedAt: string | null) =>
+      events.map((event) =>
+        event.type === "permission" && event.outcome === "pending"
+          ? {
+              ...event,
+              outcome: "cancelled" as const,
+              decidedBy: "runner" as const,
+              decidedAt: finishedAt,
+            }
+          : event,
+      );
+    for (const turn of turns)
+      if (turn.events)
+        turn.events =
+          turn.status === "running"
+            ? [...turn.events]
+            : project(turn.events, turn.finishedAt);
     const pendingStatus = session.status === "running" ? "queued" : "discarded";
     const messages = Array.from(this.messages, ([messageId, turnNumber]) => {
       if (turnNumber === "discarded")
-        return { messageId, status: "discarded" as const, turnNumber: null };
+        return {
+          ...this.messageInfo.get(messageId),
+          messageId,
+          status: "discarded" as const,
+          turnNumber: null,
+        };
       let status: "queued" | "discarded" | "unknown" | "delivered" =
         pendingStatus;
       if (turnNumber !== null) status = "delivered";
@@ -278,13 +387,26 @@ class TurnJournal {
         session.finishedAt === null
       )
         status = "unknown";
-      return { messageId, status, turnNumber };
+      return {
+        ...this.messageInfo.get(messageId),
+        messageId,
+        status,
+        turnNumber,
+      };
     });
     return {
       sessionId: session.id,
       ...(session.permissionPending ? { permissionPending: true } : {}),
       available: this.available,
       turns,
+      ...(this.runEvents.length
+        ? {
+            runEvents:
+              session.status === "running"
+                ? [...this.runEvents]
+                : project(this.runEvents, session.finishedAt),
+          }
+        : {}),
       ...(messages.length ? { messages } : {}),
     };
   }

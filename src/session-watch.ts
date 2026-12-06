@@ -131,6 +131,8 @@ export async function* watchSessions({
               before.permissionPending === session.permissionPending &&
               before.contextWindow?.used === session.contextWindow?.used &&
               before.contextWindow?.size === session.contextWindow?.size &&
+              before.selection?.confirmedAt ===
+                session.selection?.confirmedAt &&
               before.selection?.confirmed?.model ===
                 session.selection?.confirmed?.model &&
               before.selection?.confirmed?.effort ===

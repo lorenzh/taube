@@ -3,11 +3,20 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { taubeHome } from "./home.ts";
 
+import type { Observation, ToolEvent, TurnEvent } from "./turn-events.ts";
+
 type Status = "completed" | "failed" | "interrupted";
 const textFlushMs = 20;
 const highWaterMark = 64 * 1024;
 type Entry =
-  | { type: "queued" | "sending" | "discarded"; messageId: string }
+  | (Exclude<TurnEvent, { type: "text" }> & { number: number; at: string })
+  | { type: "omitted"; number: number }
+  | {
+      type: "queued" | "sending" | "discarded";
+      messageId: string;
+      prompt?: string;
+      queuedAt?: string;
+    }
   | {
       type: "start";
       number: number;
@@ -15,7 +24,13 @@ type Entry =
       prompt: string;
       messageId?: string;
     }
-  | { type: "text"; number: number; text: string; messageKey?: string }
+  | {
+      type: "text";
+      number: number;
+      text: string;
+      at: string;
+      messageKey?: string;
+    }
   | {
       type: "end";
       number: number;
@@ -46,6 +61,8 @@ export async function openTurnJournal(id: string) {
     );
   const file = await open(join(directory, `${id}.ndjson`), "ax", 0o600);
   let number = 0;
+  const calls = new Map<string, ToolEvent>();
+  const omitted = new Set<string>();
   let active = false;
   let closed = false;
   let stopReason: string | null = null;
@@ -118,9 +135,13 @@ export async function openTurnJournal(id: string) {
     get backpressure() {
       return queuedChars >= highWaterMark ? pending : undefined;
     },
-    queue(messageId: string) {
+    queue(
+      messageId: string,
+      prompt?: string,
+      queuedAt = new Date().toISOString(),
+    ) {
       if (closed) throw new Error("Turn journal is already closed.");
-      return enqueue({ type: "queued", messageId });
+      return enqueue({ type: "queued", messageId, prompt, queuedAt });
     },
     sending(messageId: string) {
       if (closed) throw new Error("Turn journal is already closed.");
@@ -130,24 +151,59 @@ export async function openTurnJournal(id: string) {
       if (closed) throw new Error("Turn journal is already closed.");
       return enqueue({ type: "discarded", messageId });
     },
-    start(prompt: string, messageId?: string) {
+    start(
+      prompt: string,
+      messageId?: string,
+      startedAt = new Date().toISOString(),
+    ) {
       if (closed || active) throw new Error("Cannot start a journal turn.");
       active = true;
       number++;
+      calls.clear();
+      omitted.clear();
       stopReason = null;
       reportedModel = undefined;
       finalResponse = undefined;
       return enqueue({
         type: "start",
         number,
-        startedAt: new Date().toISOString(),
+        startedAt,
         prompt,
         messageId,
       });
     },
-    text(text: string, messageKey?: string) {
+    text(text: string, messageKey?: string, at = new Date().toISOString()) {
       checkActive();
-      return enqueue({ type: "text", number, text, messageKey });
+      return enqueue({ type: "text", number, at, text, messageKey });
+    },
+    observe(event: Observation) {
+      if (closed || (!active && number !== 0))
+        throw new Error("Cannot write an event outside its turn.");
+      if (event.type !== "tool") return enqueue({ ...event, number });
+      const previous = calls.get(event.toolCallId);
+      if (!previous && !event.initial) return;
+      const status = event.status ?? previous?.status ?? "pending";
+      if (previous?.status === status) return;
+      if (number !== 0 && !previous && calls.size >= 1000) {
+        if (omitted.has(event.toolCallId)) return;
+        omitted.add(event.toolCallId);
+        return enqueue({ type: "omitted", number });
+      }
+      const tool: ToolEvent = {
+        ...(previous ?? {
+          type: "tool",
+          toolCallId: event.toolCallId,
+          kind: event.kind,
+          title: event.title,
+          toolName: event.toolName,
+          startedAt: event.at,
+        }),
+        status,
+        finishedAt:
+          status === "completed" || status === "failed" ? event.at : null,
+      };
+      calls.set(tool.toolCallId, tool);
+      return enqueue({ ...tool, number, at: event.at });
     },
     // Permission denial or a process failure can override a normal ACP stop.
     setStopReason(

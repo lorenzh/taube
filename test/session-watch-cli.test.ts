@@ -358,6 +358,7 @@ test("continuous watch emits a scoped snapshot followed by the session's status 
           target: "codex",
           selection: {
             requested: { model: "alternate", effort: null },
+            confirmedAt: expect.any(String),
             confirmed: { model: "alternate", effort: "low" },
           },
         }),
@@ -436,7 +437,12 @@ test("watch emits one running status for a repeated mid-turn effort update", asy
       );
   }
   await writeFile(join(workspace, "change-effort"), "");
-  await waitForOutput(watching, (out) => changedEvents(out).length > 0);
+  const changed = changedEvents(
+    await waitForOutput(watching, (out) => changedEvents(out).length > 0),
+  )[0].session.selection.confirmedAt;
+  expect(Date.parse(changed)).toBeGreaterThan(
+    Date.parse(session.selection.confirmedAt),
+  );
   await writeFile(join(workspace, "repeat-effort"), "");
   await waitForOutput(run, (out) => out === "readyrepeated");
   const listed = await result(await startCli(["sessions", "list"], "owner"));
@@ -447,6 +453,7 @@ test("watch emits one running status for a repeated mid-turn effort update", asy
       status: "running",
       selection: {
         ...session.selection,
+        confirmedAt: changed,
         confirmed: { model: "standard", effort: "high" },
       },
     }),
@@ -459,4 +466,14 @@ test("watch emits one running status for a repeated mid-turn effort update", asy
     (out) => out.includes('"status":"completed"') && out.endsWith("\n"),
   );
   expect(changedEvents(final)).toHaveLength(1);
+  const history = await result(
+    await startCli(["sessions", "turns", session.id], "owner"),
+  );
+  expect(
+    JSON.parse(history.out).turns[0].events.filter(
+      (e: { type: string }) => e.type === "selection",
+    ),
+  ).toEqual([
+    { type: "selection", at: changed, effort: { from: "low", to: "high" } },
+  ]);
 }, 25_000);

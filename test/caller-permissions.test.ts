@@ -1,9 +1,16 @@
 import { expect, test } from "bun:test";
 import {
   CallerPermissions,
+  journalSubject,
   permissionAction,
   permissionPresentation,
 } from "../src/caller-permissions.ts";
+
+import {
+  type PermissionEvent,
+  permissionDecision,
+  permissionRequest,
+} from "../src/turn-events.ts";
 
 const option = {
   kind: "allow_once",
@@ -17,17 +24,41 @@ const presentation = {
 } as const;
 
 test("unanswered permission expires and rejects late selection", async () => {
+  const event = permissionRequest(
+    { sessionId: "s", toolCall: { toolCallId: "tool" }, options: [option] },
+    {},
+  );
+  let settled: PermissionEvent | undefined;
   const start = Date.now();
   const broker = new CallerPermissions(100);
   const pending = broker.request(
     presentation,
     [option],
     new AbortController().signal,
+    undefined,
+    event.requestId,
+    {
+      admitted(expiresAt) {
+        event.expiresAt = expiresAt;
+      },
+      decided(by) {
+        settled = permissionDecision(event, by);
+      },
+    },
   );
   const [entry] = broker.handle({ action: "list" })?.requests ?? [];
   expect(Date.parse(entry.expiresAt)).toBeGreaterThanOrEqual(start + 100);
   expect(Date.parse(entry.expiresAt)).toBeLessThanOrEqual(Date.now() + 100);
   expect(await pending).toBeUndefined();
+  expect(settled).toMatchObject({
+    ...event,
+    outcome: "expired",
+    decidedBy: "expiry",
+    decidedAt: expect.any(String),
+    expiresAt: entry.expiresAt,
+    optionId: null,
+    optionKind: null,
+  });
   expect(
     broker.handle({
       action: "select",
@@ -431,4 +462,67 @@ test("edit action exposes only bounded paths from Claude input and Codex locatio
     pathsOmitted: true,
   });
   expect(Buffer.byteLength(JSON.stringify(action))).toBeLessThanOrEqual(2048);
+});
+
+test("journal command redaction respects quoted and array arguments and never uses previews", () => {
+  for (const command of [
+    'tool --token "two words" --api-key=secret',
+    ["tool", "--token", "two words", "--api-key=secret"],
+    "tool --token two\\ words --api-key=secret",
+  ]) {
+    const subject = journalSubject(
+      {
+        toolCallId: "id",
+        title: "unsafe",
+        rawInput: { command, cwd: "/repo", extra: "private" },
+      },
+      "execute",
+      "Bash",
+    );
+    expect(subject.title).toBe(
+      Array.isArray(command)
+        ? "tool --token '[redacted]' '--api-key=[redacted]'"
+        : "tool --token [redacted] --api-key=[redacted]",
+    );
+    expect(subject.description).toBe(
+      `Command: ${subject.title}\nDirectory: /repo`,
+    );
+  }
+  expect(
+    journalSubject(
+      {
+        toolCallId: "id",
+        rawInput: {
+          command: "tool --token \\\n   private-value",
+        },
+      },
+      "execute",
+      "Bash",
+    ).title,
+  ).not.toContain("private-value");
+  for (const [kind, input] of [
+    ["execute", { command: 'tool --token "unclosed' }],
+    ["execute", { command: "tool --token $(read private argument)" }],
+    ["fetch", { url: "private", body: "private" }],
+  ] as const)
+    expect(
+      journalSubject(
+        { toolCallId: "id", title: "unsafe", rawInput: input },
+        kind,
+        "Fallback",
+      ),
+    ).toEqual({ title: "Fallback", description: "Fallback" });
+  const path = journalSubject(
+    {
+      toolCallId: "id",
+      locations: [{ path: "second" }],
+      rawInput: { file_path: "first\nfile" },
+    },
+    "edit",
+    "Edit",
+  );
+  expect(path).toEqual({
+    title: "first\\u{a}file",
+    description: "Paths: first\\u{a}file, second",
+  });
 });

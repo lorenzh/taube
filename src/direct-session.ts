@@ -30,6 +30,7 @@ export type DirectOptions = DispatchProvenance & {
   resume?: {
     sourceId: string;
     sourceTarget: string;
+    sourceSelection?: Selection;
     acpSessionId: string;
     selectionConfigIds?: SelectionConfigIds;
     sourceStatus: "completed" | "failed" | "interrupted";

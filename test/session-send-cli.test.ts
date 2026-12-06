@@ -395,7 +395,7 @@ test.each(["early", "late"])(
     ]);
     const ids = [before, queued.messageId, after];
     const live = await history(session.id);
-    expect(live.messages).toEqual(
+    expect(live.messages).toMatchObject(
       ids.map((messageId) => ({
         messageId,
         status: "queued",
@@ -413,7 +413,7 @@ test.each(["early", "late"])(
       "after",
     ]);
     const completed = await history(session.id);
-    expect(completed.messages).toEqual(
+    expect(completed.messages).toMatchObject(
       ids.map((messageId, index) => ({
         messageId,
         status: "delivered",
@@ -465,7 +465,7 @@ test("a withdrawn compact is discarded while the following message still runs", 
   await expectQueued(session.id, ["--all", "--prompt", "hold next turn"]);
   await writeFile(release, "");
   await waitForPrompt("hold next turn", running);
-  expect((await history(session.id)).messages[1]).toEqual({
+  expect((await history(session.id)).messages[1]).toMatchObject({
     messageId,
     status: "discarded",
     turnNumber: null,
@@ -559,7 +559,10 @@ test.each(["text", "json"] as const)(
         target: "codex",
         sessionId: session.id,
         acpSessionId: session.acpSessionId,
-        selection: unknownSelection,
+        selection: { ...unknownSelection, confirmedAt: expect.any(String) },
+        startedAt: expect.any(String),
+        finishedAt: expect.any(String),
+        timing: expect.any(Object),
         status: "completed",
         exitCode: 0,
         text,
@@ -572,6 +575,11 @@ test.each(["text", "json"] as const)(
     expect(await sessions()).toEqual([
       {
         ...session,
+        timing: {
+          firstOutputAt: expect.any(String),
+          permissionWaitMs: 0,
+          queueWaitMs: expect.any(Number),
+        },
         status: "completed",
         exitCode: 0,
         finishedAt: expect.any(String),
@@ -619,7 +627,10 @@ test("sessions send rejects inaccessible and terminal sessions and stops after a
     target: "codex",
     sessionId: session.id,
     acpSessionId: session.acpSessionId,
-    selection: unknownSelection,
+    selection: { ...unknownSelection, confirmedAt: expect.any(String) },
+    startedAt: expect.any(String),
+    finishedAt: expect.any(String),
+    timing: expect.any(Object),
     status: "failed",
     exitCode: 1,
     text: `[${initialPrompt}]\n[${failed}]`,
@@ -627,7 +638,7 @@ test("sessions send rejects inaccessible and terminal sessions and stops after a
   });
   await expectExchange(session, [initialPrompt, failed]);
   const final = await history(session.id);
-  expect(final.messages).toEqual([
+  expect(final.messages).toMatchObject([
     { messageId: failedId, status: "delivered", turnNumber: 2 },
     { messageId: abandonedId, status: "discarded", turnNumber: null },
   ]);
@@ -639,7 +650,7 @@ test("sessions send rejects inaccessible and terminal sessions and stops after a
     status: "failed",
     stopReason: "max_tokens",
   });
-  expect(JSON.stringify(final)).not.toContain(abandoned);
+  expect(JSON.stringify(final.turns)).not.toContain(abandoned);
   const terminal = await send(session.id, owner);
   expect(terminal.status).not.toBe(0);
   expect(terminal.out).toBe("");
@@ -667,7 +678,7 @@ test("turns watch correlates identical prompts by their distinct queued receipts
     (message: { messageId: string }) => message.messageId,
   );
   expect([...ordered].sort()).toEqual([...ids].sort());
-  expect(queued.messages).toEqual(
+  expect(queued.messages).toMatchObject(
     ordered.map((messageId) => ({
       messageId,
       status: "queued",
@@ -675,14 +686,14 @@ test("turns watch correlates identical prompts by their distinct queued receipts
     })),
   );
   expect(queued.turns).toHaveLength(1);
-  expect(JSON.stringify(queued)).not.toContain(prompt);
+  expect(JSON.stringify(queued.turns)).not.toContain(prompt);
   await writeFile(release, "");
   expect((await result(running)).status).toBe(0);
   const watched = await result(watch);
   expect(watched.status).toBe(0);
   const final = JSON.parse(watched.out.trimEnd().split("\n").at(-1) ?? "");
   expect(final).toEqual(await history(session.id));
-  expect(final.messages).toEqual(
+  expect(final.messages).toMatchObject(
     ordered.map((messageId, index) => ({
       messageId,
       status: "delivered",
@@ -713,7 +724,7 @@ test.each(["SIGTERM", "SIGKILL"] as const)(
     running.child.kill(signal);
     await result(running);
     const final = await history(session.id);
-    expect(final.messages).toEqual([
+    expect(final.messages).toMatchObject([
       { messageId, status: "discarded", turnNumber: null },
     ]);
     expect(final.turns).toHaveLength(1);
@@ -721,7 +732,7 @@ test.each(["SIGTERM", "SIGKILL"] as const)(
       prompt: initialPrompt,
       status: "interrupted",
     });
-    expect(JSON.stringify(final)).not.toContain(prompt);
+    expect(JSON.stringify(final.turns)).not.toContain(prompt);
     await expectExchange(session, [initialPrompt]);
   },
   15_000,
@@ -746,7 +757,10 @@ test("dispatch --prompt-file reads the invocation directory and validates input 
     target: "codex",
     sessionId: expect.any(String),
     acpSessionId: expect.any(String),
-    selection: unknownSelection,
+    selection: { ...unknownSelection, confirmedAt: expect.any(String) },
+    startedAt: expect.any(String),
+    finishedAt: expect.any(String),
+    timing: expect.any(Object),
     status: "completed",
     exitCode: 0,
     text: `[${prompt}]`,
@@ -899,7 +913,7 @@ test.each(["json", "text"] as const)(
         stopReason: "cancelled",
       },
     ]);
-    expect(final.messages).toEqual(
+    expect(final.messages).toMatchObject(
       queued.map((messageId) => ({
         messageId,
         status: "discarded",

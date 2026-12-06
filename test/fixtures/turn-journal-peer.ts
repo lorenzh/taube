@@ -28,17 +28,40 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === "session/new") {
     if (existsSync("permission-before-first-prompt")) {
       while (!existsSync("release")) await Bun.sleep(10);
-      send({
-        method: "session/request_permission",
-        id: "permit",
-        params: {
-          sessionId,
-          toolCall: { toolCallId: "edit", title: "Edit fixture", kind: "edit" },
-          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
-        },
-      });
+      for (const peer of ["foreign", sessionId])
+        send({
+          method: "session/request_permission",
+          id: peer,
+          params: {
+            sessionId: peer,
+            toolCall: {
+              toolCallId: peer === "foreign" ? "foreign" : "edit",
+              title: "Edit fixture",
+              kind: "edit",
+            },
+            options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+          },
+        });
     }
     send({ id, result: { sessionId } });
+    if (existsSync("early-events")) {
+      chunk("agent_message_chunk", "before", sessionId, { messageId: "one" });
+      for (const peer of ["foreign", sessionId])
+        send({
+          method: "session/update",
+          params: {
+            sessionId: peer,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: peer === "foreign" ? "foreign" : "early",
+              title: "Read",
+              kind: "read",
+              name: "Read",
+            },
+          },
+        });
+      chunk("agent_message_chunk", "after", sessionId, { messageId: "two" });
+    }
   }
   if (method === "session/prompt") {
     turns++;

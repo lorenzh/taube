@@ -23,7 +23,11 @@ import {
 import { showUpdateHint, startUpdate } from "./adapter-update.ts";
 import { recordAuth } from "./auth-state.ts";
 import { adapterCallerBaseline } from "./caller.ts";
-import { CallerPermissions, permissionAction } from "./caller-permissions.ts";
+import {
+  CallerPermissions,
+  journalSubject,
+  permissionAction,
+} from "./caller-permissions.ts";
 import {
   type DirectOptions,
   GenericAcpClient,
@@ -40,6 +44,8 @@ import {
   type DispatchFailure,
   ModeError,
   PermissionTools,
+  summarize,
+  toolName,
 } from "./permission.ts";
 import { openPermissionChannel } from "./permission-channel.ts";
 import { readPrompt } from "./prompt.ts";
@@ -58,10 +64,21 @@ type Outcome = {
   failure?: DispatchFailure;
 };
 
+import {
+  type Observation,
+  permissionDecision,
+  permissionRequest,
+} from "./turn-events.ts";
+
 class FollowUpQueue {
   compactAvailable = false;
   private pending:
-    | { request: FollowUp; messageId: string; ready: Promise<void> }[]
+    | {
+        request: FollowUp;
+        messageId: string;
+        queuedAt: string;
+        ready: Promise<void>;
+      }[]
     | null = [];
 
   async accept(request: FollowUp, messageId: string, journal: TurnJournal) {
@@ -70,8 +87,13 @@ class FollowUpQueue {
       return "unsupported" as const;
     // Reserve the slot before yielding. Concurrent sends keep their arrival
     // order even when their journal writes share a flush.
-    const ready = journal.queue(messageId);
-    this.pending.push({ request, messageId, ready });
+    const queuedAt = new Date().toISOString();
+    const ready = journal.queue(
+      messageId,
+      request.type === "message" ? request.text : "/compact",
+      queuedAt,
+    );
+    this.pending.push({ request, messageId, ready, queuedAt });
     await ready;
     return true;
   }
@@ -331,6 +353,7 @@ export async function runDirectAcp(
           resumedFromSessionId: options.resume?.sourceId,
           acpSessionId: record?.acpSessionId ?? null,
           selection: record?.selection ?? selection,
+          ...record?.times,
           ...outcome,
           text: chunks.join(""),
           reportedModel,
@@ -402,7 +425,19 @@ async function runAdapter(
   let saving: Promise<void> | undefined;
   const report = async (confirmed: Selection["confirmed"]) => {
     if (!finished) {
-      saving = record.confirm(confirmed, configuration?.configIds);
+      const at = new Date().toISOString();
+      const from = record.selection.confirmed;
+      const model =
+        from.model !== confirmed.model
+          ? { from: from.model, to: confirmed.model }
+          : undefined;
+      const effort =
+        from.effort !== confirmed.effort
+          ? { from: from.effort, to: confirmed.effort }
+          : undefined;
+      if (firstTurnStarted && sessionId && (model || effort))
+        observe(sessionId, { type: "selection", at, model, effort });
+      saving = record.confirm(confirmed, configuration?.configIds, at);
       await saving;
     }
   };
@@ -428,7 +463,37 @@ async function runAdapter(
     void write.catch(fail);
   };
   // Keep setup text and updates racing the prompt write in wire order.
-  const earlyText: { sessionId: string; text: string; key?: string }[] = [];
+  const early: { sessionId: string; event: Observation }[] = [];
+  let queuedAt: string | undefined;
+  function writeEvent(event: Observation, inTurn: boolean) {
+    const write = journal.observe(event);
+    if (write) {
+      persist(write);
+      const earliest = record.times.timing?.firstOutputAt;
+      if (
+        inTurn &&
+        (event.type === "text" || (event.type === "tool" && event.initial)) &&
+        (!earliest || event.at < earliest)
+      )
+        persist(record.updateTiming({ firstOutputAt: event.at }));
+    }
+  }
+  function observe(id: string, event: Observation) {
+    if (sessionId !== undefined && id !== sessionId) return;
+    if (capture && !pendingPrompt) writeEvent(event, true);
+    else if (!firstTurnStarted || pendingPrompt || event.type === "selection")
+      early.push({ sessionId: id, event });
+  }
+  function flush(inTurn: boolean) {
+    for (const item of early)
+      if (
+        item.sessionId === sessionId &&
+        (inTurn || item.event.type !== "selection")
+      )
+        writeEvent(item.event, inTurn);
+    early.length = 0;
+  }
+  let pendingSince: number | undefined;
   let firstTurnStarted = false;
   let pendingPrompt:
     | {
@@ -457,7 +522,7 @@ async function runAdapter(
       flushed,
       journal.backpressure,
       saving,
-      pendingPrompt && earlyText.length ? promptWrite : undefined,
+      pendingPrompt && early.length ? promptWrite : undefined,
     ]);
   });
   // A web stream made with Writable.toWeb can acknowledge a small write
@@ -493,6 +558,24 @@ async function runAdapter(
         update.sessionUpdate === "tool_call_update"
       ) {
         tools.update(params.sessionId, update);
+        if (sessionId !== undefined) {
+          const { toolKind = "other", toolTitle } = summarize(update);
+          const name = toolName(update) ?? undefined;
+          observe(sessionId, {
+            type: "tool",
+            at: new Date().toISOString(),
+            initial: update.sessionUpdate === "tool_call",
+            toolCallId: update.toolCallId,
+            kind: toolKind,
+            status: update.status,
+            title: journalSubject(
+              update,
+              toolKind,
+              name ?? toolTitle ?? toolKind,
+            ).title,
+            toolName: name,
+          });
+        }
         return;
       }
       if (update.sessionUpdate === "available_commands_update") {
@@ -548,9 +631,12 @@ async function runAdapter(
         if (capture) writeText(text);
         if (isSubagentChunk(update)) return;
         const key = messageKey(update);
-        if (!firstTurnStarted || (capture && pendingPrompt))
-          earlyText.push({ sessionId: params.sessionId, text, key });
-        else if (capture) persist(journal.text(text, key));
+        observe(params.sessionId, {
+          type: "text",
+          text,
+          messageKey: key,
+          at: new Date().toISOString(),
+        });
       }
     })
     .onRequest(
@@ -559,6 +645,34 @@ async function runAdapter(
         const summary = params.toolCall
           ? tools.denied(params.sessionId, params.toolCall)
           : {};
+        const request = permissionRequest(params, summary);
+        const decide = (
+          by: Parameters<typeof permissionDecision>[1],
+          option?: string,
+        ) => {
+          const event = permissionDecision(
+            request,
+            by === "adapter" && connection.signal.aborted ? "runner" : by,
+            option,
+          );
+          if (request.expiresAt && !pendingPrompt && firstTurnStarted)
+            writeEvent(event, true);
+          else observe(params.sessionId, event);
+          if (
+            request.expiresAt &&
+            !permissions?.hasPending &&
+            pendingSince !== undefined
+          ) {
+            persist(
+              record.updateTiming({
+                permissionWaitMs:
+                  (record.times.timing?.permissionWaitMs ?? 0) +
+                  Math.max(0, Date.parse(event.decidedAt) - pendingSince),
+              }),
+            );
+            pendingSince = undefined;
+          }
+        };
         if (
           permissions &&
           capture &&
@@ -580,6 +694,15 @@ async function runAdapter(
               { ...params.toolCall, kind: summary.toolKind },
               claudeShellInput,
             ),
+            request.requestId,
+            {
+              admitted(expiresAt) {
+                request.expiresAt = expiresAt;
+                pendingSince ??= Date.parse(request.at);
+                observe(params.sessionId, request);
+              },
+              decided: decide,
+            },
           );
           if (decision) {
             if (foreground)
@@ -606,6 +729,10 @@ async function runAdapter(
               return { outcome: { outcome: "selected", optionId } };
             }
           }
+        }
+        if (!request.expiresAt) {
+          observe(params.sessionId, request);
+          decide(permissions ? "runner" : "deny");
         }
         permissionDenied ??= summary;
         permissions?.close();
@@ -649,13 +776,18 @@ async function runAdapter(
             permissionRejected = undefined;
             capture = prompt.capture;
             await outbound.write(message);
-            persist(journal.start(prompt.text, prompt.messageId));
+            const startedAt = new Date().toISOString();
+            persist(journal.start(prompt.text, prompt.messageId, startedAt));
+            if (queuedAt)
+              persist(
+                record.updateTiming({
+                  queueWaitMs:
+                    (record.times.timing?.queueWaitMs ?? 0) +
+                    Math.max(0, Date.parse(startedAt) - Date.parse(queuedAt)),
+                }),
+              );
             firstTurnStarted = true;
-            for (const chunk of earlyText) {
-              if (chunk.sessionId === sessionId)
-                persist(journal.text(chunk.text, chunk.key));
-            }
-            earlyText.length = 0;
+            flush(true);
             pendingPrompt = undefined;
           })();
           await promptWrite;
@@ -722,6 +854,7 @@ async function runAdapter(
       configuration.initial,
       configuration.configIds,
       restoringSelection,
+      resume?.sourceSelection,
     );
     await saving;
     const agentName = session.agentInfo?.name;
@@ -752,7 +885,7 @@ async function runAdapter(
       if (restoringSelection) {
         // Later selections of this run are confirmed ones, so the prompt
         // waits until the stored record no longer marks a pending restore.
-        saving = record.restored();
+        saving = record.restored(resume?.sourceSelection);
         await saving;
       }
       for (;;) {
@@ -801,6 +934,7 @@ async function runAdapter(
             prompt =
               next.request.type === "message" ? next.request.text : "/compact";
             messageId = next.messageId;
+            queuedAt = next.queuedAt;
             break;
           }
           // A command can disappear while this item waits behind another turn.
@@ -831,6 +965,7 @@ async function runAdapter(
     sessionOpened.resolve();
     permissions?.close();
     followUps.close();
+    if (!firstTurnStarted) flush(false);
     child.off("exit", onExit);
     clearTimeout(graceTimer);
     connection.close();
