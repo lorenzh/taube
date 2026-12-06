@@ -14,12 +14,14 @@ In scripts, use `npx --yes @losoft/taube` to skip the npm install prompt. See th
 
 ## Install standalone skills
 
-Codex, Claude Code and Grok Build share these three skills.
+Codex, Claude Code and Grok Build share these skills.
 
 | Skill | When to use it |
 | --- | --- |
 | `taube-dispatch` | Find targets and send a task to an agent. |
 | `taube-collect` | Collect finished results from this dispatcher or wait for the next job to finish. |
+| `taube-orchestrating` | Split a task among parallel agents and verify their results. |
+| `taube-cross-family-review` | Ask another model family to review a change and recheck fixes. |
 | `taube-docs` | Look up commands, flags and follow-ups offline. |
 
 List the available skills or install one by name.
@@ -32,7 +34,7 @@ npx skills add lorenzh/taube --skill taube-collect
 Choose the host where you want to use the skill. For a project install in Codex without prompts, run the following command.
 
 ```sh
-npx --yes skills add lorenzh/taube --skill taube-dispatch taube-collect taube-docs --agent codex --yes
+npx --yes skills add lorenzh/taube --skill taube-dispatch taube-collect taube-docs taube-orchestrating taube-cross-family-review --agent codex --yes
 ```
 
 ## Install the CLI globally
@@ -56,7 +58,7 @@ Add the `export PATH` line to your shell startup file to use Taube in future ses
 
 ## Install your host plugin
 
-Each plugin includes all three skills.
+Each plugin includes all five skills.
 
 ### Codex
 
@@ -65,7 +67,7 @@ codex plugin marketplace add https://github.com/lorenzh/taube.git
 codex plugin add taube@taube-plugins
 ```
 
-Start a new Codex session. Type `$` and select `taube-dispatch`, `taube-collect`, or `taube-docs`.
+Start a new Codex session. Type `$` and select `taube-dispatch`, `taube-collect`, `taube-docs`, `taube-orchestrating`, or `taube-cross-family-review`.
 
 ### Claude Code
 
@@ -74,7 +76,7 @@ claude plugin marketplace add https://github.com/lorenzh/taube.git
 claude plugin install taube@taube-plugins
 ```
 
-Start a new Claude Code session and run `/taube:taube-dispatch`, `/taube:taube-collect`, or `/taube:taube-docs`.
+Start a new Claude Code session and run `/taube:taube-dispatch`, `/taube:taube-collect`, `/taube:taube-docs`, `/taube:taube-orchestrating`, or `/taube:taube-cross-family-review`.
 
 The Claude Code plugin also adds `/taube-permissions SESSION_ID` for reviewing a delegated permission request. See [Answer a live permission request](cli.md#answer-a-live-permission-request).
 
@@ -84,6 +86,6 @@ The Claude Code plugin also adds `/taube-permissions SESSION_ID` for reviewing a
 grok plugin install 'lorenzh/taube#plugins/taube' --trust
 ```
 
-`--trust` confirms that you trust the plugin from this repository. Start a new Grok Build session and run `/taube-dispatch`, `/taube-collect`, or `/taube-docs`.
+`--trust` confirms that you trust the plugin from this repository. Start a new Grok Build session and run `/taube-dispatch`, `/taube-collect`, `/taube-docs`, `/taube-orchestrating`, or `/taube-cross-family-review`.
 
 [CLI reference](cli.md)

@@ -16,7 +16,13 @@ useCliTestTimeout();
 
 const repo = resolve(import.meta.dir, "..");
 const plugin = join(repo, "plugins", "taube");
-const skillNames = ["taube-collect", "taube-dispatch", "taube-docs"];
+const workflows = ["taube-cross-family-review", "taube-orchestrating"];
+const skillNames = [
+  "taube-collect",
+  "taube-dispatch",
+  "taube-docs",
+  ...workflows,
+].sort();
 const marketplace = "taube@taube-plugins";
 const codexMarketplace = join(repo, ".agents/plugins/marketplace.json");
 const claudeMarketplace = join(repo, ".claude-plugin/marketplace.json");
@@ -70,6 +76,15 @@ test("native manifests and marketplace entries share the Taube skill root", () =
     expect(resolve(plugin, manifest.skills ?? "skills")).toBe(
       join(plugin, "skills"),
     );
+    for (const name of workflows) {
+      const file = resolve(
+        plugin,
+        manifest.skills ?? "skills",
+        name,
+        "SKILL.md",
+      );
+      expect(readFileSync(file, "utf8")).toContain(`name: ${name}\n`);
+    }
     expect(manifest.mcpServers).toBeUndefined();
   }
 
@@ -96,7 +111,7 @@ test("the dispatch skill is discoverable by orchestration workflows", () => {
   expect(instructions).toContain("`taube dispatch <target>");
 });
 
-test("all three shared skills declare discoverable names and descriptions", () => {
+test("all shared skills declare discoverable names and descriptions", () => {
   const root = join(plugin, "skills");
   expect(readdirSync(root).sort()).toEqual(skillNames);
   for (const name of skillNames) {
@@ -106,6 +121,57 @@ test("all three shared skills declare discoverable names and descriptions", () =
     expect(metadata).toMatch(/^description: .+Use when .+/m);
   }
 });
+
+test.each(workflows)(
+  "%s coordinates runs exclusively through Taube",
+  (name) => {
+    const skill = readFileSync(
+      join(plugin, "skills", name, "SKILL.md"),
+      "utf8",
+    );
+    for (const command of [
+      "taube dispatch",
+      "sessions wait",
+      "sessions turns",
+      "--allow",
+      "--exact",
+    ]) {
+      expect(skill).toContain(command);
+    }
+    expect(skill).not.toMatch(
+      /--deltas|spawn_agent|codex exec|claude -p|grok -p/i,
+    );
+    for (const [, example] of skill.matchAll(/```sh\n([\s\S]*?)\n```/g)) {
+      for (const line of example.split("\n")) expect(line).toMatch(/^taube /);
+    }
+  },
+);
+
+test("dispatch collects detached follow-ups together", () => {
+  const skill = readFileSync(
+    join(plugin, "skills/taube-dispatch/SKILL.md"),
+    "utf8",
+  );
+  expect(skill).toContain("dispatch --session ID --detach --request-id NAME");
+  expect(skill).toMatch(
+    /sessions wait [^\n]+--request-id api-fix --request-id tests-fix/,
+  );
+  expect(skill).not.toMatch(
+    /follow-up dispatch runs in the foreground|Use launch options only when starting a new conversation/i,
+  );
+});
+
+test.each(workflows)(
+  "%s appears in the README and installation guide",
+  (name) => {
+    for (const file of [
+      join(repo, "README.md"),
+      join(plugin, "skills/taube-docs/references/installation.md"),
+    ]) {
+      expect(readFileSync(file, "utf8")).toContain(name);
+    }
+  },
+);
 
 test("collection lists the dispatcher’s jobs and waits for results from the selected IDs", () => {
   const skill = readFileSync(
@@ -204,7 +270,7 @@ nativeTest(
         home,
         env,
       );
-      expect(details).toContain("Skills (3)");
+      expect(details).toContain(`Skills (${skillNames.length})`);
       for (const skill of skillNames) expect(details).toContain(skill);
     });
   },

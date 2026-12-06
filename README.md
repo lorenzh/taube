@@ -72,6 +72,7 @@ You can also use any agent from the Agent Client Protocol (ACP) registry by its 
 
 ## What you can do
 
+- Split an implementation into parallel jobs with `taube-orchestrating`, or ask another model family to verify changes and fixes with `taube-cross-family-review`. Both skills ship with the Codex, Claude Code and Grok plugins.
 - Start several jobs in parallel and keep working. [Parallel jobs](plugins/taube/skills/taube-docs/references/cli.md#coordinate-parallel-dispatches)
 - Send another prompt to the same agent conversation. [Follow-ups](plugins/taube/skills/taube-docs/references/cli.md#send-a-prompt-to-an-existing-conversation)
 - Wait for jobs to finish and collect their answers. [Waiting and collecting](plugins/taube/skills/taube-docs/references/cli.md#wait-and-collect-results)
