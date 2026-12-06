@@ -3205,9 +3205,9 @@ needsLoopback(
         ),
       );
       allowDownload.resolve();
+      // The worker records latestVersion after activating and cleaning up.
       await waitForUpdate(
-        async () =>
-          (await registration(fixture.id))?.installation?.version === "2.0.0",
+        async () => (await lastCheck(fixture.id)).latestVersion === "2.0.0",
       );
       expect(await surface()).toMatchObject({
         installedVersion: "2.0.0",
