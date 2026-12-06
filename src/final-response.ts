@@ -7,6 +7,21 @@ function metaField(meta: unknown, key: string): unknown {
     return (meta as Record<string, unknown>)[key];
 }
 
+export function isSubagentChunk({ _meta }: ContentChunk) {
+  return !!metaField(_meta?.claudeCode, "parentToolUseId");
+}
+
+function codexPhase({ _meta }: ContentChunk) {
+  return metaField(_meta?.codex, "phase");
+}
+
+export function messageKey(chunk: ContentChunk) {
+  if (typeof chunk.messageId === "string" && chunk.messageId.length > 0)
+    return `id:${chunk.messageId}`;
+  const phase = codexPhase(chunk);
+  if (typeof phase === "string" && phase.length > 0) return `phase:${phase}`;
+}
+
 // Feed only agent_message_chunk updates from the prompted ACP session. Keep
 // message IDs opaque. Taube's follow-up receipt IDs identify outgoing prompts.
 export class FinalResponseCapture {
@@ -18,10 +33,11 @@ export class FinalResponseCapture {
   private conflictingPhase = false;
   private idsOnly = true;
 
-  add({ content, messageId, _meta }: ContentChunk) {
+  add(chunk: ContentChunk) {
+    const { content, messageId } = chunk;
     // claude-agent-acp can forward a child assistant on the parent's session.
-    if (metaField(_meta?.claudeCode, "parentToolUseId")) return;
-    const phase = metaField(_meta?.codex, "phase");
+    if (isSubagentChunk(chunk)) return;
+    const phase = codexPhase(chunk);
     const identified = typeof messageId === "string" && messageId.length > 0;
     if (!identified || phase != null) this.idsOnly = false;
 
