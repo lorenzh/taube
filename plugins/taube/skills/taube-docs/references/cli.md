@@ -1,5 +1,8 @@
 # CLI reference
 
+Taube starts target adapters directly and talks to them over the Agent Client Protocol (ACP).
+A new dispatch opens a fresh target session. A follow-up can continue an existing conversation.
+
 | Command | What it does |
 | --- | --- |
 | `npx @losoft/taube surfaces` | Lists detected adapters, private installs, configured targets and legacy aliases with their availability, launchers and last authentication check. |
@@ -33,6 +36,8 @@
 Starting in 0.4.0, use `--full` if you read `targets[].registry`. The default output includes `name` and, for registry targets, `registryId`.
 
 If `taube` is on `PATH`, use `command -v taube` and `taube --version` to identify it. Check `taube --help` for the command and flags you need. A development symlink can have features from a different release. The 0.1.8 release added `sessions wait --any --include-result`. The 0.1.11 release added `sessions continue`. If your local CLI lacks a feature, check `npx --yes @losoft/taube@latest --help` before using that invocation.
+
+Run this example from a coding agent that Taube detects. In a standalone terminal, [supply a caller identity](#identify-the-calling-conversation).
 
 ```sh
 npx --yes @losoft/taube dispatch codex --cwd "$PWD" <<'BRIEF'
@@ -197,7 +202,18 @@ taube dispatch codex --detach --request-id tests --prompt-file tests.md
 taube sessions wait --request-id implementation --request-id tests --include-response --timeout-ms 300000
 ```
 
-To process jobs as they finish, add `--any`:
+You can also run different agents in the same batch. This example asks Codex to summarize the changes and Claude Code to review them.
+
+```sh
+export TAUBE_DISPATCHER="review-$(node -p 'crypto.randomUUID()')"
+taube dispatch codex --detach --request-id implementation --prompt 'Summarize the changes.'
+taube dispatch claude --detach --request-id review --prompt 'Review the changes for regressions.'
+taube sessions wait --request-id implementation --request-id review --include-result
+```
+
+### Wait and collect results
+
+To process jobs as they finish, add `--any`.
 
 ```sh
 taube sessions wait --any --request-id implementation --request-id tests
@@ -207,13 +223,19 @@ The first qualifying snapshot returns all selected terminal jobs in `sessions`, 
 
 In a dispatcher scope, the wait can start before a named job registers. Use `--timeout-ms` to bound the time spent waiting for registration and completion. A wait by session UUID requires an existing session. To wait for the latest run linked to an alias, pass `--alias NAME` instead of or next to `--request-id`, and repeat it for several aliases. The same caller and project rules apply as for dispatch, and an explicit `--dispatcher ID` must match the alias's dispatcher. The wait resolves an alias when it starts, so the alias must already exist. The wait also returns jobs that finished before it started. Read each record’s `status` and `exitCode` for the outcome. Add `--include-response` to receive the last turn’s answer as `response` on each record. Interrupted turns may contain partial text. An empty recorded reply is `""`. A session without a recorded turn returns `null`. Use `sessions turns` for the complete conversation. A detached dispatch prints one JSON receipt with `status: "registered"`, `sessionId`, `requestId`, `target`, and `dispatcher` after the session is registered. Inspect its outcome with `sessions wait` and its replies with `sessions turns`. A foreground dispatch writes the answer to its stdout. To send a follow-up to the running implementation job, use `taube sessions send --request-id implementation --prompt 'Include the migration check.'`.
 
-Use `taube sessions stop ID` or `taube sessions stop --request-id NAME` with the same dispatcher scope as `sessions send`. On acceptance, stop exits zero and prints `{"sessionId":"…","status":"stopping"}`. The foreground dispatch exits 130 and retains partial output. Its JSON result reports `status: "interrupted"` and `exitCode: 130`. For a detached dispatch, the launcher exits at registration. Read the worker’s terminal record with `taube sessions wait ID` or `taube sessions watch --id ID --status finished --once`. A successful wait exits zero even when a selected job was interrupted. Stop exits nonzero for a finished or missing session, an older runner without stop support, or an unconfirmed receipt. If acceptance is uncertain, check the session record.
-
 Use `--include-result` with either wait mode for a single `result` object containing `text` and `source`. A `final` source identifies the final assistant message. A `transcript` source contains the latest completed turn’s streamed response and can include progress messages. Failed or interrupted sessions, missing journals, and unfinished turns return `result: null`.
 
 When a foreground or detached runner records a failure or interruption, the saved session record includes an `error` string. Taube strips terminal escape sequences and normalizes whitespace and control characters, then limits the message to 1,024 UTF-16 code units. A longer message keeps its start and its end, joined by ` … ` in place of the omitted middle. The field is available in `sessions list`, `sessions watch`, and `sessions wait` with or without `--include-result`. Older records and interruptions detected after a worker exits without saving its outcome can omit the field or have a null value.
 
 Use `--include-final-response` with either wait mode to receive `finalResponse` separately. It contains the final assistant text of the latest successfully completed turn when the adapter supplies a final-answer marker or identifiable assistant messages. Older journals, incomplete turns and adapters without usable message boundaries return `null`. Combine it with `--include-response` when you need both the full streamed reply and the final message. `sessions turns` retains the full conversation.
+
+### Stop a session
+
+Use `taube sessions stop ID` or `taube sessions stop --request-id NAME` with the same dispatcher scope as `sessions send`. On acceptance, stop exits zero and prints `{"sessionId":"…","status":"stopping"}`. The foreground dispatch exits 130 and retains partial output. Its JSON result reports `status: "interrupted"` and `exitCode: 130`. For a detached dispatch, the launcher exits at registration. Read the worker’s terminal record with `taube sessions wait ID` or `taube sessions watch --id ID --status finished --once`. A successful wait exits zero even when a selected job was interrupted. Stop exits nonzero for a finished or missing session, an older runner without stop support, or an unconfirmed receipt. If acceptance is uncertain, check the session record.
+
+On Linux, Taube terminates background processes that keep its run marker when a dispatch finishes or stops. This includes shells in a separate process group. Taube needs to be able to read process environments in `/proc`.
+
+A detached shell can outlive the dispatch on other platforms or if Taube cannot read the marker. To stop it, check the PID against the command and working directory. Then run `kill PID` on Unix or `Stop-Process -Id PID` in PowerShell.
 
 ## Choose a model and effort
 
@@ -238,7 +260,7 @@ taube sessions prune --dispatcher review --older-than 30d
 taube sessions prune --dispatcher review --older-than 30d --apply
 ```
 
-The first command previews the finished sessions eligible for removal. The second removes the selected local session records and their recorded conversations. The default scope is the caller’s dispatcher. Use `--all` to include other dispatchers. Age is measured from the recorded finish time. Sessions still running or without a reliable finish time are skipped. The working directories shown in Flugbuch are outside the scope of pruning.
+The first command previews the finished sessions eligible for removal. The second removes the selected local session records and their recorded conversations. The default scope is the caller’s dispatcher. If Taube cannot identify it, supply `--dispatcher ID` or `--all`. Use `--all` to include other dispatchers. Age is measured from the recorded finish time. Sessions still running or without a reliable finish time are skipped. The working directories shown in Flugbuch are outside the scope of pruning.
 
 With `--apply`, Taube also removes permission descriptors for workers it can confirm have stopped in the selected dispatcher scope. This cleanup applies at any session age.
 
@@ -283,6 +305,10 @@ taube sessions turns --request-id implementation --watch
 
 By default, the command returns one JSON object. Named lookups use the current dispatcher. When a name is ambiguous under `--all`, select one dispatcher with `--dispatcher ID`. With `--watch`, Taube emits one JSON snapshot per line as the conversation changes and exits after the final snapshot. Each started turn has a number, status, timestamps, its original prompt and the visible assistant response. Follow-ups accepted by `sessions send` get their own turn when the adapter receives them. A session from before recording was introduced reports `available: false`.
 
+### Watch jobs in Taube Monitor
+
+Open [Taube Monitor](https://github.com/lorenzh/taube-monitor) to follow local sessions and inspect their conversations in a terminal. The monitor can show jobs from one calling conversation. See [Read sessions by caller](#read-sessions-by-caller) for that scope.
+
 ## Send a follow-up
 
 Use the Taube `id` from `taube sessions --status running`. The current dispatcher is the default scope. Use `--dispatcher ID` or `--all` for another scope.
@@ -311,7 +337,7 @@ The queue lives in the dispatch process and accepts up to 16 waiting messages of
 
 Dispatch and install accept registry IDs and aliases. Install hints use registry IDs. For Grok, run `taube install grok-build npx`. Target IDs match `^[a-z0-9][a-z0-9_-]*$`.
 
-1. Use an exact full user overlay entry with `x-taube.argv` or an exact legacy `config.json` agent.
+1. Use an exact full user overlay entry with `x-taube.argv`. If there is no match, check for an exact legacy `config.json` agent.
 2. Resolve a registry alias, or use the supplied registry ID.
 3. Look up the entry in the merged index. Precedence runs from user overlay to bundled overlay, official cache and bundled snapshot.
 4. For an unknown ID, check the error for matching aliases or executable names and use the suggested registry ID.
@@ -381,6 +407,44 @@ npx @losoft/taube surfaces --models --cwd "$PWD"
 
 With `--models`, Taube resolves the same launcher as dispatch, including first-use installation, and opens an ACP session to read its model options. To probe a single target, use `taube surfaces ID --models`. Model probes send no prompt and create no Taube dispatch record. Each adapter has up to 15 seconds after launcher resolution to report its models. The working directory and launcher overrides follow the same rules as `dispatch`. Copy an ID from the target’s `modelIds` array into `dispatch <target> --model ID`. An empty array means the adapter advertised an empty list. If `modelIds` is `null`, check `modelError` for the reason. If the adapter exits before the session opens, `modelError` can show its exit status or signal. The other targets still return their results.
 
+## Test with a local ACP adapter
+
+`@losoft/taube` installs the `taube-test-acp` executable. It reads ACP from stdin and writes ACP to stdout. It sends diagnostics to stderr. It uses no model, credentials, or network.
+
+Run the dispatch examples from a coding agent that Taube detects. In a standalone terminal, [supply a caller identity](#identify-the-calling-conversation).
+
+```sh
+taube registry add local-echo --argv "$(command -v taube-test-acp)"
+taube dispatch local-echo --prompt 'Hello'
+```
+
+By default, the reply is `test-acp: Hello`. The adapter joins prompt text blocks with newlines and ignores other blocks.
+
+Save a scenario as a local JSON file and pass its path with `--scenario`.
+
+```json
+{
+  "steps": [
+    { "prompt": "Hello", "text": "Hi" },
+    { "prompt": "Stream", "chunks": ["one", " two"], "delayMs": 50 },
+    { "prompt": "Fail", "error": { "code": -32099, "message": "Scripted failure" } }
+  ]
+}
+```
+
+```sh
+taube registry add local-script --argv "$(command -v taube-test-acp)" --scenario "$PWD/scenario.json"
+taube dispatch local-script --prompt 'Hello'
+```
+
+Each ACP session starts at the first step. Each step matches the full prompt text. A mismatch or an extra prompt returns an ACP invalid-parameters error and leaves the step index unchanged. Each step uses one of `text`, `chunks`, or `error`. Text and chunks end the turn normally. The optional integer `delayMs` waits 0 to 10,000 milliseconds before the reply or error. Cancellation ends an active turn and consumes its matched step.
+
+Unknown properties in the scenario, a step, or a step's `error` object are rejected.
+
+Sessions live in memory. Each new Taube dispatch starts a fresh session. Use an ACP client to send several prompts to the same session.
+
+For an in-process ACP test, import `createTestAgent` from `@losoft/taube/test-acp`. Pass a scenario to the factory or omit it for echo. The factory returns an SDK agent for one connection. Call `.connect(...)` to start it.
+
 ## Authentication and permissions
 
 `taube surfaces` reads the last known `authenticated` value and its UTC timestamp, `checkedAt`. A new target starts with `authenticated: false` and `checkedAt: null`, meaning it still needs a check. To refresh one target explicitly, run:
@@ -389,7 +453,7 @@ With `--models`, Taube resolves the same launcher as dispatch, including first-u
 npx @losoft/taube auth check codex
 ```
 
-The check launches any resolvable target as dispatch would from the current directory. It uses `auth/status` when advertised and waits up to 5 seconds for a status update if the reply is unknown. If the capability is absent or the status stays unknown, it tries opening an ACP session with no MCP servers. The check never sends a prompt.
+Replace `codex` with any target Taube can dispatch to, such as `claude`. The check launches any resolvable target as dispatch would from the current directory. It uses `auth/status` when advertised and waits up to 5 seconds for a status update if the reply is unknown. If the capability is absent or the status stays unknown, it tries opening an ACP session with no MCP servers. The check never sends a prompt.
 
 The JSON result includes `target`, `authenticated`, `state`, `method`, and `checkedAt`. The check exits 0 for `authenticated` or `not_required`, and 1 for `unauthenticated`. If a session opens and login remains unverified, Taube reports `authenticated: null` and `state: "unknown"`, prints a note on stderr, and exits 0. `surfaces` shows the last observed value and timestamp.
 
@@ -422,27 +486,6 @@ Without `--wait`, the list returns immediately. With `--wait`, it returns a pend
 
 A caller can add `--include-action` to receive `action.command` and `action.cwd` for supported Codex and Claude shell requests. A Bash action requires an explicit working directory. Claude Bash requests that omit it remain visible with an unknown directory. They can also include `action.title` and `action.description`. Taube applies the Bash input rules if the resolved entry carries the `claude-shell-input` quirk or the adapter’s ACP `agentInfo.name` matches an overlay entry’s `agentInfoNames` for that quirk. A long command ends in ` [truncated]` and has `action.truncated: true`. For supported edit requests, `action.paths` lists up to eight sanitized paths from ACP locations or the file input. Long paths carry the same marker, and `action.pathsOmitted: true` indicates additional paths. These live details stay in the worker until the request ends and are omitted from turn history. The caller receives edit paths without file contents or diffs.
 
-In a Claude Code terminal with the native Taube plugin, `/taube-permissions SESSION_ID [DISPATCHER]` reviews one request in the calling conversation. The pane shows the description and includes the complete command and directory for a manual shell grant. An Auto grant requires an allowed concrete command and a separately authorized one-time grant tool. A host denial refuses the grant. Requests without a grantable shell action can be refused or cancelled from the pane. Codex, Grok and standalone skill installs currently provide the CLI instructions only.
-
-The plugin runs the permission commands through Claude Code’s Bash tool. It polls `taube sessions permissions` about every 15 seconds and sends each decision with `taube sessions permission`. Without an allow rule, Claude Code asks for approval on every poll. Add both rules to the calling session’s Claude Code settings, for example `.claude/settings.json` in the project. The same applies when a Claude Code session runs these commands itself.
-
-```json
-{
-  "permissions": {
-    "allow": [
-      "Bash(taube sessions permissions *)",
-      "Bash(taube sessions permission *)"
-    ]
-  }
-}
-```
-
-The first rule covers the poll and the second covers the answer. They allow the Taube commands only. A grant through the pane still needs the caller’s Bash policy to allow the delegated command and Claude to authorize `mcp__taube__grant_once`. With the second rule, the calling session can also send a decision from its own Bash tool without a prompt.
-
-The delegated shell’s absolute working directory must match the calling Claude session’s current directory. Claude’s native Bash policy check has no directory override. A separate Git worktree or subdirectory receives a refusal even if the caller allows the exact command. Start the caller in the delegated shell directory to use this relay there.
-
-This handoff requires an ACP permission request. A question in the child’s assistant text is part of the conversation. GitHub sign-in and repository permissions are separate requirements for external writes.
-
 Submit the ID of the specific option authorized by the caller. An adapter that offers `allow_once` requires an explicit selection. A reject option also goes back to ACP as the selected ID. To return ACP cancellation, use the second command instead.
 
 ```sh
@@ -463,6 +506,49 @@ If a permission descriptor remains after the worker stops, Taube reports that th
 Permission commands report invalid session IDs and unavailable channels. They also report unknown or expired requests and options the request did not offer.
 
 If the permission channel is unavailable, `taube sessions permissions ID --report-finished` checks the job record. Taube prints `{"finished":true}` for a finished job in the same caller and dispatcher scope. Claude Code uses this result to tell you the job is finished.
+
+#### Review a delegated permission in Claude Code
+
+Use the native Taube plugin in the Claude Code terminal. This workflow uses terminal mods tested with Claude Code 2.1.335. Start an authorized job in caller mode.
+
+```sh
+taube dispatch TARGET --detach --permission-mode caller --prompt "…"
+```
+
+Enter `/taube-permissions SESSION_ID` with the ID from the registration receipt. If you set a custom dispatcher, enter its ID after the session ID. Run both commands in the same calling conversation. They need the same Taube home and a compatible `taube` executable on PATH.
+
+Run the slash command again for the next request. Closing the pane leaves the request pending. The worker refuses late decisions after the request expires or the job stops.
+
+Codex exposes input and elicitation requests to its app-server client. Grok Build renders question and MCP elicitation cards. Their Taube plugins and the standalone skills document the CLI workflow. A custom caller can poll and submit decisions with the CLI under its own host policy.
+
+The plugin runs the permission commands through Claude Code’s Bash tool. It polls `taube sessions permissions` about every 15 seconds and sends each decision with `taube sessions permission`. Without an allow rule, Claude Code asks for approval on every poll. Add both rules to the calling session’s Claude Code settings, for example `.claude/settings.json` in the project. The same applies when a Claude Code session runs these commands itself.
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "Bash(taube sessions permissions *)",
+      "Bash(taube sessions permission *)"
+    ]
+  }
+}
+```
+
+The first rule covers the poll and the second covers the answer. They allow the Taube commands only. A grant through the pane still needs the caller’s Bash policy to allow the delegated command and Claude to authorize `mcp__taube__grant_once`. With the second rule, the calling session can also send a decision from its own Bash tool without a prompt.
+
+The pane shows the request description. For a shell grant, it requires the complete command and its directory. The plugin can grant Codex shell requests. The current Claude adapter omits the directory for Bash requests. You can refuse or cancel those in the pane or answer them through the CLI.
+
+In manual or accept-edits mode, the pane shows the option IDs. Select an offered one-time grant or refuse the request. In Auto mode, a Bash denial refuses the request. An unresolved check opens the pane. An allow can proceed directly when there is exactly one offered one-time grant. Other modes refuse grants.
+
+Claude checks its Bash policy against the exact command without executing it. For example, your policy can allow a specific `git push` and deny `gh pr create` in the same directory. The check consults rules and mod checks. Classic PreToolUse hooks and the Auto classifier run on the delegated grant tool when called for by the host. The plugin refuses a grant if a classic PreToolUse or PermissionRequest hook in the effective settings could match Bash. Policies supplied elsewhere at execution time need to cover the delegated grant tool.
+
+Each grant also needs `mcp__taube__grant_once` authorization for that command, directory, session, request and option. Claude can deny this tool after you select an option. The plugin checks Bash policy again after the grant tool returns. Each grant authorizes one ACP operation.
+
+The delegated shell’s absolute working directory must match the calling Claude session’s current directory. Claude’s native Bash policy check has no directory override. A separate Git worktree or subdirectory receives a refusal even if the caller allows the exact command. Start the caller in the delegated shell directory to use this relay there.
+
+This handoff requires an ACP permission request. A question in the child’s assistant text is part of the conversation. GitHub sign-in and repository permissions are separate requirements for external writes.
+
+After a caller-mode run fails with `permission_required`, use `taube sessions continue SESSION_ID` if the adapter supports loading that run. Review any requests against the new run’s ID.
 
 ## Configured targets
 

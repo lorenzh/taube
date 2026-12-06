@@ -14,7 +14,15 @@ In scripts, use `npx --yes @losoft/taube` to skip the npm install prompt. See th
 
 ## Install standalone skills
 
-Choose `taube-dispatch` to send tasks, `taube-collect` to retrieve results, or `taube-docs` for offline help. List the available skills or install one by name.
+Codex, Claude Code and Grok Build share these three skills.
+
+| Skill | When to use it |
+| --- | --- |
+| `taube-dispatch` | Find targets and send a task to an agent. |
+| `taube-collect` | Collect finished results from this dispatcher or wait for the next job to finish. |
+| `taube-docs` | Look up commands, flags and follow-ups offline. |
+
+List the available skills or install one by name.
 
 ```sh
 npx skills add lorenzh/taube --list
