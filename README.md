@@ -24,22 +24,36 @@ Codex uses the dispatch skill to send the prompt to Claude Code. When Claude Cod
 
 You need Node.js 22.13 or later and npm. Sign in to the target agent you want to use.
 
-In a terminal, list the targets Taube can see.
+### Use Taube in a coding agent
+
+For the Codex example above, install the Taube plugin from your terminal.
+
+```sh
+codex plugin marketplace add https://github.com/lorenzh/taube.git
+codex plugin add taube@taube-plugins
+```
+
+Start a new Codex session and try the prompt above. The installation guide also covers the [other host plugins](plugins/taube/skills/taube-docs/references/installation.md#install-your-host-plugin) and [standalone skills](plugins/taube/skills/taube-docs/references/installation.md#install-standalone-skills).
+
+### Try the CLI
+
+List the targets Taube can see.
 
 ```sh
 npx --yes @losoft/taube surfaces
 ```
 
-From your project directory in a standalone terminal, ask Codex for a summary. The caller flags identify this terminal session to Taube.
+Replace `TARGET` with an `id` from your `surfaces` output.
+To check whether that target is signed in, run `npx --yes @losoft/taube auth check TARGET`.
+
+Run the dispatch from your project directory. In a plain shell, include both caller flags to identify your terminal session. Inside a coding agent that Taube detects, omit both flags to avoid `caller_conflict`.
 
 ```sh
-npx --yes @losoft/taube dispatch codex --prompt 'Summarize this repository.' \
+npx --yes @losoft/taube dispatch TARGET --prompt 'Summarize this repository.' \
   --caller-harness shell --caller-session-id quick-start
 ```
 
-Taube streams the reply in your terminal. If you run from a coding agent that Taube detects, omit the two caller flags. See the [caller guide](plugins/taube/skills/taube-docs/references/cli.md#identify-the-calling-conversation).
-
-To use Taube from a conversation, install the plugin for your coding agent. You can also install the shared skills on their own. Follow the [installation guide](plugins/taube/skills/taube-docs/references/installation.md).
+Taube streams the reply in your terminal. See the [caller guide](plugins/taube/skills/taube-docs/references/cli.md#identify-the-calling-conversation) for help with caller detection.
 
 ## Supported agents
 
