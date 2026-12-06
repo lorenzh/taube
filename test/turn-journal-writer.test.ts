@@ -10,7 +10,10 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readLatestFinalResponse } from "../src/turn-history.ts";
+import {
+  readLatestFinalResponse,
+  readLatestResponse,
+} from "../src/turn-history.ts";
 import { openTurnJournal } from "../src/turn-journal.ts";
 
 let home: string;
@@ -173,4 +176,20 @@ test("final text is visible only after a complete journal end for the latest tur
   expect(await readLatestFinalResponse(id)).toBeNull();
   await appendFile(path, "\n");
   expect(await readLatestFinalResponse(id)).toBe("α");
+});
+
+test("unkeyed text continues the current message across journal flushes", async () => {
+  const id = crypto.randomUUID();
+  const journal = await openTurnJournal(id);
+  await journal.start("prompt");
+  await journal.text("legacy ");
+  await journal.text("progress", "id:one");
+  await journal.text(" and ");
+  await journal.text("details", "id:one");
+  await journal.text("...");
+  await journal.text("answer", "id:two");
+  await journal.close("completed");
+  expect(await readLatestResponse(id)).toBe(
+    "legacy progress and details...\n\nanswer",
+  );
 });

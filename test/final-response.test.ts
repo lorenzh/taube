@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ContentChunk } from "@agentclientprotocol/sdk";
-import { FinalResponseCapture } from "../src/final-response.ts";
+import { FinalResponseCapture, messageKey } from "../src/final-response.ts";
 
 const text = (
   value: string,
@@ -74,4 +74,10 @@ test("ID fallback returns only the last assistant message's text blocks", () => 
   );
   expect(response(text("first", "a"), image)).toBeNull();
   expect(response(image, text("", "image"))).toBe("");
+});
+
+test("journal keys prefer the ACP message ID over phase metadata", () => {
+  expect(messageKey(text("", "opaque", "commentary"))).toBe("id:opaque");
+  expect(messageKey(text("", "", "commentary"))).toBe("phase:commentary");
+  expect(messageKey(text("", ""))).toBeUndefined();
 });

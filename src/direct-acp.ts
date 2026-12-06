@@ -30,7 +30,11 @@ import {
   sessionConfiguration,
   verifySelection,
 } from "./direct-session.ts";
-import { FinalResponseCapture } from "./final-response.ts";
+import {
+  FinalResponseCapture,
+  isSubagentChunk,
+  messageKey,
+} from "./final-response.ts";
 import { registration, withAdapterStateLock } from "./install.ts";
 import {
   type DispatchFailure,
@@ -423,11 +427,13 @@ async function runAdapter(
     persisted = write;
     void write.catch(fail);
   };
+  // Keep setup text and updates racing the prompt write in wire order.
+  const earlyText: { sessionId: string; text: string; key?: string }[] = [];
+  let firstTurnStarted = false;
   let pendingPrompt:
     | {
         text: string;
         messageId?: string;
-        earlyText: string;
         capture: FinalResponseCapture;
       }
     | undefined;
@@ -451,7 +457,7 @@ async function runAdapter(
       flushed,
       journal.backpressure,
       saving,
-      pendingPrompt?.earlyText ? promptWrite : undefined,
+      pendingPrompt && earlyText.length ? promptWrite : undefined,
     ]);
   });
   // A web stream made with Writable.toWeb can acknowledge a small write
@@ -470,6 +476,10 @@ async function runAdapter(
   });
   const transport = ndJsonStream(output, input);
   const outbound = transport.writable.getWriter();
+  // An adapter can send text in the same pipe read as the session-open reply.
+  // Let openSession install the session ID before dispatching the next envelope.
+  let openRequestId: string | number | null | undefined;
+  const sessionOpened = Promise.withResolvers<void>();
   const connection = client()
     .onNotification("session/update", ({ params }) => {
       const { update } = params;
@@ -531,14 +541,16 @@ async function runAdapter(
         );
         return;
       }
-      if (capture && update.sessionUpdate === "agent_message_chunk") {
-        capture.add(update);
+      if (update.sessionUpdate === "agent_message_chunk") {
+        capture?.add(update);
         if (update.content.type !== "text") return;
-        // An update can race the pipe's write callback. It belongs in the
-        // journal only after the prompt itself has been delivered.
-        if (pendingPrompt) pendingPrompt.earlyText += update.content.text;
-        else persist(journal.text(update.content.text));
-        writeText(update.content.text);
+        const { text } = update.content;
+        if (capture) writeText(text);
+        if (isSubagentChunk(update)) return;
+        const key = messageKey(update);
+        if (!firstTurnStarted || (capture && pendingPrompt))
+          earlyText.push({ sessionId: params.sessionId, text, key });
+        else if (capture) persist(journal.text(text, key));
       }
     })
     .onRequest(
@@ -603,9 +615,27 @@ async function runAdapter(
       },
     )
     .connect({
-      readable: transport.readable,
+      readable: transport.readable.pipeThrough(
+        new TransformStream({
+          async transform(message, controller) {
+            controller.enqueue(message);
+            if ("result" in message && message.id === openRequestId) {
+              openRequestId = undefined;
+              await sessionOpened.promise;
+            }
+          },
+        }),
+      ),
       writable: new WritableStream({
         async write(message) {
+          if (
+            "method" in message &&
+            "id" in message &&
+            (message.method === "session/new" ||
+              message.method === "session/load" ||
+              message.method === "session/resume")
+          )
+            openRequestId = message.id;
           const prompt =
             "method" in message && message.method === "session/prompt"
               ? pendingPrompt
@@ -620,7 +650,12 @@ async function runAdapter(
             capture = prompt.capture;
             await outbound.write(message);
             persist(journal.start(prompt.text, prompt.messageId));
-            if (prompt.earlyText) persist(journal.text(prompt.earlyText));
+            firstTurnStarted = true;
+            for (const chunk of earlyText) {
+              if (chunk.sessionId === sessionId)
+                persist(journal.text(chunk.text, chunk.key));
+            }
+            earlyText.length = 0;
             pendingPrompt = undefined;
           })();
           await promptWrite;
@@ -669,6 +704,7 @@ async function runAdapter(
     const session = await acp.openSession(cwd, resume?.acpSessionId);
     if (finished) return;
     sessionId = session.sessionId;
+    sessionOpened.resolve();
     followUps.compactAvailable = earlyCompact.has(sessionId);
     earlyCompact.clear();
     configuration = sessionConfiguration(
@@ -725,7 +761,6 @@ async function runAdapter(
         usageModels.clear();
         pendingPrompt = {
           text: prompt,
-          earlyText: "",
           messageId,
           capture: turnCapture,
         };
@@ -793,6 +828,7 @@ async function runAdapter(
     failure = error;
   } finally {
     finished = true;
+    sessionOpened.resolve();
     permissions?.close();
     followUps.close();
     child.off("exit", onExit);

@@ -64,27 +64,27 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue;
     }
     if (prompt === "phases" || prompt === "ids" || prompt === "cancel ids") {
-      const progress = { messageId: "progress" };
-      const answer = { messageId: "answer" };
-      const phase = (phase: string) =>
-        prompt === "phases" ? { _meta: { codex: { phase } } } : {};
-      chunk("agent_message_chunk", "progress\n", sessionId, {
-        ...progress,
-        ...phase("commentary"),
-      });
-      chunk("agent_message_chunk", "  α", sessionId, {
-        ...answer,
-        ...phase("final_answer"),
-      });
+      const progress =
+        prompt === "phases"
+          ? { _meta: { codex: { phase: "commentary" } } }
+          : { messageId: "progress" };
+      const answer =
+        prompt === "phases"
+          ? { _meta: { codex: { phase: "final_answer" } } }
+          : { messageId: "answer" };
+      chunk("agent_message_chunk", "progress", sessionId, progress);
+      chunk("agent_message_chunk", "  α", sessionId, answer);
       if (turns === 1) while (!existsSync("release")) await Bun.sleep(10);
       chunk("agent_thought_chunk", "thought", sessionId, answer);
       chunk("agent_message_chunk", "foreign", "foreign-session", answer);
       chunk("agent_message_chunk", `🌿${turns}\n`, sessionId, answer);
       if (prompt === "phases")
-        chunk("agent_message_chunk", "trailing commentary", sessionId, {
-          messageId: "after",
-          ...phase("commentary"),
-        });
+        chunk(
+          "agent_message_chunk",
+          "trailing commentary",
+          sessionId,
+          progress,
+        );
       else
         chunk("agent_message_chunk", "nested", sessionId, {
           messageId: "child",
