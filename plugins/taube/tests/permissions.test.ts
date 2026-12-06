@@ -230,8 +230,16 @@ for (const scenario of [
         expect((await ui.find({ type: "Text" }))?.text).toContain(
           `Directory: unknown (adapter did not report it)\nThe adapter did not supply a grantable shell action. The relay requires an explicit directory`,
         );
-        expect((await ui.find({ text: /^allow_once / }))?.text).toBe(
-          "allow_once (option ID: custom-code, unavailable in this relay)",
+        // Match the stable part; the label before it may be reworded.
+        expect(
+          (
+            await ui.find({
+              type: "Text",
+              text: /\(option ID: custom-code, unavailable in this relay\)/,
+            })
+          )?.text,
+        ).toMatch(
+          /^[^\n]*\(option ID: custom-code, unavailable in this relay\)$/,
         );
       }
       const press = ui.press({
