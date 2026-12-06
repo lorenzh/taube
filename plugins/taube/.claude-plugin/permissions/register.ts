@@ -4,7 +4,13 @@ import type { EngineInterface, Register } from "claude-code";
 const pane = "taube-acp-permission";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const token = /^[a-zA-Z0-9][a-zA-Z0-9.:_-]{0,95}$/;
-const kinds = ["allow_once", "allow_always", "reject_once", "reject_always"];
+const labels: Record<string, string> = {
+  allow_once: "Allow once",
+  allow_always: "Allow always",
+  reject_once: "Reject once",
+  reject_always: "Reject always",
+};
+const kinds = Object.keys(labels);
 const unsupportedReportFinished =
   /^Exit code 1\r?\ntaube: Unknown option '--report-finished'(?:\. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--report-finished"'?)?$/;
 
@@ -422,7 +428,7 @@ export const register: Register = (on) => {
         }),
         Button({
           key: `cancel-${request.requestId}`,
-          label: "Cancel request",
+          label: "Cancel dispatch",
           autoFocus: true,
           onPress: () => {
             void select();
@@ -433,12 +439,12 @@ export const register: Register = (on) => {
           (option.kind === "allow_once" && displayOnly(request))
             ? Text({
                 children: [
-                  `${option.kind} (option ID: ${option.optionId}, unavailable in this relay)`,
+                  `${labels[option.kind]} (option ID: ${option.optionId}, unavailable in this relay)`,
                 ],
               })
             : Button({
                 key: `${request.requestId}:${option.optionId}`,
-                label: `${option.kind} (option ID: ${option.optionId})`,
+                label: `${labels[option.kind]} (option ID: ${option.optionId})`,
                 onPress: () => {
                   void select(option);
                 },
