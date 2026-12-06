@@ -36,7 +36,7 @@ const callerPair = "--caller-harness NAME --caller-session-id ID";
 const fallbackUsage = `[${callerPair}]`;
 const readScopeUsage = `[--dispatcher ID | --mine | --all | ${callerPair}]`;
 const waitOptionsUsage =
-  "[--any] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result]";
+  "[--any] [--exact] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result]";
 const permissionModeUsage = "[--permission-mode deny|caller]";
 const help = `Usage:
   taube --version
@@ -122,8 +122,9 @@ Partial turns and unanswered permission requests exit nonzero.
   --request-id NAME  Identify a dispatch by a caller-chosen name unique to its dispatcher. Repeat with sessions wait.
   --once           Wait for one matching status event, print it, then exit.
   --any            Return as soon as any selected session finishes. Include all finished selections, pendingSessionIds for running sessions and pendingRequestIds for requests awaiting registration.
+  --exact            Wait for the resolved run without following continuations.
   --timeout-ms MS    Limit the wait for session registration and completion.
-  --include-result  Return the latest completed turn as result {source, text}, or null.
+  --include-result  Return the latest completed turn as result {source, text, turnNumber}, or null.
   --include-response  Add the latest recorded reply to each returned session (null if no turn was recorded).
   --include-final-response  Add the final assistant message as finalResponse, or null when unavailable.
   --status STATUS  Filter by running, finished, completed, failed or interrupted.

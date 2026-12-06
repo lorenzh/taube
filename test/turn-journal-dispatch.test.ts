@@ -141,9 +141,24 @@ test.each(["ids", "cancel ids", "chunk ids"])(
     const id = await waitForText("α");
     expect(await readLatestFinalResponse(id)).toBeNull();
     const messageId = await sendTracked(id, followUp);
+    const waiting = waitForSessions({
+      dispatcher: null,
+      ids: [id],
+      requestIds: [],
+      includeResult: true,
+      timeout: "6000",
+    });
     await writeFile(join(home, "release"), "");
     const [code, out] = await result;
     expect(code).toBe(followUp === "cancel ids" ? 130 : 0);
+    const [session] = (await waiting).sessions;
+    expect(session.turnNumber).toBe(2);
+    if (followUp === "ids")
+      expect(session.result).toEqual({
+        turnNumber: 2,
+        source: "final",
+        text: "  α🌿2\n",
+      });
     const turns = (await snapshot()).turns;
     const first = "  α🌿1\n";
     const second = "  α🌿2\n";
@@ -219,6 +234,7 @@ test.each(["text", "json"])(
       sessions: [session],
     } = await waiting;
     expect(session.status).toBe("failed");
+    expect(session.turnNumber).toBe(2);
     expect(JSON.stringify(session)).not.toContain("initial");
     const lines = entries(await journalText(id));
     expect(

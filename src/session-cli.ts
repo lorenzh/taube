@@ -328,10 +328,9 @@ export async function findDispatchAlias(
   return findAlias(await listSessions(), alias, provenance);
 }
 
-async function resolveAliases(
+async function aliasSources(
   aliases: string[],
   flags: DispatcherFlags & CallerFlags,
-  includeUnattached = true,
 ) {
   if (aliases.some((alias) => !alias.trim()))
     throw new Error("--alias needs a non-empty name.");
@@ -341,16 +340,26 @@ async function resolveAliases(
       ? sessionScope(flags, caller)
       : null;
   const provenance = await dispatchProvenance(caller);
-  const [sessions, targetAliases] = await Promise.all([
-    listSessions(),
-    sessionTargetAliases(),
-  ]);
-  return aliases.map((alias) => {
+  const sessions = await listSessions();
+  const sources = aliases.map((alias) => {
     const source = findAlias(sessions, alias, provenance);
     if (!source || (dispatcher !== null && source.dispatcher !== dispatcher))
       throw new Error(
         `Alias ${JSON.stringify(alias)} was not found in the selected scope.`,
       );
+    return source;
+  });
+  return { sources, sessions, provenance };
+}
+
+async function resolveAliases(
+  aliases: string[],
+  flags: DispatcherFlags & CallerFlags,
+  includeUnattached = true,
+) {
+  const { sources, sessions, provenance } = await aliasSources(aliases, flags);
+  const targetAliases = await sessionTargetAliases();
+  return sources.map((source) => {
     return latestFollowUpSource(
       sessions,
       targetAliases,
@@ -744,6 +753,7 @@ async function waitSessions(args: string[], help: string) {
       "request-id": { type: "string", multiple: true },
       "timeout-ms": { type: "string" },
       any: { type: "boolean" },
+      exact: { type: "boolean" },
       "include-result": { type: "boolean" },
       "include-response": { type: "boolean" },
       "include-final-response": { type: "boolean" },
@@ -761,14 +771,30 @@ async function waitSessions(args: string[], help: string) {
     aliases.length && !positionals.length && !requestIds.length
       ? { dispatcher: null }
       : readScope(values);
+  const aliasSelection =
+    aliases.length && !values.exact
+      ? await aliasSources(aliases, values)
+      : undefined;
   const result = await waitForSessions({
     ids: positionals,
     requestIds,
     dispatcher,
     matchesCaller,
-    aliasIds: aliases.length
-      ? (await resolveAliases(aliases, values)).map(({ id }) => id)
-      : [],
+    exact: values.exact,
+    matchesAlias:
+      aliasSelection &&
+      ((session, source) =>
+        matchesAliasScope(session, aliasSelection.provenance) &&
+        (values.all === true ||
+          (values["caller-harness"] !== undefined &&
+            !values.mine &&
+            values.dispatcher === undefined) ||
+          session.dispatcher === source.dispatcher)),
+    aliasIds: aliasSelection
+      ? aliasSelection.sources.map(({ id }) => id)
+      : aliases.length
+        ? (await resolveAliases(aliases, values)).map(({ id }) => id)
+        : [],
     onMissingRequest: requestIds.length ? requestAliasHint(values) : undefined,
     timeout: values["timeout-ms"],
     any: values.any,

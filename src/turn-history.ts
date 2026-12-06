@@ -32,7 +32,11 @@ function invalidRecord(): never {
   throw new Error("Invalid record in the selected turn journal.");
 }
 
-type TurnResult = { source: "final" | "transcript"; text: string };
+type TurnResult = {
+  turnNumber: number;
+  source: "final" | "transcript";
+  text: string;
+};
 
 type Delta =
   | {
@@ -432,6 +436,10 @@ class TurnJournal {
     }
   }
 
+  latestNumber() {
+    return this.lastTurn?.number ?? null;
+  }
+
   latestResponse() {
     if (this.partial.length) invalidRecord();
     return this.lastTurn?.response ?? null;
@@ -446,8 +454,14 @@ class TurnJournal {
     )
       return null;
     if (turn.finalResponse !== undefined)
-      return { source: "final", text: turn.finalResponse };
-    return turn.response ? { source: "transcript", text: turn.response } : null;
+      return {
+        turnNumber: turn.number,
+        source: "final",
+        text: turn.finalResponse,
+      };
+    return turn.response
+      ? { turnNumber: turn.number, source: "transcript", text: turn.response }
+      : null;
   }
 
   latestFinalResponse() {
@@ -575,6 +589,7 @@ export async function readLatestTurnText(
   );
   await journal.drain(journalPath(id));
   return {
+    turnNumber: journal.latestNumber(),
     ...(full ? { response: journal.latestResponse() } : {}),
     ...(final ? { finalResponse: journal.latestFinalResponse() } : {}),
     ...(result ? { result: journal.latestResult() } : {}),
