@@ -421,7 +421,9 @@ test.each(["foreground", "detached"])(
         source: "provided",
       },
     });
-    expect(JSON.parse(waited.out).sessions).toEqual([record]);
+    expect(JSON.parse(waited.out).sessions).toEqual([
+      { ...record, turnNumber: 1 },
+    ]);
     const saved = await readdir(join(stateHome, "sessions"));
     expect(saved).toHaveLength(1);
     expect(

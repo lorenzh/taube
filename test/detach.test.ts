@@ -152,7 +152,11 @@ test.each(["foreground", "detached"])(
       dispatcherProject,
       status: "completed",
     });
-    expect(waited).toEqual({ ...session, response: expect.any(String) });
+    expect(waited).toEqual({
+      ...session,
+      turnNumber: 1,
+      response: expect.any(String),
+    });
     expect(JSON.parse(waited.response).cwd).toBe(project);
     expect(
       await json(["sessions", "watch", "--id", session.id, "--once", ...scope]),
@@ -380,8 +384,9 @@ test.each(["foreground", "detached"])(
       "5000",
     ];
     const {
-      sessions: [session],
+      sessions: [{ turnNumber, ...session }],
     } = await json(wait);
+    expect(turnNumber).toBeNull();
     const error = 'The adapter does not advertise --model "unknown".';
     expect(session).toMatchObject({
       status: "failed",
@@ -389,7 +394,7 @@ test.each(["foreground", "detached"])(
       error: expect.stringContaining(error),
     });
     expect(await json([...wait, "--include-result"])).toEqual({
-      sessions: [{ ...session, result: null }],
+      sessions: [{ ...session, turnNumber, result: null }],
     });
     expect(await json(["sessions", "list"])).toEqual({ sessions: [session] });
     expect(

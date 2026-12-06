@@ -331,7 +331,9 @@ test.skipIf(process.platform !== "linux")(
     const interrupted = { ...session, status: "interrupted" };
     expect(JSON.parse(list.out).sessions).toEqual([interrupted]);
     expect(JSON.parse(watch.out).session).toEqual(interrupted);
-    expect(JSON.parse(waited.out).sessions).toEqual([interrupted]);
+    expect(JSON.parse(waited.out).sessions).toEqual([
+      { ...interrupted, turnNumber: 1 },
+    ]);
     expect(JSON.parse(turns.out).turns[0].status).toBe("interrupted");
     expect(await Promise.all(paths.map((path) => readFile(path)))).toEqual(
       contents,

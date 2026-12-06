@@ -4,7 +4,9 @@ import {
   matchesStatus,
   type SessionRecord,
 } from "./sessions.ts";
+import { sessionTargetAliases } from "./targets.ts";
 import { readLatestTurnText } from "./turn-history.ts";
+import { conversationSnapshot } from "./wait-conversation.ts";
 
 type WaitOptions = {
   dispatcher: string | null;
@@ -12,6 +14,8 @@ type WaitOptions = {
   ids: string[];
   requestIds: string[];
   aliasIds?: string[];
+  exact?: boolean;
+  matchesAlias?: (session: SessionRecord, source: SessionRecord) => boolean;
   onMissingRequest?: (sessions: SessionRecord[], name: string) => Promise<void>;
   any?: boolean;
   timeout?: string;
@@ -20,13 +24,16 @@ type WaitOptions = {
   includeFinalResponse?: boolean;
 };
 
-type WaitSession = SessionRecord & {
+type SelectedSession = SessionRecord & { followedFrom?: string };
+
+type WaitSession = SelectedSession & {
+  turnNumber: number | null;
   response?: string | null;
   finalResponse?: string | null;
   result?: Awaited<ReturnType<typeof readLatestTurnText>>["result"];
 };
-type WaitResult = {
-  sessions: WaitSession[];
+type WaitResult<T = WaitSession> = {
+  sessions: T[];
   pendingSessionIds?: string[];
   pendingRequestIds?: string[];
 };
@@ -37,6 +44,8 @@ export async function waitForSessions({
   ids,
   requestIds,
   aliasIds = [],
+  exact = false,
+  matchesAlias,
   onMissingRequest,
   any,
   timeout,
@@ -62,50 +71,66 @@ export async function waitForSessions({
       "--timeout-ms must be a positive integer up to 2147483647.",
     );
 
-  const sessionIds = new Set([...ids, ...aliasIds]);
-  const scopedIds = new Set(ids);
+  const targetAliases = exact
+    ? new Map<string, string>()
+    : await sessionTargetAliases();
+  const inScope = (s: SessionRecord) =>
+    (dispatcher === null || s.dispatcher === dispatcher) &&
+    (!matchesCaller || matchesCaller(s));
   const names = new Set(requestIds);
+  const registered = new Map<string, string>();
   const controller = new AbortController();
   const timer =
     timeoutMs === undefined
       ? undefined
       : setTimeout(() => controller.abort(), timeoutMs);
   let pending = "the initial session snapshot";
-  let result: WaitResult | undefined;
+  let result: WaitResult<SelectedSession> | undefined;
   try {
     for await (const event of watchSessions({
-      dispatcher: aliasIds.length || onMissingRequest ? null : dispatcher,
+      dispatcher: null,
       signal: controller.signal,
       snapshots: true,
     })) {
       if (event.type !== "snapshot") continue;
-      const byId = new Map(
-        event.sessions.map((session) => [session.id, session]),
+      const { byId, latest } = conversationSnapshot(
+        event.sessions,
+        targetAliases,
       );
-      const selected = new Map<string, SessionRecord>();
-      for (const id of sessionIds) {
-        const session = byId.get(id);
-        if (
-          !session ||
-          (scopedIds.has(id) &&
-            ((dispatcher !== null && session.dispatcher !== dispatcher) ||
-              (matchesCaller && !matchesCaller(session))))
-        )
+      const selected = new Map<string, SelectedSession>();
+      function select(id: string, alias = false) {
+        const source = byId.get(id);
+        const allowed = (s: SessionRecord) =>
+          alias ? !!source && (matchesAlias?.(s, source) ?? true) : inScope(s);
+        if (!source || !allowed(source))
           throw new Error(`Session ${id} was not found in the selected scope.`);
-        selected.set(id, session);
+        const session = exact ? source : latest(source, allowed);
+        if (!selected.has(session.id))
+          selected.set(
+            session.id,
+            session.id === id ? session : { ...session, followedFrom: id },
+          );
       }
+      for (const id of new Set(ids)) select(id);
+      for (const id of new Set(aliasIds)) select(id, true);
       const unregistered: string[] = [];
       const requestSessions = matchesCaller
         ? event.sessions.filter(matchesCaller)
         : event.sessions;
       for (const name of names) {
+        const registeredId = registered.get(name);
+        if (registeredId) {
+          select(registeredId);
+          continue;
+        }
         const session = findSessionByRequestId(
           requestSessions,
           name,
           dispatcher,
         );
         if (session) {
-          selected.set(session.id, session);
+          if (!exact) registered.set(name, session.id);
+          select(session.id);
         } else {
           await onMissingRequest?.(event.sessions, name);
           if (matchesCaller)
@@ -119,7 +144,7 @@ export async function waitForSessions({
           unregistered.push(name);
         }
       }
-      const finished: SessionRecord[] = [];
+      const finished: SelectedSession[] = [];
       const running: string[] = [];
       for (const session of selected.values()) {
         if (matchesStatus(session, "finished")) finished.push(session);
@@ -150,19 +175,20 @@ export async function waitForSessions({
     throw new Error(
       `Timed out after ${timeoutMs} ms waiting for ${pending}. Check the selectors or increase --timeout-ms.`,
     );
-  if (!includeResponse && !includeFinalResponse && !includeResult)
-    return result;
-  result.sessions = await Promise.all(
+  const sessions = await Promise.all(
     result.sessions.map(async (session) => {
       const completedResult = includeResult && session.status === "completed";
-      if (!includeResponse && !includeFinalResponse && !completedResult)
-        return { ...session, result: null };
       const text = await readLatestTurnText(
         session.id,
         includeResponse,
         includeFinalResponse,
         completedResult,
-      );
+      ).catch((error) => {
+        // Metadata-only waits still report the outcome if a journal is unreadable.
+        if (includeResponse || includeFinalResponse || completedResult)
+          throw error;
+        return { turnNumber: null };
+      });
       return {
         ...session,
         ...(includeResult ? { result: null } : {}),
@@ -170,5 +196,5 @@ export async function waitForSessions({
       };
     }),
   );
-  return result;
+  return { ...result, sessions };
 }

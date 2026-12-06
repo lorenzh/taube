@@ -2,8 +2,13 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { startSession } from "../src/sessions.ts";
+import {
+  listSessions,
+  type SessionRecord,
+  startSession,
+} from "../src/sessions.ts";
 import { waitForSessions } from "../src/sessions-wait.ts";
+import { conversationSnapshot } from "../src/wait-conversation.ts";
 import { detectedCallerEnv, noCaller } from "./fixtures/caller-env.ts";
 import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
@@ -565,11 +570,11 @@ test("--include-result returns the best completed text with its origin", async (
     { events: [start, text], expected: null },
     {
       events: [start, text, end],
-      expected: { source: "transcript", text: text.text },
+      expected: { turnNumber: 1, source: "transcript", text: text.text },
     },
     {
       events: [start, text, { ...end, finalResponse: "Done." }],
-      expected: { source: "final", text: "Done." },
+      expected: { turnNumber: 1, source: "final", text: "Done." },
     },
   ];
   for (const { events, expected } of examples) {
@@ -581,6 +586,8 @@ test("--include-result returns the best completed text with its origin", async (
     expect(reply.code).toBe(0);
     const [session] = JSON.parse(reply.out).sessions;
     expect(session.result).toEqual(expected);
+    expect(session.turnNumber).toBe(events.length ? 1 : null);
+    expect(session).not.toHaveProperty("followedFrom");
     expect(session).not.toHaveProperty("response");
     expect(session).not.toHaveProperty("finalResponse");
   }
@@ -664,3 +671,185 @@ test.each([
     expect(JSON.parse(result.out).sessions).toMatchObject([{ id: alias.id }]);
   },
 );
+
+test("wait follows a loading child until its result, while --exact returns the parent", async () => {
+  const root = await startSession("codex", home, "mine");
+  await root.attach("conversation");
+  await root.finish("completed", 0);
+  const parent = root.id;
+  const child = await startSession("codex", home, "mine", undefined, {
+    resumedFromSessionId: parent,
+  });
+  const waiting = runWait([parent, "--include-result"]);
+  const exact = await runWait([parent, "--exact"]);
+  expect(JSON.parse(exact.out).sessions[0].id).toBe(parent);
+  expect(
+    await Promise.race([waiting, Bun.sleep(50).then(() => "pending")]),
+  ).toBe("pending");
+  await child.attach("conversation");
+  await mkdir(join(home, "turns"));
+  await writeFile(
+    journalPath(child.id),
+    [
+      { type: "start", number: 1, startedAt: "now", prompt: "child" },
+      { type: "text", number: 1, text: "new reply" },
+      {
+        type: "end",
+        number: 1,
+        finishedAt: "later",
+        status: "completed",
+        stopReason: "end_turn",
+      },
+    ]
+      .map((e) => `${JSON.stringify(e)}\n`)
+      .join(""),
+  );
+  await child.finish("completed", 0);
+  expect(JSON.parse((await waiting).out).sessions).toMatchObject([
+    {
+      id: child.id,
+      followedFrom: parent,
+      turnNumber: 1,
+      result: { turnNumber: 1, text: "new reply" },
+    },
+  ]);
+});
+
+test("failed loads yield to attached sibling retries by ID and request ID, even after pruning", async () => {
+  const parent = await startSession("codex", home, "mine");
+  await parent.attach("acp");
+  await parent.finish("completed", 0);
+  const options = { resumedFromSessionId: parent.id };
+  const failed = await startSession("codex", home, "mine", undefined, {
+    ...options,
+    requestId: "failed",
+  });
+  await failed.finish("failed", 1);
+  const failure = await runWait([parent.id, "--include-result"]);
+  expect(JSON.parse(failure.out).sessions).toMatchObject([
+    {
+      id: failed.id,
+      status: "failed",
+      turnNumber: null,
+      result: null,
+      followedFrom: parent.id,
+    },
+  ]);
+  const retry = await startSession("codex", home, "mine", undefined, options);
+  await retry.attach("acp");
+  await retry.finish("completed", 0);
+  const checkRetry = async () => {
+    for (const selector of [[failed.id], ["--request-id", "failed"]]) {
+      const result = await runWait(selector);
+      expect(JSON.parse(result.out).sessions).toMatchObject([
+        { id: retry.id, followedFrom: failed.id },
+      ]);
+    }
+  };
+  await checkRetry();
+  await rm(join(home, "sessions", `${parent.id}.json`));
+  await checkRetry();
+  const foreign = await startSession("grok", home, "other", undefined, options);
+  await foreign.finish("failed", 1);
+  expect((await runWait([failed.id])).err).toBe(
+    "taube: The conversation history is incomplete. Use --exact.\n",
+  );
+});
+
+test("wait checks the selected child under dispatcher, caller and all scopes", async () => {
+  const caller = {
+    host: "claude",
+    conversationId: "owner",
+    source: "provided",
+  } as const;
+  const pair = ["--caller-harness", "claude", "--caller-session-id", "owner"];
+  const parent = await startSession("codex", home, "mine", undefined, {
+    caller,
+  });
+  await parent.finish("completed", 0);
+  const child = await startSession("codex", home, "other", undefined, {
+    caller,
+    resumedFromSessionId: parent.id,
+  });
+  await child.finish("completed", 0);
+  const error =
+    "taube: A newer continuation exists outside the selected scope. Use a wider scope or --exact.\n";
+  expect((await runWait([parent.id, "--mine"])).err).toBe(error);
+  for (const scope of [pair, ["--all"]]) {
+    expect(
+      JSON.parse((await runWait([parent.id, ...scope])).out).sessions[0].id,
+    ).toBe(child.id);
+  }
+  const grandchild = await startSession("codex", home, "other", undefined, {
+    resumedFromSessionId: child.id,
+  });
+  await grandchild.finish("completed", 0);
+  expect((await runWait([parent.id, ...pair])).err).toBe(error);
+});
+
+test("alias wait follows a child created during the wait", async () => {
+  const scope = {
+    caller: {
+      source: "detected",
+      host: "grok",
+      conversationId: "fixture",
+    } as const,
+    dispatcherProject: resolve(import.meta.dir, ".."),
+  };
+  const alias = await startSession("codex", home, "mine", undefined, {
+    ...scope,
+    requestId: "review",
+    requestIdScope: "caller-project",
+  });
+  const waiting = runWait(["--alias", "review"], detectedCallerEnv);
+  expect(
+    await Promise.race([waiting, Bun.sleep(250).then(() => "pending")]),
+  ).toBe("pending");
+  const child = await startSession("codex", home, "mine", undefined, {
+    ...scope,
+    resumedFromSessionId: alias.id,
+  });
+  await alias.finish("completed", 0);
+  await child.finish("completed", 0);
+  expect(JSON.parse((await waiting).out).sessions).toMatchObject([
+    { id: child.id, followedFrom: alias.id },
+  ]);
+});
+
+test("conversation steps validate links and rank children by attachment, time and ID", async () => {
+  await completedRequest("parent", "mine");
+  const [record] = await listSessions();
+  const parent = { ...record, acpSessionId: "acp", targetId: "canonical" };
+  const attached = {
+    ...parent,
+    target: "alias",
+    targetId: undefined,
+    id: "attached",
+    resumedFromSessionId: parent.id,
+  };
+  const failed = {
+    ...attached,
+    id: "failed",
+    acpSessionId: null,
+    status: "failed" as const,
+  };
+  const loading = { ...failed, id: "loading", status: "running" as const };
+  const latest = (children: SessionRecord[]) =>
+    conversationSnapshot(
+      [parent, ...children],
+      new Map([["alias", "canonical"]]),
+    ).latest(parent, () => true).id;
+  const records = [attached, failed, loading];
+  expect(latest(records)).toBe("loading");
+  expect(latest([attached, failed])).toBe("attached");
+  expect(latest([attached, { ...attached, id: "z" }])).toBe("z");
+  expect(latest([attached, { ...attached, id: "a", startedAt: "2099" }])).toBe(
+    "a",
+  );
+  expect(
+    latest([
+      { ...attached, acpSessionId: "other" },
+      { ...attached, targetId: "other" },
+    ]),
+  ).toBe(parent.id);
+});

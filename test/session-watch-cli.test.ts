@@ -323,7 +323,9 @@ test("ACP context usage reaches live list and watch records and the final wait r
     exitCode: 0,
     finishedAt: expect.any(String),
   };
-  expect(JSON.parse(finished.out)).toEqual({ sessions: [final] });
+  expect(JSON.parse(finished.out)).toEqual({
+    sessions: [{ ...final, turnNumber: 1 }],
+  });
   const terminal = await result(once);
   expect(terminal.status).toBe(0);
   expect(JSON.parse(terminal.out)).toEqual({ type: "status", session: final });
