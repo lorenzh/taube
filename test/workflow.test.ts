@@ -922,6 +922,17 @@ test("workflow run dispatches steps, corrects by follow-up and writes a journal"
     "SAY:",
   );
 
+  const tail = await runCli([
+    "workflow",
+    "journal",
+    result.runId,
+    "--tail",
+    "1",
+  ]);
+  expect(JSON.parse(tail.out)).toMatchObject({
+    total: events.length,
+    events: [{ type: "run_finished" }],
+  });
   const status = await runCli(["workflow", "status", result.runId, "--values"]);
   expect(JSON.parse(status.out)).toMatchObject({
     status: "completed",
@@ -934,7 +945,7 @@ test("workflow run dispatches steps, corrects by follow-up and writes a journal"
 
 test("every outcome prints one JSON document", async () => {
   const bad = await runCli(
-    ["workflow", "plan", "-"],
+    ["workflow", "validate", "-"],
     JSON.stringify({
       version: 1,
       steps: { a: { agent: "gemini", prompt: "x" } },

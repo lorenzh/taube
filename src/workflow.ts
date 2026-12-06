@@ -2165,6 +2165,28 @@ async function readRun(id: string) {
   return { directory, run };
 }
 
+/** The events of a run, oldest first; with `tail` only the last ones. */
+async function journal(id: string, tail: string | undefined) {
+  const { directory, run } = await readRun(id);
+  const count = tail === undefined ? undefined : Number(tail);
+  if (count !== undefined && (!Number.isInteger(count) || count < 1))
+    throw new Error("--tail needs a whole number from 1.");
+  const lines = (await readFile(join(directory, "events.jsonl"), "utf8"))
+    .split("\n")
+    .filter(Boolean);
+  const events = (count === undefined ? lines : lines.slice(-count)).map(
+    (line) => {
+      try {
+        return JSON.parse(line);
+      } catch {
+        // The engine was killed in the middle of a line.
+        return { type: "unreadable" };
+      }
+    },
+  );
+  return { runId: id, status: run.status, total: lines.length, events };
+}
+
 async function status(id: string | undefined, values: boolean) {
   if (id === undefined) {
     let names: string[] = [];
@@ -2241,10 +2263,12 @@ async function stopRun(id: string, shared: string[]) {
 }
 
 const usage =
-  "Usage: taube workflow plan (FILE | NAME | -) [--input NAME=VALUE ...]\n" +
+  "Usage: taube workflow validate (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR]\n" +
   "       taube workflow run (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR] [--accept-edits] [--stub [FILE]]\n" +
   "       taube workflow status [RUN] [--values]\n" +
-  "       taube workflow stop RUN";
+  "       taube workflow stop RUN\n" +
+  "       taube workflow journal RUN [--tail N]\n" +
+  "       taube workflow continue RUN";
 
 export async function workflowCommand(args: string[], help: string) {
   const print = (document: unknown) =>
@@ -2288,10 +2312,20 @@ export async function workflowCommand(args: string[], help: string) {
       await print(await stopRun(name, shared));
       return 0;
     }
+    if (command === "journal" && positionals.length === 2) {
+      await print(await journal(name, values.tail));
+      return 0;
+    }
+    if (command === "continue" && positionals.length === 2)
+      return invalid(
+        "workflow continue is not part of this prototype. Read the failed steps with workflow status RUN --values and start a new run.",
+      );
+    if (command === "plan")
+      return invalid("workflow plan is now workflow validate.");
   } catch (error) {
     return invalid((error as Error).message);
   }
-  if ((command !== "run" && command !== "plan") || positionals.length !== 2)
+  if ((command !== "run" && command !== "validate") || positionals.length !== 2)
     return invalid(usage);
   if (values["permission-mode"]?.some((mode) => mode !== "deny"))
     return invalid(
@@ -2325,9 +2359,9 @@ export async function workflowCommand(args: string[], help: string) {
     return invalid((error as Error).message);
   }
   try {
-    // plan checks the inputs it is given; run needs all of them.
+    // validate checks the inputs it is given; run needs all of them.
     inputs =
-      command === "plan" && !values.input?.length
+      command === "validate" && !values.input?.length
         ? {}
         : readInputs(program.graph, values.input ?? []);
     if (values.stub !== undefined) {
@@ -2342,7 +2376,7 @@ export async function workflowCommand(args: string[], help: string) {
   } catch (error) {
     return invalid((error as Error).message);
   }
-  if (command === "plan") {
+  if (command === "validate") {
     await print(plan(program));
     return 0;
   }
@@ -2469,6 +2503,7 @@ function parse(args: string[]) {
       stub: { type: "string" },
       "accept-edits": { type: "boolean" },
       values: { type: "boolean" },
+      tail: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
