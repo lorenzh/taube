@@ -37,7 +37,7 @@
     "check": "biome check . && tsc --noEmit",
     "test": "bun test",
     "registry:snapshot": "bun scripts/registry-snapshot.ts && biome format --write src/registry-snapshot.json src/npm-bins.json",
-    "build": "bun build src/cli.ts src/test-acp.ts src/taube-test-acp.ts --target=node --packages=external --outdir=dist && tsc --ignoreConfig --declaration --emitDeclarationOnly --target esnext --module nodenext --strict --skipLibCheck --types bun --rootDir src --outDir dist src/test-acp.ts",
+    "build": "bun build src/cli.ts src/test-acp.ts src/taube-test-acp.ts src/workflow-worker.ts --target=node --packages=external --outdir=dist && tsc --ignoreConfig --declaration --emitDeclarationOnly --target esnext --module nodenext --strict --skipLibCheck --types bun --rootDir src --outDir dist src/test-acp.ts",
     "prepare": "bun run build"
   },
   "dependencies": {

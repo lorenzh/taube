@@ -1,5 +1,5 @@
 // ACP peer for workflow tests. It replies with the text after "SAY:" and
-// answers a schema correction with an empty findings list.
+// answers a schema correction with an empty findings list. "HOLD" gets no reply.
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 
@@ -21,6 +21,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ id, result: {} });
   } else if (method === "session/prompt") {
     const prompt: string = params.prompt[0].text;
+    if (prompt.startsWith("HOLD")) continue;
     const say = /SAY:([\s\S]*?)(\n\nEnd your reply|$)/.exec(prompt)?.[1];
     send({
       method: "session/update",
@@ -30,7 +31,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           sessionUpdate: "agent_message_chunk",
           content: {
             type: "text",
-            text: prompt.startsWith("Reply does not match")
+            text: prompt.startsWith("The reply does not match")
               ? '{"findings":[]}'
               : (say ?? "no directive"),
           },
