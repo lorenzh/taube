@@ -24,6 +24,7 @@ export type DirectOptions = DispatchProvenance & {
   effort?: string;
   acceptEdits?: boolean;
   permissionMode?: PermissionMode;
+  allowances?: string[];
   dispatcher?: string | null;
   requestId?: string;
   requestIdScope?: "caller-project";

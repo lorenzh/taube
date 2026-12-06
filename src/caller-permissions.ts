@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { isAbsolute } from "node:path";
+import { realpathSync } from "node:fs";
+import { isAbsolute, relative, sep } from "node:path";
 import type {
   PermissionOption,
   ToolCallUpdate,
@@ -64,15 +65,15 @@ function escapeControls(value: string) {
   );
 }
 
-// A Bash grant requires an explicit cwd. Claude can repeat its description
-// as a text content block.
-function shellAction(
+// The relay needs an explicit directory and a string command. Allowances also
+// accept argv and the Claude adapter's implicit session working directory.
+function shellInput(
   call: ToolCallUpdate,
   input: Record<string, unknown> | undefined,
   claudeShellInput: boolean,
-): ShellAction | undefined {
+  sessionCwd?: string,
+) {
   if (!input) return;
-  const { command, cwd } = input;
   const rawDescription =
     typeof input.description === "string"
       ? input.description
@@ -82,14 +83,19 @@ function shellAction(
       ? rawDescription
       : undefined;
   const content = call.content?.[0];
+  const cwd = claudeShellInput && !("cwd" in input) ? sessionCwd : input.cwd;
   if (
     (claudeShellInput && "name" in call && call.name !== "Bash") ||
     Object.keys(input).some(
       (key) =>
         key !== "command" &&
         key !== "cwd" &&
-        (!claudeShellInput ||
-          (key !== "description" && key !== "command_description")),
+        !(
+          claudeShellInput &&
+          (key === "description" ||
+            key === "command_description" ||
+            (sessionCwd !== undefined && key === "timeout"))
+        ),
     ) ||
     (call.content?.length &&
       !(
@@ -99,15 +105,65 @@ function shellAction(
         content.content?.type === "text" &&
         content.content.text === description
       )) ||
-    typeof command !== "string" ||
-    !command.trim() ||
     typeof cwd !== "string" ||
     !isAbsolute(cwd) ||
-    unsafeText.test(command) ||
     unsafeText.test(cwd)
   )
     return;
+  return { command: input.command, cwd, description };
+}
 
+function validCommand(command: unknown): command is string {
+  return (
+    typeof command === "string" && !!command.trim() && !unsafeText.test(command)
+  );
+}
+
+function inside(root: string, path: string) {
+  const part = relative(root, path);
+  return part !== ".." && !part.startsWith(`..${sep}`) && !isAbsolute(part);
+}
+
+export function allowanceCommand(
+  call: ToolCallUpdate,
+  claude: boolean,
+  sessionCwd: string,
+) {
+  const input = shellInput(
+    call,
+    inputObject(call.rawInput),
+    claude,
+    sessionCwd,
+  );
+  if (!input || !inside(sessionCwd, input.cwd)) return;
+  try {
+    if (
+      !inside(realpathSync.native(sessionCwd), realpathSync.native(input.cwd))
+    )
+      return;
+  } catch {
+    return;
+  }
+  let command = input.command;
+  if (Array.isArray(command)) {
+    if (
+      !command.length ||
+      !command.every((word) => validCommand(word) && !/\s/u.test(word))
+    )
+      return;
+    command = command.join(" ");
+  }
+  if (validCommand(command) && !/[;&|<>$`()]/u.test(command)) return command;
+}
+
+function shellAction(
+  call: ToolCallUpdate,
+  input: Record<string, unknown> | undefined,
+  claudeShellInput: boolean,
+): ShellAction | undefined {
+  const shell = shellInput(call, input, claudeShellInput);
+  if (!shell || !validCommand(shell.command)) return;
+  const { command, cwd, description } = shell;
   const action = {
     command,
     cwd,

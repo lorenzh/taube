@@ -104,10 +104,11 @@ export function permissionRequest(
 
 export function permissionDecision(
   request: PermissionEvent,
-  decidedBy: "caller" | "adapter" | "expiry" | "runner" | "deny",
+  decidedBy: "caller" | "adapter" | "expiry" | "runner" | "deny" | "allowance",
   optionId?: string,
 ): PermissionEvent & { decidedAt: string } {
   const outcomes = {
+    allowance: "cancelled",
     deny: "denied",
     expiry: "expired",
     adapter: "cancelled",

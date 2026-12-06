@@ -93,6 +93,7 @@ scope, Taube exits with a hint to use `--alias`.
 | --- | --- | --- |
 | `--prompt TEXT` | Read stdin to EOF | Send this argument as the full instruction. |
 | `--prompt-file FILE` | Read stdin to EOF | Read the entire UTF-8 file as the instruction. Relative paths start in the calling shell’s directory, including when you set `--cwd`. Choose one input flag. |
+| `--allow KIND` or `--allow execute:GLOB` | Recorded allowances for follow-ups, otherwise none | Repeat to grant multiple allowances on dispatch, resume or continue. |
 | `--permission-mode deny\|caller` | Recorded mode for follow-ups, otherwise `deny` | Choose who answers ACP permission requests for the new run. Also available on `sessions resume` and `sessions continue`. |
 | `--accept-edits` | Off | Ask the adapter to use its advertised native `acceptEdits` mode and require confirmation before sending the prompt. Shell commands can still require approval. |
 | `--detach` | Off | Return a JSON registration receipt and continue the dispatch in a local background worker. |
@@ -505,6 +506,16 @@ A completed dispatch turn also records `authenticated: true` and refreshes the t
 The resolved registry entry’s `x-taube.envFromPath` maps environment variable names to executable names. Before launching the adapter, Taube fills an unset variable if it finds the executable on `PATH`. The bundled Codex entry uses this hook to set `CODEX_PATH` from `codex`. The bundled Pi entry uses it to set `PI_ACP_PI_COMMAND` from `pi`.
 
 By default, Taube cancels ACP permission requests and fails the dispatch. For a tool permission failure, foreground JSON and the saved record include `failure.code: "permission_required"` and the available tool action or kind. When the adapter supplies a valid tool name, the failure also includes `failure.toolName` (for example, `Bash`). Taube never derives this name from the command or title. A detached worker exposes the same fields through `sessions wait`. For an authorized editing task, pass `--accept-edits` to request the adapter’s advertised `acceptEdits` mode. Taube launches the adapter and opens an ACP session to check the available modes. If the adapter does not advertise `acceptEdits`, the run fails with `mode_unavailable` before sending the prompt. If the adapter cannot confirm the mode switch, the run fails with `mode_unconfirmed`. With `--detach`, the CLI can exit 0 with a registration receipt before the worker checks the mode. Use `sessions wait` to see the run’s outcome. The target controls permissions for its built-in tools. The calling host's Auto mode does not apply to the target. The calling host still controls access to the provider and local session files. Taube supplies no ACP file or terminal operations.
+
+### Allow a tool or command up front
+
+For example, `--allow 'execute:node --test*'` allows a matching test command. Quote the pattern so your shell passes the asterisk to Taube. Each `*` matches any characters and the pattern must cover the whole command. Commands containing a newline, semicolon, ampersand, pipe, angle bracket, dollar sign, backtick or parenthesis cannot match a command pattern. For an argument array, Taube requires nonempty words without whitespace or control characters and joins them with single spaces.
+
+The request must report an absolute directory inside the session directory. Claude Bash can omit the directory and supply a timeout or description. In that case Taube assumes the session directory. It cannot verify the shell’s actual directory after an earlier `cd`. Background and sandbox-override inputs prevent a command match.
+
+A bare kind such as `--allow edit` grants the entire ACP tool kind. During a prompt, Taube selects the first offered `allow_once` for a match and records the matching allowance in the permission event. All other requests follow the effective permission mode. The adapter’s `--accept-edits` setting grants no Taube allowance.
+
+A new run inherits the source record’s `allowances` list. Supplying any `--allow` options replaces that list for the new run. A queued follow-up can repeat the running session’s list in the same order.
 
 ### Answer a live permission request
 

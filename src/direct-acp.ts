@@ -233,6 +233,7 @@ export async function runDirectAcp(
           requestIdScope: options.requestIdScope,
           resumedFromSessionId: options.resume?.sourceId,
           permissionMode: options.permissionMode,
+          allowances: options.allowances,
           selection,
           caller: options.caller,
           dispatcherCwd: options.dispatcherCwd,
@@ -342,7 +343,11 @@ export async function runDirectAcp(
       const context = outcome.failure
         ? ` [${outcome.failure.code} target=${target.id}${request}]`
         : "";
-      console.error(`taube: ${outcome.error}${context}`);
+      console.error(
+        outcome.failure?.code === "permission_required"
+          ? `taube:${context} ${outcome.error}`
+          : `taube: ${outcome.error}${context}`,
+      );
     }
     if (chunks)
       console.log(
@@ -378,7 +383,11 @@ async function runAdapter(
   chunks: string[] | undefined,
   followUps: FollowUpQueue,
   journal: TurnJournal,
-  { acceptEdits, resume }: Pick<DirectOptions, "acceptEdits" | "resume">,
+  {
+    acceptEdits,
+    resume,
+    allowances = [],
+  }: Pick<DirectOptions, "acceptEdits" | "resume" | "allowances">,
   foreground: boolean,
   permissions?: CallerPermissions,
 ): Promise<Outcome> {
@@ -441,7 +450,10 @@ async function runAdapter(
       await saving;
     }
   };
-  const tools = new PermissionTools(!!permissions);
+  const hasCommandAllowances = allowances.some((spec) =>
+    spec.startsWith("execute:"),
+  );
+  const tools = new PermissionTools(!!permissions, allowances.length > 0);
   const shellInputQuirk = "claude-shell-input";
   let claudeShellInput =
     targetTaubeFields(target)?.quirks?.includes(shellInputQuirk) ?? false;
@@ -674,15 +686,38 @@ async function runAdapter(
           }
         };
         if (
-          permissions &&
           capture &&
+          !requestSignal.aborted &&
+          !connection.signal.aborted &&
           params.toolCall &&
           params.sessionId === sessionId &&
           !finished &&
           !signal.aborted &&
           !permissionDenied
         ) {
-          const decision = permissions.request(
+          const option = request.options.find(
+            (option) => option.kind === "allow_once",
+          );
+          const allowance =
+            option &&
+            request.options.filter((o) => o.optionId === option.optionId)
+              .length === 1 &&
+            tools.matchingAllowance(
+              allowances,
+              params.sessionId,
+              params.toolCall,
+              summary.toolKind,
+              claudeShellInput,
+              cwd,
+            );
+          if (allowance && option) {
+            request.allowance = allowance;
+            decide("allowance", option.optionId);
+            return {
+              outcome: { outcome: "selected", optionId: option.optionId },
+            };
+          }
+          const decision = permissions?.request(
             tools.describe(
               params.sessionId,
               params.toolCall,
@@ -704,7 +739,7 @@ async function runAdapter(
               decided: decide,
             },
           );
-          if (decision) {
+          if (decision && permissions) {
             if (foreground)
               console.error(
                 `taube: permission pending. Run: taube sessions permissions ${record.id}`,
@@ -858,7 +893,11 @@ async function runAdapter(
     );
     await saving;
     const agentName = session.agentInfo?.name;
-    if (permissions && !claudeShellInput && typeof agentName === "string")
+    if (
+      (permissions || hasCommandAllowances) &&
+      !claudeShellInput &&
+      typeof agentName === "string"
+    )
       claudeShellInput = await agentInfoHasQuirk(agentName, shellInputQuirk);
     if (finished || signal.aborted || permissionDenied) return;
     record.restoringSelection = restoringSelection;
@@ -1013,7 +1052,7 @@ async function runAdapter(
     return {
       status: "failed",
       exitCode: 1,
-      error: `${reason}${tool ? ` Tool: ${tool}.` : ""}`,
+      error: `${reason}${tool ? ` Tool: ${tool}.` : ""}${rejection ? "" : " Use --allow KIND[:PATTERN] or --permission-mode caller."}`,
       failure: {
         code: rejection ? "permission_rejected" : "permission_required",
         ...permissionFailure,

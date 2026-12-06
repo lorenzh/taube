@@ -686,12 +686,16 @@ test("resume of a legacy record accepts the loaded selection", async () => {
 }, 30_000);
 
 test.each(["--session", "--alias", "resume", "continue"])(
-  "%s inherits the source permission mode and records an explicit override",
+  "%s inherits permission mode and allowances and records explicit overrides",
   async (form) => {
     if (form === "continue") await configure("fail-turn");
     const source = await dispatch(
       "--permission-mode",
       "caller",
+      "--allow",
+      "read",
+      "--allow",
+      "execute:node --test*",
       ...(form === "--alias" ? ["--alias", "review"] : []),
     );
     const status = form === "continue" ? "failed" : "completed";
@@ -714,6 +718,8 @@ test.each(["--session", "--alias", "resume", "continue"])(
       inherited.sessionId,
       "--permission-mode",
       "deny",
+      "--allow",
+      "edit",
     );
     expect(inherited.status).toBe(status);
     expect(overridden.status).toBe(status);
@@ -727,7 +733,11 @@ test.each(["--session", "--alias", "resume", "continue"])(
     ]) {
       expect(
         sessions.find((entry: SessionRecord) => entry.id === run.sessionId),
-      ).toMatchObject({ permissionMode: mode });
+      ).toMatchObject({
+        permissionMode: mode,
+        allowances:
+          mode === "deny" ? ["edit"] : ["read", "execute:node --test*"],
+      });
       expect(run.resumedFromSessionId).toBe(parent);
     }
   },
@@ -759,6 +769,19 @@ test("continue can answer a permission request after a caller-mode failure", asy
     return requests[0].requestId as string;
   }
   const first = await pendingPermission(initialId);
+  const changedAllow = await start([
+    "dispatch",
+    "--session",
+    initialId,
+    "--allow",
+    "execute",
+    "--prompt",
+    "queued",
+  ]).result;
+  expect(changedAllow.code).toBe(1);
+  expect(changedAllow.err).toContain(
+    "Cannot change --allow for a running session.",
+  );
   const conflicting = await start([
     "dispatch",
     "--session",
@@ -1731,7 +1754,7 @@ test("follow-ups reject new-conversation options and alias with request ID", asy
       ]).result;
       expect(result.code).toBe(1);
       expect(result.err.trim()).toBe(
-        "taube: A follow-up accepts --prompt, --prompt-file, --output, --permission-mode, --dispatcher, --detach and --request-id. --cwd, --model, --effort and --accept-edits apply only to a new conversation.",
+        "taube: A follow-up accepts --prompt, --prompt-file, --output, --permission-mode, --dispatcher, --detach, --request-id and --allow. --cwd, --model, --effort and --accept-edits apply only to a new conversation.",
       );
     }
   }

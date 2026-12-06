@@ -64,6 +64,7 @@ export interface SessionRecord extends Partial<DispatcherLocation> {
   requestIdScope?: "caller-project";
   resumedFromSessionId?: string;
   permissionMode?: PermissionMode;
+  allowances?: string[];
   permissionPending?: true;
   acpSessionId: string | null;
   selection: Selection;
@@ -291,6 +292,7 @@ export async function startSession(
     requestIdScope,
     resumedFromSessionId,
     permissionMode = "deny",
+    allowances = [],
     selection = initialSelection(),
     caller = unknownCaller,
     dispatcherCwd,
@@ -303,6 +305,7 @@ export async function startSession(
     requestIdScope?: SessionRecord["requestIdScope"];
     resumedFromSessionId?: string;
     permissionMode?: PermissionMode;
+    allowances?: string[];
     selection?: Selection;
   } = {},
 ) {
@@ -327,6 +330,7 @@ export async function startSession(
     requestIdScope,
     resumedFromSessionId,
     permissionMode,
+    allowances,
     acpSessionId: null,
     selection,
     target,

@@ -10,7 +10,11 @@ import {
 } from "./caller.ts";
 import type { DirectOptions } from "./direct-session.ts";
 import { taubeHome } from "./home.ts";
-import { parsePermissionMode, permissionModeOptions } from "./permission.ts";
+import {
+  parseAllowances,
+  parsePermissionMode,
+  permissionModeOptions,
+} from "./permission.ts";
 import { promptSource } from "./prompt.ts";
 import {
   editRegistry,
@@ -38,7 +42,8 @@ const fallbackUsage = `[${callerPair}]`;
 const readScopeUsage = `[--dispatcher ID | --mine | --all | ${callerPair}]`;
 const waitOptionsUsage =
   "[--any] [--exact] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result]";
-const permissionModeUsage = "[--permission-mode deny|caller]";
+const permissionModeUsage =
+  "[--permission-mode deny|caller] [--allow KIND[:PATTERN]]";
 const help = `Usage:
   taube --version
   taube --print-home
@@ -108,6 +113,7 @@ Partial turns and unanswered permission requests exit nonzero.
   --models        Query the selected adapters for models, efforts and other ACP session options in DIR.
   --model ID      Select a model advertised by the adapter.
   --effort LEVEL  Select an advertised reasoning effort for the target.
+  --allow KIND[:PATTERN]  Allow a tool kind or execute command pattern (repeatable).
   --permission-mode MODE  Cancel ACP permission requests (deny) or wait up to 60s for the caller (caller).
                    Follow-ups inherit the source run's recorded mode. Defaults to deny without a recorded mode.
                    Override when starting a new run. Queued prompts use the running session's mode.
@@ -384,6 +390,7 @@ async function main([command, targetId, ...args]: string[]) {
     model,
     effort,
   } = settings;
+  const allowances = parseAllowances(settings.allow);
   const permissionMode = parsePermissionMode(settings["permission-mode"]);
   const selectors = tokens.filter(
     (token) =>
@@ -425,7 +432,7 @@ async function main([command, targetId, ...args]: string[]) {
       acceptEdits
     )
       throw new Error(
-        "A follow-up accepts --prompt, --prompt-file, --output, --permission-mode, --dispatcher, --detach and --request-id. --cwd, --model, --effort and --accept-edits apply only to a new conversation.",
+        "A follow-up accepts --prompt, --prompt-file, --output, --permission-mode, --dispatcher, --detach, --request-id and --allow. --cwd, --model, --effort and --accept-edits apply only to a new conversation.",
       );
     if (
       known &&
@@ -442,6 +449,7 @@ async function main([command, targetId, ...args]: string[]) {
       {
         target,
         byAlias: known !== undefined,
+        allowances,
         permissionMode,
         requestId,
         detachedEntry,
@@ -457,6 +465,7 @@ async function main([command, targetId, ...args]: string[]) {
     model,
     effort,
     acceptEdits,
+    allowances,
     permissionMode,
     requestId: alias ?? requestId,
     requestIdScope: alias === undefined ? undefined : "caller-project",
