@@ -448,6 +448,37 @@ test("watch follows a late journal across partial UTF-8 records and drains a nam
   expect(await done).toEqual(ok);
 }, 10_000);
 
+test("watch prints the final snapshot once when the session finishes unchanged", async () => {
+  const session = await startSession("grok", ".", "owner");
+  await mkdir(directory(), { recursive: true });
+  await writeFile(journal(session.id), ndjson(start(1, "live")));
+  const { lines, done, next } = run(["turns", session.id, "--watch"]);
+  expect((await next()).turns[0].status).toBe("running");
+  await appendFile(journal(session.id), ndjson(text(1, "done"), end(1)));
+  expect((await next()).turns).toEqual([
+    expect.objectContaining({ response: "done", status: "completed" }),
+  ]);
+  await session.finish("completed", 0);
+  expect((await lines.next()).done).toBe(true);
+  expect(await done).toEqual(ok);
+}, 10_000);
+
+test("watch of a finished session prints one snapshot", async () => {
+  const session = await startSession("grok", ".", "owner");
+  await mkdir(directory(), { recursive: true });
+  await writeFile(
+    journal(session.id),
+    ndjson(start(1, "live"), text(1, "done"), end(1)),
+  );
+  await session.finish("completed", 0);
+  const result = await once(["turns", session.id, "--watch"]);
+  expect(result.status).toEqual(ok);
+  expect(result.out.split("\n")).toHaveLength(1);
+  expect(JSON.parse(result.out).turns).toEqual([
+    expect.objectContaining({ response: "done", status: "completed" }),
+  ]);
+});
+
 test("watch notices owner death with no journal or status write", async () => {
   const id = randomUUID();
   const owner = Bun.spawn(
