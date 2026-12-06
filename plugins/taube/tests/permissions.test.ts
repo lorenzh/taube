@@ -310,6 +310,87 @@ for (const scenario of [
   });
 }
 
+test("the pane labels options by kind when an option ID is cancel", async ($, on) => {
+  // Codex offers its one-time refusal under the option ID "cancel".
+  const options = [
+    { optionId: "allow", kind: "allow_once" },
+    { optionId: "allow-always", kind: "allow_always" },
+    { optionId: "cancel", kind: "reject_once" },
+    { optionId: "reject-always", kind: "reject_always" },
+  ];
+  const commands: string[] = [];
+  let log: (text: string) => void = () => {};
+  const logged = new Promise<string>((resolve) => {
+    log = resolve;
+  });
+  on("session.id", () => ({ value: caller }));
+  on("session.cwd", () => ({ value: cwd }));
+  on("session.surfaces", () => ({ value: ["terminal"] }));
+  on("state.get", { plugin: "engine", key: "mode" }, () => ({
+    value: { value: "default", version: 1 },
+  }));
+  on("settings.read", () => ({ value: {} }));
+  on("tool.check", { tool: "Bash" }, () => ({ decision: "allow" }));
+  on("ui.open", () => ({ value: { isPlaced: true } }));
+  on("ui.log", (_$, e) => {
+    log(e.text);
+    return { value: undefined };
+  });
+  on("agent.call", (_$, e) => {
+    if (e.tool !== "Bash") throw new Error("unexpected tool");
+    commands.push(String(e.input.command));
+    return {
+      value: {
+        result: {
+          stdout:
+            commands.length === 1
+              ? JSON.stringify({
+                  requests: [
+                    {
+                      requestId,
+                      toolKind: "execute",
+                      description: `Run command (execute)\nCommand: ${push}\nDirectory: ${cwd}`,
+                      toolTitle: "Run command",
+                      options,
+                      action: { command: push, cwd },
+                    },
+                  ],
+                })
+              : '{"accepted":true}',
+        },
+      },
+    };
+  });
+  await $.command.run({
+    command: "taube-permissions",
+    origin: { kind: "composer" },
+    presentation: { isFullscreen: true, columns: 100 },
+    args: `${session} ${dispatcher}`,
+  });
+  const ui = await $.ui.mount(pane);
+  const own = await ui.find({ key: `cancel-${requestId}` });
+  expect(own?.props.label).toBe("Cancel dispatch");
+  expect((await ui.find({ key: `${requestId}:allow` }))?.props.label).toBe(
+    "Allow once (option ID: allow)",
+  );
+  const refusal = await ui.find({ key: `${requestId}:cancel` });
+  expect(refusal?.props.label).toBe("Reject once (option ID: cancel)");
+  for (const unavailable of [
+    "Allow always (option ID: allow-always, unavailable in this relay)",
+    "Reject always (option ID: reject-always, unavailable in this relay)",
+  ])
+    expect(await ui.find({ text: unavailable })).toBeDefined();
+  expect(await ui.find({ key: `${requestId}:allow-always` })).toBeUndefined();
+  expect(await ui.find({ key: `${requestId}:reject-always` })).toBeUndefined();
+  await ui.press({ key: `${requestId}:cancel` });
+  expect(await logged).toMatch(/accepted the refusal/);
+  await ui.unmount();
+  expect(commands).toEqual([
+    list,
+    `taube sessions permission ${session} ${requestId} --option cancel ${scope}`,
+  ]);
+});
+
 test("a headless caller cannot open or answer a request", async ($, on) => {
   on("session.surfaces", () => ({ value: [] }));
   const answer = await $.command.run({
