@@ -20,7 +20,11 @@ export function parsePermissionMode(
   return mode;
 }
 
-type ToolSummary = { toolKind?: ToolKind; toolTitle?: string };
+type ToolSummary = {
+  toolKind?: ToolKind;
+  toolTitle?: string;
+  toolName?: string;
+};
 export type DispatchFailure =
   | ({
       code: "permission_required" | "permission_rejected";
@@ -78,10 +82,30 @@ function summarize(call: ToolCallUpdate, previous?: ToolSummary): ToolSummary {
   return summary;
 }
 
+// undefined means no name was supplied; null remembers an invalid name
+// without retaining the adapter's untrusted text.
+function toolName(call: ToolCallUpdate, previous?: string | null) {
+  const meta = call._meta?.claudeCode;
+  const name =
+    call.name ??
+    (meta && typeof meta === "object" && "toolName" in meta
+      ? meta.toolName
+      : undefined);
+  if (name == null) return previous;
+  return typeof name === "string" &&
+    /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/.test(name)
+    ? name
+    : null;
+}
+
 export class PermissionTools {
   private calls = new Map<
     string,
-    { summary: ToolSummary; presentation?: PermissionPresentation }
+    {
+      summary: ToolSummary;
+      toolName?: string | null;
+      presentation?: PermissionPresentation;
+    }
   >();
 
   private readonly capturePresentation: boolean;
@@ -102,8 +126,7 @@ export class PermissionTools {
 
   update(sessionId: string, call: ToolCallUpdate) {
     const key = this.key(sessionId, call);
-    if (!key) return;
-    const previous = this.calls.get(key);
+    const previous = key ? this.calls.get(key) : undefined;
     const summary = summarize(call, previous?.summary);
     const presentation = !this.capturePresentation
       ? undefined
@@ -112,17 +135,24 @@ export class PermissionTools {
           summary.toolKind ?? "other",
           previous?.presentation,
         );
+    const tracked = {
+      summary,
+      presentation,
+      toolName: toolName(call, previous?.toolName),
+    };
+    if (!key) return tracked;
     this.calls.delete(key);
     if (this.calls.size >= 128) {
       const oldest = this.calls.keys().next();
       if (!oldest.done) this.calls.delete(oldest.value);
     }
-    this.calls.set(key, { summary, presentation });
+    this.calls.set(key, tracked);
+    return tracked;
   }
 
   denied(sessionId: string, call: ToolCallUpdate): ToolSummary {
-    const key = this.key(sessionId, call);
-    return summarize(call, key ? this.calls.get(key)?.summary : undefined);
+    const { summary, toolName } = this.update(sessionId, call);
+    return typeof toolName === "string" ? { ...summary, toolName } : summary;
   }
 
   describe(sessionId: string, call: ToolCallUpdate, kind: ToolKind) {

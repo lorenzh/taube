@@ -246,10 +246,18 @@ for await (const line of createInterface({ input: process.stdin })) {
         }
         if (permissionError) {
           for (const [peer, toolCallId, fields] of [
-            [sessionId, "write", { kind: "edit", title: "Edit" }],
-            [sessionId, "write", { title: detail.title }],
-            [sessionId, "other", { title: "Read", kind: "read" }],
-            ["foreign", "write", { title: "Bash", kind: "execute" }],
+            [
+              sessionId,
+              "write",
+              { name: "Bash", kind: "execute", title: "echo PRIVATE_COMMAND" },
+            ],
+            [sessionId, "write", { title: "echo PRIVATE_COMMAND" }],
+            [sessionId, "other", { name: "Read", title: "Read", kind: "read" }],
+            [
+              "foreign",
+              "write",
+              { name: "Write", title: "Write", kind: "edit" },
+            ],
           ] as const) {
             send({
               method: "session/update",

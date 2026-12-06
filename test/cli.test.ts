@@ -330,7 +330,7 @@ describe("dispatch", () => {
     expect(err).not.toContain("PRIVATE");
   });
   test.each(["foreground", "detached"])(
-    "%s Claude dispatch still cancels interactive requests in acceptEdits mode",
+    "%s Claude Bash failure records the earlier tool name and omits the command",
     async (mode) => {
       const requestId = `permission-${mode}`;
       const run = await runCli([
@@ -346,8 +346,8 @@ describe("dispatch", () => {
       ]);
       const failure = {
         code: "permission_required",
-        toolKind: "edit",
-        toolTitle: "Write file",
+        toolKind: "execute",
+        toolName: "Bash",
         acpErrorCode: -32042,
       };
       const expected = {
