@@ -500,7 +500,7 @@ taube sessions permission "$session_id" "$request_id" --cancel
 
 Taube supports ACP’s once and always options for both allow and reject. A request can offer up to 12 unique option IDs. Each ID must start with an ASCII letter or digit. The remaining characters can also include dots, colons, underscores and hyphens. The maximum length is 96 characters. Taube cancels unsupported requests.
 
-A successful decision prints `{"accepted":true}`. Each request accepts one decision and expires after 60 seconds. Using `--cancel` or letting the request expire fails the dispatch with `permission_required`. If the caller gets no receipt, delivery is uncertain. Check the pending list and dispatch status before acting again.
+A successful decision prints `{"accepted":true}`. Each request accepts one decision and expires after 60 seconds. Its pending-list entry includes `expiresAt`, the UTC expiry time in ISO 8601 format. Using `--cancel` or letting the request expire fails the dispatch with `permission_required`. If the caller gets no receipt, delivery is uncertain. Check the pending list and dispatch status before acting again.
 
 If the caller selects a `reject_once` or `reject_always` option and the adapter ends that turn with `cancelled`, Taube records `failed` with exit code 1, `failure.code: "permission_rejected"`, and any available `failure.toolKind`, `failure.toolTitle`, and `failure.toolName`. If the adapter continues the turn, it can finish normally. An explicit `taube sessions stop` records `interrupted` with exit code 130.
 

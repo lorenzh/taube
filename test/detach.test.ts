@@ -535,6 +535,56 @@ test("detached stop leaves registration successful and wait reports exit 130", a
   }
 }, 45_000);
 
+test("overlapping permissions retain their expiry and clear the marker after the last decision", async () => {
+  await adapter(peer);
+  const started = Date.now();
+  const { sessionId } = await json([
+    ...dispatch,
+    "--permission-mode",
+    "caller",
+    "--prompt",
+    "overlapping permissions",
+  ]);
+  const list = ["sessions", "permissions", sessionId];
+  const turns = ["sessions", "turns", sessionId];
+  const allow = (id: string) =>
+    json(["sessions", "permission", sessionId, id, "--option", "allow_once"]);
+  try {
+    const {
+      requests: [first],
+    } = await json([...list, "--wait"]);
+    const checkExpiry = (entry: { expiresAt: string }, since: number) => {
+      const ms = Date.parse(entry.expiresAt);
+      expect(new Date(ms).toISOString()).toBe(entry.expiresAt);
+      expect(ms).toBeGreaterThanOrEqual(since + 60_000);
+      expect(ms).toBeLessThanOrEqual(Date.now() + 60_000);
+    };
+    checkExpiry(first, started);
+    expect((await json(turns)).permissionPending).toBe(true);
+    const secondStarted = Date.now();
+    await writeFile(join(project, "second-request"), "");
+    let requests = (await json(list)).requests;
+    while (requests.length < 2 && Date.now() < secondStarted + 5000) {
+      await delay(20);
+      requests = (await json(list)).requests;
+    }
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toEqual(first);
+    const second = requests[1];
+    checkExpiry(second, secondStarted);
+    await allow(first.requestId);
+    expect(await json(list)).toEqual({ requests: [second] });
+    expect((await json(turns)).permissionPending).toBe(true);
+    await allow(second.requestId);
+    expect(await json(list)).toEqual({ requests: [] });
+    expect(await json(turns)).not.toHaveProperty("permissionPending");
+  } finally {
+    await writeFile(join(project, "finish-turn"), "");
+    await writeFile(join(project, "second-request"), "");
+    await run(["sessions", "wait", sessionId, "--timeout-ms", "5000"]);
+  }
+}, 20_000);
+
 test.each(["allow_once", "deny", "cancel", "abort"])(
   "caller permission %s on a registered synthetic dispatch",
   async (decision) => {
@@ -551,6 +601,7 @@ test.each(["allow_once", "deny", "cancel", "abort"])(
     expect(requests).toEqual([
       {
         requestId: expect.any(String),
+        expiresAt: expect.any(String),
         toolKind: "edit",
         toolTitle: "Apply patch",
         description: `Apply patch (edit)\nPaths: ${join(project, "fixture.txt")}`,

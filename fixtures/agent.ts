@@ -151,6 +151,7 @@ for await (const line of createInterface({ input: process.stdin })) {
               : undefined;
       const unknown = instruction === "unknown permission";
       const write =
+        instruction === "overlapping permissions" ||
         instruction === "write permission" ||
         instruction === "caller permission" ||
         cancelOnRejection ||
@@ -274,8 +275,11 @@ for await (const line of createInterface({ input: process.stdin })) {
             });
           }
         }
-        send({
-          id: "permit",
+        const permissionRequest = {
+          id:
+            instruction === "overlapping permissions"
+              ? "first-permit"
+              : "permit",
           method: "session/request_permission",
           params: {
             sessionId,
@@ -310,7 +314,24 @@ for await (const line of createInterface({ input: process.stdin })) {
                 : []),
             ],
           },
-        });
+        };
+        send(permissionRequest);
+        if (instruction === "overlapping permissions") {
+          while (!existsSync("second-request")) await delay(10);
+          send({
+            ...permissionRequest,
+            id: "second-permit",
+            params: {
+              ...permissionRequest.params,
+              toolCall: {
+                ...permissionRequest.params.toolCall,
+                toolCallId: "second",
+              },
+            },
+          });
+          while (!existsSync("finish-turn")) await delay(10);
+          send({ id, result: { stopReason: "end_turn" } });
+        }
         if (instruction === "finish pending push") {
           while (!existsSync("finish-turn")) await delay(10);
           send({ id, result: { stopReason: "end_turn" } });

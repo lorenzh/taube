@@ -53,6 +53,28 @@ test("a watcher observes new sessions and pending changes between reads", async 
   expect((await pending).done).toBe(true);
 });
 
+test("watch emits status when permissionPending is set and cleared", async () => {
+  const mine = await startSession("codex", home, "mine");
+  const events = watchSessions({ dispatcher: "mine", signal: abort.signal });
+  try {
+    expect((await events.next()).value).toMatchObject({ type: "snapshot" });
+    await mine.setPermissionPending(true);
+    expect((await events.next()).value).toMatchObject({
+      type: "status",
+      session: { id: mine.id, status: "running", permissionPending: true },
+    });
+    await mine.setPermissionPending(false);
+    const cleared = (await events.next()).value;
+    expect(cleared).toMatchObject({
+      type: "status",
+      session: { id: mine.id, status: "running" },
+    });
+    expect(cleared).not.toHaveProperty("session.permissionPending");
+  } finally {
+    await events.return();
+  }
+});
+
 test("watch polls a readable store when it cannot register for notifications", async () => {
   const mine = await startSession("grok", ".", "mine");
   const denied = spyOn(fs, "watch").mockImplementation(() => {

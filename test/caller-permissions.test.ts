@@ -17,6 +17,7 @@ const presentation = {
 } as const;
 
 test("unanswered permission expires and rejects late selection", async () => {
+  const start = Date.now();
   const broker = new CallerPermissions(100);
   const pending = broker.request(
     presentation,
@@ -24,7 +25,8 @@ test("unanswered permission expires and rejects late selection", async () => {
     new AbortController().signal,
   );
   const [entry] = broker.handle({ action: "list" })?.requests ?? [];
-  expect(entry).toBeDefined();
+  expect(Date.parse(entry.expiresAt)).toBeGreaterThanOrEqual(start + 100);
+  expect(Date.parse(entry.expiresAt)).toBeLessThanOrEqual(Date.now() + 100);
   expect(await pending).toBeUndefined();
   expect(
     broker.handle({
@@ -147,6 +149,8 @@ test("a full permission queue fits in one datagram with actions and default desc
   try {
     const result = broker.handle({ action: "list-actions" });
     expect(result?.requests).toHaveLength(12);
+    for (const entry of result?.requests ?? [])
+      expect(new Date(entry.expiresAt).toISOString()).toBe(entry.expiresAt);
     expect(result?.requests?.[0].description).toContain(
       "[truncated]\nDirectory: /repo",
     );
