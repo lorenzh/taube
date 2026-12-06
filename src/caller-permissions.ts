@@ -170,23 +170,26 @@ function inputObject(raw: unknown) {
 // Keep generic inputs legible without copying large or deeply nested payloads.
 const sensitiveKey =
   /(?:password|passwd|secret|token|credential|api[-_]?key|authorization|(?:^|[-_])(?:auth|pat)(?:$|[-_])|cookie|private[-_]?key)/iu;
-function sensitiveFlag(value: unknown) {
+function sensitiveFlag(value: string) {
   return (
-    typeof value === "string" &&
-    value.startsWith("--") &&
-    sensitiveKey.test(value.slice(2).split("=", 1)[0])
+    value.startsWith("--") && sensitiveKey.test(value.slice(2).split("=", 1)[0])
   );
 }
 
+function takesSensitiveValue(flag: unknown) {
+  return typeof flag === "string" && !flag.includes("=") && sensitiveFlag(flag);
+}
+
+function redactInlineFlag(value: string) {
+  const equals = value.indexOf("=");
+  return equals !== -1 && sensitiveFlag(value)
+    ? `${value.slice(0, equals)}=[redacted]`
+    : value;
+}
+
 function previewInput(value: unknown, depth = 0): string {
-  if (typeof value === "string") {
-    const equals = value.indexOf("=");
-    const text =
-      equals !== -1 && sensitiveFlag(value)
-        ? `${value.slice(0, equals)}=[redacted]`
-        : value;
-    return JSON.stringify(boundedText(text, 160));
-  }
+  if (typeof value === "string")
+    return JSON.stringify(boundedText(redactInlineFlag(value), 160));
   if (!value || typeof value !== "object") return String(value);
   if (depth >= 4) return truncation.trimStart();
   const array = Array.isArray(value);
@@ -195,8 +198,7 @@ function previewInput(value: unknown, depth = 0): string {
     .slice(0, 6)
     .map(([key, item], index) =>
       array
-        ? sensitiveFlag(value[index - 1]) &&
-          !String(value[index - 1]).includes("=")
+        ? takesSensitiveValue(value[index - 1])
           ? '"[redacted]"'
           : previewInput(item, depth + 1)
         : `${JSON.stringify(boundedText(key, 80))}: ${sensitiveKey.test(key) ? '"[redacted]"' : previewInput(item, depth + 1)}`,
@@ -205,13 +207,29 @@ function previewInput(value: unknown, depth = 0): string {
   return array ? `[${items.join(", ")}]` : `{${items.join(", ")}}`;
 }
 
+function displayCommand(command: unknown) {
+  if (typeof command === "string") return command.trim() ? command : undefined;
+  if (!Array.isArray(command) || !command.length) return;
+
+  const words: string[] = [];
+  for (const [index, argument] of command.entries()) {
+    if (typeof argument !== "string") return;
+    const word = takesSensitiveValue(command[index - 1])
+      ? "[redacted]"
+      : redactInlineFlag(argument);
+    words.push(
+      word && !/[^A-Za-z0-9_./:=@%+,-]/u.test(word)
+        ? word
+        : `'${word.replaceAll("'", "'\\''")}'`,
+    );
+  }
+  return words.join(" ");
+}
+
 function permissionSubject(call: ToolCallUpdate, kind: ToolKind) {
   const input = inputObject(call.rawInput);
-  if (
-    kind === "execute" &&
-    typeof input?.command === "string" &&
-    input.command.trim()
-  ) {
+  const command = kind === "execute" && displayCommand(input?.command);
+  if (input && command) {
     const directory =
       typeof input.cwd === "string" && input.cwd.trim()
         ? boundedText(escapeControls(input.cwd), 205)
@@ -219,7 +237,7 @@ function permissionSubject(call: ToolCallUpdate, kind: ToolKind) {
     const { cwd, description, command_description, ...extra } = input;
     delete extra.command;
     const extraInput = Object.keys(extra).length > 0;
-    const subject = `Command: ${boundedText(escapeControls(input.command), extraInput ? 250 : 550)}\nDirectory: ${directory}`;
+    const subject = `Command: ${boundedText(escapeControls(command), extraInput ? 250 : 550)}\nDirectory: ${directory}`;
     return extraInput
       ? `${subject}\nInput: ${boundedText(escapeControls(previewInput(extra)), 300)}`
       : subject;
