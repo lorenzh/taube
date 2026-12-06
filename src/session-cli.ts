@@ -9,6 +9,7 @@ import {
   type ResolvedCaller,
   resolveCaller,
 } from "./caller.ts";
+import type { DirectOptions } from "./direct-session.ts";
 import { taubeChildEnv } from "./home.ts";
 import {
   type PermissionMode,
@@ -176,14 +177,38 @@ async function resolveSession(
   return session;
 }
 
+export async function runDispatch(
+  target: Target,
+  options: DirectOptions,
+  detachedEntry?: string,
+) {
+  if (detachedEntry) {
+    const { dispatchDetached } = await import("./detach.ts");
+    return dispatchDetached(detachedEntry, target, options);
+  }
+  const { runDirectAcp } = await import("./direct-acp.ts");
+  return runDirectAcp(target, options);
+}
+
+type FollowUpOptions = {
+  target?: Target;
+  permissionMode?: PermissionMode;
+  requestId?: string;
+  detachedEntry?: string;
+};
+
 async function runResumedSession(
   source: SessionRecord,
   prompt: ReturnType<typeof promptSource>,
   output: "text" | "json",
   dispatcher: string | null,
   provenance: DispatchProvenance,
-  permissionMode?: PermissionMode,
-  selectedTarget?: Target,
+  {
+    permissionMode,
+    target: selectedTarget,
+    requestId,
+    detachedEntry,
+  }: FollowUpOptions,
 ) {
   if (source.status === "running")
     throw new Error("Cannot resume a running session.");
@@ -219,29 +244,33 @@ async function runResumedSession(
     };
   }
   if (!target) throw new Error(`Unknown source target: ${source.target}.`);
-  const { runDirectAcp } = await import("./direct-acp.ts");
   const goal = source.restoreFailed
     ? source.selection.requested
     : source.selection?.confirmed;
-  return runDirectAcp(target, {
-    ...prompt,
-    output,
-    cwd: source.cwd,
-    dispatcher,
-    model: goal?.model ?? undefined,
-    effort: goal?.effort ?? undefined,
-    permissionMode: permissionMode ?? source.permissionMode,
-    ...provenance,
-    resume: {
-      sourceId: source.id,
-      sourceTarget: source.target,
-      sourceSelection: source.selection,
-      selectionConfigIds: source.selectionConfigIds,
-      acpSessionId: source.acpSessionId,
-      sourceStatus: source.status,
-      launcher: source.launcher,
+  return runDispatch(
+    target,
+    {
+      requestId,
+      ...prompt,
+      output,
+      cwd: source.cwd,
+      dispatcher,
+      model: goal?.model ?? undefined,
+      effort: goal?.effort ?? undefined,
+      permissionMode: permissionMode ?? source.permissionMode,
+      ...provenance,
+      resume: {
+        sourceId: source.id,
+        sourceTarget: source.target,
+        sourceSelection: source.selection,
+        selectionConfigIds: source.selectionConfigIds,
+        acpSessionId: source.acpSessionId,
+        sourceStatus: source.status,
+        launcher: source.launcher,
+      },
     },
-  });
+    detachedEntry,
+  );
 }
 
 function latestFollowUpSource(
@@ -422,13 +451,10 @@ export async function dispatchToSession(
   output: "text" | "json",
   dispatcher: string | null,
   provenance: DispatchProvenance,
-  {
-    target,
-    byAlias,
-    permissionMode,
-  }: { target?: Target; byAlias: boolean; permissionMode?: PermissionMode },
+  options: FollowUpOptions & { byAlias: boolean },
 ) {
   try {
+    const { target, byAlias, permissionMode, requestId } = options;
     if (dispatcher === null && !byAlias)
       throw new Error(
         "Could not identify the current dispatcher. Use --dispatcher ID.",
@@ -460,6 +486,10 @@ export async function dispatchToSession(
       aliasScope,
     );
     if (source.status === "running") {
+      if (requestId !== undefined)
+        throw new Error(
+          `A queued follow-up cannot claim --request-id. Use sessions wait ${source.id} to collect this run.`,
+        );
       if (
         permissionMode !== undefined &&
         permissionMode !== (source.permissionMode ?? "deny")
@@ -494,8 +524,7 @@ export async function dispatchToSession(
       output,
       dispatcher,
       provenance,
-      permissionMode,
-      target,
+      options,
     );
   } catch (error) {
     if (output === "json") printPreflightFailure(error);
@@ -572,7 +601,7 @@ async function resumeSession(
       output,
       dispatcher,
       await dispatchProvenance(caller),
-      permissionMode,
+      { permissionMode },
     );
   } catch (error) {
     if (output === "json") printPreflightFailure(error);

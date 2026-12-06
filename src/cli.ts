@@ -23,6 +23,7 @@ import {
   dispatchToSession,
   findDispatchAlias,
   printPreflightFailure,
+  runDispatch,
   showSessions,
 } from "./session-cli.ts";
 import {
@@ -66,8 +67,8 @@ const help = `Usage:
   taube sessions continue (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}
   taube sessions stop (ID | --request-id NAME | --alias NAME) [--dispatcher ID | --mine | --all] [${callerPair}]
   taube sessions compact (ID | --request-id NAME) [--dispatcher ID | --mine | --all]
-  taube dispatch --session ID [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}
-  taube dispatch [<target>] --alias NAME [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}
+  taube dispatch --session ID [--detach] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}
+  taube dispatch [<target>] --alias NAME [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}
   taube dispatch <target> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] ${permissionModeUsage} [--cwd DIR] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}
 
 surfaces lists local targets and their last known authentication status.
@@ -414,18 +415,17 @@ async function main([command, targetId, ...args]: string[]) {
     alias === undefined
       ? undefined
       : await findDispatchAlias(alias, provenance);
+  const detachedEntry = detach ? import.meta.url : undefined;
   const followUpId = session ?? known?.id;
   if (followUpId !== undefined) {
     if (
-      detach ||
       cwd !== undefined ||
       model !== undefined ||
       effort !== undefined ||
-      acceptEdits ||
-      requestId !== undefined
+      acceptEdits
     )
       throw new Error(
-        "Use launch options only when starting a new conversation.",
+        "A follow-up accepts --prompt, --prompt-file, --output, --permission-mode, --dispatcher, --detach and --request-id. --cwd, --model, --effort and --accept-edits apply only to a new conversation.",
       );
     if (
       known &&
@@ -439,7 +439,13 @@ async function main([command, targetId, ...args]: string[]) {
       output,
       known ? known.dispatcher : dispatcher,
       provenance,
-      { target, byAlias: known !== undefined, permissionMode },
+      {
+        target,
+        byAlias: known !== undefined,
+        permissionMode,
+        requestId,
+        detachedEntry,
+      },
     );
   }
   if (!target)
@@ -459,12 +465,7 @@ async function main([command, targetId, ...args]: string[]) {
     dispatcher,
     ...provenance,
   };
-  if (detach) {
-    const { dispatchDetached } = await import("./detach.ts");
-    return dispatchDetached(import.meta.url, target, dispatch);
-  }
-  const { runDirectAcp } = await import("./direct-acp.ts");
-  return runDirectAcp(target, dispatch);
+  return runDispatch(target, dispatch, detachedEntry);
 }
 
 try {

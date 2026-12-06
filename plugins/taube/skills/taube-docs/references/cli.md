@@ -61,17 +61,24 @@ An alias belongs to the calling harness, its conversation ID, and the project
 root recorded at invocation. Outside Git, Taube uses the invocation directory.
 Supply a target when the alias is new. Choose either `--alias` or `--session`.
 For a follow-up, Taube keeps the target and working directory of the existing
-conversation and uses its latest linked run. A follow-up to an existing
-conversation rejects launch options: `--detach`, `--cwd`, `--model`,
-`--effort`, `--accept-edits` and `--request-id`.
-Use those options only when starting a new conversation. `--permission-mode`
-overrides the inherited mode when the follow-up starts a new run.
+conversation and uses its latest linked run. Use `--cwd`, `--model`,
+`--effort`, and `--accept-edits` only when starting a new conversation.
+`--permission-mode` overrides the inherited mode when a follow-up starts a new run.
 
-A running adapter returns a JSON queue receipt with `status: "queued"`.
-The receipt confirms queuing. Use `taube sessions turns --alias review` to check delivery and read
-the response for this alias. If the run has finished, Taube loads its ACP conversation and
-returns text or a JSON result in the requested format. If the queue receipt is
-lost and delivery is unknown, Taube reports the error and stops the attempt.
+For a finished run, `taube dispatch --session ID --detach --request-id NAME`
+loads the ACP conversation in a background worker. Its registration receipt
+contains the new `sessionId` and the source run's `resumedFromSessionId`.
+Collect the result with `taube sessions wait --request-id NAME --include-result`.
+You can also give a foreground follow-up a request ID. For alias follow-ups,
+use `dispatch --alias NAME --detach` and collect several with
+`sessions wait --alias A --alias B --include-result`. An alias already names
+the conversation and cannot be combined with `--request-id` on dispatch.
+
+A running adapter returns a queue receipt with `status: "queued"`, even with
+`--detach`. A queued message has no run record, so omit `--request-id` and use
+`taube sessions wait ID` to collect the run. Check message delivery with
+`sessions turns`. If the queue receipt is lost and delivery is unknown, Taube
+reports the error and stops the attempt.
 
 Use `--alias NAME` with `sessions turns`, `wait`, `stop`, `send`, or
 `watch` to select the latest linked run. The same caller and project rules

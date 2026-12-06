@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { openSessionChannel } from "../src/session-channel.ts";
 import { type SessionRecord, sessionRecordName } from "../src/sessions.ts";
 import { noCaller } from "./fixtures/caller-env.ts";
 import { useCliTestTimeout } from "./fixtures/timeouts.ts";
@@ -1321,9 +1322,13 @@ test("dispatch creates a missing alias and follows its latest native run", async
     resumedFromSessionId: initial.sessionId,
     acpSessionId: initial.acpSessionId,
   });
-  const third = await followUp(["--session", initial.sessionId], "third");
+  const third = await followUp(
+    ["--session", initial.sessionId, "--request-id", "third-turn"],
+    "third",
+  );
   expect(third).toMatchObject({
     status: "completed",
+    requestId: "third-turn",
     resumedFromSessionId: resumed.sessionId,
     acpSessionId: initial.acpSessionId,
   });
@@ -1621,3 +1626,187 @@ test("configured adapter advertising only session/resume handles a scoped follow
     "session/prompt",
   ]);
 }, 15000);
+
+test.each(["--request-id", "--alias"])(
+  "one wait collects two detached follow-ups by %s",
+  async (selector) => {
+    await configure("unique");
+    const names = ["alpha", "beta"];
+    const receipts = await Promise.all(
+      names.map(async (name) => {
+        const byAlias = selector === "--alias";
+        const source = await dispatch(...(byAlias ? ["--alias", name] : []));
+        expect(source.status).toBe("completed");
+        const flags = byAlias
+          ? ["--alias", name]
+          : ["--session", source.sessionId, "--request-id", name];
+        const launch = await start([
+          "dispatch",
+          ...flags,
+          "--detach",
+          "--permission-mode",
+          "caller",
+          "--prompt",
+          "request permission",
+        ]).result;
+        expect(launch.code, launch.err).toBe(0);
+        const receipt = JSON.parse(launch.out);
+        expect(receipt).toEqual({
+          sessionId: expect.any(String),
+          resumedFromSessionId: source.sessionId,
+          requestId: byAlias ? null : name,
+          target: "claude",
+          dispatcher: "owner",
+          status: "registered",
+        });
+        expect(receipt.sessionId).not.toBe(source.sessionId);
+        if (!byAlias)
+          expect(
+            JSON.parse(await recordByRequest("owner", name)).session.id,
+          ).toBe(receipt.sessionId);
+        return receipt;
+      }),
+    );
+    const sessions = async (...args: string[]) => {
+      const result = await start(
+        ["sessions", ...args],
+        "",
+        cliEnv(true),
+        workspace,
+      ).result;
+      expect(result.code, result.err).toBe(0);
+      return JSON.parse(result.out);
+    };
+    // Both workers have registered before either can finish its permission-gated turn.
+    await Promise.all(
+      receipts.map(async ({ sessionId }) => {
+        const { requests } = await sessions("permissions", sessionId, "--wait");
+        await sessions(
+          "permission",
+          sessionId,
+          requests[0].requestId,
+          "--option",
+          "once",
+        );
+      }),
+    );
+    const waited = await sessions(
+      "wait",
+      ...names.flatMap((name) => [selector, name]),
+      "--include-response",
+      "--timeout-ms",
+      "5000",
+    );
+    expect(waited.sessions).toHaveLength(2);
+    for (const receipt of receipts)
+      expect(waited.sessions).toContainEqual(
+        expect.objectContaining({
+          id: receipt.sessionId,
+          status: "completed",
+          response: "request permissionselected",
+        }),
+      );
+  },
+  30_000,
+);
+
+test("follow-ups reject new-conversation options and alias with request ID", async () => {
+  const parent = await dispatch("--alias", "review");
+  for (const selector of [
+    ["--alias", "review"],
+    ["--session", parent.sessionId],
+  ]) {
+    for (const flag of [
+      ["--cwd", "."],
+      ["--model", "m"],
+      ["--effort", "high"],
+      ["--accept-edits"],
+    ]) {
+      const result = await start([
+        "dispatch",
+        ...selector,
+        ...flag,
+        "--prompt",
+        "test",
+      ]).result;
+      expect(result.code).toBe(1);
+      expect(result.err.trim()).toBe(
+        "taube: A follow-up accepts --prompt, --prompt-file, --output, --permission-mode, --dispatcher, --detach and --request-id. --cwd, --model, --effort and --accept-edits apply only to a new conversation.",
+      );
+    }
+  }
+  const conflict = await start([
+    "dispatch",
+    "--alias",
+    "review",
+    "--request-id",
+    "second",
+    "--prompt",
+    "test",
+  ]).result;
+  expect(conflict.code).toBe(1);
+  expect(conflict.err).toContain("no --request-id");
+});
+
+test.each(["refused", "unknown"])(
+  "detached queue race with %s delivery",
+  async (delivery) => {
+    const { sessionId } = await dispatch();
+    const path = join(state, "sessions", `${sessionId}.json`);
+    const terminal = await record(sessionId);
+    const { session } = JSON.parse(terminal);
+    await writeFile(
+      path,
+      JSON.stringify({ session: { ...session, status: "running" } }),
+    );
+    const previous = process.env.LOSOFT_TAUBE_HOME;
+    process.env.LOSOFT_TAUBE_HOME = state;
+    const received: string[] = [];
+    const channel = await openSessionChannel(sessionId, async (request) => {
+      if (request.type === "message") received.push(request.text);
+      await writeFile(path, terminal);
+      if (delivery === "unknown") throw new Error("Drop receipt");
+      return false;
+    }).finally(() => {
+      if (previous === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+      else process.env.LOSOFT_TAUBE_HOME = previous;
+    });
+    try {
+      const reply = await start([
+        "dispatch",
+        "--session",
+        sessionId,
+        "--detach",
+        "--prompt",
+        "second",
+      ]).result;
+      expect(received).toEqual(["second"]);
+      if (delivery === "unknown") {
+        expect(reply.code).toBe(1);
+        expect(reply.err).toContain("delivery is unknown");
+        expect(await readdir(join(state, "sessions"))).toHaveLength(1);
+      } else {
+        expect(reply.code, reply.err).toBe(0);
+        const receipt = JSON.parse(reply.out);
+        expect(receipt).toMatchObject({
+          resumedFromSessionId: sessionId,
+          status: "registered",
+        });
+        const waited = await start([
+          "sessions",
+          "wait",
+          receipt.sessionId,
+          "--include-response",
+          "--timeout-ms",
+          "5000",
+        ]).result;
+        expect(waited.code, waited.err).toBe(0);
+        expect(JSON.parse(waited.out).sessions).toMatchObject([
+          { id: receipt.sessionId, status: "completed", response: "second" },
+        ]);
+      }
+    } finally {
+      await channel.close();
+    }
+  },
+);

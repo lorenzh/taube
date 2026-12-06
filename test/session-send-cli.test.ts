@@ -800,35 +800,63 @@ test("dispatch --prompt-file reads the invocation directory and validates input 
   await expectExchange(recorded[0], [prompt]);
 }, 15_000);
 
-test("dispatch queues exactly once on a running alias in its caller conversation", async () => {
-  const { running, session } = await startHeldDispatch(
-    "json",
-    "--alias",
-    "review",
-  );
-  const args = ["dispatch", "--alias", "review", "--prompt", "follow-up"];
-  const foreign = await runCli(args, {
-    dispatcher: owner,
-    callerSessionId: "other-conversation",
-  });
-  expect(foreign.status).toBe(1);
-  expect(foreign.err).toContain("Supply a target");
+test.each([false, true])(
+  "dispatch queues exactly once on a running alias (detach=%s)",
+  async (detach) => {
+    const { running, session } = await startHeldDispatch(
+      "json",
+      "--alias",
+      "review",
+    );
+    const flags = detach ? ["--detach"] : [];
+    const rejected = await runCli(
+      [
+        "dispatch",
+        "--session",
+        session.id,
+        "--request-id",
+        "second",
+        "--prompt",
+        "do not queue",
+        ...flags,
+      ],
+      { dispatcher: owner },
+    );
+    expect(rejected.status).toBe(1);
+    expect(rejected.err).toContain(`sessions wait ${session.id}`);
+    const args = [
+      "dispatch",
+      "--alias",
+      "review",
+      "--prompt",
+      "follow-up",
+      ...flags,
+    ];
+    const foreign = await runCli(args, {
+      dispatcher: owner,
+      callerSessionId: "other-conversation",
+    });
+    expect(foreign.status).toBe(1);
+    expect(foreign.err).toContain("Supply a target");
 
-  const queued = await runCli(args, { dispatcher: owner });
-  expect(queued.status).toBe(0);
-  expect(JSON.parse(queued.out)).toEqual({
-    sessionId: session.id,
-    status: "queued",
-    messageId: messageIdMatcher,
-  });
-  await writeFile(release, "");
-  await waitForPrompt("follow-up", running);
-  expect((await result(running)).status).toBe(0);
-  expect(
-    (await readFile(trace, "utf8")).split(JSON.stringify("follow-up")),
-  ).toHaveLength(2);
-  expect(await sessions()).toHaveLength(1);
-}, 20_000);
+    const queued = await runCli(args, { dispatcher: owner });
+    expect(queued.status).toBe(0);
+    expect(JSON.parse(queued.out)).toEqual({
+      sessionId: session.id,
+      status: "queued",
+      messageId: messageIdMatcher,
+    });
+    await writeFile(release, "");
+    await waitForPrompt("follow-up", running);
+    expect((await result(running)).status).toBe(0);
+    expect(
+      (await readFile(trace, "utf8")).split(JSON.stringify("follow-up")),
+    ).toHaveLength(2);
+    expect(await readFile(trace, "utf8")).not.toContain("do not queue");
+    expect(await sessions()).toHaveLength(1);
+  },
+  20_000,
+);
 
 test("send and stop control the running alias in the caller's scope", async () => {
   const running = await startCli(
