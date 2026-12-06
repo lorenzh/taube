@@ -14,6 +14,7 @@ import {
   materializeNpm,
   type Registration,
   repairManagedNpm,
+  type withAdapterStateLock,
 } from "./install.ts";
 import { latestNpmBins, npmBins } from "./npm-bins.ts";
 import { packageBin } from "./path-adapter.ts";
@@ -186,10 +187,12 @@ export async function resolveAdapter(
     signal,
     materialize = true,
     recorded,
+    lock,
   }: {
     signal?: AbortSignal;
     materialize?: boolean;
     recorded?: SessionLauncher;
+    lock?: typeof withAdapterStateLock;
   } = {},
 ): Promise<Adapter> {
   if (!recorded && target.configError) throw new Error(target.configError);
@@ -230,7 +233,7 @@ export async function resolveAdapter(
   }
   async function restoreManaged(command: string, version: string | null) {
     if (executableOnPath(command, true) || !materialize) return;
-    await repairManagedNpm(installId, command, version, signal);
+    await repairManagedNpm(installId, command, version, signal, lock);
   }
   if (recorded) {
     if (recorded.source === "managed")
@@ -332,7 +335,7 @@ export async function resolveAdapter(
     if (process.platform === "win32")
       return launch(await registryNpx(manifest));
     if (materialize)
-      return installedAdapter(await materializeNpm(manifest, signal));
+      return installedAdapter(await materializeNpm(manifest, signal, lock));
   }
   if (manifest?.distribution.uvx) {
     const { name, version } = pinnedPackage(manifest, "uvx");

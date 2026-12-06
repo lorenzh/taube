@@ -132,20 +132,71 @@ async function installBinary(entry: Manifest, dir: string) {
   return command;
 }
 
+// Ask npm for the configured registry's integrity and install the exact bytes
+// that matched it. Package scripts only run after verification.
+async function verifiedTarball(entry: Manifest, dir: string, npm: string) {
+  const { spec } = pinnedPackage(entry, "npx");
+  const opts = { cwd: dir, timeout: 180000 };
+  const { stdout } = await run(
+    npm,
+    ["view", spec, "dist.integrity", "--json"],
+    opts,
+  );
+  const integrity: unknown = JSON.parse(stdout || "null");
+  const match =
+    typeof integrity === "string" &&
+    /^(sha256|sha384|sha512)-([A-Za-z0-9+/]+=*)$/.exec(integrity);
+  if (!match) throw new Error("Missing npm registry integrity.");
+  const packed = await run(
+    npm,
+    ["pack", "--ignore-scripts", "--json", "--", spec],
+    opts,
+  );
+  const filename = JSON.parse(packed.stdout)[0]?.filename;
+  if (
+    typeof filename !== "string" ||
+    basename(filename) !== filename ||
+    !filename.endsWith(".tgz")
+  )
+    throw new Error("Invalid npm pack result.");
+  const tarball = join(dir, filename);
+  if (
+    createHash(match[1])
+      .update(await readFile(tarball))
+      .digest("base64") !== match[2]
+  )
+    throw new Error("npm registry integrity mismatch.");
+  return tarball;
+}
+
 async function installPackage(
   entry: Manifest,
   dir: string,
-  { signal, npm = "npm" }: { signal?: AbortSignal; npm?: string } = {},
+  {
+    signal,
+    npm = "npm",
+    verify = false,
+  }: { signal?: AbortSignal; npm?: string; verify?: boolean } = {},
 ) {
   const { name, spec } = pinnedPackage(entry, "npx");
   if (process.platform === "win32")
     throw new Error("Configure an installed npm adapter on Windows.");
   await writeFile(join(dir, "package.json"), '{"private":true}');
+  const tarball = verify ? await verifiedTarball(entry, dir, npm) : undefined;
   await run(
     npm,
-    ["install", "--prefix", dir, "--no-audit", "--no-fund", "--", spec],
+    [
+      "install",
+      "--prefix",
+      dir,
+      "--no-audit",
+      "--no-fund",
+      "--",
+      tarball ?? spec,
+    ],
     { cwd: dir, timeout: 180000, signal },
   );
+  if (tarball) await rm(tarball);
   return installedPackageBin(name, entry.version, dir);
 }
 
@@ -168,6 +219,16 @@ async function installedPackageBin(name: string, version: string, dir: string) {
   return command;
 }
 
+export function installationTree(id: string, command: string) {
+  const [name, file] = relative(
+    join(taubeHome(), "adapters", id),
+    command,
+  ).split(sep);
+  return file && /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9]{6})?$/.test(name)
+    ? name
+    : undefined;
+}
+
 function receiptPath(id: string) {
   return join(taubeHome(), "adapters", id, "active.json");
 }
@@ -186,7 +247,18 @@ export async function registrations() {
       .filter(
         (entry) => entry.isDirectory() && /^[a-z][a-z0-9-]*$/.test(entry.name),
       )
-      .map((entry) => registrationForListing(entry.name)),
+      .map(async ({ name: id }): Promise<Registration | undefined> => {
+        const record = await registrationForListing(id);
+        if (record) return record;
+        // A runner such as npx has check metadata but no install receipt.
+        const checked = await access(
+          join(taubeHome(), "adapters", id, "update.json"),
+        ).then(
+          () => true,
+          () => false,
+        );
+        if (checked) return { id, checkedOnly: true } satisfies Registration;
+      }),
   );
   return records.filter((record) => record !== undefined);
 }
@@ -199,6 +271,7 @@ type Installation = {
   managed?: true;
 };
 export type Registration = {
+  checkedOnly?: true;
   id: string;
   manifest?: Manifest;
   installation?: Installation;
@@ -287,7 +360,7 @@ export async function removeReceiptManifest(record: Registration) {
   else await rm(path, { force: true });
 }
 
-async function saveRegistration(record: {
+export async function saveRegistration(record: {
   manifest: Manifest;
   installation?: Installation;
 }) {
@@ -338,10 +411,11 @@ async function ensureManagedPackage(
   entry: Manifest,
   signal?: AbortSignal,
   expected?: string,
+  directory = entry.version,
 ) {
   const { name, spec } = pinnedPackage(entry, "npx");
   const root = join(taubeHome(), "adapters", entry.id);
-  const dir = join(root, entry.version);
+  const dir = join(root, directory);
   const existing = await installedPackageBin(name, entry.version, dir).catch(
     () => undefined,
   );
@@ -354,7 +428,11 @@ async function ensureManagedPackage(
   const staging = await mkdtemp(join(stagingRoot, `${entry.version}-`));
   console.error(`taube: installing ${spec}`);
   try {
-    const bin = await installPackage(entry, staging, { signal, npm });
+    const bin = await installPackage(entry, staging, {
+      signal,
+      npm,
+      verify: directory !== entry.version,
+    });
     signal?.throwIfAborted();
     const command = join(dir, relative(await realpath(staging), bin));
     if (expected && command !== expected)
@@ -387,6 +465,7 @@ export async function repairManagedNpm(
   command: string,
   version: string | null,
   signal?: AbortSignal,
+  lock = withAdapterStateLock,
 ) {
   try {
     if (
@@ -395,7 +474,16 @@ export async function repairManagedNpm(
       !/^\d+\.\d+\.\d+$/.test(version)
     )
       throw new Error("Invalid managed adapter identity.");
-    const modules = join(taubeHome(), "adapters", id, version, "node_modules");
+    const directory = installationTree(id, command);
+    if (!directory || directory.split("-")[0] !== version)
+      throw new Error("The command is outside the managed package directory.");
+    const modules = join(
+      taubeHome(),
+      "adapters",
+      id,
+      directory,
+      "node_modules",
+    );
     const parts = relative(modules, command).split(sep);
     const name = parts.splice(0, parts[0]?.startsWith("@") ? 2 : 1).join("/");
     if (parts.length === 0 || !command.startsWith(modules + sep))
@@ -407,11 +495,11 @@ export async function repairManagedNpm(
       description: "",
       distribution: { npx: { package: `${name}@${version}` } },
     };
-    await withAdapterStateLock(
+    await lock(
       id,
       async () => {
         if (!executableOnPath(command, true))
-          await ensureManagedPackage(manifest, signal, command);
+          await ensureManagedPackage(manifest, signal, command, directory);
       },
       signal,
     );
@@ -427,11 +515,12 @@ export async function repairManagedNpm(
 export async function materializeNpm(
   entry: RegistryEntry,
   signal?: AbortSignal,
+  lock = withAdapterStateLock,
 ) {
   const { spec } = pinnedPackage(entry, "npx");
   let installing = spec;
   try {
-    return await withAdapterStateLock(
+    return await lock(
       entry.id,
       async () => {
         const current = await registration(entry.id);
@@ -472,10 +561,23 @@ export async function materializeNpm(
 }
 
 export function install(entry: Manifest, kind: string) {
-  return withAdapterStateLock(entry.id, () => installDistribution(entry, kind));
+  return withAdapterStateLock(entry.id, async () => {
+    const { receipt, dir } = await stageDistribution(entry, kind);
+    try {
+      await saveRegistration({ manifest: entry, installation: receipt });
+    } catch (error) {
+      await rm(dir, { recursive: true, force: true });
+      throw error;
+    }
+    return { id: entry.id, version: entry.version, distribution: kind };
+  });
 }
 
-async function installDistribution(entry: Manifest, kind: string) {
+export async function stageDistribution(
+  entry: Manifest,
+  kind: string,
+  verify = false,
+) {
   if (kind === "uvx") {
     const { name } = pinnedPackage(entry, kind);
     throw new Error(
@@ -484,7 +586,9 @@ async function installDistribution(entry: Manifest, kind: string) {
   }
   if (kind !== "binary" && kind !== "npx")
     throw new Error("Unknown distribution type.");
-  const { args, env } = distribution(entry, kind);
+  const { args, env, value } = distribution(entry, kind);
+  if (verify && kind === "binary" && !value.sha256)
+    throw new Error("Missing archive SHA-256.");
   const root = join(taubeHome(), "adapters", entry.id);
   await mkdir(root, { recursive: true, mode: 0o700 });
   const dir = await mkdtemp(join(root, `${entry.version}-`));
@@ -492,7 +596,7 @@ async function installDistribution(entry: Manifest, kind: string) {
     const command =
       kind === "binary"
         ? await installBinary(entry, dir)
-        : await installPackage(entry, dir);
+        : await installPackage(entry, dir, { verify });
     const receipt = {
       command,
       args,
@@ -502,8 +606,7 @@ async function installDistribution(entry: Manifest, kind: string) {
         binDirectory: join(dir, "node_modules", ".bin"),
       }),
     };
-    await saveRegistration({ manifest: entry, installation: receipt });
-    return { id: entry.id, version: entry.version, distribution: kind };
+    return { receipt, dir };
   } catch (error) {
     await rm(dir, { recursive: true, force: true });
     throw error;

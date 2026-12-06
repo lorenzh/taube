@@ -280,6 +280,7 @@ export async function startSession(
   id: string = randomUUID(),
   {
     targetId,
+    launcher,
     requestId,
     requestIdScope,
     resumedFromSessionId,
@@ -291,6 +292,7 @@ export async function startSession(
   }: Partial<DispatcherLocation> & {
     caller?: Caller;
     targetId?: string;
+    launcher?: SessionLauncher;
     requestId?: string;
     requestIdScope?: SessionRecord["requestIdScope"];
     resumedFromSessionId?: string;
@@ -318,6 +320,7 @@ export async function startSession(
     selection,
     target,
     targetId,
+    launcher,
     cwd,
     dispatcher,
     caller,
@@ -364,8 +367,6 @@ export async function startSession(
     get selection() {
       return session.selection;
     },
-    setLauncher: (launcher: NonNullable<SessionRecord["launcher"]>) =>
-      update({ launcher }),
     attach: (
       acpSessionId: string,
       confirmed = session.selection.confirmed,

@@ -351,17 +351,20 @@ async function readOverlay(warnings?: string[]) {
   return [];
 }
 
-async function officialEntries(forDispatch: boolean) {
-  const official = await catalog({ forDispatch });
+async function officialEntries(forDispatch: boolean, forUpdate = false) {
+  const official = await catalog({ forDispatch, forUpdate });
   const base =
-    !forDispatch && !process.env.TAUBE_REGISTRY_FILE
+    !forDispatch && !forUpdate && !process.env.TAUBE_REGISTRY_FILE
       ? await withSnapshot(official.agents)
       : official.agents;
   return { base, warning: official.warning };
 }
 
-export async function registryIndex({ forDispatch = true } = {}) {
-  const { base, warning } = await officialEntries(forDispatch);
+export async function registryIndex({
+  forDispatch = true,
+  forUpdate = false,
+} = {}) {
+  const { base, warning } = await officialEntries(forDispatch, forUpdate);
   const warnings = warning ? [warning] : [];
   const index = mergeRegistry(base, await readOverlay(warnings), warnings);
   return { ...index, warning: warnings.join(" ") || undefined };
@@ -611,7 +614,7 @@ export async function editRegistry(
     const effective = mergeRegistry(base, next);
     const error = effective.errors.get(id);
     if (error) throw new Error(error);
-    await save(next, id, effective.aliases);
+    await withAdapterStateLock(id, () => save(next, id, effective.aliases));
     return { id, version: pin.version };
   });
 
