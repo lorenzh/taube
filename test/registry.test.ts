@@ -3296,6 +3296,100 @@ test("update checks throttle retries, preserve failed installs and refresh pins 
   });
 });
 
+for (const mode of ["foreground", "detached"]) {
+  test.skipIf(process.platform === "win32")(
+    `${mode} background update failure stays in surfaces and is announced once until success`,
+    async () => {
+      const root = join(dir, "adapters", fixture.id);
+      const directory = join(root, "1.2.3-abcdef");
+      await mkdir(directory, { recursive: true });
+      const command = join(directory, "peer");
+      await writeFile(
+        command,
+        `#!${process.execPath}\nimport ${JSON.stringify(peer)};\n`,
+        { mode: 0o755 },
+      );
+      await writeFile(
+        join(root, "active.json"),
+        JSON.stringify({
+          manifest: fixture,
+          installation: {
+            command,
+            version: fixture.version,
+            args: [],
+            env: {},
+          },
+        }),
+      );
+      await index({
+        ...nextRelease,
+        distribution: {
+          binary: {
+            [platformKey()]: {
+              cmd: "peer",
+              archive: "https://example.com/peer",
+            },
+          },
+        },
+      });
+      const dispatch = (...flags: string[]) =>
+        runCli(
+          "dispatch",
+          fixture.id,
+          "--prompt",
+          "test",
+          "--output",
+          "json",
+          ...flags,
+        );
+      const first = await dispatch(
+        ...(mode === "detached" ? ["--detach"] : []),
+      );
+      expect(first.status, first.err).toBe(0);
+      await waitForUpdate(
+        async () => !!(await lastCheck(fixture.id)).lastUpdateError,
+      );
+      const surface = async () =>
+        (await invoke("surfaces")).targets.find(
+          (target: { id: string }) => target.id === fixture.id,
+        );
+      const { lastUpdateError, lastUpdateCheckAt } = await surface();
+      expect(lastUpdateError).toEqual({
+        at: lastUpdateCheckAt,
+        message: expect.stringContaining("Missing archive SHA-256"),
+      });
+      expect(Number.isFinite(Date.parse(lastUpdateError.at))).toBe(true);
+      const hint = `taube: update ${fixture.id}: ${lastUpdateError.message}`;
+      expect((await dispatch("--detach")).status).toBe(0);
+      const runs = await Promise.all([dispatch(), dispatch()]);
+      for (const run of runs) expect(run.status, run.err).toBe(0);
+      expect(
+        runs
+          .flatMap((run) => run.err.split("\n"))
+          .filter((line) => line === hint),
+      ).toHaveLength(1);
+      expect((await dispatch()).err).not.toContain(hint);
+      expect((await surface()).lastUpdateError).toEqual(lastUpdateError);
+      await index(fixture);
+      expect((await runCli("install", "--update", fixture.id)).status).toBe(0);
+      expect(await surface()).not.toHaveProperty("lastUpdateError");
+    },
+    scaled(60000),
+  );
+}
+
+test("CLI reference documents lastUpdateError", async () => {
+  const reference = Bun.file(
+    resolve(
+      import.meta.dir,
+      "../plugins/taube/skills/taube-docs/references/cli.md",
+    ),
+  );
+  expect(await reference.text()).toMatch(
+    /`lastUpdateError`[^\n]*`at`[^\n]*`message`/,
+  );
+});
+
 test("npx check only records version fields", async () => {
   const { checkAdapter } = await import("../src/adapter-update.ts");
   const old = join(dir, "adapters", fixture.id, "1.0.0-abcdef");
