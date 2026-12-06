@@ -33,6 +33,8 @@ The output contains one entry in the usual `targets` array. Omit the target name
 
 When the adapter advertises native modes, `modeIds` lists their IDs. Discovery does not test which filesystem or process restrictions a mode enforces.
 
+For example, if you have OpenCode installed, run `taube surfaces opencode --models` to see which models it reports.
+
 ## Registry and installation
 
 `taube surfaces --registry` prints the stable ACP index as `version` and `agents`. The index supplies target names, descriptions, versions and distributions. Taube caches the validated index under its home. The first registry read after one hour refreshes it. Refresh requests time out after three seconds. After a failed refresh, Taube reuses any stale index and waits five minutes before trying again. Catalog refreshes leave registered versions and installed executables untouched.
@@ -53,12 +55,16 @@ For example, `pi` can make `pi-acp` visible. Taube can install the pinned npm br
 
 If registry entries share an executable, Taube prefers the entry whose npm package or Python wheel owns the file. Among claims with the same ownership rank, Taube prefers an exact match between the executable name and registry ID. If the top claims still tie, Taube leaves the executable unclaimed. Entries marked `x-taube.retired`, such as `kimi` and `opencode-v2`, skip automatic launcher and prerequisite detection. Explicit dispatch can still use those entries. Taube also honors their receipts and recorded launchers.
 
-Use `taube registry add TARGET` to pin a catalog entry and include it in local discovery. Use `taube registry add TARGET --argv CMD [ARGS...]` for a local launcher. `taube adapters add` accepts the same arguments. Use `taube registry remove TARGET` to remove the user overlay entry. See the [configured targets reference](cli.md#configured-targets) for legacy config migration.
+Use `taube registry add TARGET` to pin a catalog entry in `registry.json` for offline use and include it in local discovery. Use `taube registry add TARGET --argv CMD [ARGS...]` for a local launcher. `taube adapters add` accepts the same arguments. Use `taube registry remove TARGET` to remove the user overlay entry. See the [configured targets reference](cli.md#configured-targets) for legacy config migration.
 
 Use `taube install TARGET npx` on POSIX to install the exact manifest package with npm into a private directory. The package must contain an exact pin matching the entry version. Taube checks the installed name, version and executable path, then invokes that executable directly with the manifest arguments. Standard npm installation can run package lifecycle scripts. On Windows configure an installed native executable or interpreter through literal argv.
 
-Use `taube install TARGET binary` for a host-matching binary. Linux uses the matching glibc or musl build. Taube downloads over HTTPS (loopback HTTP is allowed for local registries) and verifies the archive SHA-256 when provided. ZIP, tar.gz, tgz, tar.bz2 and tbz2 require Python 3.9+ on PATH as `python3`. Taube copies the single regular file named by `cmd` into private storage. A raw executable is supported when the URL basename matches the command basename. Configure adapters that need archive sidecar files manually. Downloads are limited to 512 MiB and extracted executables to 768 MiB.
+Use `taube install TARGET binary` for a host-matching binary. For example, run `taube install opencode binary`. Linux uses the matching glibc or musl build. Taube downloads over HTTPS (loopback HTTP is allowed for local registries) and verifies the archive SHA-256 when provided. ZIP, tar.gz, tgz, tar.bz2 and tbz2 require Python 3.9+ on PATH as `python3`. Taube copies the single regular file named by `cmd` into private storage. A raw executable is supported when the URL basename matches the command basename. Configure adapters that need archive sidecar files manually. Downloads are limited to 512 MiB and extracted executables to 768 MiB.
 
 For a uvx distribution, Taube uses `uvx --from NAME==VERSION TOOL` from PATH. On the first use of an npm distribution without a local launcher, Taube installs it into a versioned private directory and records the installation. Windows runs the exact package through npx. Plain discovery reports these options through `availability` without starting a runner. Binary-only entries require an explicit install.
 
 A configured `argv` takes precedence. Taube otherwise checks the worktree profile, active install receipt, PATH, off-PATH user directories, then the available registry distribution. Repeat `registry add` to refresh a pin and run `install` to select a new active executable. A follow-up uses its recorded launcher when available. Older session records follow the same launcher resolution as a new dispatch.
+
+## Update the bundled registry
+
+Run `bun run registry:snapshot` to download the registry and its pinned npm bin maps together. Include both `src/registry-snapshot.json` and `src/npm-bins.json` in the change. `bun run build` embeds the checked-in data and overlay and works offline.
