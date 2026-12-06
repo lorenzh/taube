@@ -167,7 +167,7 @@ See [Send a prompt to an existing conversation](plugins/taube/skills/taube-docs/
 
 Taube keeps session records, authentication results, and recorded conversations in its home directory, `~/.taube` by default. Set `LOSOFT_TAUBE_HOME` to move it. Run `taube --print-home` to check the resolved path. See [Choose the dispatcher](plugins/taube/skills/taube-docs/references/cli.md#choose-the-dispatcher) for relative paths and the notes on follow-up commands.
 
-Remove old data with `taube sessions prune --older-than 30d`. The command previews the finished sessions it would remove. Add `--apply` to delete their records and recorded conversations. See [Prune old local sessions](plugins/taube/skills/taube-docs/references/cli.md#prune-old-local-sessions) for the dispatcher scope and the sessions it skips.
+Remove old data with `taube sessions prune --dispatcher review --older-than 30d`. The command previews the finished sessions of that dispatcher it would remove. Add `--apply` to delete their records and recorded conversations. Without `--dispatcher ID` or `--all`, prune uses the caller’s dispatcher and fails when Taube cannot identify one. See [Prune old local sessions](plugins/taube/skills/taube-docs/references/cli.md#prune-old-local-sessions) for the sessions it skips.
 
 ## Review a delegated permission in Claude Code
 
