@@ -3,7 +3,12 @@
 import { parentPort, workerData } from "node:worker_threads";
 import jsonata from "jsonata";
 
-type Request = { id: number; source: string; vars: Record<string, unknown> };
+type Request = {
+  id: number;
+  source: string;
+  vars: Record<string, unknown>;
+  max: number;
+};
 
 const unavailable = (name: string) => () => {
   throw new Error(`$${name} is not available in a workflow.`);
@@ -53,7 +58,7 @@ function check(value: unknown, path: string) {
 const compiled = new Map<string, ReturnType<typeof jsonata>>();
 let queue: Promise<void> = ready.catch(() => {});
 
-parentPort?.on("message", ({ id, source, vars }: Request) => {
+parentPort?.on("message", ({ id, source, vars, max }: Request) => {
   queue = queue.then(async () => {
     parentPort?.postMessage({ id, started: true });
     try {
@@ -67,7 +72,13 @@ parentPort?.on("message", ({ id, source, vars }: Request) => {
       if (value === undefined) parentPort?.postMessage({ id, empty: true });
       else {
         check(value, "The result");
-        parentPort?.postMessage({ id, json: JSON.stringify(value) });
+        const json = JSON.stringify(value);
+        // The bound holds before the value reaches the engine or the journal.
+        if (Buffer.byteLength(json) > max)
+          throw new Error(
+            `The result has ${Buffer.byteLength(json)} bytes; the bound is ${max}.`,
+          );
+        parentPort?.postMessage({ id, json });
       }
     } catch (error) {
       parentPort?.postMessage({

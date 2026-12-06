@@ -26,6 +26,7 @@ import {
   builtins,
   type Expr,
   expressionSource,
+  isFunction,
   parseExpr,
   removed,
   templateParts,
@@ -57,7 +58,7 @@ type LoopStep = Common & {
   };
   steps: Record<string, Step>;
 };
-type SubStep = Common & { workflow: unknown };
+type SubStep = Common & { workflow: unknown; readOnly?: boolean };
 type Step = AgentStep | TransformStep | LoopStep | SubStep;
 type Kind = "agent" | "transform" | "loop" | "workflow";
 
@@ -73,7 +74,14 @@ const limitTable = {
   runTimeout: [7200, 28800],
 } as const;
 type Limits = Record<keyof typeof limitTable, number>;
-const atLeastOne = ["maxDispatches", "concurrency", "maxSpread", "maxRounds"];
+const atLeastOne = [
+  "maxDispatches",
+  "concurrency",
+  "maxSpread",
+  "maxRounds",
+  "stepTimeout",
+  "runTimeout",
+];
 
 const bounds = {
   steps: 200,
@@ -371,10 +379,14 @@ function stubValue(schema: Schema): unknown {
 /** The top-level JSON objects and arrays in a reply, in order. */
 export function jsonCandidates(reply: string): unknown[] {
   const found: unknown[] = [];
-  let attempts = 0;
-  for (let at = 0; at < reply.length; at++) {
-    if (reply[at] !== "{" && reply[at] !== "[") continue;
-    if (++attempts > 2000) break;
+  // An opener that never closes costs one scan to the end of the reply.
+  let unclosed = 0;
+  let at = 0;
+  while (at < reply.length) {
+    if (reply[at] !== "{" && reply[at] !== "[") {
+      at++;
+      continue;
+    }
     let depth = 0;
     let inString = false;
     let end = at;
@@ -387,11 +399,17 @@ export function jsonCandidates(reply: string): unknown[] {
       else if (char === "{" || char === "[") depth++;
       else if ((char === "}" || char === "]") && --depth === 0) break;
     }
-    if (depth !== 0) continue;
+    if (depth !== 0) {
+      if (++unclosed > 50) break;
+      at++;
+      continue;
+    }
+    // A balanced span that is not JSON is skipped as a whole, so a fragment
+    // inside prose or inside a broken value is never taken.
     try {
       found.push(parseStrict(reply.slice(at, end + 1)));
-      at = end;
     } catch {}
+    at = end + 1;
   }
   return found;
 }
@@ -430,7 +448,7 @@ const stepKeys: Record<Kind, readonly string[]> = {
   ],
   transform: ["transform", "when"],
   loop: ["repeat", "steps", "when"],
-  workflow: ["workflow", "when"],
+  workflow: ["workflow", "readOnly", "when"],
 };
 const kindKeys = {
   prompt: "agent",
@@ -464,6 +482,7 @@ type Outer = {
   targets: string[];
   defines: string[];
   loopDepth: number;
+  limits: Limits;
 };
 
 export type CheckOptions = {
@@ -523,6 +542,17 @@ export async function loadGraph(
         "input-type",
         "Use string, number, boolean or json.",
       );
+    else if (
+      isObject(spec) &&
+      "default" in spec &&
+      type !== "json" &&
+      typeof spec.default !== type
+    )
+      problem(
+        `inputs.${name}`,
+        "input-default",
+        `The default must be a ${type}.`,
+      );
     else
       inputs[name] = {
         type: type as string,
@@ -532,9 +562,11 @@ export async function loadGraph(
       };
   }
 
-  const limits = Object.fromEntries(
-    Object.entries(limitTable).map(([name, [initial]]) => [name, initial]),
-  ) as Limits;
+  const limits =
+    outer?.limits ??
+    (Object.fromEntries(
+      Object.entries(limitTable).map(([name, [initial]]) => [name, initial]),
+    ) as Limits);
   if (raw.limits !== undefined && !isObject(raw.limits))
     problem("limits", "limits", "limits must be an object.");
   for (const [name, value] of Object.entries(
@@ -585,6 +617,12 @@ export async function loadGraph(
     else {
       try {
         const parsed = parseExpr(source);
+        if (!isFunction(source))
+          problem(
+            path,
+            "define-function",
+            "A define entry is one function: function($a, ...) { ... }.",
+          );
         for (const ref of parsed.refs) {
           if (
             !builtins.has(ref) &&
@@ -622,6 +660,19 @@ export async function loadGraph(
     try {
       const parsed = parseExpr(source);
       exprs.set(source, parsed);
+      for (const name of parsed.bare)
+        problem(
+          path,
+          "bare-name",
+          `${name} is a bare name and reads nothing here. Write $${name} for a step or a variable, or '${name}' for a text.`,
+        );
+      // $round is a JSONata function; as a value it is the round counter.
+      if (parsed.values.includes("round") && !scope.includes("round"))
+        problem(
+          path,
+          "unknown-name",
+          "$round is the round counter only inside a loop; here it is the JSONata function.",
+        );
       for (const ref of parsed.refs) {
         if (removed.includes(ref))
           problem(
@@ -1018,11 +1069,13 @@ class Evaluator {
   private worker: Worker | undefined;
   private next = 0;
   private closed = false;
+  private failedStarts = 0;
   private readonly pending = new Map<
     number,
     {
       source: string;
       vars: Record<string, unknown>;
+      max: number;
       resolve: (result: Evaluated) => void;
       reject: (error: Error) => void;
       timer?: ReturnType<typeof setTimeout>;
@@ -1044,9 +1097,12 @@ class Evaluator {
     });
     worker.unref();
     worker.on("message", (message) => {
+      if (this.worker !== worker) return;
+      this.failedStarts = 0;
       const entry = this.pending.get(message.id);
       if (!entry) return;
       if (message.started) {
+        clearTimeout(entry.timer);
         // The watchdog counts from the start of the evaluation, not from
         // the moment it was queued behind others.
         entry.timer = setTimeout(
@@ -1064,6 +1120,15 @@ class Evaluator {
     const died = () => {
       if (this.worker !== worker || this.closed) return;
       const running = [...this.pending].find(([, entry]) => entry.timer);
+      // A worker that keeps dying before it answers will not recover.
+      if (!running && ++this.failedStarts >= 3) {
+        this.worker = undefined;
+        for (const [id, entry] of this.pending) {
+          this.pending.delete(id);
+          entry.reject(new Error("The expression evaluator does not start."));
+        }
+        return;
+      }
       this.restart(running?.[0], "exhausted the memory of the evaluator");
     };
     worker.on("error", died);
@@ -1088,15 +1153,24 @@ class Evaluator {
     for (const [id, waiting] of this.pending) {
       clearTimeout(waiting.timer);
       waiting.timer = undefined;
-      worker.postMessage({ id, source: waiting.source, vars: waiting.vars });
+      worker.postMessage({
+        id,
+        source: waiting.source,
+        vars: waiting.vars,
+        max: waiting.max,
+      });
     }
   }
 
-  evaluate(source: string, vars: Record<string, unknown>): Promise<Evaluated> {
+  evaluate(
+    source: string,
+    vars: Record<string, unknown>,
+    max: number = bounds.valueBytes,
+  ): Promise<Evaluated> {
     return new Promise((resolve, reject) => {
       const id = this.next++;
-      this.pending.set(id, { source, vars, resolve, reject });
-      (this.worker ?? this.start()).postMessage({ id, source, vars });
+      this.pending.set(id, { source, vars, max, resolve, reject });
+      (this.worker ?? this.start()).postMessage({ id, source, vars, max });
     });
   }
 
@@ -1224,6 +1298,7 @@ async function evaluate(
   frame: Frame,
   source: string,
   extra: Record<string, unknown> = {},
+  max?: number,
 ): Promise<Evaluated & { skipped: string[] }> {
   if (run.abort.signal.aborted) throw run.stop ?? new RunStop("interrupted");
   const expr = frame.program.exprs.get(source) ?? parseExpr(source);
@@ -1232,7 +1307,7 @@ async function evaluate(
     if (Object.hasOwn(extra, name)) vars[name] = extra[name];
     else if (Object.hasOwn(frame.vars, name)) vars[name] = frame.vars[name];
   }
-  const result = await run.evaluator.evaluate(source, vars);
+  const result = await run.evaluator.evaluate(source, vars, max);
   return {
     ...result,
     skipped: expr.refs.filter((name) => frame.skipped.has(name)),
@@ -1414,9 +1489,11 @@ async function callAgent(
     }
     const candidates = jsonCandidates(reply.text);
     const schema = step.schema;
-    const match = [...candidates]
-      .reverse()
-      .find((candidate) => !schemaErrors(candidate, schema).length);
+    // Only the last top-level value counts; an earlier one may be an example.
+    const match =
+      candidates.length && !schemaErrors(candidates.at(-1), schema).length
+        ? candidates.at(-1)
+        : undefined;
     if (match !== undefined) {
       result = match;
       break;
@@ -1544,7 +1621,7 @@ async function runSpread(
   spread: string,
   record: StepRecord,
 ) {
-  const evaluated = await evaluate(run, frame, spread);
+  const evaluated = await evaluate(run, frame, spread, {}, bounds.spreadBytes);
   if (evaluated.empty && evaluated.skipped.length)
     throw new Error(
       `spread is empty and reads ${evaluated.skipped.map((name) => `$${name}`).join(", ")}, which was skipped.`,
@@ -1674,7 +1751,6 @@ async function runLoop(
       count += 1;
       frame.vars.round = count;
       if (state) frame.vars.state = current;
-      else delete frame.vars.state;
       for (const name of inner) {
         delete frame.vars[name];
         frame.skipped.delete(name);
@@ -1759,6 +1835,7 @@ async function runSub(
         targets: run.root.targets,
         defines: run.root.graph.define.map(([name]) => name),
         loopDepth: frame.loopDepth,
+        limits: run.limits,
       },
     });
   } catch (error) {
@@ -1766,12 +1843,9 @@ async function runSub(
       `The sub-workflow is not valid.\n${(error as Error).message}`,
     );
   }
-  // A sub-workflow that a read-only step produced is read-only as a whole.
-  const expr = frame.program.exprs.get(source);
-  const readOnly =
-    frame.readOnly ||
-    (expr?.refs.some((name) => frame.program.agents.get(name)?.readOnly) ??
-      false);
+  // A sub-workflow is text that an agent produced, so it cannot edit unless
+  // the author of the workflow step says so.
+  const readOnly = frame.readOnly || step.readOnly !== false;
   const child: Frame = {
     program,
     vars: { ...frame.vars },
@@ -1991,8 +2065,10 @@ function cliDispatch(
     request.signal.removeEventListener("abort", stop);
     children.delete(child);
     let result: Record<string, unknown> = {};
+    let reported = false;
     try {
       result = JSON.parse(stdout.trim().split("\n").at(-1) ?? "");
+      reported = isObject(result);
     } catch {}
     const ok = code === 0 && result.status === "completed";
     const error = timedOut
@@ -2014,8 +2090,10 @@ function cliDispatch(
       error: ok ? undefined : error,
       // Until Taube reports failure codes and delivery, only a dispatch whose
       // adapter never opened a session counts as not delivered.
+      // A dispatch that died without a result may have delivered the prompt.
       transient:
         !ok &&
+        reported &&
         !timedOut &&
         !request.signal.aborted &&
         request.sessionId === undefined &&

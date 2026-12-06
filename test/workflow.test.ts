@@ -551,6 +551,7 @@ test("plan reports every problem with a path and a rule", async () => {
     "steps.g.agent unknown-key",
     "steps.h.repeat.max repeat-max",
     "steps.h.steps.a duplicate-id",
+    "steps.i.prompt bare-name",
     "output unknown-name",
   ]);
   expect(found[5].message).toBe(
@@ -568,6 +569,96 @@ test("plan reports every problem with a path and a rule", async () => {
   expect(await problems({ steps: { a: { transform: "1" } } })).toMatchObject([
     { path: "version", rule: "version" },
   ]);
+});
+
+test("plan rejects what would fail or hang only at run time", async () => {
+  const rules = async (graph: Record<string, unknown>) =>
+    (await problems({ version: 1, ...graph })).map(
+      (p) => `${p.path} ${p.rule}`,
+    );
+  expect(
+    await rules({
+      define: { f: "( $g := function($n){ $g($n + 1) }; $g(0) )" },
+      steps: { a: { transform: "1" } },
+    }),
+  ).toEqual(["define.f define-function"]);
+  expect(
+    await rules({
+      inputs: { n: { type: "number", default: "x" } },
+      limits: { stepTimeout: 0 },
+      steps: {
+        a: { transform: "$round" },
+        b: { when: "a = 1", transform: "$count(a.findings)" },
+      },
+    }),
+  ).toEqual([
+    "inputs.n input-default",
+    "limits.stepTimeout limit-value",
+    "steps.a.transform unknown-name",
+    "steps.b.when bare-name",
+    "steps.b.transform bare-name",
+  ]);
+});
+
+test("only the last top-level JSON value of a reply counts", async () => {
+  const program = await loadGraph({
+    version: 1,
+    limits: { schemaRetries: 0 },
+    steps: { review: { agent: "codex", prompt: "Review", schema: findings } },
+  });
+  const reply = `The format is ${none} for a clean file. My answer: {"findings":[{"severity":"critical"}]}`;
+  const result = await runWorkflow(
+    program,
+    {},
+    { dispatch: fake(() => reply).dispatch },
+  );
+  expect(result.error).toContain(
+    '$.findings[0].severity must be one of ["high","low"]',
+  );
+  expect(jsonCandidates(`{ example: ${none} } I could not finish.`)).toEqual(
+    [],
+  );
+  expect(jsonCandidates(`${"see [a](b) ".repeat(3000)}${high}`)).toEqual([
+    JSON.parse(high),
+  ]);
+  const started = Date.now();
+  expect(jsonCandidates("[ x ".repeat(250_000))).toEqual([]);
+  expect(Date.now() - started).toBeLessThan(2000);
+});
+
+test("loop state is bounded and an inner loop sees the outer state", async () => {
+  const run = async (steps: Record<string, unknown>) =>
+    runWorkflow(
+      await loadGraph({ version: 1, steps }),
+      {},
+      {
+        dispatch: fake(() => "").dispatch,
+      },
+    );
+  const grown = await run({
+    l: {
+      repeat: {
+        max: 5,
+        state: {
+          init: "{ 's': $pad('x', 400000) }",
+          next: "{ 's': $state.s & $state.s }",
+        },
+      },
+      steps: { t: { transform: "$round" } },
+    },
+  });
+  expect(grown.error).toContain("the bound is 1048576");
+  const nested = await run({
+    l: {
+      repeat: { max: 1, state: { init: "{ 'v': 7 }" } },
+      steps: {
+        m: { repeat: { max: 1 }, steps: { t: { transform: "$state.v" } } },
+      },
+    },
+  });
+  expect(nested.output).toMatchObject({
+    l: { last: { m: { last: { t: 7 } } } },
+  });
 });
 
 test("plan lists steps and the dispatch bound", async () => {
