@@ -463,6 +463,115 @@ test.skipIf(process.platform === "win32")(
   25_000,
 );
 
+test.skipIf(process.platform === "win32")(
+  "continue retries the restore goal after SIGKILL interrupts effort restoration",
+  async () => {
+    await configure("selection");
+    const source = await dispatch(...selectionFlags);
+    expect(source.selection.confirmed).toEqual(savedSelection);
+
+    await configure("selection-hang-effort");
+    const { child, result } = start(
+      resume(source.sessionId, "--prompt", "killed restore"),
+    );
+    const deadline = Date.now() + 10_000;
+    let effortRequest: { dispatcher: string } | undefined;
+    while (Date.now() < deadline) {
+      effortRequest = (await trace()).find(
+        (event) =>
+          event.dispatcher !== source.sessionId &&
+          event.method === "session/set_config_option" &&
+          event.params.configId === "depth",
+      );
+      if (effortRequest) break;
+      await Bun.sleep(15);
+    }
+    expect(effortRequest).toMatchObject({
+      params: { value: savedSelection.effort },
+    });
+    child.kill("SIGKILL");
+    const { code, out } = await result;
+    expect(code).toBe(137);
+    expect(out).toBe("");
+    const killed = effortRequest?.dispatcher as string;
+    // The killed process could not finalize its record.
+    expect(JSON.parse(await record(killed)).session).toMatchObject({
+      status: "running",
+      resumedFromSessionId: source.sessionId,
+      selection: {
+        requested: savedSelection,
+        confirmed: { model: savedSelection.model, effort: "low" },
+      },
+    });
+
+    await configure("selection");
+    const next = await json(continueRun(killed, "--prompt", "after kill"));
+    expect(next).toMatchObject({
+      status: "completed",
+      resumedFromSessionId: killed,
+      selection: { requested: savedSelection, confirmed: savedSelection },
+    });
+    const calls = await trace();
+    expect(
+      calls
+        .filter((event) => event.method === "session/prompt")
+        .map((event) => event.params.prompt[0].text),
+    ).toEqual(["first", "after kill"]);
+    expect(
+      calls
+        .filter((event) => event.dispatcher === next.sessionId)
+        .map((event) => [event.method, event.params?.configId]),
+    ).toEqual([
+      ["initialize", undefined],
+      ["session/load", undefined],
+      ["session/set_config_option", "engine"],
+      ["session/set_config_option", "depth"],
+      ["session/prompt", undefined],
+    ]);
+  },
+  25_000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "continue after SIGKILL during a resumed turn uses its mid-turn selection",
+  async () => {
+    await configure("selection");
+    const source = await dispatch();
+    const initial = { model: "fixture/default", effort: "low" };
+    expect(source.selection.confirmed).toEqual(initial);
+
+    await configure("selection-change");
+    const { child, result } = start(
+      resume(source.sessionId, "--prompt", "hold-prompt"),
+    );
+    const prompt = await waitFor("session/prompt", source.sessionId);
+    const killed: string = prompt.dispatcher;
+    const deadline = Date.now() + 10_000;
+    let session: SessionRecord | undefined;
+    while (Date.now() < deadline) {
+      session = JSON.parse(await record(killed)).session;
+      if (session?.selection.confirmed.effort === savedSelection.effort) break;
+      await Bun.sleep(15);
+    }
+    expect(session).toMatchObject({
+      status: "running",
+      selection: { requested: initial, confirmed: savedSelection },
+    });
+    expect(session?.restoreFailed).toBeUndefined();
+    child.kill("SIGKILL");
+    expect((await result).code).toBe(137);
+
+    await configure("selection");
+    const next = await json(continueRun(killed, "--prompt", "after kill"));
+    expect(next).toMatchObject({
+      status: "completed",
+      resumedFromSessionId: killed,
+      selection: { requested: savedSelection, confirmed: savedSelection },
+    });
+  },
+  25_000,
+);
+
 test("continue after a resumed turn fails uses its mid-turn selection", async () => {
   await configure("selection");
   const source = await dispatch();

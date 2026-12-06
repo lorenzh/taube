@@ -309,7 +309,7 @@ async function main([command, targetId, ...args]: string[]) {
     );
   if (command !== "dispatch")
     throw new Error(
-      "Expected surfaces, auth, sessions or dispatch. See taube --help.",
+      "Expected registry, adapters, install, surfaces, auth, sessions or dispatch, or the flag --version or --print-home. See taube --help.",
     );
   const targetArg = targetId?.startsWith("-") ? undefined : targetId;
   const target = await findTarget(targetArg, { required: true });

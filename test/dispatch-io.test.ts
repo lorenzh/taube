@@ -287,6 +287,66 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   },
 );
 
+test.each([
+  { stage: "right after the prompt response", exit: "process.exit(1);" },
+  { stage: "when stdin closes", exit: "" },
+])(
+  "dispatch keeps a completed turn when the adapter exits with status 1 $stage",
+  async ({ exit }) => {
+    const script = `
+const { writeSync } = require("node:fs");
+const { createInterface } = require("node:readline");
+const send = (message) =>
+  writeSync(1, JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+createInterface({ input: process.stdin })
+  .on("line", (line) => {
+    const { id, method } = JSON.parse(line);
+    if (method === "initialize")
+      return send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    if (method === "session/new") return send({ id, result: { sessionId: "acp" } });
+    if (method !== "session/prompt") throw new Error("Unexpected request: " + method);
+    send({
+      method: "session/update",
+      params: {
+        sessionId: "acp",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "finished answer" },
+        },
+      },
+    });
+    send({ id, result: { stopReason: "end_turn" } });
+    ${exit}
+  })
+  .on("close", () => process.exit(1));`;
+    await writeFile(
+      join(workspace, ".acpxrc.json"),
+      JSON.stringify({
+        agents: { codex: { argv: [process.execPath, "-e", script] } },
+      }),
+    );
+    const { status, out, err } = await result(
+      await startCli([...jsonDispatch, "--prompt", "test"]),
+    );
+    expect(status).toBe(0);
+    const envelope = JSON.parse(out);
+    expect(envelope).toMatchObject({
+      status: "completed",
+      exitCode: 0,
+      error: null,
+      text: "finished answer",
+    });
+    expect(err).toContain(
+      "taube: warning: adapter exited with status 1 after the turn completed",
+    );
+    const stored = await Bun.file(
+      join(home, "state", "sessions", `${envelope.sessionId}.json`),
+    ).json();
+    expect(stored.session).toMatchObject({ status: "completed", exitCode: 0 });
+  },
+  15000,
+);
+
 test("dispatch rejects an invalid output format and malformed flags before registering a session", async () => {
   const [invalid, malformed] = await Promise.all([
     startCli([...dispatch, "--output", "invalid"], { input: "hello" }).then(

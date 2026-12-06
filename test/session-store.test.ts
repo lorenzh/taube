@@ -75,7 +75,7 @@ test("session updates retain the ACP ID, selection, context and outcome under co
       handle.confirm({ model: "adapter-default", effort: null }),
       handle.reportContextWindow({ used: 0, size: 200 }),
       handle.finish("failed", 6, {
-        error: `\u001b]0;${"window title ".repeat(100)}\u001b\\\u001b]0;another title\u0007\u001b[31mAdapter failed\u001b[0m\r\n\tDetails\u0000 ${"x".repeat(2000)}`,
+        error: `\u001b]0;${"window title ".repeat(100)}\u001b\\\u001b]0;another title\u0007\u001b[31mAdapter failed\u001b[0m\r\n\tDetails\u0000 ${"x".repeat(2000)} Available models: alpha, beta`,
         failure: {
           code: "permission_required",
           toolKind: "edit",
@@ -94,7 +94,7 @@ test("session updates retain the ACP ID, selection, context and outcome under co
         },
         status: "failed",
         exitCode: 6,
-        error: `Adapter failed Details ${"x".repeat(1001)}`,
+        error: `Adapter failed Details ${"x".repeat(488)} … ${"x".repeat(480)} Available models: alpha, beta`,
         failure: { code: "permission_required", toolKind: "edit" },
       }),
     ]);
@@ -121,6 +121,32 @@ test("session updates retain the ACP ID, selection, context and outcome under co
     old.session.error = null;
     await writeFile(path, JSON.stringify(old));
     expect((await listSessions())[0]?.error).toBeNull();
+  } finally {
+    if (previous === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+    else process.env.LOSOFT_TAUBE_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a session error keeps its start and end only beyond the limit", async () => {
+  const home = await mkdtemp(join(tmpdir(), "taube-error-"));
+  const previous = process.env.LOSOFT_TAUBE_HOME;
+  process.env.LOSOFT_TAUBE_HOME = home;
+  try {
+    const saved = async (error: string) => {
+      const handle = await startSession("grok", home, null);
+      await handle.finish("failed", 1, { error });
+      const sessions = await listSessions();
+      return sessions.find(({ id }) => id === handle.id)?.error;
+    };
+    const exact = `${"a".repeat(1000)} models: ${"b".repeat(15)}`;
+    expect(exact).toHaveLength(1024);
+    expect(await saved(exact)).toBe(exact);
+    const long = await saved(`start ${"a".repeat(3000)} models: one, two`);
+    expect(long).toHaveLength(1024);
+    expect(long).toStartWith("start aaa");
+    expect(long).toContain("a … a");
+    expect(long).toEndWith("aaa models: one, two");
   } finally {
     if (previous === undefined) delete process.env.LOSOFT_TAUBE_HOME;
     else process.env.LOSOFT_TAUBE_HOME = previous;
