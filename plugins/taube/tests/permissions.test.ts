@@ -298,7 +298,10 @@ test("the pane labels options by kind when an option ID is cancel", async ($, on
     { optionId: "reject-always", kind: "reject_always" },
   ];
   const commands: string[] = [];
-  const logged = Promise.withResolvers<string>();
+  let log: (text: string) => void = () => {};
+  const logged = new Promise<string>((resolve) => {
+    log = resolve;
+  });
   on("session.id", () => ({ value: caller }));
   on("session.cwd", () => ({ value: cwd }));
   on("session.surfaces", () => ({ value: ["terminal"] }));
@@ -309,7 +312,7 @@ test("the pane labels options by kind when an option ID is cancel", async ($, on
   on("tool.check", { tool: "Bash" }, () => ({ decision: "allow" }));
   on("ui.open", () => ({ value: { isPlaced: true } }));
   on("ui.log", (_$, e) => {
-    logged.resolve(e.text);
+    log(e.text);
     return { value: undefined };
   });
   on("agent.call", (_$, e) => {
@@ -359,7 +362,7 @@ test("the pane labels options by kind when an option ID is cancel", async ($, on
   expect(await ui.find({ key: `${requestId}:allow-always` })).toBeUndefined();
   expect(await ui.find({ key: `${requestId}:reject-always` })).toBeUndefined();
   await ui.press({ key: `${requestId}:cancel` });
-  expect(await logged.promise).toMatch(/accepted the refusal/);
+  expect(await logged).toMatch(/accepted the refusal/);
   await ui.unmount();
   expect(commands).toEqual([
     list,
