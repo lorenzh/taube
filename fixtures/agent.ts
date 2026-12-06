@@ -40,6 +40,18 @@ function options() {
     })),
   }));
 }
+function reportConfigOptions() {
+  send({
+    method: "session/update",
+    params: {
+      sessionId,
+      update: {
+        sessionUpdate: "config_option_update",
+        configOptions: options(),
+      },
+    },
+  });
+}
 function chunk(text: string) {
   send({
     method: "session/update",
@@ -298,19 +310,21 @@ for await (const line of createInterface({ input: process.stdin })) {
       } else if (instruction === "wait" || instruction === "text-only push") {
         promptId = id;
         chunk(instruction === "wait" ? "ready" : "May I run git push?");
+      } else if (instruction === "gated effort update") {
+        chunk("ready");
+        while (!existsSync("change-effort")) await delay(10);
+        selections[target === "claude" ? "effort" : "reasoning_effort"] =
+          "high";
+        reportConfigOptions();
+        while (!existsSync("repeat-effort")) await delay(10);
+        reportConfigOptions();
+        chunk("repeated");
+        while (!existsSync("finish-turn")) await delay(10);
+        send({ id, result: { stopReason: "end_turn" } });
       } else if (instruction === "/model alternate") {
         selections.model = "alternate";
         selections.reasoning_effort = "high";
-        send({
-          method: "session/update",
-          params: {
-            sessionId,
-            update: {
-              sessionUpdate: "config_option_update",
-              configOptions: options(),
-            },
-          },
-        });
+        reportConfigOptions();
         while (!existsSync("release")) await delay(10);
         send({ id, result: { stopReason: "end_turn" } });
       } else if (instruction === "context window") {
@@ -319,16 +333,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         usage({ used: 0, size: 128 });
         while (!existsSync("finish-context")) await delay(10);
         usage({ used: 12, size: 256 });
-        send({
-          method: "session/update",
-          params: {
-            sessionId,
-            update: {
-              sessionUpdate: "config_option_update",
-              configOptions: options(),
-            },
-          },
-        });
+        reportConfigOptions();
         usage({ used: 99, size: 256 }, `${sessionId}-foreign`);
         usage({ used: -1, size: 256 });
         usage({ used: 1.5, size: 256 });
