@@ -53,8 +53,8 @@ const help = `Usage:
   taube auth check <target>
   taube sessions [list] ${readScopeUsage} [--status STATUS]
   taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]
-  taube sessions turns (ID | --request-id NAME) [--watch] ${readScopeUsage}
-  taube sessions turns --alias NAME [--watch] [--dispatcher ID | --mine | --all] ${fallbackUsage}
+  taube sessions turns (ID | --request-id NAME) [--watch [--deltas]] ${readScopeUsage}
+  taube sessions turns --alias NAME [--watch [--deltas]] [--dispatcher ID | --mine | --all] ${fallbackUsage}
   taube sessions wait (ID ... [--request-id NAME ...] | --request-id NAME ...) [--alias NAME ...] ${readScopeUsage} ${waitOptionsUsage}
   taube sessions wait --alias NAME [--alias NAME ...] [--dispatcher ID | --mine | --all] ${fallbackUsage} ${waitOptionsUsage}
   taube sessions watch [--id ID | --request-id NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS]
@@ -79,7 +79,7 @@ surfaces --caller prints the caller detected in this shell, or an unknown caller
 auth check queries one ACP adapter and records its login status.
 sessions lists the current dispatcher's sessions and their recorded callers as JSON.
 sessions prune previews terminal sessions by recorded finish time. With --apply, it deletes their local records and transcripts. It also removes stale permission descriptors in the selected dispatcher scope.
-sessions turns prints one session's prompts and responses. With --watch, it streams snapshots until the session finishes.
+sessions turns prints one session's prompts and responses. With --watch, it streams snapshots until the session finishes. Add --deltas to stream incremental updates.
 sessions wait prints a single JSON result after all selected sessions finish by default.
 sessions watch --id ID streams live metadata and exits when that run finishes. Use sessions wait --include-result to collect the result.
 sessions resume loads a completed run for a follow-up prompt.

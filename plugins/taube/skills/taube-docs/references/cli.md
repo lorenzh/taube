@@ -27,7 +27,7 @@ A new dispatch opens a fresh target session. A follow-up can continue an existin
 | `npx @losoft/taube sessions send [ID] [options]` | Queues a follow-up for a running dispatch selected by session ID, `--request-id NAME`, or `--alias NAME`. |
 | `npx @losoft/taube sessions stop (ID \| --request-id NAME \| --alias NAME) [options]` | Requests graceful cancellation of a running dispatch. |
 | `npx @losoft/taube sessions wait [IDs...] [options]` | Returns terminal session records. By default it waits for all selected dispatches. Use `--any` to return as soon as one finishes. |
-| `npx @losoft/taube sessions turns [ID] [--watch] [options]` | Reads the ordered conversation by session ID, `--request-id NAME`, or `--alias NAME`. |
+| `npx @losoft/taube sessions turns [ID] [--watch [--deltas]] [options]` | Reads the ordered conversation by session ID, `--request-id NAME`, or `--alias NAME`. |
 | `npx @losoft/taube sessions watch [options]` | Streams session changes as newline-delimited JSON. |
 | `npx @losoft/taube auth check <target>` | Checks a target’s login status over ACP and saves the result. |
 | `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
@@ -308,13 +308,30 @@ By default, the command returns one JSON object. Named lookups use the current d
 
 Each turn with timed output or activity has an `events` array in journal arrival order. Text segments split at assistant message boundaries and intervening events. A tool call keeps its original position as its status changes. It includes a structured, redacted title, kind, optional tool name, start time and finish time. A null finish time means the tool was still open at the last update. Taube retains up to 1000 distinct tools per turn and counts further tools in `omittedEvents`.
 
-Permission events keep their request ID, redacted description, offered options and request time. An admitted caller request includes its expiry. Watch the same event for the outcome, decision time, deciding party and selected option. Selection events show the previous and new model or effort. Display a selection dated before the turn start above its prompt. Display other events below the prompt in array order. A run that ends before its first prompt can have top-level `runEvents` and an empty `turns` array. Use the session status for its end line.
+Permission events keep their request ID, redacted description, offered options and request time. An admitted caller request includes its expiry. Watch the same event for its decision time and selected option. The `outcome` values are `pending`, `selected`, `denied`, `expired` and `cancelled`. The `decidedBy` values are `caller`, `deny`, `expiry`, `allowance`, `adapter`, `runner` and null. Selection events show the previous and new model or effort. Display a selection dated before the turn start above its prompt. Display other events below the prompt in array order. A run that ends before its first prompt can have top-level `runEvents` and an empty `turns` array. Use the session status for its end line.
 
 Old journals and empty turns can omit `events`. Display the prompt, the response at the turn start, and the end line in that case. Queued messages include `messages[].prompt` and `messages[].queuedAt` when recorded. Use the message ID and status for older entries. Read journals with a CLI at least as recent as their writer.
 
 Session records and foreground dispatch and wait results include UTC `startedAt`, `finishedAt` and `timing`. Each turn's `firstOutputAt` is the earliest recorded assistant text or tool start, or null. Run timing includes the earliest turn output, elapsed milliseconds with any caller permission pending (`permissionWaitMs`), and the sum of queue delays for delivered follow-ups (`queueWaitMs`). The initial prompt contributes zero queue delay.
 
 The session's `selection.confirmedAt` gives the time the current model and effort were confirmed. Repeated confirmations retain it. During resume, Taube omits the time until restoration succeeds and preserves the source time when both confirmed values match.
+
+### Stream conversation deltas
+
+Use `taube sessions turns ID --watch --deltas` for incremental NDJSON. Each line has a `type` and an integer `seq`. The first line has sequence 0. Expect each subsequent line to increment it by one, including another snapshot. Restart the command on a gap. Taube Monitor and clients that consume full snapshots can continue using plain `--watch`.
+
+| Type | Fields and reader action |
+|------|--------------------------|
+| `snapshot` | Replace the entire state with the full snapshot on this line, excluding `type` and `seq`. Expect this first and accept it again at any time. |
+| `turn` | Add the `turn` object with its `number`, `startedAt`, `prompt`, running `status` and optional `messageId`. Initialize `response` to an empty string, `omittedEvents` to 0, and `firstOutputAt`, `finishedAt` and `stopReason` to null. |
+| `turn_update` | Merge `fields` into the turn numbered by `turn`. Updates can set `firstOutputAt` and `omittedEvents`. |
+| `event` | Set the turn's event at `index` to `event`, replacing any previous value. A null `turn` addresses top-level `runEvents`. Create the array on first use. |
+| `text` | Append `responseAppend` to the numbered turn's response. Append `append` to the text event at `index`. On creation the line supplies its `at` timestamp. For untimed text from a 0.4.x writer, `index` is null and only the response changes. Leave `events` absent until a timed text or activity event arrives. |
+| `turn_end` | Set the numbered turn's `status`, `finishedAt` and `stopReason`. Copy `finalResponse` and `reportedModel` when present. |
+| `message` | Insert or replace `message` in queue order by `messageId`. It includes delivery `status`, nullable `turnNumber` and, when recorded, `prompt` and `queuedAt`. |
+| `session` | Replace session metadata. Copy `available`, set `permissionPending` when present and delete it when omitted. Use `status` only for the stream lifecycle. A terminal status ends the stream. |
+
+When a turn or run ends, project any pending permission in its events as `outcome: "cancelled"`, `decidedBy: "runner"`, with `decidedAt` equal to its `finishedAt` (possibly null). The stream sends the same indexed event replacement. On owner death, it also sends the interrupted turn and any changed message delivery states before the terminal session line.
 
 ### Watch jobs in Taube Monitor
 
