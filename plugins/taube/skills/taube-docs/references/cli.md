@@ -424,6 +424,21 @@ A caller can add `--include-action` to receive `action.command` and `action.cwd`
 
 In a Claude Code terminal with the native Taube plugin, `/taube-permissions SESSION_ID [DISPATCHER]` reviews one request in the calling conversation. The pane shows the description and includes the complete command and directory for a manual shell grant. An Auto grant requires an allowed concrete command and a separately authorized one-time grant tool. A host denial refuses the grant. Requests without a grantable shell action can be refused or cancelled from the pane. Codex, Grok and standalone skill installs currently provide the CLI instructions only.
 
+The plugin runs the permission commands through Claude Code’s Bash tool. It polls `taube sessions permissions` about every 15 seconds and sends each decision with `taube sessions permission`. Without an allow rule, Claude Code asks for approval on every poll. Add both rules to the calling session’s Claude Code settings, for example `.claude/settings.json` in the project. The same applies when a Claude Code session runs these commands itself.
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "Bash(taube sessions permissions *)",
+      "Bash(taube sessions permission *)"
+    ]
+  }
+}
+```
+
+The first rule covers the poll and the second covers the answer. They allow the Taube commands only. A grant through the pane still needs the caller’s Bash policy to allow the delegated command and Claude to authorize `mcp__taube__grant_once`. With the second rule, the calling session can also send a decision from its own Bash tool without a prompt.
+
 The delegated shell’s absolute working directory must match the calling Claude session’s current directory. Claude’s native Bash policy check has no directory override. A separate Git worktree or subdirectory receives a refusal even if the caller allows the exact command. Start the caller in the delegated shell directory to use this relay there.
 
 This handoff requires an ACP permission request. A question in the child’s assistant text is part of the conversation. GitHub sign-in and repository permissions are separate requirements for external writes.
