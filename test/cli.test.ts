@@ -164,6 +164,14 @@ test("--print-home prints one resolved path without creating state", async () =>
   expect(await readdir(temporary)).toEqual(entries);
 }, 15_000);
 
+test("an unknown command lists every command and global flag", async () => {
+  expect(await runCli(["bogus"])).toEqual({
+    status: 1,
+    out: "",
+    err: "taube: Expected registry, adapters, install, surfaces, auth, sessions or dispatch, or the flag --version or --print-home. See taube --help.\n",
+  });
+});
+
 test("--print-home rejects extra arguments and multiline output", async () => {
   const extra = await runCli(["--print-home", "--help"]);
   expect(extra).toEqual({

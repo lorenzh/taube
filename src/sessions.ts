@@ -424,11 +424,11 @@ export async function startSession(
       const message =
         status === "completed" || error == null
           ? undefined
-          : stripVTControlCharacters(error.replace(oscSequence, ""))
-              .replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ")
-              .trim()
-              .slice(0, 1024)
-              .toWellFormed() || `Dispatch ${status}.`;
+          : shortenError(
+              stripVTControlCharacters(error.replace(oscSequence, ""))
+                .replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ")
+                .trim(),
+            ).toWellFormed() || `Dispatch ${status}.`;
       return update({
         status,
         exitCode,
@@ -439,6 +439,19 @@ export async function startSession(
       });
     },
   };
+}
+
+const errorLimit = 1024;
+const errorGap = " … ";
+
+// Adapters often put the useful detail last, so a long error keeps both ends.
+function shortenError(text: string): string {
+  if (text.length <= errorLimit) return text;
+  const head = Math.ceil((errorLimit - errorGap.length) / 2);
+  const tail = errorLimit - errorGap.length - head;
+  return (
+    text.slice(0, head).trimEnd() + errorGap + text.slice(-tail).trimStart()
+  );
 }
 
 export async function readCurrentSession(path: string): Promise<SessionRecord> {
