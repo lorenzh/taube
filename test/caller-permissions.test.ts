@@ -295,6 +295,59 @@ test.each([
   },
 );
 
+test("array commands show POSIX-quoted arguments and directory", () => {
+  const command = ["tool", "AZaz09_./:=@%+,-", "", "two words", "it's", "$VAR"];
+  const call = { toolCallId: "exec", rawInput: { command, cwd: "/repo" } };
+  expect(permissionPresentation(call, "execute").subject).toBe(
+    "Command: tool AZaz09_./:=@%+,- '' 'two words' 'it'\\''s' '$VAR'\nDirectory: /repo",
+  );
+});
+
+test("array commands redact both sensitive flag forms before quoting", () => {
+  const command = [
+    "tool",
+    "--token=s'ecret",
+    "--api-key",
+    "private value",
+    "end",
+  ];
+  const call = { toolCallId: "exec", rawInput: { command } };
+  expect(permissionPresentation(call, "execute").subject).toBe(
+    "Command: tool '--token=[redacted]' --api-key '[redacted]' end\nDirectory: unknown (adapter did not report it)",
+  );
+});
+
+test("include-action omits the action for array commands", async () => {
+  const call = {
+    toolCallId: "exec",
+    kind: "execute",
+    rawInput: { command: ["git", "status"], cwd: "/repo" },
+  } as const;
+  const broker = new CallerPermissions();
+  try {
+    broker.request(
+      permissionPresentation(call, call.kind),
+      [option],
+      new AbortController().signal,
+      permissionAction(call),
+    );
+    const requests = broker.handle({ action: "list-actions" })?.requests;
+    expect(requests).toHaveLength(1);
+    expect(requests?.[0]).not.toHaveProperty("action");
+  } finally {
+    broker.close();
+  }
+});
+
+test("mixed and empty command arrays keep the generic input description", () => {
+  for (const command of [["git", 42], []]) {
+    const call = { toolCallId: "exec", rawInput: { command } };
+    expect(permissionPresentation(call, "execute").subject).toBe(
+      `Input: {"command": [${command.map((arg) => JSON.stringify(arg)).join(", ")}]}`,
+    );
+  }
+});
+
 test("input previews redact credential keys and both forms of credential flags", () => {
   const subject = permissionPresentation(
     {
