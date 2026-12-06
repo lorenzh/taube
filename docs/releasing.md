@@ -29,8 +29,9 @@ old automatic version bump.
 Merge the release PR when the notes and required statuses are ready.
 `prepare-patch.yml` packs and smoke-tests the exact release commit and publishes
 the stable version of `@losoft/taube` to `latest`. After any upload, the publish
-job waits for npm to report the version's SHA-512 integrity. The job makes up
-to eight checks when the metadata is missing or the lookup fails.
+job waits for npm to report the version's SHA-512 integrity. If metadata is missing or a lookup fails,
+the job retries after 2, 4, 8, and 16 seconds, then every 30 seconds for a
+total of five minutes of waiting. The publish job has a 15-minute timeout.
 It fails immediately if the reported integrity differs
 from the packed tarball's.
 
