@@ -14,7 +14,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { sessionRecordPath, startSession } from "../src/sessions.ts";
 import { noCaller } from "./fixtures/caller-env.ts";
-import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { cliTestTimeoutMs, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 
@@ -47,7 +47,7 @@ function launch(args: string[], dispatcher = "owner") {
       NODE_NO_WARNINGS: "1",
     },
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: 8000,
+    timeout: cliTestTimeoutMs,
   });
   let err = "";
   child.stderr.setEncoding("utf8").on("data", (chunk) => {
@@ -326,6 +326,7 @@ test("caller-scoped turn watch stops if refreshed metadata no longer matches", a
 });
 
 test.each([
+  ["deltas without watch", ["id", "--deltas"], "--deltas requires --watch"],
   ["no selector", [], "Usage:"],
   ["both selectors", ["id", "--request-id", "name"], "Usage:"],
   ["extra positional", ["id", "another"], "Usage:"],
@@ -486,8 +487,17 @@ test("watch of a finished session prints one snapshot", async () => {
   const result = await once(["turns", session.id, "--watch"]);
   expect(result.status).toEqual(ok);
   expect(result.out.split("\n")).toHaveLength(1);
-  expect(JSON.parse(result.out).turns).toEqual([
+  const snapshot = JSON.parse(result.out);
+  expect(snapshot).not.toHaveProperty("seq");
+  expect(snapshot).not.toHaveProperty("type");
+  expect(snapshot.turns).toEqual([
     expect.objectContaining({ response: "done", status: "completed" }),
+  ]);
+  const deltas = await once(["turns", session.id, "--watch", "--deltas"]);
+  expect(deltas.status).toEqual(ok);
+  expect(deltas.out.split("\n").map((line) => JSON.parse(line))).toEqual([
+    { ...snapshot, type: "snapshot", seq: 0 },
+    { type: "session", seq: 1, available: true, status: "completed" },
   ]);
 });
 
@@ -514,19 +524,36 @@ test("watch notices owner death with no journal or status write", async () => {
   try {
     expect((await owner.stdout.getReader().read()).done).toBe(false);
     await mkdir(directory(), { recursive: true });
-    await writeFile(journal(id), ndjson(start(1, "live"), text(1, "visible")));
+    const inflight = randomUUID();
+    await writeFile(
+      journal(id),
+      ndjson(
+        permission(0),
+        start(1, "live"),
+        text(1, "visible"),
+        permission(1),
+        { type: "queued", messageId: inflight },
+        { type: "sending", messageId: inflight },
+      ),
+    );
+    const deltas = run(["turns", id, "--watch", "--deltas"]);
+    const replay = deltaReader(deltas);
+    await replay.next();
     const { lines, done, next } = run(["turns", id, "--watch"]);
     expect((await next()).turns[0].status).toBe("running");
     const messageId = randomUUID();
     await appendFile(journal(id), ndjson({ type: "queued", messageId }));
     expect((await next()).messages).toEqual([
+      { messageId: inflight, status: "queued", turnNumber: null },
       { messageId, status: "queued", turnNumber: null },
     ]);
+    expect((await replay.next()).message.messageId).toBe(messageId);
     await writeFile(join(home, "sessions", "unrelated.json"), "{");
     owner.kill("SIGKILL");
     await owner.exited;
     const terminal = await next();
     expect(terminal.messages).toEqual([
+      { messageId: inflight, status: "unknown", turnNumber: null },
       { messageId, status: "discarded", turnNumber: null },
     ]);
     expect(terminal.turns).toEqual([
@@ -539,6 +566,31 @@ test("watch notices owner death with no journal or status write", async () => {
     ]);
     expect((await lines.next()).done).toBe(true);
     expect(await done).toEqual(ok);
+    const changes = [];
+    let line: Awaited<ReturnType<typeof replay.next>>;
+    do {
+      line = await replay.next();
+      changes.push(line);
+    } while (line.type !== "session");
+    expect(changes.filter((l) => l.type === "event")).toEqual(
+      expect.arrayContaining(
+        [null, 1].map((turn) =>
+          expect.objectContaining({
+            turn,
+            index: 0,
+            event: expect.objectContaining({
+              outcome: "cancelled",
+              decidedBy: "runner",
+              decidedAt: null,
+            }),
+          }),
+        ),
+      ),
+    );
+    expect(line.status).toBe("interrupted");
+    expect(replay.state).toEqual(terminal);
+    expect((await deltas.lines.next()).done).toBe(true);
+    expect(await deltas.done).toEqual(ok);
   } finally {
     owner.kill();
     await owner.exited;
@@ -664,7 +716,237 @@ test("CLI reference documents timeline, queue and timing fields", async () => {
     "timing",
     "firstOutputAt",
     "permissionWaitMs",
+    "snapshot",
+    "turn",
+    "turn_update",
+    "event",
+    "text",
+    "turn_end",
+    "message",
+    "session",
+    "responseAppend",
+    "seq",
     "queueWaitMs",
   ])
     expect(reference).toContain(`\`${field}\``);
+});
+
+function permission(number: number) {
+  return {
+    type: "permission",
+    number,
+    requestId: "request",
+    at: start(1, "").startedAt,
+    outcome: "pending",
+    decidedBy: null,
+    decidedAt: null,
+  };
+}
+
+// Apply the documented wire operations independently of the journal reader.
+function deltaReader(stream: ReturnType<typeof launch>) {
+  let seq = 0;
+  let state: ReturnType<typeof JSON.parse>;
+  return {
+    get state() {
+      return state;
+    },
+    async next() {
+      const line = await stream.next();
+      const { seq: actual, type, ...data } = line;
+      expect(actual).toBe(seq++);
+      const turn = state?.turns[data.turn - 1];
+      switch (type) {
+        case "snapshot":
+          state = data;
+          break;
+        case "turn":
+          state.turns.push({
+            ...data.turn,
+            firstOutputAt: null,
+            omittedEvents: 0,
+            response: "",
+            finishedAt: null,
+            stopReason: null,
+          });
+          break;
+        case "turn_update":
+          Object.assign(turn, data.fields);
+          break;
+        case "turn_end": {
+          const { turn: number, ...fields } = data;
+          Object.assign(state.turns[number - 1], fields);
+          break;
+        }
+        case "event": {
+          const owner = data.turn === null ? state : turn;
+          const key = data.turn === null ? "runEvents" : "events";
+          owner[key] ??= [];
+          owner[key][data.index] = data.event;
+          break;
+        }
+        case "text":
+          if (data.index !== null) {
+            turn.events ??= [];
+            if (data.at !== undefined)
+              turn.events[data.index] = { type: "text", at: data.at, text: "" };
+            turn.events[data.index].text += data.append;
+          }
+          turn.response += data.responseAppend;
+          break;
+        case "message": {
+          state.messages ??= [];
+          const index = state.messages.findIndex(
+            (m: { messageId: string }) =>
+              m.messageId === data.message.messageId,
+          );
+          state.messages[index === -1 ? state.messages.length : index] =
+            data.message;
+          break;
+        }
+        case "session":
+          state.available = data.available;
+          if (data.permissionPending) state.permissionPending = true;
+          else delete state.permissionPending;
+          break;
+        default:
+          throw new Error("Unexpected delta type");
+      }
+      return line;
+    },
+  };
+}
+
+test("delta replay matches snapshots after permission clearance and turn completion", async () => {
+  const session = await startSession("grok", ".", "owner");
+  await session.setPermissionPending(true);
+  await rm(directory(), { recursive: true, force: true });
+  const args = ["turns", session.id];
+  const stream = run([...args, "--watch", "--deltas"]);
+  const replay = deltaReader(stream);
+  expect(await replay.next()).toMatchObject({
+    type: "snapshot",
+    available: false,
+    permissionPending: true,
+  });
+  await mkdir(directory());
+  const at = start(1, "").startedAt;
+  const messageId = randomUUID();
+  const tool = {
+    type: "tool",
+    number: 2,
+    at,
+    startedAt: at,
+    toolCallId: "tool",
+    status: "in_progress",
+  };
+  await writeFile(
+    journal(session.id),
+    ndjson(
+      { type: "selection", number: 0, at, model: { from: null, to: "model" } },
+      start(1, "old"),
+      text(1, "legacy"),
+      end(1),
+      { type: "queued", messageId, prompt: "follow", queuedAt: at },
+      { ...start(2, "follow"), messageId },
+      permission(2),
+      {
+        ...permission(2),
+        outcome: "selected",
+        decidedBy: "caller",
+        decidedAt: at,
+      },
+      tool,
+      { ...tool, status: "completed", finishedAt: at },
+      { ...text(2, "abc"), at, messageKey: "a" },
+      { ...text(2, "def"), at, messageKey: "a" },
+      { ...text(2, "next"), at, messageKey: "b" },
+      { type: "omitted", number: 2 },
+    ),
+  );
+  let line: Awaited<ReturnType<typeof replay.next>>;
+  do {
+    line = await replay.next();
+    if (line.type === "text" && line.turn === 1)
+      expect(line).toEqual({
+        type: "text",
+        seq: line.seq,
+        turn: 1,
+        index: null,
+        responseAppend: "legacy",
+      });
+  } while (line.type !== "session");
+  expect(replay.state).toEqual(JSON.parse((await once(args)).out));
+  await session.setPermissionPending(false);
+  expect(await replay.next()).toEqual({
+    type: "session",
+    seq: line.seq + 1,
+    available: true,
+    status: "running",
+  });
+  expect(replay.state).toEqual(JSON.parse((await once(args)).out));
+  await appendFile(
+    journal(session.id),
+    ndjson(
+      { ...permission(2), requestId: "unanswered" },
+      { ...end(2), finalResponse: "next", reportedModel: "model" },
+    ),
+  );
+  do {
+    line = await replay.next();
+  } while (line.type !== "turn_end");
+  expect(replay.state.turns[1].events.at(-1)).toMatchObject({
+    outcome: "cancelled",
+    decidedBy: "runner",
+    decidedAt: end(2).finishedAt,
+  });
+  await session.finish("completed", 0);
+  expect(await replay.next()).toMatchObject({
+    type: "session",
+    status: "completed",
+  });
+  expect((await stream.lines.next()).done).toBe(true);
+  expect(await stream.done).toEqual(ok);
+  expect(replay.state).toEqual(JSON.parse((await once(args)).out));
+});
+
+test("delta bytes grow linearly across 10 and 100 observed chunks", async () => {
+  async function measure(count: number) {
+    const session = await startSession("grok", ".", "owner");
+    const path = journal(session.id);
+    await mkdir(directory(), { recursive: true });
+    await writeFile(path, ndjson(start(1, "measure")));
+    const stream = run(["turns", session.id, "--watch", "--deltas"]);
+    let bytes = 0;
+    async function read() {
+      const item = await stream.lines.next();
+      if (item.done) throw new Error("Unexpected EOF");
+      bytes += Buffer.byteLength(item.value) + 1;
+      return JSON.parse(item.value);
+    }
+    expect((await read()).type).toBe("snapshot");
+    const chunk = "x".repeat(512);
+    for (let i = 0; i < count; i++) {
+      await appendFile(
+        path,
+        ndjson({ ...text(1, chunk), at: start(1, "").startedAt }),
+      );
+      let line = await read();
+      if (line.type === "turn_update") line = await read();
+      expect(line).toMatchObject({
+        type: "text",
+        index: 0,
+        append: chunk,
+        responseAppend: chunk,
+      });
+    }
+    await session.finish("completed", 0);
+    expect((await read()).type).toBe("turn_end");
+    expect((await read()).status).toBe("completed");
+    expect((await stream.lines.next()).done).toBe(true);
+    expect(await stream.done).toEqual(ok);
+    return bytes;
+  }
+  const short = await measure(10);
+  expect(await measure(100)).toBeLessThanOrEqual(10 * short);
 });

@@ -691,6 +691,7 @@ async function showTurns(args: string[], help: string) {
       alias: { type: "string", multiple: true },
       "request-id": { type: "string", multiple: true },
       watch: { type: "boolean" },
+      deltas: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -698,6 +699,8 @@ async function showTurns(args: string[], help: string) {
     console.log(help);
     return 0;
   }
+  if (values.deltas && !values.watch)
+    throw new Error("--deltas requires --watch.");
   const [id] = positionals;
   const requestIds = values["request-id"] ?? [];
   const aliases = values.alias ?? [];
@@ -706,7 +709,7 @@ async function showTurns(args: string[], help: string) {
     (id !== undefined && !id.trim())
   )
     throw new Error(
-      "Usage: taube sessions turns (ID | --request-id NAME | --alias NAME) [--watch] [--dispatcher ID | --mine | --all] [--caller-harness NAME --caller-session-id ID]",
+      "Usage: taube sessions turns (ID | --request-id NAME | --alias NAME) [--watch [--deltas]] [--dispatcher ID | --mine | --all] [--caller-harness NAME --caller-session-id ID]",
     );
   const { dispatcher, matchesCaller } = aliases.length
     ? { dispatcher: null }
@@ -720,9 +723,13 @@ async function showTurns(args: string[], help: string) {
         matchesCaller,
         values,
       );
-  const { turnHistory } = await import("./turn-history.ts");
+  const { turnHistory, turnDeltas } = await import("./turn-history.ts");
   return streamJson((signal) =>
-    turnHistory(session, { watch: !!values.watch, signal, matchesCaller }),
+    (values.deltas ? turnDeltas : turnHistory)(session, {
+      watch: !!values.watch,
+      signal,
+      matchesCaller,
+    }),
   );
 }
 

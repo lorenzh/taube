@@ -34,7 +34,47 @@ function invalidRecord(): never {
 
 type TurnResult = { source: "final" | "transcript"; text: string };
 
+type Delta =
+  | {
+      type: "turn";
+      turn: Pick<
+        Turn,
+        "number" | "startedAt" | "prompt" | "messageId" | "status"
+      >;
+    }
+  | {
+      type: "turn_update";
+      turn: number;
+      fields: Partial<Pick<Turn, "firstOutputAt" | "omittedEvents">>;
+    }
+  | { type: "event"; turn: number | null; index: number; event: TurnEvent }
+  | {
+      type: "text";
+      turn: number;
+      index: number | null;
+      at?: string;
+      append?: string;
+      responseAppend: string;
+    }
+  | ({ type: "turn_end"; turn: number } & Pick<
+      Turn,
+      "status" | "finishedAt" | "stopReason" | "finalResponse" | "reportedModel"
+    >)
+  | { type: "message"; message: ReturnType<TurnJournal["message"]> };
+
+function projectEvent(event: TurnEvent, finishedAt: string | null): TurnEvent {
+  return event.type === "permission" && event.outcome === "pending"
+    ? {
+        ...event,
+        outcome: "cancelled",
+        decidedBy: "runner",
+        decidedAt: finishedAt,
+      }
+    : event;
+}
+
 class TurnJournal {
+  deltas?: Delta[];
   private readonly turns: Turn[] = [];
   private runEvents: TurnEvent[] = [];
   private indices = new Map<string, number>();
@@ -84,6 +124,7 @@ class TurnJournal {
         invalidRecord();
       this.messageInfo.set(messageId, { prompt, queuedAt });
       this.messages.set(messageId, null);
+      this.emitMessage(messageId);
       return true;
     }
     if (entry?.type === "sending") {
@@ -102,6 +143,7 @@ class TurnJournal {
       if (typeof messageId !== "string" || this.inFlight !== messageId)
         invalidRecord();
       this.messages.set(messageId, "discarded");
+      this.emitMessage(messageId);
       this.inFlight = undefined;
       return true;
     }
@@ -140,6 +182,17 @@ class TurnJournal {
         response: "",
       };
       if (this.view === "history") this.turns.push(this.lastTurn);
+      this.deltas?.push({
+        type: "turn",
+        turn: {
+          number: entry.number,
+          startedAt: entry.startedAt,
+          prompt: entry.prompt,
+          messageId,
+          status: "running",
+        },
+      });
+      if (messageId !== undefined) this.emitMessage(messageId);
       return true;
     }
     if (!entry || typeof entry.type !== "string") invalidRecord();
@@ -158,12 +211,25 @@ class TurnJournal {
       return last.events;
     };
     const output = (at: string) => {
-      if (last && (!last.firstOutputAt || at < last.firstOutputAt))
+      if (last && (!last.firstOutputAt || at < last.firstOutputAt)) {
         last.firstOutputAt = at;
+        this.deltas?.push({
+          type: "turn_update",
+          turn: last.number,
+          fields: { firstOutputAt: at },
+        });
+      }
     };
     if (entry.type === "omitted") {
       this.continuingText = false;
-      if (last) last.omittedEvents++;
+      if (last) {
+        last.omittedEvents++;
+        this.deltas?.push({
+          type: "turn_update",
+          turn: last.number,
+          fields: { omittedEvents: last.omittedEvents },
+        });
+      }
       return true;
     }
     if (
@@ -191,6 +257,12 @@ class TurnJournal {
         if (key !== undefined) this.indices.set(key, list.length);
         list.push(event);
       }
+      this.deltas?.push({
+        type: "event",
+        turn: last?.number ?? null,
+        index: index ?? list.length - 1,
+        event,
+      });
       return true;
     }
     if (entry.type === "text" && typeof entry.text === "string") {
@@ -204,6 +276,8 @@ class TurnJournal {
       if (messageKey !== undefined) this.messageKey = messageKey;
       if (entry.at !== undefined && typeof entry.at !== "string")
         invalidRecord();
+      let index: number | null = null;
+      let at: string | undefined;
       if (this.view === "history" && typeof entry.at === "string") {
         output(entry.at);
         const list = events();
@@ -213,12 +287,32 @@ class TurnJournal {
             ...previous,
             text: previous.text + entry.text,
           };
-        else list.push({ type: "text", at: entry.at, text: entry.text });
+        else {
+          at = entry.at;
+          list.push({ type: "text", at, text: entry.text });
+        }
+        index = list.length - 1;
+        if (!last)
+          this.deltas?.push({
+            type: "event",
+            turn: null,
+            index,
+            event: list[index],
+          });
         this.continuingText = true;
       }
       if (last && this.view !== "finalResponse") {
-        if (boundary) last.response += "\n\n";
-        last.response += entry.text;
+        const responseAppend = (boundary ? "\n\n" : "") + entry.text;
+        last.response += responseAppend;
+        if (index !== null || responseAppend)
+          this.deltas?.push({
+            type: "text",
+            turn: last.number,
+            index,
+            at,
+            append: index === null ? undefined : entry.text,
+            responseAppend,
+          });
       }
       return entry.at !== undefined || boundary || entry.text.length > 0;
     }
@@ -250,7 +344,92 @@ class TurnJournal {
         invalidRecord();
       last.finalResponse = entry.finalResponse;
     }
+    this.emitTurnEnd(last);
     return true;
+  }
+
+  private emitCancellations(
+    turn: number | null,
+    events: TurnEvent[] | undefined,
+    finishedAt: string | null,
+  ) {
+    if (!this.deltas) return;
+    events?.forEach((event, index) => {
+      const projected = projectEvent(event, finishedAt);
+      if (projected !== event)
+        this.deltas?.push({ type: "event", turn, index, event: projected });
+    });
+  }
+
+  private emitTurnEnd(turn: Turn) {
+    if (!this.deltas) return;
+    const {
+      number,
+      status,
+      finishedAt,
+      stopReason,
+      reportedModel,
+      finalResponse,
+    } = turn;
+    this.emitCancellations(number, turn.events, finishedAt);
+    this.deltas.push({
+      type: "turn_end",
+      turn: number,
+      status,
+      finishedAt,
+      stopReason,
+      reportedModel,
+      finalResponse,
+    });
+  }
+
+  message(
+    messageId: string,
+    sessionStatus: SessionRecord["status"],
+    finishedAt: string | null,
+  ) {
+    const number = this.messages.get(messageId);
+    let status: "queued" | "delivered" | "discarded" | "unknown" = "queued";
+    if (typeof number === "number") status = "delivered";
+    else if (number === "discarded") status = "discarded";
+    else if (
+      sessionStatus === "interrupted" &&
+      finishedAt === null &&
+      messageId === this.inFlight
+    )
+      status = "unknown";
+    else if (sessionStatus !== "running") status = "discarded";
+    return {
+      ...this.messageInfo.get(messageId),
+      messageId,
+      status,
+      turnNumber: typeof number === "number" ? number : null,
+    };
+  }
+
+  private emitMessage(messageId: string) {
+    this.deltas?.push({
+      type: "message",
+      message: this.message(messageId, "running", null),
+    });
+  }
+
+  projectTerminal(session: SessionRecord) {
+    const last = this.lastTurn;
+    if (last?.status === "running")
+      this.emitTurnEnd({
+        ...last,
+        status: session.status,
+        finishedAt: session.finishedAt,
+      });
+    this.emitCancellations(null, this.runEvents, session.finishedAt);
+    for (const [id, number] of this.messages) {
+      if (number === null)
+        this.deltas?.push({
+          type: "message",
+          message: this.message(id, session.status, session.finishedAt),
+        });
+    }
   }
 
   latestResponse() {
@@ -352,48 +531,16 @@ class TurnJournal {
       last.finishedAt = session.finishedAt;
     }
     const project = (events: TurnEvent[], finishedAt: string | null) =>
-      events.map((event) =>
-        event.type === "permission" && event.outcome === "pending"
-          ? {
-              ...event,
-              outcome: "cancelled" as const,
-              decidedBy: "runner" as const,
-              decidedAt: finishedAt,
-            }
-          : event,
-      );
+      events.map((event) => projectEvent(event, finishedAt));
     for (const turn of turns)
       if (turn.events)
         turn.events =
           turn.status === "running"
             ? [...turn.events]
             : project(turn.events, turn.finishedAt);
-    const pendingStatus = session.status === "running" ? "queued" : "discarded";
-    const messages = Array.from(this.messages, ([messageId, turnNumber]) => {
-      if (turnNumber === "discarded")
-        return {
-          ...this.messageInfo.get(messageId),
-          messageId,
-          status: "discarded" as const,
-          turnNumber: null,
-        };
-      let status: "queued" | "discarded" | "unknown" | "delivered" =
-        pendingStatus;
-      if (turnNumber !== null) status = "delivered";
-      // An abrupt owner exit can split the ACP write and its journal acknowledgement.
-      else if (
-        messageId === this.inFlight &&
-        session.status === "interrupted" &&
-        session.finishedAt === null
-      )
-        status = "unknown";
-      return {
-        ...this.messageInfo.get(messageId),
-        messageId,
-        status,
-        turnNumber,
-      };
-    });
+    const messages = Array.from(this.messages.keys(), (id) =>
+      this.message(id, session.status, session.finishedAt),
+    );
     return {
       sessionId: session.id,
       ...(session.permissionPending ? { permissionPending: true } : {}),
@@ -445,7 +592,7 @@ export async function readLatestFinalResponse(
   return (await readLatestTurnText(id, false, true)).finalResponse ?? null;
 }
 
-export async function* turnHistory(
+async function* observeHistory(
   selected: SessionRecord,
   options: {
     watch: boolean;
@@ -459,7 +606,7 @@ export async function* turnHistory(
   if (signal.aborted) return;
   if (!options.watch || selected.status !== "running") {
     await journal.drain(path);
-    yield journal.snapshot(selected);
+    yield { journal, session: selected };
     return;
   }
 
@@ -480,7 +627,6 @@ export async function* turnHistory(
   signal.addEventListener("abort", wake);
   try {
     let first = true;
-    let printed: string | undefined;
     let session = selected;
     while (!signal.aborted) {
       if (!pending)
@@ -511,11 +657,7 @@ export async function* turnHistory(
         terminal ||
         permissionPending !== session.permissionPending
       ) {
-        const snapshot = journal.snapshot(session);
-        // The terminal poll often sees the state the last journal record gave.
-        const serialized = JSON.stringify(snapshot);
-        if (serialized !== printed) yield snapshot;
-        printed = serialized;
+        yield { journal, session };
       }
       if (terminal) return;
       first = false;
@@ -524,5 +666,59 @@ export async function* turnHistory(
     clearInterval(reconcile);
     unwatchFile(path, wake);
     signal.removeEventListener("abort", wake);
+  }
+}
+
+type WatchOptions = Parameters<typeof observeHistory>[1];
+
+export async function* turnHistory(
+  selected: SessionRecord,
+  options: WatchOptions,
+) {
+  let printed: string | undefined;
+  for await (const { journal, session } of observeHistory(selected, options)) {
+    const snapshot = journal.snapshot(session);
+    if (!options.watch || selected.status !== "running") {
+      yield snapshot;
+      return;
+    }
+    const serialized = JSON.stringify(snapshot);
+    if (serialized !== printed) yield snapshot;
+    printed = serialized;
+  }
+}
+
+export async function* turnDeltas(
+  selected: SessionRecord,
+  options: WatchOptions,
+) {
+  let seq = 0;
+  let available: boolean | undefined;
+  let pending: boolean | undefined;
+  for await (const { journal, session } of observeHistory(selected, options)) {
+    const terminal = session.status !== "running";
+    if (!journal.deltas) {
+      yield { type: "snapshot", seq: seq++, ...journal.snapshot(session) };
+    } else {
+      if (terminal) journal.projectTerminal(session);
+      for (const delta of journal.deltas) yield { ...delta, seq: seq++ };
+    }
+    if (
+      terminal ||
+      (available !== undefined &&
+        (available !== journal.available ||
+          pending !== session.permissionPending))
+    ) {
+      yield {
+        type: "session",
+        seq: seq++,
+        status: session.status,
+        available: journal.available,
+        ...(session.permissionPending ? { permissionPending: true } : {}),
+      };
+    }
+    available = journal.available;
+    pending = session.permissionPending;
+    journal.deltas = [];
   }
 }
