@@ -12,6 +12,9 @@ import { dirname, join } from "node:path";
 import { normalizePayload } from "../.github/scripts/normalize-payload";
 import { publishedNextHead, publishTag } from "../.github/scripts/publish-npm";
 import { prereleaseVersion } from "../.github/scripts/release-pr";
+import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 test("the npm package excludes TypeScript test files", () => {
   const cache = mkdtempSync(join(tmpdir(), "taube-npm-pack-"));

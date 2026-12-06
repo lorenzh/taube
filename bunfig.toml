@@ -1,3 +1,5 @@
 [test]
 # Claude Code runs the native mod tests with its bundled claude-code/testing API.
 root = "./test"
+# Bun reads no test timeout from this file. Test files that spawn processes
+# raise the default with useCliTestTimeout() from test/fixtures/timeouts.ts.

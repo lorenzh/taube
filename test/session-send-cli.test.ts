@@ -13,6 +13,9 @@ import { join, resolve } from "node:path";
 import { sendSessionMessage } from "../src/session-channel.ts";
 import type { SessionRecord } from "../src/sessions.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
+import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const peer = resolve(import.meta.dir, "../fixtures/session-send-agent.ts");

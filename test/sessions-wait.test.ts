@@ -5,6 +5,9 @@ import { join, resolve } from "node:path";
 import { startSession } from "../src/sessions.ts";
 import { waitForSessions } from "../src/sessions-wait.ts";
 import { detectedCallerEnv, noCaller } from "./fixtures/caller-env.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 let home: string;
 let previousHome: string | undefined;
@@ -140,7 +143,7 @@ async function runWait(
         TAUBE_DISPATCHER: "mine",
         ...callerEnv,
       },
-      timeout: 10_000,
+      timeout: scaled(10_000),
       killSignal: "SIGKILL",
       stdout,
       stderr,

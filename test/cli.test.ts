@@ -11,6 +11,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import manifest from "../package.json" with { type: "json" };
 import { detectedCallerEnv, noCaller } from "./fixtures/caller-env.ts";
+import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const node = Bun.which("node") ?? "node";

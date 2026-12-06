@@ -5,6 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { watchSessions } from "../src/session-watch.ts";
 import { startSession } from "../src/sessions.ts";
+import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 let home: string;
 let previousHome: string | undefined;

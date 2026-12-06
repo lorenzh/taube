@@ -8,6 +8,12 @@ bun run check
 bun test
 ```
 
+Tests that spawn the CLI run with a default timeout of 30 seconds. On a slow host, set `TAUBE_TEST_TIMEOUT_SCALE` to multiply this default and the scaled timers in the registry and session wait tests. Where the sandbox denies listening on `127.0.0.1`, the registry tests that need a loopback server are skipped and the reason is printed.
+
+```sh
+TAUBE_TEST_TIMEOUT_SCALE=4 bun test
+```
+
 To test home resolution in a dev build, run `taube --print-home` with that build on PATH. Use the exit status to check support independently of the package version.
 
 To run installation checks for Codex, Claude Code, and Grok Build, put `codex`, `claude`, and `grok` on your `PATH`. The tests use isolated configuration directories and do not send model prompts.

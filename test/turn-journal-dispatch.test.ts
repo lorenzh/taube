@@ -11,6 +11,9 @@ import {
   turnHistory,
 } from "../src/turn-history.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
+import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 const node = Bun.which("node") ?? "node";
 const cli = resolve(import.meta.dir, "../src/cli.ts");

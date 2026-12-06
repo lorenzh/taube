@@ -12,6 +12,10 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import overlay from "../src/registry-overlay.json" with { type: "json" };
+import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
+
 import registryFixture from "./fixtures/offline-registry.json" with {
   type: "json",
 };

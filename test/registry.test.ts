@@ -32,6 +32,22 @@ import {
 } from "../src/sessions.ts";
 import { findTarget, surfaces } from "../src/targets.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
+import {
+  loopbackListenDenied,
+  scaled,
+  useCliTestTimeout,
+} from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
+
+// These tests serve packages and archives from a loopback server.
+const loopbackDenied = loopbackListenDenied();
+if (loopbackDenied) {
+  console.warn(`Skipping loopback server tests: ${loopbackDenied}`);
+}
+const needsLoopback = test.skipIf(
+  process.platform === "win32" || loopbackDenied !== undefined,
+);
 
 let dir: string, file: string;
 const previous = { ...process.env };
@@ -186,7 +202,7 @@ test.skipIf(process.platform === "win32")(
     );
     expect(await readdir(dir)).not.toContain("registry-v1.json");
   },
-  20000,
+  scaled(20000),
 );
 
 test("dispatch target lookup uses an expired cache without fetching", async () => {
@@ -604,7 +620,7 @@ async function runCli(...args: string[]) {
   const proc = Bun.spawn([node, cli, ...args], {
     cwd: dir,
     env: { ...process.env, ...detectedCallerEnv, TAUBE_DISPATCHER: "fixture" },
-    timeout: 45_000,
+    timeout: scaled(45_000),
     killSignal: "SIGKILL",
     stdout,
     stderr,
@@ -904,7 +920,7 @@ test.each(["manifest only", "installed", "add then remove"])(
       await expect(stat(path)).rejects.toHaveProperty("code", "ENOENT");
     }
   },
-  15_000,
+  scaled(15_000),
 );
 
 test("registry writes copy legacy argv once and adapters add uses the same syntax", async () => {
@@ -976,35 +992,42 @@ test("registry remove can perform the first legacy config migration", async () =
   expect((await findTarget("legacy"))?.manifest?.["x-taube"]).toEqual({ argv });
 });
 
-test("registry add rejects invalid, reserved and alias IDs and keeps the overlay intact", async () => {
-  await index({ ...fixture, id: "github-copilot-cli" });
-  await userOverlay({
-    ...fixture,
-    id: "private-acp",
-    "x-taube": { aliases: ["private-alias"] },
-  });
-  const path = join(dir, "registry.json");
-  const before = await readFile(path, "utf8");
-  for (const [id, message] of [
-    ["../escape", "Invalid registry ID"],
-    ["copilot", "registry alias for github-copilot-cli"],
-    ["private-alias", "registry alias for private-acp"],
-    ...["codex", "claude", "grok", "grok-build"].map((id) => [id, "reserved"]),
-  ])
-    expect(await runCli("registry", "add", id, "--argv", "tool")).toMatchObject(
-      {
+test(
+  "registry add rejects invalid, reserved and alias IDs and keeps the overlay intact",
+  async () => {
+    await index({ ...fixture, id: "github-copilot-cli" });
+    await userOverlay({
+      ...fixture,
+      id: "private-acp",
+      "x-taube": { aliases: ["private-alias"] },
+    });
+    const path = join(dir, "registry.json");
+    const before = await readFile(path, "utf8");
+    for (const [id, message] of [
+      ["../escape", "Invalid registry ID"],
+      ["copilot", "registry alias for github-copilot-cli"],
+      ["private-alias", "registry alias for private-acp"],
+      ...["codex", "claude", "grok", "grok-build"].map((id) => [
+        id,
+        "reserved",
+      ]),
+    ])
+      expect(
+        await runCli("registry", "add", id, "--argv", "tool"),
+      ).toMatchObject({
         status: 1,
         err: expect.stringContaining(message),
-      },
-    );
-  expect(
-    await runCli("registry", "add", "local", "--argv", "./tool"),
-  ).toMatchObject({
-    status: 1,
-    err: expect.stringContaining("absolute executable path"),
-  });
-  expect(await readFile(path, "utf8")).toBe(before);
-}, 30_000);
+      });
+    expect(
+      await runCli("registry", "add", "local", "--argv", "./tool"),
+    ).toMatchObject({
+      status: 1,
+      err: expect.stringContaining("absolute executable path"),
+    });
+    expect(await readFile(path, "utf8")).toBe(before);
+  },
+  scaled(30_000),
+);
 
 test.each(["empty object", "invalid installation", "invalid JSON"])(
   "isolates a malformed adapter receipt (%s) from listing and dispatch",
@@ -1083,7 +1106,7 @@ test.each(["empty object", "invalid installation", "invalid JSON"])(
     expect(failed.status).toBe(1);
     expect(failed.err.trim()).toBe(`taube: ${configError}`);
   },
-  60000,
+  scaled(60000),
 );
 
 async function stubNpm(bridgePrelude = "") {
@@ -1178,7 +1201,7 @@ test.skipIf(process.platform === "win32")(
     });
     expect(await calls()).toEqual([pinnedPackage(grok, "npx").spec]);
   },
-  60_000,
+  scaled(60_000),
 );
 
 test.skipIf(process.platform === "win32")(
@@ -1309,7 +1332,7 @@ test.skipIf(process.platform === "win32")(
     expect(await calls()).toEqual([spec, newerSpec, spec, refreshedSpec]);
     expect(await surface()).toMatchObject({ installedVersion: "2.15.0" });
   },
-  60_000,
+  scaled(60_000),
 );
 
 test.skipIf(process.platform === "win32")(
@@ -1363,7 +1386,7 @@ test.skipIf(process.platform === "win32")(
     expect(JSON.parse(failure.out).error).toContain("npm error code ENOSPC");
     expect((await registration(broken.id))?.installation).toBeUndefined();
   },
-  60_000,
+  scaled(60_000),
 );
 
 test.skipIf(process.platform === "win32")(
@@ -1429,7 +1452,7 @@ test.skipIf(process.platform === "win32")(
     }
     expect(await calls()).toEqual(agents.map(({ spec }) => spec));
   },
-  60_000,
+  scaled(60_000),
 );
 
 test.skipIf(process.platform === "win32")(
@@ -1494,7 +1517,7 @@ test.skipIf(process.platform === "win32")(
       ).toMatchObject({ launcher: { source } });
     }
   },
-  30_000,
+  scaled(30_000),
 );
 
 test.skipIf(process.platform === "win32")(
@@ -1569,7 +1592,7 @@ test.skipIf(process.platform === "win32")(
       ).launcher.source,
     ).toBe("user-config");
   },
-  15000,
+  scaled(15000),
 );
 
 test.skipIf(process.platform === "win32")(
@@ -1789,10 +1812,10 @@ test.skipIf(process.platform === "win32")(
     ).toHaveLength(2);
     expect(await readdir(dir)).not.toContain("unexpected");
   },
-  60000,
+  scaled(60000),
 );
 
-test.skipIf(process.platform === "win32")(
+needsLoopback(
   "exact npm package from loopback registry installs, probes, dispatches and resumes",
   async () => {
     const pkg = join(dir, "package");
@@ -1878,10 +1901,10 @@ test.skipIf(process.platform === "win32")(
       server.stop(true);
     }
   },
-  60000,
+  scaled(60000),
 );
 
-test.skipIf(process.platform === "win32")(
+needsLoopback(
   "install repairs malformed installation using the saved manifest offline",
   async () => {
     const server = Bun.serve({
@@ -1942,10 +1965,10 @@ test.skipIf(process.platform === "win32")(
       server.stop(true);
     }
   },
-  60000,
+  scaled(60000),
 );
 
-test.skipIf(process.platform === "win32")(
+needsLoopback(
   "binary install streams only the named regular file and preserves a good installation on failure",
   async () => {
     const source = join(dir, "opencode");
@@ -2022,10 +2045,10 @@ test.skipIf(process.platform === "win32")(
       server.stop(true);
     }
   },
-  60000,
+  scaled(60000),
 );
 
-test.skipIf(process.platform === "win32")(
+needsLoopback(
   "ZIP install ignores sibling paths, rejects a linked command and accepts a raw executable",
   async () => {
     const makeZip = (linked: boolean) =>
@@ -2077,7 +2100,7 @@ sys.stdout.buffer.write(buf.getvalue())
       server.stop(true);
     }
   },
-  15000,
+  scaled(15000),
 );
 
 test("bundled aliases are unique and distinct from every registry ID", () => {
@@ -2187,7 +2210,7 @@ test.skipIf(process.platform === "win32")(
       if (original !== undefined) process.env.PI_ACP_PI_COMMAND = original;
     }
   },
-  15_000,
+  scaled(15_000),
 );
 
 test.skipIf(process.platform === "win32")(
@@ -2333,7 +2356,7 @@ test.skipIf(process.platform === "win32")(
     await expectOwner();
     expect((await findTarget("kimi"))?.blockedPath).toBe(true);
   },
-  15_000,
+  scaled(15_000),
 );
 
 test.skipIf(process.platform === "win32")(
@@ -2402,7 +2425,7 @@ test.skipIf(process.platform === "win32")(
       ).toBe("path");
     }
   },
-  20_000,
+  scaled(20_000),
 );
 
 test("user patches override nested registry and bundled fields while retaining other metadata", async () => {
@@ -2648,53 +2671,59 @@ test("unknown targets suggest matching distribution names and reject invalid IDs
   );
 });
 
-test("follow-ups compare old record spellings canonically and lock using the source spelling", async () => {
-  await index({ ...fixture, id: "codex-acp" });
-  await writeFile(
-    join(dir, ".acpxrc.json"),
-    JSON.stringify({
-      agents: { codex: { argv: [node, peer, "unique"] } },
-    }),
-  );
-  const followUp = (prompt: string, id = "codex-acp") =>
-    invoke(
-      "dispatch",
-      id,
-      "--alias",
-      "migration",
-      "--prompt",
-      prompt,
-      "--output",
-      "json",
-    );
-  const initial = await followUp("initial", "codex");
-  async function oldRecord(id: string, target: string) {
-    const record = (await listSessions()).find((session) => session.id === id);
-    if (!record) throw new Error("Missing session record");
-    const { targetId, ...session } = record;
-    expect(targetId).toBe("codex-acp");
+test(
+  "follow-ups compare old record spellings canonically and lock using the source spelling",
+  async () => {
+    await index({ ...fixture, id: "codex-acp" });
     await writeFile(
-      sessionRecordPath(record),
-      JSON.stringify({ session: { ...session, target } }),
+      join(dir, ".acpxrc.json"),
+      JSON.stringify({
+        agents: { codex: { argv: [node, peer, "unique"] } },
+      }),
     );
-  }
-  await oldRecord(initial.sessionId, "codex");
-  const second = await followUp("second");
-  expect(second).toMatchObject({
-    resumedFromSessionId: initial.sessionId,
-    target: "codex",
-  });
-  await oldRecord(second.sessionId, "codex-acp");
-  const third = await followUp("third", "codex");
-  expect(third).toMatchObject({
-    resumedFromSessionId: second.sessionId,
-    target: "codex",
-  });
-  const key = createHash("sha256")
-    .update(JSON.stringify(["codex-acp", initial.acpSessionId]))
-    .digest("hex");
-  expect(await readdir(join(dir, "resume-locks"))).toContain(key);
-}, 20000);
+    const followUp = (prompt: string, id = "codex-acp") =>
+      invoke(
+        "dispatch",
+        id,
+        "--alias",
+        "migration",
+        "--prompt",
+        prompt,
+        "--output",
+        "json",
+      );
+    const initial = await followUp("initial", "codex");
+    async function oldRecord(id: string, target: string) {
+      const record = (await listSessions()).find(
+        (session) => session.id === id,
+      );
+      if (!record) throw new Error("Missing session record");
+      const { targetId, ...session } = record;
+      expect(targetId).toBe("codex-acp");
+      await writeFile(
+        sessionRecordPath(record),
+        JSON.stringify({ session: { ...session, target } }),
+      );
+    }
+    await oldRecord(initial.sessionId, "codex");
+    const second = await followUp("second");
+    expect(second).toMatchObject({
+      resumedFromSessionId: initial.sessionId,
+      target: "codex",
+    });
+    await oldRecord(second.sessionId, "codex-acp");
+    const third = await followUp("third", "codex");
+    expect(third).toMatchObject({
+      resumedFromSessionId: second.sessionId,
+      target: "codex",
+    });
+    const key = createHash("sha256")
+      .update(JSON.stringify(["codex-acp", initial.acpSessionId]))
+      .digest("hex");
+    expect(await readdir(join(dir, "resume-locks"))).toContain(key);
+  },
+  scaled(20000),
+);
 
 test("overlay IDs cannot shadow bundled or user aliases in either entry order", async () => {
   await index({ ...fixture, id: "github-copilot-cli" });
@@ -3023,7 +3052,7 @@ await import(${JSON.stringify(peer)});
       "$literal",
     ]);
   },
-  60_000,
+  scaled(60_000),
 );
 
 test.skipIf(process.platform === "win32")(
@@ -3064,7 +3093,7 @@ test.skipIf(process.platform === "win32")(
     );
     expect(result.text).toBe("overlay regression");
   },
-  15000,
+  scaled(15000),
 );
 
 test.skipIf(process.platform === "win32")(
@@ -3097,5 +3126,5 @@ test.skipIf(process.platform === "win32")(
     expect(auth.err).toContain(`ACP initialize failed for ${command}`);
     expect(await readdir(dir)).not.toContain("fallback");
   },
-  30000,
+  scaled(30000),
 );

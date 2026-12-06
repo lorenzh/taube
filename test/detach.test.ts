@@ -17,6 +17,9 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { ownerIsDead } from "../src/sessions.ts";
 import { noCaller } from "./fixtures/caller-env.ts";
+import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 const root = resolve(import.meta.dir, "..");
 const cli = join(root, "src/cli.ts");
