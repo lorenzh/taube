@@ -1,6 +1,6 @@
 # Workflow engine
 
-Status: concept, draft 4. Based on the prototype in `src/workflow.ts` on branch `ccr-5a6f61b5-kvdc50`, on three independent evaluations of it, and on three review rounds of the drafts.
+Status: concept, draft 5. Based on two prototypes in `src/workflow.ts` on branch `ccr-5a6f61b5-kvdc50`, on three independent evaluations of each, and on three review rounds of the drafts. The second prototype implements this concept; [Second evaluation](#second-evaluation) lists what it confirmed and what it changed.
 
 ## Summary
 
@@ -19,13 +19,22 @@ The prototype was measured in four ways. The numbers are from this branch on 202
 | Complex task by an agent that saw only the reference | An audit of the CLI guide against the code: 11 steps, `plan` passed first time, the first run succeeded. 17 dispatches, 391 s, no retry, no schema correction. The verification loop refuted one claim in round 2 that had passed round 1. |
 | Blind review of the diff and blind black-box test (over 330 workflows) | The core held: spread, join, conversations across rounds, limits, parallel runs. One critical security defect, about a dozen engine defects and about thirty gaps in the reference. |
 
+The second prototype follows this concept. It was evaluated the same way on the same day:
+
+| Evaluation | Result |
+|---|---|
+| Complex task by an agent that saw only the reference | A documentation audit with 4 defines, 3 spreads, a loop with state and a self-continuing judge. Three `plan` attempts, then five stub runs to fix the control flow without a dispatch. Three real runs: 3, 8 and 13 dispatches in 42, 51 and 93 s, no retry, no schema correction. All three seeded false claims were found and confirmed; four spot-checked verdicts cited exact lines. |
+| Blind black-box test (about 340 workflows, 430 invocations, fake agents only) | 6 of 7 authoring workflows passed `plan` on the first attempt. Limits, signals, stop, corrections, size bounds and exit codes behaved as documented. 3 defects that matter and about 10 small ones. |
+| Blind review of the diff | No way out of JSONata to the host in about 55 attempts, no write outside the journal, no orphaned process after a limit or a signal. 3 high, 7 medium and 9 low defects. |
+
 What the evaluations settle:
 
 - **Agents can write the format.** No authoring attempt failed on structure.
 - **Output schemas work without constrained decoding.** A prompt suffix and a check are enough for Claude. The correction path is rarely needed, but it must exist.
 - **JavaScript expressions cannot stay.** The reviewer ran a shell command as root from a `transform` expression. `node:vm` is not a security boundary. All attempts to leave JSONata failed.
 - **Shell through an agent step costs 6 to 10 s per command** and returned correct data.
-- **Loop state is the weakest part of the format.** The agent had to guess that a round can read the round before it, and carried its lists by hand.
+- **Loop state is the weakest part of the format.** The agent had to guess that a round can read the round before it, and carried its lists by hand. With `state` in the second prototype, the audit agent wrote its loop correctly on the first attempt.
+- **Stub runs pay off.** The second audit agent found and fixed five control-flow faults in under a second each, before the first dispatch.
 - **JSONata needs care.** Names resolve against the current context, a one-element result collapses to a scalar, and a missing value is silent. The expression model below is built around these three facts; each rule in it was checked with real evaluations.
 
 ## Goals
@@ -137,10 +146,12 @@ Expressions are JSONata, the only expression language. The expression fields are
 
 A bare name in JSONata is resolved against the current context, so inside a predicate it would mean a field of the element, not a step. A variable is lexical and means the step everywhere. `plan` checks every reference:
 
+- A bare name that has nothing to read is a `plan` error: `review.findings`, `$count(findings)` or `when: "a = 1"` at the top of an expression. Inside a path step, a predicate or a sort term a bare name is a field of the element and is allowed. In the second prototype this check was missing at first, and `when: "a = 1"` skipped a step in silence.
+- `$round` outside a loop is a `plan` error, because there it would be the JSONata function of that name.
 - Every `$name` must be a built-in, a `define` name, a lambda parameter, a `:=` binding in an enclosing block, or a value in scope at that step. A reference to a later step, a misspelled step and `$inputs.x` for an undeclared input are `plan` errors.
 - `$eval` is not available. `$now`, `$millis` and `$random` are not available either: an expression's result depends only on the values it reads. This keeps stub runs and resume deterministic.
 
-**Readability.** An expression may be written as an array of strings; the engine joins them with newlines. JSONata comments and `( $a := ...; ... )` blocks work as usual. `define` holds functions that several expressions share. A `define` body may use its parameters, built-ins and `define` entries written before it, nothing else; `plan` checks this, because such a function would otherwise read an empty value in silence.
+**Readability.** An expression may be written as an array of strings; the engine joins them with newlines. JSONata comments and `( $a := ...; ... )` blocks work as usual. `define` holds functions that several expressions share. Each entry is one function literal, `function($a) { ... }`; `plan` rejects any other expression, because it would be evaluated when the evaluator starts, outside every bound. A `define` body may use its parameters, built-ins and `define` entries written before it, nothing else; `plan` checks this, because such a function would otherwise read an empty value in silence.
 
 **Added functions.**
 
@@ -153,7 +164,9 @@ A bare name in JSONata is resolved against the current context, so inside a pred
 
 **Truthiness** in `when` and `until` follows JSONata's `$boolean`: `false`, `null`, `0`, `""`, an empty array, an empty object and an array of only such values are false. An empty result is false.
 
-**Evaluation.** The engine evaluates all expressions of a run in one worker thread that it starts with a memory limit. A step's value is sent to the worker once, when the step finishes; an evaluation names the values in scope. The 1 s watchdog starts when the worker reports that an evaluation began, not when it was queued. On a timeout or when the worker dies, the engine fails only the evaluation that overran, starts a new worker, restores the values from the event log and runs the queued evaluations again.
+**Supported syntax.** The reference check knows blocks, lambdas, predicates on any expression, and the `@$v` and `#$i` bindings of a path. Inside a prompt placeholder, a JSONata comment and a regex literal that contains a quote or a brace are not supported; put such an expression in a `transform`.
+
+**Evaluation.** The engine evaluates all expressions of a run in one worker thread that it starts with a memory limit. An evaluation carries the values that the expression reads, and no others. The worker checks the size of a result before it returns it: 1 MB, or 8 MB for the list of a `spread`. This holds for every expression field, including `state`, `when` and `until`, so an oversized value reaches neither the engine nor the journal. A worker that dies three times before it answers fails every waiting evaluation. The 1 s watchdog starts when the worker reports that an evaluation began, not when it was queued. On a timeout or when the worker dies, the engine fails only the evaluation that overran, starts a new worker, restores the values from the event log and runs the queued evaluations again.
 
 ### Empty and absent values
 
@@ -168,17 +181,17 @@ A misspelled name is not an absence: it is a `plan` error.
 
 ### Prompts
 
-In a prompt, `${expression}` inserts a string as it is and any other value as JSON. `$${` writes a literal `${`. The scanner knows JSONata string literals, so a brace inside a quoted string does not end the placeholder.
+A prompt is a text or an array of lines that the engine joins with newlines. In a prompt, `${expression}` inserts a string as it is and any other value as JSON. `$${` writes a literal `${`. The scanner knows JSONata string literals, so a brace inside a quoted string does not end the placeholder.
 
 A prompt that renders to an empty text, or to more than 256 KB, fails the step before any dispatch.
 
 ### Output schemas
 
-`schema` is a JSON Schema in a fixed subset: `type`, `enum`, `const`, `properties`, `required`, `additionalProperties` (boolean or schema), `items`, `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`, `maximum`. `plan` rejects every other keyword and every unknown `type` name. The root must be an object or an array. The subset is small on purpose: an agent must be able to predict what is enforced.
+`schema` is a JSON Schema in a fixed subset: `type`, `enum`, `const`, `properties`, `required`, `additionalProperties` (boolean or schema), `items`, `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`, `maximum`, and `description`, which is not enforced but tells the agent what a field means. `plan` rejects every other keyword and every unknown `type` name. The root must be an object or an array. The subset is small on purpose: an agent must be able to predict what is enforced.
 
-For a step with `schema`, the engine appends an instruction and the schema to the prompt. In the reply it looks at the top-level JSON objects and arrays, from the end, with a string-aware scan. It takes the last one that matches the schema. A quoted example earlier in the reply, a brace in prose and a number in a sentence are never chosen.
+For a step with `schema`, the engine appends an instruction and the schema to the prompt. In the reply it looks at the top-level JSON objects and arrays with a string-aware scan. **Only the last one counts.** If it matches the schema it is the value; if not, the engine asks for a correction. A quoted example earlier in the reply is never chosen, also when the final answer is invalid: the second review turned an invalid final answer into "no findings" this way. A balanced span that is not JSON is skipped as a whole, so a fragment inside prose or inside a broken value is never taken. The scan is linear in the size of the reply.
 
-When none matches, the engine sends the faults of the last candidate, or "no JSON object or array found", as a follow-up into the same conversation, up to `limits.schemaRetries` times. Each correction counts as a dispatch.
+When the last value does not match, the engine sends its faults, or "no JSON object or array found", as a follow-up into the same conversation, up to `limits.schemaRetries` times. Each correction counts as a dispatch.
 
 ### Conversations
 
@@ -210,7 +223,7 @@ A join is a transform over `ok`: `[ $reviews.ok.value.findings[severity = 'high'
 
 - A failed dispatch, a failed schema check and an expression error in one element end in `errors`. The other elements keep running.
 - **By default every element must succeed, or the step fails.** `"minOk": N` lowers the bar to N successful elements; then the run goes on with the errors in the value, and the workflow must deal with `errors` itself: an element that failed was not processed. From phase 2, a run that failed on a spread is continued with `workflow resume`, which runs only the failed elements again.
-- A spread over an empty list succeeds with empty lists.
+- A spread over an empty list succeeds with empty lists. With `minOk` of 1 or more it fails and says so; guard the step with `when`.
 - A limit that is hit inside a spread fails the run. See [Failure](#failure).
 
 Only agent steps can be spread in version 1. See [Open questions](#open-questions).
@@ -270,15 +283,18 @@ A round runs the inner steps in order, then evaluates `state.next`, then `until`
 - The value is `{ count, done, last, state }`. `last` holds the inner step values of the final round. Inner step values are not visible after the loop except through `last`.
 - Loops nest at most three deep, sub-workflows included.
 
+A loop without `state` of its own reads the `$state` of an enclosing loop.
+
 ### Sub-workflows
 
 `"workflow": EXPRESSION` runs a workflow that an earlier step produced, typically a planning agent with a `schema`.
 
 - The expression must yield a workflow object. The engine checks it when the step runs, before the sub-workflow's first dispatch, with the same checks as `plan` and with the outer values in scope at that moment. `plan` of the outer file lists the step as "checked at run time".
 - The sub-workflow reads the outer values, including `$inputs`. A step ID in it must not equal an outer name in scope.
-- It cannot declare `inputs`, `limits`, `version` or `define`. It can call the outer `define` functions. It shares every limit and counter of the run.
-- It may only use targets that the outer file names. `readOnly` is inherited: inside a sub-workflow produced by a read-only step, every agent step is read-only.
-- `continue` cannot cross the boundary.
+- It cannot declare `inputs`, `limits`, `version` or `define`. It can call the outer `define` functions. It shares every limit and counter of the run; a `timeout` and a `repeat.max` in it are checked against the limits of the run.
+- It may only use targets that agent steps of the outer file use.
+- **A sub-workflow cannot edit unless the `workflow` step sets `"readOnly": false`.** Its text comes from an agent, so read-only is the default. Draft 4 derived this from the step that produced the text; both blind evaluations lost that property through one `transform`, and tracking it through every value is not worth its cost. The author of the outer file decides.
+- `continue` cannot cross the boundary. A step that continues itself needs a loop inside the sub-workflow.
 - Its value is its `output`, or the object of its top-level step values. A failing step in it fails the `workflow` step; the path in the error is `outer/inner`.
 - Sub-workflows nest at most two levels.
 
@@ -313,12 +329,13 @@ The engine passes the permission mode and the accept-edits setting of the step e
 | A step fails | The run fails. No later step runs. The result has `error` with the step path. |
 | A spread element fails | The element goes to `errors`. The step fails unless `minOk` is met. |
 | A dispatch fails before the prompt was delivered, for a transient reason (the adapter did not start, the transport closed) | The engine sends the same dispatch again, up to `limits.retries` times. For a follow-up that is the same follow-up into the same conversation. |
+| A dispatch ends without a result, for example because its process was killed | No retry. Missing output is never proof that the prompt was not delivered. |
 | A dispatch fails after the prompt was delivered | No automatic retry. The agent may already have changed files. From phase 2, `workflow resume` continues the conversation. |
 | A dispatch fails for a permanent reason (unknown model, authentication, permission required or rejected, empty prompt, caller error, unsupported follow-up) or for a reason the engine cannot classify | No retry. |
 | A limit is hit | The run fails with `limit_reached` and the name of the limit, also inside a spread and inside a loop. Running dispatches are stopped. |
 | A dispatch exceeds its timeout | The engine interrupts the child dispatch it owns. The step fails. |
 
-A step that succeeded after a retry has no `error` in its record. Earlier attempts are listed as `attempts`.
+A step that succeeded after a retry has no `error` in its record. The record counts `dispatches`, `retries` and `schemaRetries`; the journal has every attempt.
 
 **The result is printed only after every child dispatch has exited and the journal is closed.** No event follows `run_finished`.
 
@@ -332,8 +349,10 @@ A step that succeeded after a retry has no `error` in its record. Earlier attemp
 | `maxRounds` | 5 | 20 | `max` of any loop. |
 | `retries` | 1 | 3 | Fresh attempts per dispatch. |
 | `schemaRetries` | 2 | 5 | Corrections per step execution; in a spread, per element. |
-| `stepTimeout` | 30 min | 2 h | One dispatch. A step's `timeout` can only be lower. |
-| `runTimeout` | 2 h | 8 h | The whole run. |
+| `stepTimeout` | 1800 s | 7200 s | One dispatch. A step's `timeout` can only be lower. At least 1. |
+| `runTimeout` | 7200 s | 28800 s | The whole run. At least 1. |
+
+All times in a workflow are whole seconds.
 
 Fixed bounds that a workflow cannot set:
 
@@ -343,7 +362,7 @@ Fixed bounds that a workflow cannot set:
 | Step executions per run, sub-workflows included | 10 000 |
 | Loop nesting | 3 |
 | Sub-workflow nesting | 2 |
-| One step value, one reply, one spread element value | 1 MB |
+| One step value, one reply, one spread element value, one loop state, the `output` | 1 MB |
 | The whole value of one spread step | 8 MB |
 | One rendered prompt | 256 KB |
 | One expression evaluation | 1 s |
@@ -359,7 +378,7 @@ A run is `running`, then `completed`, `failed` or `interrupted`.
 
 - The engine writes the journal with status `running` and its process owner before the first step. If it cannot create the journal, it fails at once.
 - On SIGINT, SIGTERM or SIGHUP the engine interrupts every child dispatch, waits for them, marks the run `interrupted`, prints the result and exits 130.
-- A run whose engine was killed keeps `running` in its journal. `workflow status` detects the dead owner, as `taube sessions` does for a session, and reports `interrupted`. `workflow stop` then stops every running session of the run's dispatcher. On a live engine, `workflow stop` signals the engine, so the run ends `interrupted` and prints its result.
+- A run whose engine was killed keeps `running` in its journal. `workflow status` detects the dead owner, as `taube sessions` does for a session, and reports `interrupted`. The owner is identified by process ID, boot time and start time, never by the process ID alone: `workflow stop` signals that process. `workflow stop` then stops every running session of the run's dispatcher. On a live engine, `workflow stop` signals the engine, so the run ends `interrupted` and prints its result.
 
 ### Journal
 
@@ -416,7 +435,7 @@ Exit codes: 0 completed, 1 failed, 2 invalid workflow, input or usage, 130 inter
 
 ### Stub runs
 
-A stub run is how an agent tests loop, filter and branch logic before it spends a dispatch. Every agent step returns the smallest value that matches its schema, or a fixed text. With a file, the author gives one value per step ID:
+A stub run is how an agent tests loop, filter and branch logic before it spends a dispatch. Every agent step returns the smallest value that matches its schema, or a fixed text. The smallest value of an array schema is an empty array, so a spread after it runs zero times; a real test of the control flow needs a file. A value from the file is used for every element of a spread and in every round of a loop. With a file, the author gives one value per step ID:
 
 ```json
 { "review": { "findings": [ { "file": "a.ts", "severity": "high", "text": "x" } ] } }
@@ -511,6 +530,48 @@ Phase 1 replaces the prototype's `src/workflow.ts`. The prototype is a throwaway
 | Small schema subset, rejected otherwise | A full JSON Schema validator | A dependency, and agents cannot predict a large surface. Silent ignoring was a defect. |
 | No automatic retry after delivery | Retry every failed dispatch | A second attempt after an agent edited files is not safe. |
 | Event log | One JSON file rewritten per step | Quadratic cost, no crash safety, no base for resume. |
+
+## Second evaluation
+
+The second prototype was built from draft 4 and evaluated by three independent agents. This section records what changed and what is still open in the code.
+
+Fixed in the prototype and stated in this draft:
+
+| Finding | Source | Change |
+|---|---|---|
+| A variable inside a predicate on a parenthesised expression was neither checked nor passed to the evaluation, so `($list)[score > $n]` gave an empty list in silence | Audit agent | The reference walk visits predicates, stages and groups on every node. |
+| A `define` entry that is not a function could spin forever when the evaluator started; signals and `runTimeout` had no effect | Review | A `define` entry must be a function literal. A worker that keeps dying fails the waiting evaluations. |
+| A dispatch that was killed after delivery was sent again in a new conversation | Review | Only a dispatch that reported a result can count as not delivered. |
+| Loop state had no size bound: 1.8 GB of memory and a 254 MB journal from a workflow without a dispatch | Review | The worker bounds every result before it returns it. |
+| An invalid final answer was replaced by an earlier example in the reply | Review | Only the last top-level value counts. |
+| Bare names passed `plan` | Black-box test | `plan` reports them. |
+| The read-only property of a sub-workflow was lost through a transform | Review, black-box test | Read-only is the default of a `workflow` step. |
+| A sub-workflow was checked against the default limits | Review | It is checked against the limits of the run. |
+| An inner loop without `state` read the outer `$state` as empty | Review | The outer state stays in scope. |
+| `$round` outside a loop, a default of the wrong type, a timeout of 0 passed `plan` | Black-box test, review | `plan` reports them. |
+| A prompt could not be an array of lines; an empty spread with `minOk` printed `undefined`; a failed result had no `output` key | Audit agent | Changed as described above. |
+
+Open in the prototype, required by this concept:
+
+- `workflow stop` and `status` identify the engine by process ID alone.
+- When the journal bound is hit, the event log lacks `limit_reached` and `run_finished`. A write error after the journal was opened is not reported.
+- An abort does not fail evaluations that are waiting; they end within their own bound.
+- A step that continues itself in a sub-workflow inside an outer loop passes the check and opens a new conversation each round.
+- `$inputs.x` for an undeclared input is not checked in a sub-workflow.
+- `totals.dispatches` counts a dispatch that the limit refused, and counts stub replies.
+- A step timeout is a step error, not `limit_reached`. The concept keeps this: a timeout fails one step, and in a spread one element.
+- `stop` on a finished run reports `stopping: true`.
+- `--help` prints the usage text, not a JSON document. The concept exempts `--help`.
+- A child dispatch that ignores SIGINT is waited for without a deadline. The engine should send SIGKILL after 10 s.
+
+Wishes from the authoring agents, ranked by how often they came up:
+
+1. **Try an expression without a run**: `taube workflow eval EXPRESSION --values FILE`. Both agents built a transform-only workflow for this. Phase 2.
+2. **A bound per spread** (`maxItems` on the step) that `plan` uses for the dispatch bound. With the global `maxSpread` the bound of the audit workflow was 384 against a real maximum of 24, so the warning could not be cleared. Phase 2.
+3. **Stub replies per element and per round**: an array, or an expression over `$item` and `$round`. One reply for every element cannot test a join by ID. Phase 2.
+4. **Better messages**: name the function that a step ID collides with, name the placeholder in which an expression failed, say "defined later" for a forward reference. Phase 1.
+5. **A step that reads the environment without an agent**: listing four files cost a 15 s dispatch. See open question 1.
+6. **Schema keywords `description` and `pattern`**. `description` is accepted and passed to the agent; `pattern` stays out, because a regular expression is unbounded work.
 
 ## Open questions
 
