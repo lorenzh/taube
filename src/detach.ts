@@ -60,6 +60,7 @@ export async function dispatchDetached(
       throw new Error("Missing session ID from dispatch worker.");
     const receipt = {
       sessionId: registration.sessionId,
+      resumedFromSessionId: options.resume?.sourceId,
       requestId: options.requestId ?? null,
       target: target.id,
       dispatcher: options.dispatcher ?? null,
