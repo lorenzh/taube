@@ -636,21 +636,22 @@ async function runAdapter(
       target,
       resume?.selectionConfigIds,
     );
+    const restore = resume !== undefined;
+    const restoringSelection =
+      restore &&
+      (record.selection.requested.model !== null ||
+        record.selection.requested.effort !== null);
     saving = record.attach(
       sessionId,
       configuration.initial,
       configuration.configIds,
+      restoringSelection,
     );
     await saving;
     const agentName = session.agentInfo?.name;
     if (permissions && !claudeShellInput && typeof agentName === "string")
       claudeShellInput = await agentInfoHasQuirk(agentName, shellInputQuirk);
     if (finished || signal.aborted || permissionDenied) return;
-    const restore = resume !== undefined;
-    const restoringSelection =
-      restore &&
-      (record.selection.requested.model !== null ||
-        record.selection.requested.effort !== null);
     record.restoringSelection = restoringSelection;
     try {
       await configuration.configure(agent, record.selection, report, restore);
@@ -672,6 +673,12 @@ async function runAdapter(
       record.restoringSelection = restoringSelection;
       verifySelection(record.selection, restore);
       record.restoringSelection = false;
+      if (restoringSelection) {
+        // Later selections of this run are confirmed ones, so the prompt
+        // waits until the stored record no longer marks a pending restore.
+        saving = record.restored();
+        await saving;
+      }
       for (;;) {
         if (acceptEdits) configuration.verifyAcceptEdits();
         const turnCapture = new FinalResponseCapture();
