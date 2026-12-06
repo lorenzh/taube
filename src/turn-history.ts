@@ -31,6 +31,7 @@ type TurnResult = { source: "final" | "transcript"; text: string };
 
 class TurnJournal {
   private readonly turns: Turn[] = [];
+  private messageKey?: string;
   private lastTurn?: Turn;
   // Insertion order is queue order. Only an observed turn start assigns a number.
   private readonly messages = new Map<string, number | null | "discarded">();
@@ -104,6 +105,7 @@ class TurnJournal {
         this.inFlight = undefined;
         this.messages.set(messageId, entry.number);
       }
+      this.messageKey = undefined;
       this.lastTurn = {
         number: entry.number,
         ...(messageId === undefined ? {} : { messageId }),
@@ -120,8 +122,19 @@ class TurnJournal {
     if (last?.status !== "running" || entry?.number !== last.number)
       invalidRecord();
     if (entry.type === "text" && typeof entry.text === "string") {
-      if (this.view !== "finalResponse") last.response += entry.text;
-      return entry.text.length > 0;
+      const { messageKey } = entry;
+      if (messageKey !== undefined && typeof messageKey !== "string")
+        invalidRecord();
+      const boundary =
+        messageKey !== undefined &&
+        this.messageKey !== undefined &&
+        this.messageKey !== messageKey;
+      if (messageKey !== undefined) this.messageKey = messageKey;
+      if (this.view !== "finalResponse") {
+        if (boundary) last.response += "\n\n";
+        last.response += entry.text;
+      }
+      return boundary || entry.text.length > 0;
     }
     if (
       entry.type !== "end" ||

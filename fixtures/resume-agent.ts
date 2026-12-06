@@ -64,12 +64,13 @@ function selectionOptions() {
 function send(message: object) {
   console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
 }
-function chunk(text: string) {
+function chunk(text: string, messageId?: string, sessionId = native) {
   send({
     method: "session/update",
     params: {
-      sessionId: native,
+      sessionId,
       update: {
+        messageId,
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text },
       },
@@ -99,6 +100,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         id,
         result: { sessionId: native, configOptions: selectionOptions() },
       });
+      if (mode === "selection-early-text") chunk("opened", "opened");
     } else if (mode === "catalog") {
       send({
         method: "session/update",
@@ -113,6 +115,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       send({ id, result: { sessionId: native, configOptions: options } });
     } else send({ id, result: { sessionId: native } });
   } else if (method === "session/set_config_option" && selectionFixture) {
+    if (mode === "selection-early-text" && params.configId === "engine") {
+      chunk("one", "setup");
+      chunk("foreign", "setup", "another-session");
+      chunk("two", "setup");
+      chunk("three", "status");
+    }
     const option = selectionOptions().find(
       (option) => option.id === params.configId,
     );
@@ -174,10 +182,14 @@ for await (const line of createInterface({ input: process.stdin })) {
         send({ id, result: {} });
       } else if (selectionFixture && mode !== "selection-no-metadata") {
         send({ id, result: { configOptions: selectionOptions() } });
+        if (mode === "selection-early-text") chunk("opened", "opened");
       } else if (mode !== "hold-load") send({ id, result: {} });
     }
   } else if (method === "session/prompt") {
-    chunk(params.prompt[0].text);
+    chunk(
+      params.prompt[0].text,
+      mode === "selection-early-text" ? "answer" : undefined,
+    );
     if (mode === "selection-change" || mode === "selection-change-fail-turn") {
       model = "fixture/v1";
       effort = "deep thought";

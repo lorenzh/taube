@@ -15,7 +15,7 @@ type Entry =
       prompt: string;
       messageId?: string;
     }
-  | { type: "text"; number: number; text: string }
+  | { type: "text"; number: number; text: string; messageKey?: string }
   | {
       type: "end";
       number: number;
@@ -60,7 +60,8 @@ export async function openTurnJournal(id: string) {
     if (
       entry.type === "text" &&
       last?.type === "text" &&
-      last.number === entry.number
+      last.number === entry.number &&
+      last.messageKey === entry.messageKey
     )
       last.text += entry.text;
     else queued.push(entry);
@@ -144,9 +145,9 @@ export async function openTurnJournal(id: string) {
         messageId,
       });
     },
-    text(text: string) {
+    text(text: string, messageKey?: string) {
       checkActive();
-      return enqueue({ type: "text", number, text });
+      return enqueue({ type: "text", number, text, messageKey });
     },
     // Permission denial or a process failure can override a normal ACP stop.
     setStopReason(

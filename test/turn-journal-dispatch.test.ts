@@ -135,7 +135,7 @@ function entries(content: string) {
 }
 
 test.each(["ids", "cancel ids", "chunk ids"])(
-  "dispatch and history select final text separately for each turn (%s)",
+  "history separates messages and preserves final selection (%s)",
   async (followUp) => {
     const result = dispatch("phases", "json", barrierPeer);
     const id = await waitForText("α");
@@ -148,16 +148,20 @@ test.each(["ids", "cancel ids", "chunk ids"])(
     const first = "  α🌿1\n";
     const second = "  α🌿2\n";
     expect(turns[0]).toMatchObject({
-      response: `progress\n${first}trailing commentary`,
+      response: `progress\n\n${first}\n\ntrailing commentary`,
       finalResponse: first,
     });
     expect(turns[1]).toMatchObject({
       messageId,
       response:
-        followUp === "chunk ids" ? "plain text" : `progress\n${second}nested`,
+        followUp === "chunk ids" ? "plain text" : `progress\n\n${second}`,
     });
     const envelope = JSON.parse(out);
-    expect(envelope.text).toBe(turns.map((turn) => turn.response).join("\n"));
+    expect(await journalText(id)).not.toContain("nested");
+    expect(envelope.text).toBe(
+      `progress${first}trailing commentary\n` +
+        (followUp === "chunk ids" ? "plain text" : `progress${second}nested`),
+    );
     expect(await readLatestResponse(id)).toBe(turns[1].response);
     expect(await readLatestFinalResponse({ id })).toBe(
       followUp === "ids" ? second : null,

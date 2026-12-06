@@ -223,6 +223,30 @@ const selectionFlags = [
   savedSelection.effort,
 ];
 
+test("setup text keeps its session, order and keys across new and load, excluding replay", async () => {
+  await configure("selection-early-text");
+  const source = await dispatch(...selectionFlags);
+  const resumed = await json(resume(source.sessionId, "--prompt", "second"));
+  for (const [run, prompt] of [
+    [source, "first"],
+    [resumed, "second"],
+  ]) {
+    expect(run.status).toBe("completed");
+    const rows = (await journal(run.sessionId))
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(rows[0].type).toBe("start");
+    expect(rows.slice(1, -1).map((row) => [row.messageKey, row.text])).toEqual([
+      ["id:opened", "opened"],
+      ["id:setup", "onetwo"],
+      ["id:status", "three"],
+      ["id:answer", prompt],
+    ]);
+    expect(run.finalResponse).toBe(prompt);
+  }
+}, 30_000);
+
 test.each(["--session", "--alias", "resume", "continue"])(
   "%s restores confirmed selection before the next prompt",
   async (form) => {
