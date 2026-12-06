@@ -722,8 +722,18 @@ export async function loadGraph(
         const spread = step.spread !== undefined;
         if (spread) expression(`${path}.spread`, step.spread, scope);
         const inner = spread ? [...scope, "item", "index"] : scope;
+        // A prompt may be written as lines, like an expression.
+        if (
+          Array.isArray(step.prompt) &&
+          step.prompt.every((line: unknown) => typeof line === "string")
+        )
+          step.prompt = step.prompt.join("\n");
         if (typeof step.prompt !== "string" || !step.prompt.trim())
-          problem(`${path}.prompt`, "prompt", "Needs a prompt text.");
+          problem(
+            `${path}.prompt`,
+            "prompt",
+            "Needs a prompt: a text, or an array of lines.",
+          );
         else {
           try {
             for (const part of templateParts(step.prompt)) {
@@ -1618,6 +1628,10 @@ async function runSpread(
   ok.sort((a, b) => a.index - b.index);
   errors.sort((a, b) => a.index - b.index);
   const needed = step.minOk ?? items.length;
+  if (!items.length && needed > 0)
+    throw new Error(
+      `spread is an empty list, and minOk is ${needed}. Guard the step with when.`,
+    );
   if (ok.length < needed)
     throw new Error(
       `${errors.length} of ${items.length} elements failed, and ${needed} must succeed. First error, element ${errors[0]?.index}: ${errors[0]?.error}`,
@@ -1787,6 +1801,7 @@ export async function runWorkflow(
   const result: RunResult = {
     runId: options.runId ?? `wf-${randomUUID()}`,
     status: "failed",
+    output: null,
     error: null,
     problems: [],
     totals: { dispatches: 0, retries: 0, schemaRetries: 0, ms: 0 },

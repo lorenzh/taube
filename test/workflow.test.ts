@@ -556,6 +556,15 @@ test("plan reports every problem with a path and a rule", async () => {
   expect(found[5].message).toBe(
     "Reads $c, which is not in scope here. In scope: $inputs, $a.",
   );
+  // A predicate on a parenthesised expression is part of the scope check.
+  const program = await loadGraph({
+    version: 1,
+    steps: {
+      n: { transform: "1" },
+      a: { transform: "[ ([1, 2, 3])[$ > $n] ]" },
+    },
+  });
+  expect(program.exprs.get("[ ([1, 2, 3])[$ > $n] ]")?.refs).toEqual(["n"]);
   expect(await problems({ steps: { a: { transform: "1" } } })).toMatchObject([
     { path: "version", rule: "version" },
   ]);

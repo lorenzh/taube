@@ -34,9 +34,16 @@ function walk(
   }
   if (node === null || typeof node !== "object") return;
   const ast = node as Node;
-  const children = () => {
+  // Every node can carry predicates, stages or a group besides its own
+  // operands, so the walk visits all keys except the ones handled by hand.
+  const children = (...handled: string[]) => {
     for (const [key, child] of Object.entries(ast)) {
-      if (key !== "type" && key !== "value" && key !== "position")
+      if (
+        key !== "type" &&
+        key !== "value" &&
+        key !== "position" &&
+        !handled.includes(key)
+      )
         walk(child, scope, out);
     }
   };
@@ -50,14 +57,17 @@ function walk(
     // A function may call itself by the name it is bound to.
     if ((ast.rhs as Node)?.type === "lambda") scope.add(name);
     walk(ast.rhs, scope, out);
+    children("lhs", "rhs");
     scope.add(name);
   } else if (ast.type === "block") {
     walk(ast.expressions, new Set(scope), out);
+    children("expressions");
   } else if (ast.type === "lambda") {
     const inner = new Set(scope);
     for (const argument of ast.arguments as Node[])
       inner.add(String(argument.value));
     walk(ast.body, inner, out);
+    children("arguments", "body", "signature");
   } else {
     if (ast.type === "path") {
       const [first, second] = ast.steps as Node[];
