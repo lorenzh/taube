@@ -14,20 +14,34 @@ import { newerVersion, object, writeCacheFile } from "./registry.ts";
 import { registryIndex, targetIdPattern } from "./registry-overlay.ts";
 import { listSessions } from "./sessions.ts";
 
-type Check = { lastUpdateCheckAt?: string; latestVersion?: string };
+type Check = {
+  lastUpdateCheckAt?: string;
+  latestVersion?: string;
+  lastUpdateError?: { at: string; message: string };
+};
+type UpdateState = Check & { hintShown?: true };
 const day = 86_400_000;
 
 function root(id: string) {
   return join(taubeHome(), "adapters", id);
 }
 
-export async function lastCheck(id: string): Promise<Check> {
+async function readState(id: string): Promise<UpdateState> {
   try {
     const value: unknown = JSON.parse(
       await readFile(join(root(id), "update.json"), "utf8"),
     );
     if (!object(value)) return {};
     return {
+      ...(value.hintShown === true && { hintShown: true }),
+      ...(object(value.lastUpdateError) &&
+        typeof value.lastUpdateError.at === "string" &&
+        typeof value.lastUpdateError.message === "string" && {
+          lastUpdateError: {
+            at: value.lastUpdateError.at,
+            message: value.lastUpdateError.message,
+          },
+        }),
       ...(typeof value.latestVersion === "string" && {
         latestVersion: value.latestVersion,
       }),
@@ -43,6 +57,35 @@ export async function lastCheck(id: string): Promise<Check> {
       return {};
     throw error;
   }
+}
+
+export async function lastCheck(id: string): Promise<Check> {
+  const { hintShown: _shown, ...fields } = await readState(id);
+  return fields;
+}
+
+// Only serialize the small state-file writes. A foreground dispatch must never
+// wait for the worker's registry lookup or package download to finish.
+function changeState(id: string, change: (state: UpdateState) => boolean) {
+  return withAdapterStateLock(`.hint-${id}`, async () => {
+    const state = await readState(id);
+    if (change(state))
+      await writeCacheFile(
+        join(root(id), "update.json"),
+        JSON.stringify(state),
+      );
+  });
+}
+
+export async function showUpdateHint(id: string) {
+  const prior = await readState(id);
+  if (!prior.lastUpdateError || prior.hintShown) return;
+  await changeState(id, (state) => {
+    if (!state.lastUpdateError || state.hintShown) return false;
+    console.error(`taube: update ${id}: ${state.lastUpdateError.message}`);
+    state.hintShown = true;
+    return true;
+  });
 }
 
 async function clean(id: string, command: string) {
@@ -87,51 +130,75 @@ export async function checkAdapter(id: string, daily = false, npx = false) {
       !(process.platform === "win32" && local.agents.get(id)?.distribution.npx)
     )
       throw new Error(`No installed adapter for ${id}.`);
-    const path = join(root(id), "update.json");
-    state.lastUpdateCheckAt = new Date().toISOString();
-    await writeCacheFile(path, JSON.stringify(state));
-    const index = await registryIndex({ forDispatch: false, forUpdate: true });
-    if (index.warning || index.errors.has(id))
-      throw new Error(index.warning ?? index.errors.get(id));
-    if (index.userEntries.has(id)) return;
-    const entry = index.agents.get(id);
-    if (!entry) throw new Error(`Missing registry entry for ${id}.`);
-    state.latestVersion = entry.version;
-    await writeCacheFile(path, JSON.stringify(state));
-    if (npx || !initial || !installationTree(id, initial.command)) return;
-    const newer = newerVersion(entry.version, initial.version);
-    const staged = newer
-      ? await stageDistribution(
-          entry,
-          initial.binDirectory ? "npx" : "binary",
-          true,
-        )
-      : undefined;
-    let activated = false;
+    const at = new Date().toISOString();
+    await changeState(id, (current) => {
+      current.lastUpdateCheckAt = at;
+      return true;
+    });
     try {
-      await withAdapterStateLock(id, async () => {
-        const current = (await registration(id))?.installation;
-        const effective = await registryIndex();
-        if (
-          current?.command !== initial.command ||
-          effective.userEntries.has(id) ||
-          effective.errors.has(id) ||
-          effective.warning
-        )
-          return;
-        if (staged) {
-          const { "x-taube": _fields, ...manifest } = entry;
-          await saveRegistration({
-            manifest,
-            installation: { ...staged.receipt, managed: initial.managed },
-          });
-          activated = true;
-        }
-        await clean(id, staged?.receipt.command ?? current.command);
-      });
+      await refresh();
+      delete state.lastUpdateError;
+    } catch (error) {
+      state.lastUpdateError = {
+        at,
+        message: error instanceof Error ? error.message : String(error),
+      };
+      throw error;
     } finally {
-      if (staged && !activated)
-        await rm(staged.dir, { recursive: true, force: true });
+      await changeState(id, (current) => {
+        current.latestVersion = state.latestVersion;
+        current.lastUpdateError = state.lastUpdateError;
+        delete current.hintShown;
+        return true;
+      });
+    }
+
+    async function refresh() {
+      const index = await registryIndex({
+        forDispatch: false,
+        forUpdate: true,
+      });
+      if (index.warning || index.errors.has(id))
+        throw new Error(index.warning ?? index.errors.get(id));
+      if (index.userEntries.has(id)) return;
+      const entry = index.agents.get(id);
+      if (!entry) throw new Error(`Missing registry entry for ${id}.`);
+      state.latestVersion = entry.version;
+      if (npx || !initial || !installationTree(id, initial.command)) return;
+      const newer = newerVersion(entry.version, initial.version);
+      const staged = newer
+        ? await stageDistribution(
+            entry,
+            initial.binDirectory ? "npx" : "binary",
+            true,
+          )
+        : undefined;
+      let activated = false;
+      try {
+        await withAdapterStateLock(id, async () => {
+          const current = (await registration(id))?.installation;
+          const effective = await registryIndex();
+          if (
+            current?.command !== initial.command ||
+            effective.userEntries.has(id) ||
+            effective.errors.has(id) ||
+            effective.warning
+          )
+            return;
+          if (staged) {
+            const { "x-taube": _fields, ...manifest } = entry;
+            await saveRegistration({
+              manifest,
+              installation: { ...staged.receipt, managed: initial.managed },
+            });
+            activated = true;
+          }
+          await clean(id, staged?.receipt.command ?? current.command);
+        });
+      } finally {
+        if (staged && !activated)
+          await rm(staged.dir, { recursive: true, force: true });
+      }
     }
   });
 }

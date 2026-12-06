@@ -20,7 +20,7 @@ import {
   PathInitializationError,
   resolveAdapter,
 } from "./adapter.ts";
-import { startUpdate } from "./adapter-update.ts";
+import { showUpdateHint, startUpdate } from "./adapter-update.ts";
 import { recordAuth } from "./auth-state.ts";
 import { adapterCallerBaseline } from "./caller.ts";
 import { CallerPermissions, permissionAction } from "./caller-permissions.ts";
@@ -157,6 +157,12 @@ export async function runDirectAcp(
         options.resume,
       );
     }
+    if (target.registryId && !onRegistered)
+      await showUpdateHint(target.registryId).catch((error) =>
+        console.error(
+          `taube: update ${target.registryId}: ${(error as Error).message}`,
+        ),
+      );
     const id = randomUUID();
     try {
       channel = await openSessionChannel(id, async (request, messageId) => {
