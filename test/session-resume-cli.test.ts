@@ -243,6 +243,7 @@ test("setup text keeps its session, order and keys across new and load, excludin
       ["id:status", "three"],
       ["id:answer", prompt],
     ]);
+    expect(run.timing.firstOutputAt).toBe(rows[1].at);
     expect(run.finalResponse).toBe(prompt);
   }
 }, 30_000);
@@ -257,6 +258,7 @@ test.each(["--session", "--alias", "resume", "continue"])(
     );
     expect(source.status).toBe(form === "continue" ? "failed" : "completed");
     expect(source.selection.confirmed).toEqual(savedSelection);
+    expect(source.selection.confirmedAt).toEqual(expect.any(String));
     const loadMethod = form === "resume" ? "session/resume" : "session/load";
     await configure(form === "resume" ? "selection-resume-only" : "selection");
     const prompt = ["--prompt", "next"];
@@ -281,6 +283,7 @@ test.each(["--session", "--alias", "resume", "continue"])(
       resumedFromSessionId: id,
       selection: { requested: savedSelection, confirmed: savedSelection },
     });
+    expect(result.selection.confirmedAt).toBe(source.selection.confirmedAt);
     const calls = await trace();
     const load = calls.findIndex((event) => event.method === loadMethod);
     expect(load).toBeGreaterThan(-1);
@@ -314,6 +317,7 @@ test.each(["unsupported", "unconfirmed"])(
             : { model: null, effort: null },
       },
     });
+    expect(result.selection.confirmedAt).toBeUndefined();
     expect(result.error).toBe(
       failure === "unsupported"
         ? 'Could not restore the source selection: The adapter does not advertise --effort "deep thought". Advertised efforts: "low".'
@@ -363,6 +367,7 @@ test.each(["unsupported", "unconfirmed", "auth", "model-drift"])(
       "--output",
       "json",
     ]);
+    expect(last.selection.confirmedAt >= last.startedAt).toBe(true);
     expect(last.resumedFromSessionId).toBe(again.sessionId);
     expect(last.status).toBe("completed");
     expect(last.selection.confirmed).toEqual(savedSelection);
@@ -518,6 +523,9 @@ test.skipIf(process.platform === "win32")(
     expect(code).toBe(137);
     expect(out).toBe("");
     const killed = effortRequest?.dispatcher as string;
+    expect(
+      JSON.parse(await record(killed)).session.selection.confirmedAt,
+    ).toBeUndefined();
     // The killed process could not finalize its record.
     expect(JSON.parse(await record(killed)).session).toMatchObject({
       status: "running",
@@ -605,6 +613,7 @@ test("continue after a resumed turn fails uses its mid-turn selection", async ()
   );
   expect(turn.status).toBe("failed");
   expect(turn.selection).toEqual({
+    confirmedAt: expect.any(String),
     requested: { model: "fixture/default", effort: "low" },
     confirmed: savedSelection,
   });
@@ -617,6 +626,7 @@ test("continue after a resumed turn fails uses its mid-turn selection", async ()
   );
   expect(next.status).toBe("completed");
   expect(next.selection).toEqual({
+    confirmedAt: turn.selection.confirmedAt,
     requested: savedSelection,
     confirmed: savedSelection,
   });
@@ -631,6 +641,7 @@ test("resume uses the latest confirmed settings and leaves matching settings in 
     "low",
   );
   expect(source.selection).toEqual({
+    confirmedAt: expect.any(String),
     requested: { model: "fixture/default", effort: "low" },
     confirmed: savedSelection,
   });
@@ -665,6 +676,7 @@ test("resume of a legacy record accepts the loaded selection", async () => {
       confirmed: { model: "fixture/default", effort: "low" },
     },
   });
+  expect(result.selection.confirmedAt >= result.startedAt).toBe(true);
   expect(
     (await trace()).some(
       (event) => event.method === "session/set_config_option",

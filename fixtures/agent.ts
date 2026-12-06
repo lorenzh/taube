@@ -151,6 +151,7 @@ for await (const line of createInterface({ input: process.stdin })) {
               : undefined;
       const unknown = instruction === "unknown permission";
       const write =
+        instruction === "withdraw permission" ||
         instruction === "overlapping permissions" ||
         instruction === "write permission" ||
         instruction === "caller permission" ||
@@ -316,6 +317,10 @@ for await (const line of createInterface({ input: process.stdin })) {
           },
         };
         send(permissionRequest);
+        if (instruction === "withdraw permission") {
+          while (!existsSync("withdraw")) await delay(10);
+          send({ method: "$/cancel_request", params: { requestId: "permit" } });
+        }
         if (instruction === "overlapping permissions") {
           while (!existsSync("second-request")) await delay(10);
           send({
@@ -339,6 +344,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       } else if (instruction === "wait" || instruction === "text-only push") {
         promptId = id;
         chunk(instruction === "wait" ? "ready" : "May I run git push?");
+      } else if (instruction === "between turns") {
+        chunk("ready");
+        while (!existsSync("release")) await delay(10);
+        send({ id, result: { stopReason: "end_turn" } });
+        selections.reasoning_effort = "high";
+        reportConfigOptions();
       } else if (instruction === "gated effort update") {
         chunk("ready");
         while (!existsSync("change-effort")) await delay(10);

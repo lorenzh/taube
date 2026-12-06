@@ -157,7 +157,10 @@ test("dispatch --output json preserves stdin and returns the raw text and both s
     target: "codex",
     sessionId: assistant.dispatcher,
     acpSessionId: assistant.sessionId,
-    selection: defaults,
+    selection: { ...defaults, confirmedAt: expect.any(String) },
+    startedAt: expect.any(String),
+    finishedAt: expect.any(String),
+    timing: expect.any(Object),
     status: "completed",
     exitCode: 0,
     text: JSON.stringify(assistant),
@@ -193,7 +196,10 @@ test("dispatch --output json reports runtime failures and preserves partial assi
     target: "codex",
     sessionId: expect.any(String),
     acpSessionId: expect.any(String),
-    selection: defaults,
+    selection: { ...defaults, confirmedAt: expect.any(String) },
+    startedAt: expect.any(String),
+    finishedAt: expect.any(String),
+    timing: expect.any(Object),
     status: "interrupted",
     exitCode: 130,
     text: "partial",
@@ -209,6 +215,13 @@ test("dispatch --output json reports runtime failures and preserves partial assi
     expect(JSON.parse(run.out)).toEqual({
       target: "codex",
       sessionId,
+      ...(sessionId
+        ? {
+            startedAt: expect.any(String),
+            finishedAt: expect.any(String),
+            timing: expect.any(Object),
+          }
+        : {}),
       acpSessionId: null,
       selection: {
         requested: { model: run === blankPrompt ? "fast" : null, effort: null },
@@ -691,7 +704,7 @@ test.each([
     expect(status).toBe(adapterExitCode || (error ? 1 : 0));
     const envelope = JSON.parse(out);
     expect(envelope.exitCode).toBe(status);
-    expect(envelope.selection).toEqual({ requested, confirmed });
+    expect(envelope.selection).toMatchObject({ requested, confirmed });
     if (typeof error === "string") expect(envelope.error).toBe(error);
     else if (error) expect(envelope.error).toMatch(error);
     const stored = await Bun.file(

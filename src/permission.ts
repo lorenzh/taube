@@ -70,7 +70,10 @@ const kinds = new Set<ToolKind>([
 const action =
   /^(apply patch|run command|read file|write file|edit file|approve plan|load skill|web search|terminal|bash|read|write|edit|multiedit|notebookedit|delete|move|search|execute|run|fetch|glob|grep|webfetch|websearch|think)(?=$|[\s:(])/i;
 
-function summarize(call: ToolCallUpdate, previous?: ToolSummary): ToolSummary {
+export function summarize(
+  call: ToolCallUpdate,
+  previous?: ToolSummary,
+): ToolSummary {
   const summary = { ...previous };
   if (call.kind != null)
     summary.toolKind = kinds.has(call.kind) ? call.kind : undefined;
@@ -84,7 +87,7 @@ function summarize(call: ToolCallUpdate, previous?: ToolSummary): ToolSummary {
 
 // undefined means no name was supplied; null remembers an invalid name
 // without retaining the adapter's untrusted text.
-function toolName(call: ToolCallUpdate, previous?: string | null) {
+export function toolName(call: ToolCallUpdate, previous?: string | null) {
   const meta = call._meta?.claudeCode;
   const name =
     call.name ??

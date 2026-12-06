@@ -235,6 +235,7 @@ async function runResumedSession(
     resume: {
       sourceId: source.id,
       sourceTarget: source.target,
+      sourceSelection: source.selection,
       selectionConfigIds: source.selectionConfigIds,
       acpSessionId: source.acpSessionId,
       sourceStatus: source.status,

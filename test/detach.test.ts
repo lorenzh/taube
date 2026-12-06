@@ -449,7 +449,13 @@ test("a detached follow-up uses the model and effort reported by the first turn"
       { prompt: "Reply OK", status: "completed" },
     ]);
     expect(messages).toEqual([
-      { messageId, status: "delivered", turnNumber: 2 },
+      {
+        messageId,
+        prompt: "Reply OK",
+        queuedAt: expect.any(String),
+        status: "delivered",
+        turnNumber: 2,
+      },
     ]);
   } finally {
     await release();
@@ -577,7 +583,18 @@ test("overlapping permissions retain their expiry and clear the marker after the
     expect((await json(turns)).permissionPending).toBe(true);
     await allow(second.requestId);
     expect(await json(list)).toEqual({ requests: [] });
-    expect(await json(turns)).not.toHaveProperty("permissionPending");
+    const settled = await json(turns);
+    expect(settled).not.toHaveProperty("permissionPending");
+    const [a, b] = settled.turns[0].events.filter(
+      (e: { type: string }) => e.type === "permission",
+    );
+    expect(a.requestId).toBe(first.requestId);
+    expect(b.requestId).toBe(second.requestId);
+    const listed = await json(["sessions", "list"]);
+    expect(
+      listed.sessions.find((s: { id: string }) => s.id === sessionId).timing
+        .permissionWaitMs,
+    ).toBe(Date.parse(b.decidedAt) - Date.parse(a.at));
   } finally {
     await writeFile(join(project, "finish-turn"), "");
     await writeFile(join(project, "second-request"), "");
@@ -659,6 +676,23 @@ test.each(["allow_once", "deny", "cancel", "abort"])(
       "--include-response",
     ]);
     const [session] = JSON.parse(waited.out).sessions;
+    const history = await json(["sessions", "turns", sessionId]);
+    expect(
+      history.turns[0].events.filter(
+        (e: { type: string }) => e.type === "permission",
+      ),
+    ).toMatchObject([
+      {
+        requestId: requests[0].requestId,
+        expiresAt: requests[0].expiresAt,
+        decidedAt: expect.any(String),
+        decidedBy: decision === "abort" ? "runner" : "caller",
+        outcome: ["cancel", "abort"].includes(decision)
+          ? "cancelled"
+          : "selected",
+        optionId: ["cancel", "abort"].includes(decision) ? null : decision,
+      },
+    ]);
     if (decision === "abort") expect(session.status).toBe("interrupted");
     else if (decision === "cancel") {
       expect(session.failure.code).toBe("permission_required");
@@ -708,6 +742,16 @@ test.skipIf(process.platform !== "linux")(
     while (!(await ownerIsDead(owner)) && Date.now() < deadline)
       await delay(25);
     expect(await ownerIsDead(owner)).toBe(true);
+
+    const dead = await json(["sessions", "turns", sessionId]);
+    expect(dead.turns[0].events).toMatchObject([
+      {
+        type: "permission",
+        outcome: "cancelled",
+        decidedBy: "runner",
+        decidedAt: null,
+      },
+    ]);
 
     // Older caller-permission workers wrote the same descriptor without
     // saving permissionMode in the session record.
@@ -826,9 +870,17 @@ test("finishing the ACP turn invalidates a displayed external-write request", as
       ])
     ).code,
   ).toBe(1);
-  expect((await run(["sessions", "turns", sessionId])).out).not.toContain(
-    request.action.command,
-  );
+  expect(
+    (await json(["sessions", "turns", sessionId])).turns[0].events,
+  ).toMatchObject([
+    {
+      type: "permission",
+      requestId: request.requestId,
+      outcome: "cancelled",
+      decidedBy: "runner",
+      description: expect.stringContaining(request.action.command),
+    },
+  ]);
 }, 15000);
 
 test("a plain-text external-write question has no ACP permission to answer", async () => {
@@ -921,12 +973,25 @@ test.each([
             : "Look up fixture",
       );
       expect(plain.description).not.toMatch(/PRIVATE_INPUT|PRIVATE_TOKEN/);
-      expect((await run(["sessions", "turns", sessionId])).out).not.toContain(
-        tool === "push"
-          ? command
-          : tool === "write"
-            ? "fixture.txt"
-            : "fixture widget",
+      const snapshot = await json(["sessions", "turns", sessionId]);
+      const event = snapshot.turns[0].events.find(
+        (e: { type: string }) => e.type === "permission",
+      );
+      expect(event).toMatchObject({
+        outcome: "pending",
+        decidedAt: null,
+        decidedBy: null,
+        expiresAt: request.expiresAt,
+        requestId: request.requestId,
+        description:
+          tool === "push" || tool === "write"
+            ? subject
+            : target === "claude"
+              ? "mcp__fixture__lookup"
+              : "other",
+      });
+      expect(JSON.stringify(snapshot)).not.toMatch(
+        /PRIVATE_INPUT|PRIVATE_TOKEN|fixture widget|PRIVATE_LABEL/,
       );
       const allow = target === "claude" ? "allow-once" : "allow_once";
       expect(

@@ -166,6 +166,17 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else {
       native = params.sessionId;
       chunk("REPLAY");
+      send({
+        method: "session/update",
+        params: {
+          sessionId: native,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "replay",
+            title: "Replay",
+          },
+        },
+      });
       if (mode === "selection-retained") {
         model = "fixture/v1";
         effort = "deep thought";

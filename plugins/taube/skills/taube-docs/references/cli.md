@@ -306,6 +306,16 @@ taube sessions turns --request-id implementation --watch
 
 By default, the command returns one JSON object. Named lookups use the current dispatcher. When a name is ambiguous under `--all`, select one dispatcher with `--dispatcher ID`. With `--watch`, Taube emits one JSON snapshot per line as the conversation changes and exits after the final snapshot. Each started turn has a number, status, timestamps, its original prompt and the visible assistant response. Follow-ups accepted by `sessions send` get their own turn when the adapter receives them. A session from before recording was introduced reports `available: false`.
 
+Each turn with timed output or activity has an `events` array in journal arrival order. Text segments split at assistant message boundaries and intervening events. A tool call keeps its original position as its status changes. It includes a structured, redacted title, kind, optional tool name, start time and finish time. A null finish time means the tool was still open at the last update. Taube retains up to 1000 distinct tools per turn and counts further tools in `omittedEvents`.
+
+Permission events keep their request ID, redacted description, offered options and request time. An admitted caller request includes its expiry. Watch the same event for the outcome, decision time, deciding party and selected option. Selection events show the previous and new model or effort. Display a selection dated before the turn start above its prompt. Display other events below the prompt in array order. A run that ends before its first prompt can have top-level `runEvents` and an empty `turns` array. Use the session status for its end line.
+
+Old journals and empty turns can omit `events`. Display the prompt, the response at the turn start, and the end line in that case. Queued messages include `messages[].prompt` and `messages[].queuedAt` when recorded. Use the message ID and status for older entries. Read journals with a CLI at least as recent as their writer.
+
+Session records and foreground dispatch and wait results include UTC `startedAt`, `finishedAt` and `timing`. Each turn's `firstOutputAt` is the earliest recorded assistant text or tool start, or null. Run timing includes the earliest turn output, elapsed milliseconds with any caller permission pending (`permissionWaitMs`), and the sum of queue delays for delivered follow-ups (`queueWaitMs`). The initial prompt contributes zero queue delay.
+
+The session's `selection.confirmedAt` gives the time the current model and effort were confirmed. Repeated confirmations retain it. During resume, Taube omits the time until restoration succeeds and preserves the source time when both confirmed values match.
+
 ### Watch jobs in Taube Monitor
 
 Open [Taube Monitor](https://github.com/lorenzh/taube-monitor) to follow local sessions and inspect their conversations in a terminal. The monitor can show jobs from one calling conversation. See [Read sessions by caller](#read-sessions-by-caller) for that scope.

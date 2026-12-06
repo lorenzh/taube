@@ -10,9 +10,12 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { listSessions, startSession } from "../src/sessions.ts";
+import type { Observation, PermissionEvent } from "../src/turn-events.ts";
 import {
   readLatestFinalResponse,
   readLatestResponse,
+  turnHistory,
 } from "../src/turn-history.ts";
 import { openTurnJournal } from "../src/turn-journal.ts";
 
@@ -83,7 +86,7 @@ test("bursts share a flush, preserve turn boundaries and drain before close", as
       .map((line) => JSON.parse(line)),
   ).toEqual([
     { type: "start", number: 1, startedAt: iso, prompt },
-    { type: "text", number: 1, text: fragment.repeat(2048) },
+    { type: "text", at: iso, number: 1, text: fragment.repeat(2048) },
     {
       type: "end",
       number: 1,
@@ -92,7 +95,7 @@ test("bursts share a flush, preserve turn boundaries and drain before close", as
       stopReason: "end_turn",
     },
     { type: "start", number: 2, startedAt: iso, prompt: "follow-up" },
-    { type: "text", number: 2, text: "tail" },
+    { type: "text", at: iso, number: 2, text: "tail" },
     {
       type: "end",
       number: 2,
@@ -192,4 +195,118 @@ test("unkeyed text continues the current message across journal flushes", async 
   expect(await readLatestResponse(id)).toBe(
     "legacy progress and details...\n\nanswer",
   );
+});
+
+async function snapshot() {
+  const [session] = await listSessions();
+  const snapshots = turnHistory(session, {
+    watch: false,
+    signal: new AbortController().signal,
+  });
+  for await (const view of snapshots) return view;
+  throw new Error("Missing snapshot");
+}
+
+test("ordered text and tool updates keep first position and cap distinct calls", async () => {
+  const session = await startSession("codex", home, null);
+  const writer = await openTurnJournal(session.id);
+  const at = "2026-01-01T00:00:00.001Z";
+  const later = "2026-01-01T00:00:00.002Z";
+  writer.start("prompt");
+  const tool: Observation = {
+    type: "tool",
+    toolCallId: "0",
+    kind: "read",
+    toolName: "Read",
+    title: "file",
+    status: "pending",
+    initial: true,
+    at,
+  };
+  writer.text("A", "one", at);
+  writer.observe(tool);
+  writer.text("B", "one", later);
+  writer.observe({ ...tool, initial: false, status: "completed", at: later });
+  writer.text("C", undefined, later);
+  writer.observe({ ...tool, initial: false, status: "completed" });
+  writer.text("D", "one", later);
+  writer.text("E", "two", later);
+  for (let i = 1; i <= 1002; i++)
+    writer.observe({ ...tool, toolCallId: String(i) });
+  await writer.close("completed");
+  const [turn] = (await snapshot()).turns;
+  expect(turn.firstOutputAt).toBe(at);
+  expect(turn.response).toBe("ABCD\n\nE");
+  expect(turn.omittedEvents).toBe(3);
+  expect(turn.events).toHaveLength(1004);
+  expect(turn.events?.slice(0, 6)).toMatchObject([
+    { type: "text", text: "A", at },
+    {
+      type: "tool",
+      title: "file",
+      toolName: "Read",
+      status: "completed",
+      startedAt: at,
+      finishedAt: later,
+    },
+    { type: "text", text: "B", at: later },
+    { type: "text", text: "CD", at: later },
+    { type: "text", text: "E", at: later },
+    { type: "tool", toolCallId: "1", finishedAt: null },
+  ]);
+});
+
+test.each([true, false])(
+  "pending permission after owner death projects the terminal time (turn %s)",
+  async (inTurn) => {
+    const session = await startSession("codex", home, null);
+    const writer = await openTurnJournal(session.id);
+    const at = new Date().toISOString();
+    const permission: PermissionEvent = {
+      type: "permission",
+      requestId: "req",
+      toolCallId: "id",
+      toolKind: "edit",
+      description: "Edit",
+      options: [],
+      at,
+      expiresAt: at,
+      decidedAt: null,
+      decidedBy: null,
+      outcome: "pending",
+      optionId: null,
+      optionKind: null,
+    };
+    if (inTurn) writer.start("p");
+    await writer.observe(permission);
+    const live = await snapshot();
+    expect(inTurn ? live.turns[0].events : live.runEvents).toEqual([
+      permission,
+    ]);
+    await writer.close("interrupted");
+    await session.finish("interrupted", 1);
+    const done = await snapshot();
+    const [record] = await listSessions();
+    const time = inTurn ? done.turns[0].finishedAt : record.finishedAt;
+    expect(inTurn ? done.turns[0].events : done.runEvents).toEqual([
+      {
+        ...permission,
+        outcome: "cancelled",
+        decidedBy: "runner",
+        decidedAt: time,
+      },
+    ]);
+  },
+);
+
+test("unknown journal entries and empty turns do not create events", async () => {
+  const session = await startSession("codex", home, null);
+  const writer = await openTurnJournal(session.id);
+  await writer.start("");
+  await appendFile(
+    join(home, "turns", `${session.id}.ndjson`),
+    '{"type":"future","number":999}\n',
+  );
+  await writer.close("completed");
+  expect((await snapshot()).turns[0]).not.toHaveProperty("events");
 });
