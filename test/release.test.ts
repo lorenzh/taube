@@ -10,7 +10,11 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { normalizePayload } from "../.github/scripts/normalize-payload";
-import { publishedNextHead, publishTag } from "../.github/scripts/publish-npm";
+import {
+  publishedNextHead,
+  publishTag,
+  verifyUpload,
+} from "../.github/scripts/publish-npm";
 import { prereleaseVersion } from "../.github/scripts/release-pr";
 import { useCliTestTimeout } from "./fixtures/timeouts.ts";
 
@@ -210,6 +214,31 @@ test("waits for npm metadata after uploading the tarball once", () => {
   expect(result.output).toBe(`version=${releaseVersion}\n`);
 });
 
+test("confirms the npm upload after 150 seconds of waiting", () => {
+  expect(typeof verifyUpload).toBe("function");
+  // The initial lookup precedes publication. The next eight miss through 120s.
+  const result = runPublish([...Array(9).fill(null), "expected"]);
+  expect(result.exitCode, result.error).toBe(0);
+  expect(result.events.filter((event) => event.startsWith("wait "))).toEqual([
+    "wait 2000",
+    "wait 4000",
+    "wait 8000",
+    "wait 16000",
+    ...Array(4).fill("wait 30000"),
+  ]);
+  expect(result.output).toBe(`version=${releaseVersion}\n`);
+});
+
+test("limits the publish job to 15 minutes", () => {
+  const workflow = Bun.YAML.parse(
+    readFileSync(
+      join(import.meta.dir, "../.github/workflows/prepare-patch.yml"),
+      "utf8",
+    ),
+  ) as { jobs: { publish: { "timeout-minutes": number } } };
+  expect(workflow.jobs.publish["timeout-minutes"]).toBe(15);
+});
+
 test("fails immediately when npm reports different integrity after upload", () => {
   const result = runPublish([null, "sha512-other", "expected"]);
   expect(result.exitCode).toBe(1);
@@ -223,7 +252,9 @@ test("fails immediately when npm reports different integrity after upload", () =
 test("fails after exhausting the wait for npm metadata", () => {
   const result = runPublish([]);
   expect(result.exitCode).toBe(1);
-  expect(result.error).toContain("It is safe to rerun this job.");
+  expect(result.error).toContain(
+    `npm accepted @losoft/taube@${releaseVersion}, but registry integrity could not be confirmed within the retry window. It is safe to rerun this job.`,
+  );
   expect(result.events).toEqual([
     "lookup",
     "publish",
@@ -236,12 +267,7 @@ test("fails after exhausting the wait for npm metadata", () => {
     "lookup",
     "wait 16000",
     "lookup",
-    "wait 30000",
-    "lookup",
-    "wait 30000",
-    "lookup",
-    "wait 30000",
-    "lookup",
+    ...Array.from({ length: 9 }, () => ["wait 30000", "lookup"]).flat(),
   ]);
   expect(result.output).toBe("");
 });

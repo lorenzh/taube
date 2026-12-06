@@ -5,7 +5,12 @@ import { appendFileSync, readFileSync } from "node:fs";
 const name = "@losoft/taube";
 const registry = "https://registry.npmjs.org";
 const verificationDelays = [
-  0, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000,
+  0,
+  2_000,
+  4_000,
+  8_000,
+  16_000,
+  ...Array<number>(9).fill(30_000),
 ];
 const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 // Builds from merged pull requests, published under the next dist-tag.
@@ -60,7 +65,7 @@ async function registryPackage(
   return response.json() as Promise<RegistryPackage>;
 }
 
-async function verifyUpload(version: string, integrity: string) {
+export async function verifyUpload(version: string, integrity: string) {
   let lookupError: unknown;
   for (const delay of verificationDelays) {
     if (delay > 0)
