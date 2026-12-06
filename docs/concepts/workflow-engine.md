@@ -1,6 +1,6 @@
 # Workflow engine
 
-Status: concept, draft 3. Based on the prototype in `src/workflow.ts` on branch `ccr-5a6f61b5-kvdc50`, on three independent evaluations of it, and on two review rounds of the drafts.
+Status: concept, draft 4. Based on the prototype in `src/workflow.ts` on branch `ccr-5a6f61b5-kvdc50`, on three independent evaluations of it, and on three review rounds of the drafts.
 
 ## Summary
 
@@ -209,7 +209,7 @@ The value of a spread step keeps every element with its input:
 A join is a transform over `ok`: `[ $reviews.ok.value.findings[severity = 'high'] ]`. Because each entry carries its `item`, a join never depends on the agent echoing an ID, and a failed element can be named or carried on: `$reviews.errors.item`.
 
 - A failed dispatch, a failed schema check and an expression error in one element end in `errors`. The other elements keep running.
-- **By default every element must succeed, or the step fails.** `"minOk": N` lowers the bar to N successful elements; then the run goes on with the errors in the value, and the workflow must deal with `errors` itself: an element that failed was not processed. A run that failed on a spread is continued with `workflow resume`, which runs only the failed elements again.
+- **By default every element must succeed, or the step fails.** `"minOk": N` lowers the bar to N successful elements; then the run goes on with the errors in the value, and the workflow must deal with `errors` itself: an element that failed was not processed. From phase 2, a run that failed on a spread is continued with `workflow resume`, which runs only the failed elements again.
 - A spread over an empty list succeeds with empty lists.
 - A limit that is hit inside a spread fails the run. See [Failure](#failure).
 
@@ -223,7 +223,7 @@ Only agent steps can be spread in version 1. See [Open questions](#open-question
   "repeat": {
     "max": 3,
     "state": {
-      "init": "{ 'open': $claims, 'refuted': [], 'changed': true }",
+      "init": "{ 'open': [ $claims ], 'refuted': [], 'changed': true }",
       "next": [
         "(",
         "  $no := $refute.ok[value.refuted].item.id;",
@@ -288,7 +288,7 @@ A round runs the inner steps in order, then evaluates `state.next`, then `until`
 
 Every agent step is a child `taube dispatch` under one dispatcher per run, `wf-RUNID`.
 
-- A dispatch that opens a conversation gets a request ID from a run-wide counter (`d0001`). A follow-up cannot carry a request ID in Taube; the engine identifies it by the Taube session ID in its result. The journal maps both to the step path. No ID is derived from a step path.
+- A dispatch that opens a conversation gets a request ID from a run-wide counter (`d0001`). Every attempt takes a new counter value, because Taube registers the ID before it starts the adapter. A follow-up cannot carry a request ID in Taube; the engine identifies it by the Taube session ID in its result. The journal maps both to the step path. No ID is derived from a step path.
 - `model`, `effort` and the working directory are passed when a conversation opens. A follow-up keeps them.
 - `plan` and `run` check every `agent` name against the installed targets: an adapter on `PATH`, a private install or a registry overlay entry with a command. `run` never starts an npx or uvx fallback. A target that is not installed fails with the install command. Where Taube has a cached list of a target's models and efforts, `plan` checks `model` and `effort` against it.
 
@@ -313,7 +313,7 @@ The engine passes the permission mode and the accept-edits setting of the step e
 | A step fails | The run fails. No later step runs. The result has `error` with the step path. |
 | A spread element fails | The element goes to `errors`. The step fails unless `minOk` is met. |
 | A dispatch fails before the prompt was delivered, for a transient reason (the adapter did not start, the transport closed) | The engine sends the same dispatch again, up to `limits.retries` times. For a follow-up that is the same follow-up into the same conversation. |
-| A dispatch fails after the prompt was delivered | No automatic retry. The agent may already have changed files. `workflow resume` continues the conversation. |
+| A dispatch fails after the prompt was delivered | No automatic retry. The agent may already have changed files. From phase 2, `workflow resume` continues the conversation. |
 | A dispatch fails for a permanent reason (unknown model, authentication, permission required or rejected, empty prompt, caller error, unsupported follow-up) or for a reason the engine cannot classify | No retry. |
 | A limit is hit | The run fails with `limit_reached` and the name of the limit, also inside a spread and inside a loop. Running dispatches are stopped. |
 | A dispatch exceeds its timeout | The engine interrupts the child dispatch it owns. The step fails. |
@@ -349,8 +349,7 @@ Fixed bounds that a workflow cannot set:
 | One expression evaluation | 1 s |
 | Journal of one run | 256 MB |
 
-A fixed bound that is hit fails the run with `limit_reached`, like a limit.
-
+The run-wide bounds (step executions, nesting, the whole spread value, the journal) fail the run with `limit_reached`, like a limit. The per-value bounds (one prompt, one value or reply, one evaluation) fail the step, or in a spread the element, like any step error.
 
 `plan` rejects a limit above its maximum and an unknown limit name. The maximums are engine constants. A person can change them in Taube's configuration, never a workflow.
 
@@ -360,7 +359,7 @@ A run is `running`, then `completed`, `failed` or `interrupted`.
 
 - The engine writes the journal with status `running` and its process owner before the first step. If it cannot create the journal, it fails at once.
 - On SIGINT, SIGTERM or SIGHUP the engine interrupts every child dispatch, waits for them, marks the run `interrupted`, prints the result and exits 130.
-- A run whose engine was killed keeps `running` in its journal. `workflow status` detects the dead owner, as `taube sessions` does for a session, and reports `interrupted`. `workflow stop` then stops every running session of the run's dispatcher.
+- A run whose engine was killed keeps `running` in its journal. `workflow status` detects the dead owner, as `taube sessions` does for a session, and reports `interrupted`. `workflow stop` then stops every running session of the run's dispatcher. On a live engine, `workflow stop` signals the engine, so the run ends `interrupted` and prints its result.
 
 ### Journal
 
@@ -411,7 +410,7 @@ Exit codes: 0 completed, 1 failed, 2 invalid workflow, input or usage, 130 inter
 | `taube workflow run ... --detach`, `taube workflow wait RUN` | Run in the background and collect the result. | 2 |
 | `taube workflow permissions RUN [--wait]` | List pending permission requests of all steps of a run. | 2 |
 
-**`plan` output.** `{ ok, problems, steps, targets, limits, dispatchBound }`. A problem is `{ path, rule, message }`, and a message names one rule and what to write instead. `dispatchBound` is the sum over agent steps of (1 + `retries`) × (1 + `schemaRetries`), multiplied by `maxSpread` for a spread and by `max` for each enclosing loop. It is reported uncapped next to `maxDispatches`, with a warning when it is larger. With a sub-workflow step it is unknown.
+**`plan` output.** `{ ok, problems, steps, targets, limits, dispatchBound }`. A problem is `{ path, rule, message }`, and a message names one rule and what to write instead. `dispatchBound` is the sum over agent steps of (1 + `retries`) × (1 + `schemaRetries`), multiplied by `maxSpread` for a spread and by `max` for each enclosing loop. It is reported uncapped next to `maxDispatches`, with a warning when it is larger. With a sub-workflow step it is unknown. A step behind a `when` counts in full: the bound is the worst case of one run, not an expected cost.
 
 **Inputs.** `--input NAME=VALUE`, once per declared input. `string` takes the text as it is. `number` needs a finite JSON number, `boolean` needs `true` or `false`, `json` needs valid JSON. A repeated name, an undeclared name and an invalid value are errors with the name in the message.
 
@@ -439,6 +438,7 @@ A project skill can then be one sentence: start workflow `review-fix` for the is
 - A dispatch that failed before the prompt was delivered runs again.
 - A dispatch that failed or was interrupted after delivery is continued in its conversation with `taube sessions continue`. The engine sends the pending text explicitly: the correction for an open schema correction, otherwise a request to finish the step.
 - The run keeps its ID, its counters and its limits. `resume` refuses when the run is `completed` or still running.
+- A step that failed for a permanent reason fails again unless its cause was removed. `resume` names such steps before it starts.
 
 This is also how the calling agent retries after a spread failed: it reads the errors in the result and calls `resume`. A run that completed with tolerated errors (`minOk`) is final.
 
