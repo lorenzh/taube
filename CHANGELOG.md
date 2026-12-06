@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.5.0
+
+<!-- release-pr minor e1c1f665ec3083a751fbfc2924244d4b1fa22fc3 a198bf783ee6bea2125c5e2c2c7ecc88213742c5 -->
+
+## Features
+
+- **adapters**: update installed adapters in the background (d5dd887d1601)
+- **permissions**: show array commands and their working directory (#169) (120fbe6f1320)
+- **permission**: record ACP tool names on permission failures (#170) (8786033fb9bf)
+- **permissions**: show expiry for pending requests (#171) (dda35dd66c52)
+- **sessions**: record ordered turn events and run timing (#174) (5b39a964ad98)
+- **cli**: stream opt-in deltas for turn watches (7bb27075b52c)
+- **sessions**: follow the latest conversation run when waiting (8a3a318ade9e)
+- **dispatch**: run session follow-ups in the background (#177) (d70ca8011597)
+- **permissions**: allow tool kinds and command patterns per session (#178) (27a32f5f2c37)
+- **plugins**: ship orchestration and cross-family review skills (#179) (e1c1f665ec30)
+
+## Fixes
+
+- **release**: wait five minutes for npm upload confirmation (#164) (b007581aa040)
+- **journal**: preserve assistant message boundaries in turn responses (#167) (fe3951bd3282)
+- **adapters**: retain failed update hints for foreground dispatch (#168) (b854e9b70e3a)
+
+## Tests
+
+- **watch**: cover repeated mid-turn effort updates (#163) (8bdcc0545205)
+- **registry**: wait for the recorded version in the background switch test (#173) (8d8b04c14ba8)
+
 ## 0.4.1
 
 <!-- release-pr patch a879b4ebf715ed84b2b1e751152c21ab4752288d 0f16b9ed7baf705696ad659f48f66888d925a823 -->
