@@ -290,6 +290,7 @@ export function permissionPresentation(
 type Pending = Omit<PermissionPresentation, "subject"> & {
   description: string;
   requestId: string;
+  expiresAt: string;
   options: Pick<PermissionOption, "optionId" | "kind">[];
 };
 export type PermissionCommand =
@@ -352,6 +353,7 @@ export class CallerPermissions {
         maxDescriptionBytes,
       ),
       requestId,
+      expiresAt: new Date(Date.now() + this.timeoutMs).toISOString(),
       options: options.map(({ kind, optionId }) => ({ kind, optionId })),
     };
     return new Promise((resolve) => {
