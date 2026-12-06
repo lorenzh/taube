@@ -405,3 +405,58 @@ test("continuous watch emits a scoped snapshot followed by the session's status 
   watching.child.kill("SIGTERM");
   expect((await result(watching)).err).toBe("");
 }, 25_000);
+
+test("watch emits one running status for a repeated mid-turn effort update", async () => {
+  const run = await startCli(dispatch, "owner", "gated effort update");
+  await waitForOutput(run, (out) => out === "ready");
+  const watching = await startCli(watch, "owner");
+  const initial = await waitForOutput(watching, (out) => out.endsWith("\n"));
+  const snapshot = JSON.parse(initial);
+  expect(snapshot.type).toBe("snapshot");
+  expect(snapshot.sessions).toHaveLength(1);
+  const [session] = snapshot.sessions;
+  expect(session.status).toBe("running");
+  expect(session.selection.confirmed).toEqual({
+    model: "standard",
+    effort: "low",
+  });
+
+  function changedEvents(out: string) {
+    // Only parse complete NDJSON lines, including every status after the snapshot.
+    return out
+      .split("\n")
+      .slice(1, -1)
+      .map((line) => JSON.parse(line))
+      .filter(
+        (event) =>
+          event.type === "status" &&
+          event.session.id === session.id &&
+          event.session.status === "running" &&
+          event.session.selection?.confirmed?.effort === "high",
+      );
+  }
+  await writeFile(join(workspace, "change-effort"), "");
+  await waitForOutput(watching, (out) => changedEvents(out).length > 0);
+  await writeFile(join(workspace, "repeat-effort"), "");
+  await waitForOutput(run, (out) => out === "readyrepeated");
+  const listed = await result(await startCli(["sessions", "list"], "owner"));
+  expect(listed.status).toBe(0);
+  expect(JSON.parse(listed.out).sessions).toEqual([
+    expect.objectContaining({
+      id: session.id,
+      status: "running",
+      selection: {
+        ...session.selection,
+        confirmed: { model: "standard", effort: "high" },
+      },
+    }),
+  ]);
+
+  await writeFile(join(workspace, "finish-turn"), "");
+  expect((await result(run)).status).toBe(0);
+  const final = await waitForOutput(
+    watching,
+    (out) => out.includes('"status":"completed"') && out.endsWith("\n"),
+  );
+  expect(changedEvents(final)).toHaveLength(1);
+}, 25_000);
