@@ -21,10 +21,28 @@ function chunk(
   });
 }
 let turns = 0;
+let permissionPrompt: number | undefined;
 for await (const line of createInterface({ input: process.stdin })) {
-  const { id, method, params } = JSON.parse(line);
+  const { id, method, params, result } = JSON.parse(line);
+  if (id === "allowance-request") {
+    chunk("agent_message_chunk", JSON.stringify(result.outcome));
+    send({ id: permissionPrompt, result: { stopReason: "end_turn" } });
+    continue;
+  }
   if (method === "initialize")
-    send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    send({
+      id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: {},
+        ...(existsSync("claude-shell") && {
+          agentInfo: {
+            name: "@agentclientprotocol/claude-agent-acp",
+            version: "1",
+          },
+        }),
+      },
+    });
   if (method === "session/new") {
     if (existsSync("permission-before-first-prompt")) {
       while (!existsSync("release")) await Bun.sleep(10);
@@ -66,6 +84,41 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === "session/prompt") {
     turns++;
     const prompt = params.prompt[0].text;
+    if (prompt === "allowance") {
+      permissionPrompt = id;
+      const scenario = await Bun.file("allowance.json").json();
+      for (const update of scenario.updates ?? [])
+        send({
+          method: "session/update",
+          params: {
+            sessionId,
+            update: { sessionUpdate: "tool_call", title: "Execute", ...update },
+          },
+        });
+      send({
+        method: "session/request_permission",
+        id: "allowance-request",
+        params: {
+          sessionId: scenario.foreign ? "foreign" : sessionId,
+          toolCall: { toolCallId: "test", kind: "execute", ...scenario.call },
+          options: (
+            scenario.options ?? ["allow_always", "allow_once", "allow_once"]
+          ).map((kind: string, index: number) => ({
+            kind,
+            name: kind,
+            optionId: String(index),
+          })),
+        },
+      });
+      if (scenario.withdraw) {
+        while (!existsSync("withdraw")) await Bun.sleep(10);
+        send({
+          method: "$/cancel_request",
+          params: { requestId: "allowance-request" },
+        });
+      }
+      continue;
+    }
     if (prompt === "chunk ids") {
       for (const [chunkId, text] of ["plain", " text"].entries())
         send({

@@ -1,5 +1,6 @@
 import type { ToolCallUpdate, ToolKind } from "@agentclientprotocol/sdk";
 import {
+  allowanceCommand,
   type PermissionPresentation,
   permissionPresentation,
 } from "./caller-permissions.ts";
@@ -7,6 +8,7 @@ import {
 export type PermissionMode = "deny" | "caller";
 
 export const permissionModeOptions = {
+  allow: { type: "string", multiple: true },
   "permission-mode": { type: "string", multiple: true },
 } as const;
 
@@ -65,6 +67,31 @@ const kinds = new Set<ToolKind>([
   "other",
 ]);
 
+export function parseAllowances(values?: string[]) {
+  for (const spec of values ?? [])
+    if (
+      !kinds.has(spec as ToolKind) &&
+      !(spec.startsWith("execute:") && spec.length > "execute:".length)
+    )
+      throw new Error("--allow expects an ACP tool kind or execute:PATTERN.");
+  return values;
+}
+
+// Match literal segments in order. Only '*' is special.
+function matchesGlob(command: string, pattern: string) {
+  const [prefix, ...parts] = pattern.split("*");
+  if (!parts.length) return command === prefix;
+  const suffix = parts.pop() ?? "";
+  if (!command.startsWith(prefix) || !command.endsWith(suffix)) return false;
+  let offset = prefix.length;
+  for (const part of parts) {
+    const index = command.indexOf(part, offset);
+    if (index < 0) return false;
+    offset = index + part.length;
+  }
+  return offset <= command.length - suffix.length;
+}
+
 // ACP titles are free text and can contain entire shell commands, paths or
 // file contents. Keep only a recognized action at the start of the title.
 const action =
@@ -113,7 +140,14 @@ export class PermissionTools {
 
   private readonly capturePresentation: boolean;
 
-  constructor(capturePresentation = false) {
+  // Keep the authorization history through the prompt even when a preview is evicted.
+  private readonly identities?: Map<
+    string,
+    { toolKind?: ToolKind; shellName?: "Bash" | null }
+  >;
+
+  constructor(capturePresentation = false, trackAllowances = false) {
+    if (trackAllowances) this.identities = new Map();
     this.capturePresentation = capturePresentation;
   }
 
@@ -130,7 +164,11 @@ export class PermissionTools {
   update(sessionId: string, call: ToolCallUpdate) {
     const key = this.key(sessionId, call);
     const previous = key ? this.calls.get(key) : undefined;
-    const summary = summarize(call, previous?.summary);
+    const identity = key ? this.identities?.get(key) : undefined;
+    const summary = summarize(
+      call,
+      previous?.summary ?? (identity && { toolKind: identity.toolKind }),
+    );
     const presentation = !this.capturePresentation
       ? undefined
       : permissionPresentation(
@@ -144,6 +182,17 @@ export class PermissionTools {
       toolName: toolName(call, previous?.toolName),
     };
     if (!key) return tracked;
+    if (this.identities) {
+      const name = toolName(call, identity?.shellName);
+      this.identities.set(key, {
+        toolKind: summary.toolKind,
+        shellName:
+          identity?.shellName === null ||
+          (name !== undefined && name !== "Bash")
+            ? null
+            : name,
+      });
+    }
     this.calls.delete(key);
     if (this.calls.size >= 128) {
       const oldest = this.calls.keys().next();
@@ -167,7 +216,31 @@ export class PermissionTools {
     );
   }
 
+  matchingAllowance(
+    specs: string[],
+    sessionId: string,
+    call: ToolCallUpdate,
+    kind: ToolKind | undefined,
+    claude: boolean,
+    cwd: string,
+  ) {
+    const key = this.key(sessionId, call);
+    const identity = key ? this.identities?.get(key) : undefined;
+    const command =
+      identity && kind === "execute" && (!claude || identity.shellName !== null)
+        ? allowanceCommand(call, claude, cwd)
+        : undefined;
+    return specs.find(
+      (spec) =>
+        spec === kind ||
+        (command !== undefined &&
+          spec.startsWith("execute:") &&
+          matchesGlob(command, spec.slice("execute:".length))),
+    );
+  }
+
   clear() {
+    this.identities?.clear();
     this.calls.clear();
   }
 }

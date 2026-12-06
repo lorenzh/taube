@@ -343,7 +343,7 @@ test("pre-prompt failure leaves an available empty journal", async () => {
 
 test("permission denial during setup discards a follow-up queued before any turn", async () => {
   await writeFile(join(home, "permission-before-first-prompt"), "");
-  const result = dispatch("initial", "json", barrierPeer);
+  const result = dispatch("initial", "json", barrierPeer, ["--allow", "edit"]);
   const id = await waitForText("");
   const messageId = await sendTracked(id, "early follow-up");
   expect(await snapshot()).toEqual({
@@ -541,3 +541,137 @@ test.each([true, false])(
     if (!delivered) expect(history.turns).toEqual([]);
   },
 );
+
+const testAllowance = "execute:node --test*";
+async function requestAllowance(
+  scenario: object,
+  mode = "deny",
+  spec = testAllowance,
+) {
+  await writeFile(join(home, "allowance.json"), JSON.stringify(scenario));
+  return dispatch("allowance", "json", barrierPeer, [
+    "--permission-mode",
+    mode,
+    "--allow",
+    spec,
+  ]);
+}
+
+test("deny selects the first allow_once and journals the matching allowance", async () => {
+  const [code, out, err] = await requestAllowance({
+    call: { rawInput: { command: "node --test suite.js", cwd: home } },
+  });
+  expect(code, err).toBe(0);
+  expect(JSON.parse(JSON.parse(out).text)).toEqual({
+    outcome: "selected",
+    optionId: "1",
+  });
+  expect((await snapshot()).turns[0].events?.[0]).toMatchObject({
+    outcome: "selected",
+    decidedBy: "allowance",
+    allowance: testAllowance,
+    optionKind: "allow_once",
+  });
+});
+
+test("bare kind selects allow_once without a command", async () => {
+  const [code, , err] = await requestAllowance(
+    { call: { kind: "read" } },
+    "deny",
+    "read",
+  );
+  expect(code, err).toBe(0);
+});
+
+test.each(["outside pattern", "only allow_always", "foreign session"])(
+  "%s cancels with the allowance hint and keeps the command out of the record",
+  async (reason) => {
+    const command =
+      reason === "outside pattern"
+        ? "echo private-marker"
+        : "node --test private-marker";
+    const [code, out, err] = await requestAllowance({
+      call: { rawInput: { command, cwd: home } },
+      foreign: reason === "foreign session",
+      ...(reason === "only allow_always" && { options: ["allow_always"] }),
+    });
+    expect(code).toBe(1);
+    expect(
+      err
+        .trimEnd()
+        .endsWith("Use --allow KIND[:PATTERN] or --permission-mode caller."),
+    ).toBe(true);
+    const result = JSON.parse(out);
+    expect(
+      result.error.endsWith(
+        "Use --allow KIND[:PATTERN] or --permission-mode caller.",
+      ),
+    ).toBe(true);
+    expect(
+      await readFile(
+        join(home, "sessions", `${result.sessionId}.json`),
+        "utf8",
+      ),
+    ).not.toContain("private-marker");
+  },
+);
+
+for (const mode of ["deny", "caller"]) {
+  test.each([
+    "unnamed",
+    "Bash",
+    "PowerShell",
+    "invalid",
+    "conflict",
+    "incomplete",
+  ])(
+    `${mode} checks Claude shell identity after presentation eviction (%s)`,
+    async (identity) => {
+      await writeFile(join(home, "claude-shell"), "");
+      const allowed = identity === "unnamed" || identity === "Bash";
+      const withdraw = mode === "caller" && !allowed;
+      const toolCallId = identity === "incomplete" ? "x".repeat(257) : "test";
+      const updates = [
+        {
+          toolCallId,
+          ...(identity !== "unnamed" && {
+            name:
+              identity === "incomplete"
+                ? "Bash"
+                : identity === "invalid"
+                  ? "bad name"
+                  : identity === "conflict"
+                    ? "PowerShell"
+                    : identity,
+          }),
+        },
+        ...Array.from({ length: 130 }, (_, i) => ({ toolCallId: String(i) })),
+      ];
+      const run = requestAllowance(
+        {
+          updates,
+          withdraw,
+          call: {
+            toolCallId,
+            ...(identity === "conflict" && { name: "Bash" }),
+            rawInput: { command: "node --test", timeout: 10000 },
+          },
+        },
+        mode,
+      );
+      if (withdraw) {
+        await waitForText('"pending"');
+        await writeFile(join(home, "withdraw"), "");
+      }
+      const [code, , err] = await run;
+      expect(code, err).toBe(allowed ? 0 : 1);
+      expect(
+        (await snapshot()).turns[0].events?.find(
+          (e) => e.type === "permission",
+        ),
+      ).toMatchObject({
+        decidedBy: allowed ? "allowance" : withdraw ? "adapter" : "deny",
+      });
+    },
+  );
+}

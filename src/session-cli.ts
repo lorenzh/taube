@@ -13,6 +13,7 @@ import type { DirectOptions } from "./direct-session.ts";
 import { taubeChildEnv } from "./home.ts";
 import {
   type PermissionMode,
+  parseAllowances,
   parsePermissionMode,
   permissionModeOptions,
 } from "./permission.ts";
@@ -193,6 +194,7 @@ export async function runDispatch(
 type FollowUpOptions = {
   target?: Target;
   permissionMode?: PermissionMode;
+  allowances?: string[];
   requestId?: string;
   detachedEntry?: string;
 };
@@ -205,6 +207,7 @@ async function runResumedSession(
   provenance: DispatchProvenance,
   {
     permissionMode,
+    allowances,
     target: selectedTarget,
     requestId,
     detachedEntry,
@@ -258,6 +261,7 @@ async function runResumedSession(
       model: goal?.model ?? undefined,
       effort: goal?.effort ?? undefined,
       permissionMode: permissionMode ?? source.permissionMode,
+      allowances: allowances ?? source.allowances,
       ...provenance,
       resume: {
         sourceId: source.id,
@@ -486,6 +490,12 @@ export async function dispatchToSession(
       aliasScope,
     );
     if (source.status === "running") {
+      if (
+        options.allowances &&
+        JSON.stringify(options.allowances) !==
+          JSON.stringify(source.allowances ?? [])
+      )
+        throw new Error("Cannot change --allow for a running session.");
       if (requestId !== undefined)
         throw new Error(
           `A queued follow-up cannot claim --request-id. Use sessions wait ${source.id} to collect this run.`,
@@ -601,7 +611,7 @@ async function resumeSession(
       output,
       dispatcher,
       await dispatchProvenance(caller),
-      { permissionMode },
+      { permissionMode, allowances: parseAllowances(values.allow) },
     );
   } catch (error) {
     if (output === "json") printPreflightFailure(error);
