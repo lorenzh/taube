@@ -7,6 +7,7 @@ import {
   readAgentConfig,
   resolveAdapter,
 } from "./adapter.ts";
+import { lastCheck } from "./adapter-update.ts";
 import { readAuth } from "./auth-state.ts";
 import { taubeHome } from "./home.ts";
 import {
@@ -23,7 +24,12 @@ import {
   type PathAdapter,
   registryBinNames,
 } from "./path-adapter.ts";
-import { distribution, object, pinnedPackage } from "./registry.ts";
+import {
+  distribution,
+  newerVersion,
+  object,
+  pinnedPackage,
+} from "./registry.ts";
 import {
   canonical,
   type RegistryEntry,
@@ -342,10 +348,6 @@ function availability(
   return "install-required";
 }
 
-function newerVersion(current: string, installed: string) {
-  return current.localeCompare(installed, "en", { numeric: true }) > 0;
-}
-
 export async function surfaces({
   full = false,
   probe,
@@ -470,6 +472,7 @@ export async function surfaces({
             }),
           },
         }),
+        ...(registryId && (await lastCheck(registryId))),
         ...(registryVersion && { registryVersion }),
         ...(installedVersion && { installedVersion }),
         ...(registryVersion &&

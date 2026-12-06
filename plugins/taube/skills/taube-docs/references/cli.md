@@ -10,6 +10,7 @@ A new dispatch opens a fresh target session. A follow-up can continue an existin
 | `taube surfaces --registry` | Prints stable registry metadata. |
 | `taube registry add ID [--argv CMD [ARGS...]]` | Pins a catalog entry or defines a local adapter. `taube adapters add` is an alias. |
 | `taube registry remove ID` | Removes an entry from the user overlay. |
+| `taube install --update [TARGET]` | Checks and updates one installed adapter or all installed adapters. |
 | `taube install TARGET npx\|binary` | Installs one explicitly selected registry distribution under the Taube home. |
 | `npx @losoft/taube surfaces --caller` | Prints the caller detected in the current environment. Reads no session or authentication data and starts no adapter. |
 | `npx @losoft/taube surfaces [TARGET] --models [--cwd DIR] [--full]` | Queries the selected adapter, or all local targets when TARGET is omitted, for model IDs you can pass to `dispatch --model`. |
@@ -374,7 +375,11 @@ When no local launcher is available for an npm distribution, the first dispatch,
 
 If Taube cannot resolve a launcher, dispatch exits with an error before writing a session record. A launcher that resolves and then fails to spawn can leave a failed record.
 
-Taube keeps the receipt’s version across registry updates and overlay edits. Run `taube install ID npx` to install the selected version. New session records store their resolved launcher so follow-ups continue with the same command and arguments after an update. Records without a launcher use the current target resolution. Taube keeps the historical `codex`, `claude` and `grok` IDs in records and auth caches.
+Dispatch starts the installed adapter immediately. After startup, Taube checks for an update in the background at most once per target per day. A newer binary needs a matching archive SHA-256. An npm package needs matching npm registry integrity. A failed update leaves the current installation active. The next dispatch after a successful update uses the new version. Taube keeps old directories used by running or resumable sessions and removes unused versions during update checks. For an npx launcher, Taube only records the version check.
+
+Run `taube install --update ID` to check immediately, or `taube install --update` to check all installed adapters. A catalog pin from `taube registry add ID` disables both updates. Repeat `taube registry add ID` to refresh the pin. Run `taube install ID npx` or `taube install ID binary` to install its selected distribution.
+
+New session records store their resolved launcher so follow-ups continue with the same command and arguments after an update. Records without a launcher use the current target resolution. Taube keeps the historical `codex`, `claude` and `grok` IDs in records and auth caches.
 
 `surfaces`, `surfaces --registry`, `registry add ID`, and `install` read the official index when they need it. Taube refreshes it if the local `registry-v1.json` cache is missing or at least an hour old. A failed refresh produces a warning and uses the stale cache if available. The warning includes a recognized fetch error code when available. The next refresh can run after five minutes. Dispatch and session follow-ups use cached entries at any age and fill missing IDs from the bundled snapshot without contacting the registry.
 
@@ -384,7 +389,7 @@ See [Surface discovery](discovery-notes.md#registry-and-installation) for shared
 
 The bundled npm bin maps come from the snapshot's pinned npm manifests and refresh with `bun run registry:snapshot`. When listing, Taube fetches missing maps with a short deadline and keeps successful results by exact `package@version` in `cache/npm-bins.json` under the Taube home. Dispatch reads bundled or cached maps and local install metadata. When an exact map is missing, Taube can verify an npm install using its local manifest and uses the newest known bin map for standalone discovery.
 
-Each target includes an `availability` value. `registryVersion` is the current registry entry's version. `updateAvailable` gives the registry version when it is newer than the receipt. `installedVersion` appears when Taube knows the local version, for example from an npm manifest, a Python wheel or an install receipt.
+Each target includes an `availability` value. After an update check, `lastUpdateCheckAt` gives the time of the last attempt and `latestVersion` gives the last version found. Both fields are absent before the first check. `registryVersion` is the current registry entry's version. `updateAvailable` gives the registry version when it is newer than the receipt. `installedVersion` appears when Taube knows the local version, for example from an npm manifest, a Python wheel or an install receipt.
 
 | Availability | Meaning |
 | --- | --- |

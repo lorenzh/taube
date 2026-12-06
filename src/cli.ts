@@ -47,6 +47,7 @@ const help = `Usage:
   taube registry remove <id>
   taube adapters add <id> [--argv <cmd> [args...]]
   taube install <target> <npx|binary>
+  taube install --update [target]
   taube surfaces --caller
   taube surfaces <target> --models [--cwd DIR] [--full]
   taube auth check <target>
@@ -217,6 +218,17 @@ async function showSurfaces(args: string[]) {
 }
 
 async function main([command, targetId, ...args]: string[]) {
+  if (command === "_adapter-update" && targetId && process.send) {
+    const { checkAdapter } = await import("./adapter-update.ts");
+    try {
+      await checkAdapter(targetId, true, args[0] === "npx");
+    } catch (error) {
+      const hint = `taube: update ${targetId}: ${(error as Error).message}`;
+      if (process.connected) process.send(hint, () => {});
+      else console.error(hint);
+    }
+    return 0;
+  }
   if (command === "_dispatch-worker" && process.send) {
     const { runDetachedWorker } = await import("./detach.ts");
     return runDetachedWorker();
@@ -268,6 +280,12 @@ async function main([command, targetId, ...args]: string[]) {
     return 0;
   }
   if (command === "install") {
+    if (targetId === "--update") {
+      if (args.length > 1)
+        throw new Error("Usage: taube install --update [target]");
+      const { updateInstalled } = await import("./adapter-update.ts");
+      return updateInstalled(args[0]);
+    }
     if (
       !targetId ||
       args.length !== 1 ||

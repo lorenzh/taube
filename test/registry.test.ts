@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { PathInitializationError, resolveAdapter } from "../src/adapter.ts";
+import { lastCheck } from "../src/adapter-update.ts";
 import { install, registration } from "../src/install.ts";
 import {
   catalog,
@@ -99,6 +100,7 @@ afterEach(async () => {
     "PATH",
     "npm_config_registry",
     "npm_config_cache",
+    "npm_config_fetch_retries",
   ]) {
     if (previous[key] === undefined) delete process.env[key];
     else process.env[key] = previous[key];
@@ -1269,6 +1271,10 @@ test.skipIf(process.platform === "win32")(
       (await listSessions()).find((session) => session.id === first.sessionId),
     ).toMatchObject({ target: "codex", targetId: codex.id, launcher });
 
+    // The catalog advances after the first daily check has observed this release.
+    await waitForUpdate(
+      async () => (await lastCheck(codex.id)).latestVersion === codex.version,
+    );
     const newerSpec = "@agentclientprotocol/codex-acp@2.14.0";
     await index({
       ...codex,
@@ -3127,4 +3133,392 @@ test.skipIf(process.platform === "win32")(
     expect(await readdir(dir)).not.toContain("fallback");
   },
   scaled(30000),
+);
+
+async function waitForUpdate(predicate: () => Promise<boolean>) {
+  const end = Date.now() + scaled(12000);
+  while (!(await predicate())) {
+    if (Date.now() > end)
+      throw new Error("Timed out waiting for adapter update");
+    await Bun.sleep(25);
+  }
+}
+
+needsLoopback(
+  "background switch preserves running and resumable launchers without delaying dispatch",
+  async () => {
+    const allowDownload = Promise.withResolvers<void>();
+    const downloading = Promise.withResolvers<void>();
+    const bytes = `#!${process.execPath}\nimport ${JSON.stringify(peer)};\n`;
+    let held = false;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch() {
+        if (held) {
+          downloading.resolve();
+          await allowDownload.promise;
+        }
+        return new Response(bytes);
+      },
+    });
+    const entry = (version: string) => ({
+      ...fixture,
+      version,
+      distribution: {
+        binary: {
+          [platformKey()]: {
+            archive: new URL("peer", server.url).href,
+            cmd: "peer",
+            sha256: createHash("sha256").update(bytes).digest("hex"),
+            args: ["unique", version],
+          },
+        },
+      },
+    });
+    const dispatch = (prompt: string) =>
+      invoke("dispatch", fixture.id, "--prompt", prompt, "--output", "json");
+    try {
+      await index(entry("1.0.0"));
+      await invoke("install", fixture.id, "binary");
+      const old = (await registration(fixture.id))?.installation;
+      if (!old) throw new Error("Missing original installation");
+      const surface = async () =>
+        (await surfaces()).targets.find((t) => t.id === fixture.id);
+      expect(await surface()).not.toHaveProperty("latestVersion");
+      expect(await surface()).not.toHaveProperty("lastUpdateCheckAt");
+      await index(entry("2.0.0"));
+      held = true;
+      const first = await dispatch("before");
+      await downloading.promise;
+      // The second run must enter ACP even while the worker is downloading.
+      const running = await invoke(
+        "dispatch",
+        fixture.id,
+        "--detach",
+        "--prompt",
+        "hold-prompt",
+      );
+      await waitForUpdate(async () =>
+        (await listSessions()).some(
+          (s) => s.id === running.sessionId && !!s.acpSessionId,
+        ),
+      );
+      allowDownload.resolve();
+      await waitForUpdate(
+        async () =>
+          (await registration(fixture.id))?.installation?.version === "2.0.0",
+      );
+      expect(await surface()).toMatchObject({
+        installedVersion: "2.0.0",
+        latestVersion: "2.0.0",
+        registryVersion: "2.0.0",
+        lastUpdateCheckAt: expect.any(String),
+      });
+      expect(await Bun.file(old.command).exists()).toBe(true);
+      const after = await dispatch("after");
+      expect(
+        (await listSessions()).find((s) => s.id === after.sessionId)?.launcher
+          ?.version,
+      ).toBe("2.0.0");
+      const resumed = await invoke(
+        "sessions",
+        "resume",
+        first.sessionId,
+        "--prompt",
+        "resume",
+        "--output",
+        "json",
+      );
+      expect(
+        (await listSessions()).find((s) => s.id === resumed.sessionId)?.launcher
+          ?.command,
+      ).toBe(old.command);
+      expect((await runCli("sessions", "stop", running.sessionId)).status).toBe(
+        0,
+      );
+    } finally {
+      allowDownload.resolve();
+      server.stop(true);
+    }
+  },
+  scaled(60000),
+);
+
+test("update checks throttle retries, preserve failed installs and refresh pins only on add", async () => {
+  const { checkAdapter } = await import("../src/adapter-update.ts");
+  const directory = join(dir, "adapters", fixture.id, "1.2.3-abcdef");
+  await mkdir(directory, { recursive: true });
+  const command = join(directory, "peer");
+  await writeFile(command, "old", { mode: 0o700 });
+  const installation = { command, version: fixture.version, args: [], env: {} };
+  await writeFile(
+    join(directory, "..", "active.json"),
+    JSON.stringify({ manifest: fixture, installation }),
+  );
+  await checkAdapter(fixture.id, true);
+  await index(nextRelease);
+  await checkAdapter(fixture.id, true);
+  const fields = async () =>
+    (await surfaces()).targets.find((t) => t.id === fixture.id);
+  expect(await fields()).toMatchObject({
+    installedVersion: fixture.version,
+    latestVersion: fixture.version,
+    registryVersion: nextRelease.version,
+    updateAvailable: nextRelease.version,
+  });
+  await rm(file);
+  expect((await runCli("install", "--update", fixture.id)).err).toContain(
+    "Registry unavailable",
+  );
+  await index({
+    ...nextRelease,
+    distribution: {
+      binary: {
+        [platformKey()]: { cmd: "peer", archive: "https://example.com/peer" },
+      },
+    },
+  });
+  expect((await runCli("install", "--update")).err).toContain(
+    "Missing archive SHA-256",
+  );
+  expect((await registration(fixture.id))?.installation).toEqual(installation);
+  await index(fixture);
+  await invoke("registry", "add", fixture.id);
+  await index(nextRelease);
+  await rm(join(directory, "..", "update.json"));
+  await checkAdapter(fixture.id, true);
+  expect((await runCli("install", "--update", fixture.id)).status).toBe(0);
+  expect(await fields()).not.toHaveProperty("lastUpdateCheckAt");
+  expect((await registration(fixture.id))?.installation).toEqual(installation);
+  expect(await invoke("registry", "add", fixture.id)).toMatchObject({
+    version: nextRelease.version,
+  });
+});
+
+test("npx check only records version fields", async () => {
+  const { checkAdapter } = await import("../src/adapter-update.ts");
+  const old = join(dir, "adapters", fixture.id, "1.0.0-abcdef");
+  await mkdir(old, { recursive: true });
+  await checkAdapter(fixture.id, true, true);
+  expect(await readdir(join(old, ".."))).toEqual(
+    expect.arrayContaining(["1.0.0-abcdef", "update.json"]),
+  );
+  expect(await registration(fixture.id)).toBeUndefined();
+  const other = { ...fixture, id: "another-adapter" };
+  await index(other, nextRelease);
+  await checkAdapter(other.id, true, true);
+  expect((await runCli("install", "--update")).status).toBe(0);
+  expect(
+    (await surfaces()).targets
+      .filter((t) => t.latestVersion)
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((t) => [t.id, t.latestVersion]),
+  ).toEqual([
+    [other.id, other.version],
+    [fixture.id, nextRelease.version],
+  ]);
+
+  expect(await Bun.file(join(old, "..", "update.json")).json()).toMatchObject({
+    latestVersion: nextRelease.version,
+    lastUpdateCheckAt: expect.any(String),
+  });
+});
+
+needsLoopback(
+  "launcher publication holds the install lock and cleanup removes only unused versions",
+  async () => {
+    const script = `#!${process.execPath}\nimport ${JSON.stringify(peer)};\n`;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response(script),
+    });
+    const entry = (
+      version: string,
+      sha256 = createHash("sha256").update(script).digest("hex"),
+    ) => ({
+      ...fixture,
+      version,
+      distribution: {
+        binary: {
+          [platformKey()]: {
+            cmd: "peer",
+            archive: new URL("peer", server.url).href,
+            sha256,
+          },
+        },
+      },
+    });
+    const gate = join(dir, "release-record");
+    try {
+      await index(entry("1.0.0"));
+      await invoke("install", fixture.id, "binary");
+      const unused = (await registration(fixture.id))?.installation;
+      if (!unused) throw new Error("Missing first install");
+      await index(entry("1.1.0"));
+      await invoke("install", fixture.id, "binary");
+      const active = (await registration(fixture.id))?.installation;
+      if (!active) throw new Error("Missing second install");
+      await index(entry("2.0.0", "0".repeat(64)));
+      expect((await runCli("install", "--update", fixture.id)).err).toContain(
+        "SHA-256 mismatch",
+      );
+      expect((await registration(fixture.id))?.installation).toEqual(active);
+      await index(entry("2.0.0"));
+      const hook = join(dir, "pause-record.mjs");
+      await writeFile(
+        hook,
+        `
+      import fs from "node:fs/promises";
+      import { syncBuiltinESMExports } from "node:module";
+      const rename = fs.rename;
+      fs.rename = async (from, to) => {
+        if (to.includes("/sessions/") && to.endsWith(".json") && !await fs.stat("resolved").catch(() => false)) {
+          await fs.writeFile("resolved", "");
+          while (!await fs.stat("release-record").catch(() => false))
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        return rename(from, to);
+      };
+      syncBuiltinESMExports();
+    `,
+      );
+      const proc = Bun.spawn(
+        [
+          node,
+          "--import",
+          hook,
+          cli,
+          "dispatch",
+          fixture.id,
+          "--prompt",
+          "first",
+          "--output",
+          "json",
+        ],
+        {
+          cwd: dir,
+          env: { ...process.env, ...detectedCallerEnv },
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: scaled(20000),
+        },
+      );
+      await waitForUpdate(() => Bun.file(join(dir, "resolved")).exists());
+      // Observe the actual OS lock while publication is suspended.
+      const { DatabaseSync } = await import("node:sqlite");
+      const lock = new DatabaseSync(join(dir, "adapter-locks", fixture.id));
+      try {
+        expect(() => lock.exec("BEGIN IMMEDIATE")).toThrow(/locked|busy/i);
+      } finally {
+        lock.close();
+      }
+      const update = runCli("install", "--update");
+      await writeFile(gate, "");
+      expect(await proc.exited, await new Response(proc.stderr).text()).toBe(0);
+      expect((await update).status).toBe(0);
+      expect(await Bun.file(active.command).exists()).toBe(true);
+      expect(await Bun.file(unused.command).exists()).toBe(false);
+      expect((await registration(fixture.id))?.installation?.version).toBe(
+        "2.0.0",
+      );
+    } finally {
+      await writeFile(gate, "");
+      server.stop(true);
+    }
+  },
+  scaled(60000),
+);
+
+needsLoopback(
+  "npm update requires matching registry integrity before switching",
+  async () => {
+    const pkg = join(dir, "package");
+    await mkdir(pkg);
+    await writeFile(join(pkg, "run"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const releases = new Map<
+      string,
+      { bytes: Buffer; meta: { name: string; version: string; bin: string } }
+    >();
+    for (const version of [fixture.version, nextRelease.version]) {
+      const meta = { name: fixture.id, version, bin: "run" };
+      await writeFile(join(pkg, "package.json"), JSON.stringify(meta));
+      releases.set(version, {
+        bytes: execFileSync("tar", ["czf", "-", "package"], { cwd: dir }),
+        meta,
+      });
+    }
+    let integrity: "missing" | "wrong" | "valid" = "missing";
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        const archive = releases.get(
+          url.pathname.slice(1).replace(/\.tgz$/, ""),
+        );
+        if (archive) return new Response(new Uint8Array(archive.bytes));
+        if (url.pathname !== "/example-acp")
+          return new Response("", { status: 404 });
+        const versions = Object.fromEntries(
+          [...releases].map(([version, { meta, bytes }]) => [
+            version,
+            {
+              ...meta,
+              dist: {
+                tarball: new URL(`${version}.tgz`, url).href,
+                integrity:
+                  version === nextRelease.version && integrity === "missing"
+                    ? undefined
+                    : `sha512-${createHash("sha512")
+                        .update(
+                          version === nextRelease.version &&
+                            integrity === "wrong"
+                            ? "wrong"
+                            : bytes,
+                        )
+                        .digest("base64")}`,
+              },
+            },
+          ]),
+        );
+        return Response.json(
+          {
+            name: fixture.id,
+            "dist-tags": { latest: nextRelease.version },
+            versions,
+          },
+          { headers: { "cache-control": "no-store" } },
+        );
+      },
+    });
+    try {
+      process.env.npm_config_fetch_retries = "0";
+      process.env.npm_config_registry = server.url.href;
+      process.env.npm_config_cache = join(dir, "npm-cache");
+      await invoke("install", fixture.id, "npx");
+      const initial = (await registration(fixture.id))?.installation;
+      await index(nextRelease);
+      for (const mode of ["missing", "wrong", "valid"] as const) {
+        integrity = mode;
+        process.env.npm_config_cache = join(dir, `cache-${mode}`);
+        const result = await runCli("install", "--update", fixture.id);
+        if (mode === "valid") {
+          expect(result.status, result.err).toBe(0);
+          expect((await registration(fixture.id))?.installation?.version).toBe(
+            nextRelease.version,
+          );
+        } else {
+          expect(result.status).toBe(1);
+          expect((await registration(fixture.id))?.installation).toEqual(
+            initial,
+          );
+        }
+      }
+    } finally {
+      server.stop(true);
+    }
+  },
+  scaled(60000),
 );

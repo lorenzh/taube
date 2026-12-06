@@ -46,6 +46,10 @@ export function isManifest(
   );
 }
 
+export function newerVersion(current: string, installed: string) {
+  return current.localeCompare(installed, "en", { numeric: true }) > 0;
+}
+
 function parseIndex(text: string): Manifest[] {
   let data: unknown;
   try {
@@ -118,7 +122,10 @@ export async function withSnapshot(agents: Manifest[]): Promise<Manifest[]> {
 }
 
 type Catalog = { agents: Manifest[]; warning?: string };
-export async function catalog({ forDispatch = false } = {}): Promise<Catalog> {
+export async function catalog({
+  forDispatch = false,
+  forUpdate = false,
+} = {}): Promise<Catalog> {
   const path = join(taubeHome(), "registry-v1.json");
   const local = process.env.TAUBE_REGISTRY_FILE;
   let cached: Manifest[] | undefined;
@@ -127,7 +134,8 @@ export async function catalog({ forDispatch = false } = {}): Promise<Catalog> {
     try {
       const { text, age } = await readTimedFile(path);
       cached = parseIndex(text);
-      if (!forDispatch && age < cacheTtlMs) return { agents: cached };
+      if (!forDispatch && !forUpdate && age < cacheTtlMs)
+        return { agents: cached };
     } catch {
       /* Refresh a missing or invalid cache. */
     }
@@ -154,8 +162,10 @@ export async function catalog({ forDispatch = false } = {}): Promise<Catalog> {
         throw error;
       },
     );
-    const { npmBins } = await import("./npm-bins.ts");
-    await npmBins(agents, true);
+    if (!forUpdate) {
+      const { npmBins } = await import("./npm-bins.ts");
+      await npmBins(agents, true);
+    }
     try {
       await writeCacheFile(path, text);
     } catch {

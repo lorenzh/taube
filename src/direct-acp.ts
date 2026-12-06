@@ -20,6 +20,7 @@ import {
   PathInitializationError,
   resolveAdapter,
 } from "./adapter.ts";
+import { startUpdate } from "./adapter-update.ts";
 import { recordAuth } from "./auth-state.ts";
 import { adapterCallerBaseline } from "./caller.ts";
 import { CallerPermissions, permissionAction } from "./caller-permissions.ts";
@@ -30,6 +31,7 @@ import {
   verifySelection,
 } from "./direct-session.ts";
 import { FinalResponseCapture } from "./final-response.ts";
+import { registration, withAdapterStateLock } from "./install.ts";
 import {
   type DispatchFailure,
   ModeError,
@@ -151,11 +153,6 @@ export async function runDirectAcp(
         options.resume,
       );
     }
-    const adapter = await resolveAdapter(target, cwd, {
-      signal: controller.signal,
-      recorded: options.resume?.launcher,
-    });
-    controller.signal.throwIfAborted();
     const id = randomUUID();
     try {
       channel = await openSessionChannel(id, async (request, messageId) => {
@@ -176,23 +173,50 @@ export async function runDirectAcp(
       );
     }
     controller.signal.throwIfAborted();
-    record = await startSession(
-      target.id,
-      cwd,
-      options.dispatcher ?? null,
-      id,
-      {
-        targetId: target.registryId,
-        requestId: options.requestId,
-        requestIdScope: options.requestIdScope,
-        resumedFromSessionId: options.resume?.sourceId,
-        permissionMode: options.permissionMode,
-        selection,
-        caller: options.caller,
-        dispatcherCwd: options.dispatcherCwd,
-        dispatcherProject: options.dispatcherProject,
-      },
-    );
+    const prepare = async () => {
+      const current =
+        target.registryId && !options.resume
+          ? await registration(target.registryId)
+          : undefined;
+      const adapter = await resolveAdapter(
+        current ? { ...target, installation: current.installation } : target,
+        cwd,
+        {
+          signal: controller.signal,
+          recorded: options.resume?.launcher,
+          // Registry dispatch already owns the adapter state lock here.
+          lock: target.registryId ? (_id, operation) => operation() : undefined,
+        },
+      );
+      controller.signal.throwIfAborted();
+      const handle = await startSession(
+        target.id,
+        cwd,
+        options.dispatcher ?? null,
+        id,
+        {
+          launcher: adapter.launcher,
+          targetId: target.registryId,
+          requestId: options.requestId,
+          requestIdScope: options.requestIdScope,
+          resumedFromSessionId: options.resume?.sourceId,
+          permissionMode: options.permissionMode,
+          selection,
+          caller: options.caller,
+          dispatcherCwd: options.dispatcherCwd,
+          dispatcherProject: options.dispatcherProject,
+        },
+      );
+      return { adapter, handle };
+    };
+    const { adapter, handle } = target.registryId
+      ? await withAdapterStateLock(
+          target.registryId,
+          prepare,
+          controller.signal,
+        )
+      : await prepare();
+    record = handle;
     if (permissions)
       permissionChannel = await openPermissionChannel(
         id,
@@ -326,14 +350,24 @@ async function runAdapter(
   permissions?: CallerPermissions,
 ): Promise<Outcome> {
   signal.throwIfAborted();
-  await record.setLauncher(adapter.launcher);
-  signal.throwIfAborted();
   const { child, finishStderr } = spawnAdapter(adapter, cwd, {
     ...adapter.env,
     TAUBE_DISPATCHER: record.id,
     ...(process.platform === "linux" && { TAUBE_PROCESS_OWNER: record.id }),
     TAUBE_INHERITED_CALLER_SIGNALS: adapterCallerBaseline(adapter.env),
   });
+  if (
+    target.registryId &&
+    ["managed", "registry-install", "npx"].includes(adapter.source)
+  ) {
+    void startUpdate(target.registryId, adapter.source === "npx").catch(
+      (error) => {
+        console.error(
+          `taube: update ${target.registryId}: ${(error as Error).message}`,
+        );
+      },
+    );
+  }
   const { promise: failed, reject: fail } = Promise.withResolvers<never>();
   const adapterTransportErrors = new WeakSet<Error>();
   const failTransport = (error: Error) => {
