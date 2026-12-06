@@ -173,6 +173,21 @@ Remove old data with `taube sessions prune --dispatcher review --older-than 30d`
 
 In the Claude Code terminal, start an authorized job with `taube dispatch TARGET --detach --permission-mode caller --prompt "…"`. Enter `/taube-permissions SESSION_ID` with the ID from the registration receipt. If dispatch used a custom dispatcher, type its ID after the session ID. Both commands need the same Taube home and a compatible `taube` executable on PATH.
 
+The plugin runs the permission commands through Claude Code’s Bash tool. It polls `taube sessions permissions` about every 15 seconds and sends each decision with `taube sessions permission`. Without an allow rule, Claude Code asks for approval on every poll. Add both rules to the calling session’s Claude Code settings, for example `.claude/settings.json` in the project:
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "Bash(taube sessions permissions *)",
+      "Bash(taube sessions permission *)"
+    ]
+  }
+}
+```
+
+The first rule covers the poll and the second covers the answer. They allow the Taube commands only. A grant still needs the caller’s Bash policy to allow the delegated command and Claude to authorize `mcp__taube__grant_once`. With the second rule, the calling session can also send a decision from its own Bash tool without a prompt.
+
 The plugin waits while the worker runs. Each request in `taube sessions permissions ID --wait` includes the tool title, kind, and a description of what needs approval. The description shows the shell command and directory, file paths for edits, deletes, and moves, the fetch URL, or a sanitized input summary. Relay grants currently work for Codex shell requests. The current Claude adapter does not report a directory for Bash requests, so the relay shows them for refusal or cancellation only; a CLI caller can still answer them with `taube sessions permission`. Additional shell inputs such as sandbox overrides appear in the description. Long details carry a truncation marker. If Taube cannot identify a subject, it cancels the request and fails the dispatch with `permission_required`. These details are available on the live caller-scoped channel and stay out of turn history.
 
 Use `--include-action` for the additional structured shell or edit payload. The relay uses the complete shell action to check and grant commands in the caller’s directory. Requests without a grantable shell action appear in the pane for refusal or cancellation.
