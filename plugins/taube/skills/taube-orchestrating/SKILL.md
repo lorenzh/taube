@@ -1,0 +1,39 @@
+---
+name: taube-orchestrating
+description: Coordinate a task across several Taube agents. Use when asked to orchestrate agents, split implementation work into parallel jobs, or collect and verify their contributions to one deliverable.
+---
+
+# Orchestrate agents with Taube
+
+Own dispatch, waits, fix rounds and integration. The user steers the work in chat.
+
+## Split the task
+
+Identify dependencies. Batch independent jobs and give each writer distinct files or an isolated worktree. Schedule dependent jobs after their inputs are ready.
+Write one self-contained brief per job. Name the Git ref to read, owned files, expected output and acceptance checks. For example, pin a base commit and ask the reader to inspect `git show COMMIT:path`.
+
+## Start the batch
+
+Use `taube surfaces --models --cwd DIR` to choose available targets, model IDs and supported efforts. Read `installedVersion` and `latestVersion` when comparing adapter versions. Missing values mean the version is unknown.
+Use one Taube home and dispatcher for the batch. Start each job with a distinct request ID and save the receipt's session ID. For example:
+
+```sh
+taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --detach --request-id api --prompt-file api.md
+taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --detach --request-id tests --prompt-file tests.md
+taube sessions wait --request-id api --request-id tests --include-result
+```
+
+Set permissions at launch. Unmatched requests follow the permission mode (default `deny`). Use `--permission-mode caller` for authorized decisions.
+A bare `--allow KIND` grants the whole kind without a path check. Use a narrow `--allow execute:GLOB` for a known command. Follow-ups inherit allowances.
+While waiting in caller mode, monitor `permissionPending` and inspect `taube sessions permissions ID --include-action`. Answer authorized requests before their `expiresAt` deadline.
+
+## Verify and integrate
+
+Wait follows the newest run from any run ID or request ID, including a failed follow-up superseded by a retry. Use `--exact` to inspect the selected run.
+Read each returned `id`, run-local `turnNumber`, and `followedFrom` when present. Check status and exit code before using the reply.
+Report the adapter selection from `selection.confirmed` and the concrete `reportedModel` when recorded. Leave unknown values unknown.
+To explain delays, read run `timing`. `firstOutputAt` marks the first output of the run. `permissionWaitMs` measures time with a pending permission. `queueWaitMs` sums queue delays for delivered messages.
+
+Check each result against its brief and inspect the actual changes. Before retrying a failed job, read `taube sessions turns ID` for that run and recover any usable reply.
+Send a concrete finding back to its author with `taube dispatch --session ID --detach --request-id NAME --prompt-file finding.md`. Use the latest finished run ID and a fresh request name.
+Wait for the fixes, verify them, then integrate the contributions and run the combined acceptance checks. Report results and unresolved findings.

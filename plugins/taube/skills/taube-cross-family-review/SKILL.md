@@ -1,0 +1,41 @@
+---
+name: taube-cross-family-review
+description: Review an implementation with a Taube agent from another model family. Use when asked for a cross-family review, an independent review by the other family, or a fix and re-review in the original conversations.
+---
+
+# Review across model families with Taube
+
+Keep the implementation and review in separate conversations. Start, wait for and collect every round on the user's behalf.
+
+## Select the reviewer
+
+Read the implementation run's `selection.confirmed` and its concrete `reportedModel` when available. Use these records to establish the family. If the family is unknown, resolve it with the user.
+Run `taube surfaces --models --cwd DIR`. Choose an available model from a different family and a supported effort. Check `installedVersion` and `latestVersion` if adapter capabilities differ.
+If no suitable reviewer is available, report the missing family.
+
+## Request an independent review
+
+Give the reviewer the base and head revisions, acceptance criteria, verification commands and a read-only brief. Ask for findings with a location, observed behavior and evidence, or an explicit clean verdict.
+In the original Taube home and dispatcher scope, launch a fresh conversation and save its ID:
+
+```sh
+taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --detach --request-id review-1 --prompt-file review.md
+taube sessions wait --request-id review-1 --include-result
+```
+
+Leave unmatched permission requests in default `deny` mode or use `--permission-mode caller` when the caller can decide.
+Grant only authorized operations. A bare `--allow KIND` covers the whole kind without a path check. Prefer a narrow `--allow execute:GLOB` for a verification command. Follow-ups inherit allowances.
+Monitor `permissionPending` during the wait. Read `taube sessions permissions ID --include-action` and answer authorized requests before `expiresAt`.
+
+Check status, exit code and the reviewer's recorded model evidence. Confirm the families differ before attributing an independent verdict.
+Wait follows the newest run from any run ID or request ID, including a failed follow-up superseded by a retry. Read the returned `id`, run-local `turnNumber` and optional `followedFrom`. Use `--exact` for the originally selected run.
+If a run failed, inspect `taube sessions turns ID` and recover any completed reply before retrying.
+Use run `timing` to explain delays. `firstOutputAt` marks the first output of the run, `permissionWaitMs` measures time with a pending permission and `queueWaitMs` sums waits for delivered queued messages.
+
+## Fix and re-review
+
+Verify findings against the reviewed revision. Send actionable findings and their evidence to the implementation agent's latest finished run. If the user owns the implementation conversation, return the findings there.
+For a Taube implementation run, use `taube dispatch --session ID --detach --request-id NAME --prompt-file findings.md` and wait for its result.
+Give the original reviewer the resulting revision, fix evidence and open findings using the same follow-up command with the reviewer's latest ID and a fresh request name.
+Wait for the re-review. Check the fixes and regressions introduced by them. Keep the new run ID from each round. Stop on a verified clean verdict, a blocker or the agreed review limit.
+Report the reviewed revision, verified findings, checks and any remaining open points.

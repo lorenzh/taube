@@ -71,17 +71,21 @@ Run `taube sessions` or `npx --yes @losoft/taube@latest sessions` to see the cur
 
 For a new instruction in an existing conversation, use `taube dispatch --session ID --prompt TEXT` or `taube dispatch --alias NAME --prompt TEXT` when the installed CLI supports it. A new alias also needs a target. Alias lookup uses the caller conversation and invocation project. Check delivery with `taube sessions turns --alias NAME`.
 
-Follow-up dispatch runs in the foreground. For parallel follow-ups, run each foreground call as a background job in the calling harness and collect each job's output.
+For a finished conversation, use `taube dispatch --session ID --detach --request-id NAME --prompt TEXT`. Save the new run's `sessionId` from the receipt for the next round. For parallel follow-ups, dispatch once per conversation with a fresh request ID, then collect them together.
 
-Reserve `--detach`, `--model`, `--effort`, `--cwd`, and `--accept-edits` for new conversations. A follow-up using one of these options returns `Use launch options only when starting a new conversation.` The same error applies to `--request-id` with `--session`. With `--alias`, `--request-id` fails with `Use --alias with a non-empty name and no --request-id.` With `--session`, a target fails with `Use --session with a Taube session ID and no target.` An existing alias accepts an optional target that matches its recorded target.
+```sh
+taube sessions wait --dispatcher "$dispatcher" --request-id api-fix --request-id tests-fix --include-result
+```
 
-A running adapter returns a queue receipt. A finished run loads its ACP conversation and returns the new run ID. If delivery is unknown, report it and retry only after checking the turn history.
+Wait follows the newest run from any run or request ID, including a failed follow-up superseded by a retry. Read the returned run's `id`, `turnNumber` and optional `followedFrom`. Use `--exact` to wait for the initially selected run.
 
-On an older CLI, use `sessions send ID` for a running dispatch and `sessions resume ID` for a completed run. Save the new Taube ID after resume.
+Reserve `--model`, `--effort`, `--cwd` and `--accept-edits` for new conversations. A session follow-up keeps the recorded target. For an alias, omit `--request-id`. For a running adapter, omit `--request-id` as well. It queues the message in the current run even with `--detach`. Check its delivery with `taube sessions turns ID` before retrying.
 
 To stop a running dispatch, use `taube sessions stop ID` or `taube sessions stop --request-id NAME` in the same dispatcher scope. An accepted stop prints `status: "stopping"`. The interrupted foreground dispatch exits 130.
 
-By default, Taube cancels ACP permission requests. If the calling harness is allowed to answer them, start the dispatch with `--permission-mode caller`. List pending requests with `taube sessions permissions ID` and answer one with `taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel`. In a Claude Code terminal with the native Taube plugin, `/taube-permissions SESSION_ID` reviews a request. See [Answer a live permission request](https://github.com/lorenzh/taube/blob/main/plugins/taube/skills/taube-docs/references/cli.md#answer-a-live-permission-request).
+Use `--allow KIND` or `--allow execute:GLOB` to grant authorized requests up front. A bare kind such as `--allow edit` grants the whole kind without a path check. Prefer an exact command such as `--allow 'execute:node --test test/api.test.js'`. A pattern like `node --test*` also matches `node --test --require=extra.js`. Follow-ups inherit allowances. Supplying allowances for a new run replaces its list.
+
+By default, Taube cancels unmatched ACP permission requests. If the calling harness is allowed to answer them, start the dispatch with `--permission-mode caller`. List pending requests with `taube sessions permissions ID` and answer one with `taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel`. In a Claude Code terminal with the native Taube plugin, `/taube-permissions SESSION_ID` reviews a request. See [Answer a live permission request](https://github.com/lorenzh/taube/blob/main/plugins/taube/skills/taube-docs/references/cli.md#answer-a-live-permission-request).
 
 For a failed or interrupted run with an ACP ID, use `taube sessions continue ID --output json` in the same dispatcher scope. You can also select the source with `--request-id NAME`. At a terminal or with blank stdin, the agent checks partial work before continuing the original task. Supply a different instruction with `--prompt TEXT`, `--prompt-file FILE`, or piped text. Save the new Taube ID from the result. If the adapter cannot load the session, report the error.
 
@@ -89,7 +93,7 @@ When a running session needs context space, use `taube sessions compact ID`. Che
 
 Use `taube sessions wait ID --include-result` to collect the result. For live metadata, run the continuous `taube sessions watch --id ID` in the same dispatcher scope. It streams updates including `acpSessionId` and `permissionPending` and exits when that run finishes.
 
-For an authorized editing task in Claude, `--accept-edits` requests Claude’s native edit mode. Commands may still need separate permission. If the job fails, inspect `failure.code`, `failure.toolKind`, and `failure.toolTitle` where present.
+For an authorized editing task in Claude, `--accept-edits` requests Claude’s native edit mode. Commands may still need separate permission. If the job fails, inspect `failure.code`, `failure.toolKind`, `failure.toolName`, and `failure.toolTitle` where present.
 
 When the calling host’s policy permits delegated permission decisions, use `--permission-mode caller`. In a Claude Code terminal with the native Taube plugin, review a live request with `/taube-permissions SESSION_ID [DISPATCHER]`. Follow-ups inherit the source run’s mode. Use `--permission-mode caller` or `--permission-mode deny` to change it when starting a new run. Review any new requests using that run’s Taube ID.
 
