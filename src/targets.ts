@@ -7,15 +7,9 @@ import {
   readAgentConfig,
   resolveAdapter,
 } from "./adapter.ts";
-import { lastCheck } from "./adapter-update.ts";
 import { readAuth } from "./auth-state.ts";
 import { taubeHome } from "./home.ts";
-import {
-  type Registration,
-  registration,
-  registrationForListing,
-  registrations,
-} from "./install.ts";
+import type { Registration } from "./install.ts";
 import { npmBins } from "./npm-bins.ts";
 import {
   detectPathAdapters,
@@ -173,6 +167,7 @@ async function pathDetections(
     // Explicit requests can still use a retired entry's own launcher.
     if (!first || manifests.get(only)?.["x-taube"]?.retired)
       return () => detection(only, first);
+    const { registrations } = await import("./install.ts");
     for (const record of await registrations()) {
       if (record.id !== only) addRegistration(record);
     }
@@ -302,6 +297,7 @@ export async function findTarget(
     if (manual) return manual;
   }
   const registryId = resolvedRegistryId(id, index);
+  const { registration, registrationForListing } = await import("./install.ts");
   const selected = await (forListing ? registrationForListing : registration)(
     registryId,
   );
@@ -365,6 +361,7 @@ export async function surfaces({
   const selected = new Map<string, Target>();
   if (probe?.target) selected.set(probe.target.id, probe.target);
   else {
+    const { registrations } = await import("./install.ts");
     const [index, records, configured] = await Promise.all([
       registryIndex({ forDispatch: false }),
       registrations(),
@@ -409,6 +406,7 @@ export async function surfaces({
         selected.set(target.id, target);
     }
   }
+  const { lastCheck } = await import("./adapter-update.ts");
   const entries = await Promise.all(
     [...selected.values()].map(async (target) => {
       const { id, launcher, manifest, registryId } = target;

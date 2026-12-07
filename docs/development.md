@@ -4,6 +4,7 @@ Run the checks from a local copy of the repository.
 
 ```sh
 bun install --frozen-lockfile
+bun run build
 bun run check
 bun test
 ```
@@ -15,6 +16,31 @@ TAUBE_TEST_TIMEOUT_SCALE=4 bun test
 ```
 
 To test home resolution in a dev build, run `taube --print-home` with that build on PATH. Use the exit status to check support independently of the package version.
+
+## Measuring CLI startup
+
+Run `bun scripts/measure-startup.ts dist/cli.js` before and after a startup change. The optional path can point to an installed package's bin. The script prints the host model, architecture, Node version and entry path, then times a fresh Node process for every invocation. It creates temporary homes with 0 and 100 completed sessions and verifies the listing count. For each command and home it reports the first invocation and seven subsequent invocations, including their median. The OS page cache is left in place. These first-run measurements do not measure a cold boot.
+
+Keep the SDK, Zod, installation and model discovery off the startup paths for version, home, help and session list/watch/wait. CI traverses the built bin's static imports after bundling. Source-level dynamic imports alone did not isolate the SDK in the original unsplit npm build.
+
+### Host measurements for #63
+
+Both builds used Bun 1.4.2. The bin ran under Node v24.19.0 on a shared Linux x64 host (Intel Xeon Gold 6342). Times in milliseconds include startup, command execution and exit.
+
+| Command | Session records | First run, 3a49b88 | First run, split build | Warm median, 3a49b88 | Warm median, split build |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `--version` | 0 | 180.8 | 121.4 | 188.0 | 72.3 |
+| `--print-home` | 0 | 171.8 | 64.8 | 179.4 | 64.4 |
+| `sessions list` | 0 | 207.7 | 92.6 | 177.8 | 89.4 |
+| `--version` | 100 | 194.8 | 84.0 | 184.8 | 79.5 |
+| `--print-home` | 100 | 182.4 | 59.2 | 210.4 | 70.6 |
+| `sessions list` | 100 | 288.1 | 114.3 | 237.5 | 123.4 |
+
+In the baseline `node --cpu-prof dist/cli.js --version` profile, 30 of 144 samples landed in Node's ES module compiler, 17 in Zod and 7 in the ACP SDK. The split build had 49 samples, including 14 in Node's bootstrap/realm module and 11 in Undici. The installed bin executes JavaScript, so TypeScript stripping contributes no startup work. Listing 100 records still cost about 34 ms over listing an empty home after the change, including reading, sorting and printing.
+
+An exploratory split-only build still loaded the installation module on startup. Deferring the target and installation paths as well reduced the empty-home warm version median from 76 to 65 ms in that comparison. Raspberry Pi measurements remain open.
+
+## Optional integration tests
 
 To run installation checks for Codex, Claude Code, and Grok Build, put `codex`, `claude`, and `grok` on your `PATH`. The tests use isolated configuration directories and do not send model prompts.
 

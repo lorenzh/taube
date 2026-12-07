@@ -10,32 +10,6 @@ import {
 } from "./caller.ts";
 import type { DirectOptions } from "./direct-session.ts";
 import { taubeHome } from "./home.ts";
-import {
-  parseAllowances,
-  parsePermissionMode,
-  permissionModeOptions,
-} from "./permission.ts";
-import { promptSource } from "./prompt.ts";
-import {
-  editRegistry,
-  registryIndex,
-  targetIdPattern,
-} from "./registry-overlay.ts";
-import {
-  currentDispatcher,
-  dispatchProvenance,
-  dispatchToSession,
-  findDispatchAlias,
-  printPreflightFailure,
-  runDispatch,
-  showSessions,
-} from "./session-cli.ts";
-import {
-  findTarget,
-  resolvedRegistryId,
-  surfaces,
-  unknownTarget,
-} from "./targets.ts";
 
 const callerPair = "--caller-harness NAME --caller-session-id ID";
 const fallbackUsage = `[${callerPair}]`;
@@ -188,6 +162,7 @@ async function showSurfaces(args: string[]) {
     console.log(JSON.stringify({ caller: probeCaller(process.env) }));
     return 0;
   }
+  const { findTarget, surfaces } = await import("./targets.ts");
   const target = await findTarget(positionals[0], {
     forListing: true,
     required: positionals.length === 1 && Boolean(values.models),
@@ -273,6 +248,7 @@ async function main([command, targetId, ...args]: string[]) {
     return 0;
   }
   if (command === "registry" || command === "adapters") {
+    const { editRegistry } = await import("./registry-overlay.ts");
     const [id, flag, ...argv] = args;
     if (targetId === "add" && id && (flag === undefined || flag === "--argv")) {
       console.log(
@@ -306,6 +282,10 @@ async function main([command, targetId, ...args]: string[]) {
       !["npx", "binary", "uvx"].includes(args[0])
     )
       throw new Error("Usage: taube install <target> <npx|binary>");
+    const { targetIdPattern, registryIndex } = await import(
+      "./registry-overlay.ts"
+    );
+    const { resolvedRegistryId, unknownTarget } = await import("./targets.ts");
     if (!targetIdPattern.test(targetId))
       throw new Error("Invalid registry ID.");
     const index = await registryIndex({ forDispatch: false });
@@ -334,15 +314,29 @@ async function main([command, targetId, ...args]: string[]) {
       console.error(`taube: ${result.target} session opens, login not proven.`);
     return result.authenticated === false ? 1 : 0;
   }
-  if (command === "sessions")
+  if (command === "sessions") {
+    const { showSessions } = await import("./session-cli.ts");
     return showSessions(
       targetId === undefined ? [] : [targetId, ...args],
       help,
     );
+  }
   if (command !== "dispatch")
     throw new Error(
       "Expected registry, adapters, install, surfaces, auth, sessions or dispatch, or the flag --version or --print-home. See taube --help.",
     );
+  const { findTarget } = await import("./targets.ts");
+  const {
+    currentDispatcher,
+    dispatchProvenance,
+    dispatchToSession,
+    findDispatchAlias,
+    printPreflightFailure,
+    runDispatch,
+  } = await import("./session-cli.ts");
+  const { parseAllowances, parsePermissionMode, permissionModeOptions } =
+    await import("./permission.ts");
+  const { promptSource } = await import("./prompt.ts");
   const targetArg = targetId?.startsWith("-") ? undefined : targetId;
   const target = await findTarget(targetArg, { required: true });
   const { values, tokens } = parseArgs({

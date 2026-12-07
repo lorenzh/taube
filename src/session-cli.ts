@@ -34,7 +34,7 @@ import {
   matchesStatus,
   type SessionRecord,
 } from "./sessions.ts";
-import { findTarget, sessionTargetAliases, type Target } from "./targets.ts";
+import type { Target } from "./targets.ts";
 
 function findDispatcherProject(cwd: string): Promise<string> {
   const env = taubeChildEnv();
@@ -219,6 +219,7 @@ async function runResumedSession(
     throw new Error("The source has no ACP session ID.");
   if (!isAbsolute(source.cwd))
     throw new Error("The source has no absolute working directory.");
+  const { findTarget, sessionTargetAliases } = await import("./targets.ts");
   async function sourceTarget(id: string) {
     try {
       return await findTarget(id);
@@ -391,6 +392,7 @@ async function resolveAliases(
   includeUnattached = true,
 ) {
   const { sources, sessions, provenance } = await aliasSources(aliases, flags);
+  const { sessionTargetAliases } = await import("./targets.ts");
   const targetAliases = await sessionTargetAliases();
   return sources.map((source) => {
     return latestFollowUpSource(
@@ -464,6 +466,7 @@ export async function dispatchToSession(
         "Could not identify the current dispatcher. Use --dispatcher ID.",
       );
     const aliasScope = byAlias ? provenance : undefined;
+    const { sessionTargetAliases } = await import("./targets.ts");
     const aliases = await sessionTargetAliases();
     let source = latestFollowUpSource(
       await listSessions(),
