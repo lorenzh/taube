@@ -16,7 +16,7 @@ type WatchOptions = {
   status?: string;
 };
 
-type SessionEvent =
+export type SessionEvent =
   | { type: "snapshot"; sessions: SessionRecord[] }
   | { type: "status"; session: SessionRecord };
 
