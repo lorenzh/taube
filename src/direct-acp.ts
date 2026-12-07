@@ -309,6 +309,9 @@ function publishSession(
     resumedFromSessionId: options.resume?.sourceId,
     permissionMode: options.permissionMode,
     allowances: options.allowances,
+    dispatchDefaults: options.dispatchDefaults,
+    requestedMode:
+      options.mode ?? (options.acceptEdits ? "acceptEdits" : undefined),
     selection,
     caller: options.caller,
     dispatcherCwd: options.dispatcherCwd,
@@ -592,6 +595,9 @@ function printJson(
       resumedFromSessionId: options.resume?.sourceId,
       acpSessionId: record?.acpSessionId ?? null,
       selection: record?.selection ?? selection,
+      dispatchDefaults: options.dispatchDefaults,
+      sessionMode: record?.sessionMode,
+      warnings: record?.warnings,
       worktree: record?.worktree,
       ...record?.times,
       ...outcome,
@@ -919,10 +925,15 @@ async function runAdapter(
   followUps: FollowUpQueue,
   journal: TurnJournal,
   {
+    model: requestedModel,
     acceptEdits,
+    mode = acceptEdits ? "acceptEdits" : undefined,
     resume,
     allowances = [],
-  }: Pick<DirectOptions, "acceptEdits" | "resume" | "allowances">,
+  }: Pick<
+    DirectOptions,
+    "acceptEdits" | "model" | "mode" | "resume" | "allowances"
+  >,
   foreground: boolean,
   queue: Queue | undefined,
   permissions?: CallerPermissions,
@@ -1447,6 +1458,8 @@ async function runAdapter(
       resume?.selectionConfigIds,
     );
     configuration = config;
+    if (!resume && record.selection.requested.model === "latest")
+      await record.resolveLatest(config.initial.model);
     const restoringSelection =
       resume !== undefined &&
       (record.selection.requested.model !== null ||
@@ -1457,6 +1470,7 @@ async function runAdapter(
       config.configIds,
       restoringSelection,
       resume?.sourceSelection,
+      config.effectiveMode,
     );
     await saving;
     const agentName = session.agentInfo?.name;
@@ -1473,15 +1487,28 @@ async function runAdapter(
     restoringSelection: boolean,
   ) {
     const restore = resume !== undefined;
+    const latest = !restore && requestedModel === "latest";
     record.restoringSelection = restoringSelection;
     try {
-      await config.configure(agent, record.selection, report, restore);
+      await config.configure(agent, record.selection, report, restore, latest);
     } catch (error) {
       throw restoreError(error, restore);
     }
     record.restoringSelection = false;
-    if (acceptEdits && !stopped())
-      await config.configureAcceptEdits(agent, report);
+    let warning: string | undefined;
+    try {
+      if (mode && !stopped())
+        warning = await config.configureMode(
+          agent,
+          report,
+          mode,
+          !!acceptEdits,
+        );
+      if (warning) console.error(`taube: warning: ${warning}`);
+    } finally {
+      if (warning || record.sessionMode?.applied !== config.effectiveMode)
+        await record.setMode(config.effectiveMode, warning);
+    }
   }
   async function sendTurn(
     id: string,

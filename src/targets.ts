@@ -286,6 +286,24 @@ export async function unknownTarget(
   );
 }
 
+async function localTarget(id: string, index: RegistryIndex) {
+  if (explicitOverlayArgv(id, index)) return registryTarget(index, { id }, id);
+
+  // Local config entries can use IDs that would otherwise resolve as aliases.
+  if (!reservedTargetId(id)) {
+    const manual = (await configuredTargets()).find((t) => t.id === id);
+    if (manual) return manual;
+  }
+}
+
+export async function defaultsTarget(id: string) {
+  const index = await registryIndex();
+  const local = await localTarget(id, index);
+  if (local) return local;
+  const registryId = resolvedRegistryId(id, index);
+  return { typedId: id, id: recordTargetId(registryId), registryId };
+}
+
 export async function findTarget(
   id: string | undefined,
   { forListing = false, required = false } = {},
@@ -296,13 +314,8 @@ export async function findTarget(
     return;
   }
   const index = await registryIndex({ forDispatch: !forListing });
-  if (explicitOverlayArgv(id, index)) return registryTarget(index, { id }, id);
-
-  // Local config entries can use IDs that would otherwise resolve as aliases.
-  if (!reservedTargetId(id)) {
-    const manual = (await configuredTargets()).find((t) => t.id === id);
-    if (manual) return manual;
-  }
+  const local = await localTarget(id, index);
+  if (local) return local;
   const registryId = resolvedRegistryId(id, index);
   const { registration, registrationForListing } = await import("./install.ts");
   const selected = await (forListing ? registrationForListing : registration)(

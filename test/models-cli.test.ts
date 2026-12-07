@@ -51,6 +51,7 @@ const ordinaryTargets = surfaceDefinitions.map(([id, profile], index) => {
   };
 });
 const probeDetails = {
+  currentModelId: null,
   agentCapabilities: {},
   commandNames: null,
   configOptions: null,
@@ -276,12 +277,14 @@ test("model discovery reports model IDs and isolates adapter failures", async ()
         ]),
         effortOption: "depth",
         effortIds: ["low"],
+        currentModelId: "standard-id",
         modelIds: ["standard-id", "fast[effort=high]"],
         modeIds: ["code"],
       },
       {
         ...claude,
         ...probeDetails,
+        currentModelId: "legacy-id",
         modelIds: ["legacy-id", "other-id"],
         modeIds: ["plan", "act"],
       },
@@ -313,6 +316,7 @@ test("model discovery distinguishes empty advertisements, missing metadata and u
     ...probeDetails,
     configOptions: expect.any(Array),
     commandNames: [],
+    currentModelId: "standard-id",
     modelIds: [],
   });
   expect(targets[1]).toEqual({

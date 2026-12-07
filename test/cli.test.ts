@@ -76,6 +76,38 @@ async function runCli(args: string[], input?: string, env?: NodeJS.ProcessEnv) {
 }
 const dispatch = (id: string) => ["dispatch", id, "--cwd", workspace];
 
+test("caller preflight uses the effective dispatch output", async () => {
+  const home = await mkdtemp(join(temporary, "preflight-"));
+  await writeFile(
+    join(home, "config.json"),
+    JSON.stringify({
+      defaults: { output: "json", targets: { codex: { output: "text" } } },
+    }),
+  );
+  const cases = [
+    ["claude", [], "json"],
+    ["codex", [], "text"],
+    ["codex", ["--output", "json"], "json"],
+    ["claude", ["--output", "text"], "text"],
+  ] as const;
+  for (const [target, flags, output] of cases) {
+    const { status, out, err } = await runCli(
+      ["dispatch", target, "--prompt", "hi", ...flags],
+      "",
+      { ...noCaller, LOSOFT_TAUBE_HOME: home },
+    );
+    expect(status).toBe(1);
+    expect(err).toContain("caller_required");
+    if (output === "text") expect(out).toBe("");
+    else
+      expect(JSON.parse(out)).toMatchObject({
+        status: "failed",
+        errorCode: "caller_required",
+        sessionId: null,
+      });
+  }
+});
+
 test("discovery checks local launchers without executing or authenticating them", async () => {
   for (const name of ["grok", "agent"]) {
     const launcher = join(temporary, name);
@@ -243,7 +275,7 @@ test("an unknown command lists every command and global flag", async () => {
   expect(await runCli(["bogus"])).toEqual({
     status: 1,
     out: "",
-    err: "taube: Expected registry, adapters, install, surfaces, auth, sessions or dispatch, or the flag --version or --print-home. See taube --help.\n",
+    err: "taube: Expected registry, adapters, install, surfaces, auth, config, sessions or dispatch, or the flag --version or --print-home. See taube --help.\n",
   });
 });
 

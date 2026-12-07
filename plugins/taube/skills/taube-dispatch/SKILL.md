@@ -89,7 +89,9 @@ taube sessions wait --dispatcher "$dispatcher" --request-id api-fix --request-id
 
 Wait follows the newest run from any run or request ID, including a failed follow-up superseded by a retry. Read the returned run's `id`, `turnNumber` and optional `followedFrom`. Use `--exact` to wait for the initially selected run.
 
-Reserve `--model`, `--effort`, `--cwd` and `--accept-edits` for new conversations. A session follow-up keeps the recorded target. For an alias, omit `--request-id`. For a running adapter, omit `--request-id` as well. It queues the message in the current run even with `--detach`. Check its delivery with `taube sessions turns ID` before retrying.
+Check `taube config list --effective --target ID --output json` before dispatch. It shows each configured value and its source. CLI flags override target settings and global defaults. Allowances merge across all three. Use `--mode ID` to request an advertised session mode independently of `--permission-mode`.
+
+Reserve `--mode`, `--model`, `--effort`, `--cwd` and `--accept-edits` for new conversations. A session follow-up keeps the recorded target. For an alias, omit `--request-id`. For a running adapter, omit `--request-id` as well. It queues the message in the current run even with `--detach`. Check its delivery with `taube sessions turns ID` before retrying.
 
 To stop a running dispatch, use `taube sessions stop ID` or `taube sessions stop --request-id NAME` in the same dispatcher scope. An accepted stop prints `status: "stopping"`. The interrupted foreground dispatch exits 130.
 

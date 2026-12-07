@@ -40,6 +40,7 @@ const options = [
 const selectionFixture = mode?.startsWith("selection");
 let model = "fixture/default";
 let effort = "low";
+let sessionMode = "plan";
 function selectionOptions() {
   const effortValues =
     model === "fixture/v1" && mode !== "selection-unsupported"
@@ -54,6 +55,18 @@ function selectionOptions() {
         ...options[0].options,
       ],
     },
+    ...(mode === "selection-modes"
+      ? [
+          {
+            id: "mode",
+            name: "Mode",
+            category: "mode",
+            type: "select",
+            currentValue: sessionMode,
+            options: ["plan", "act"].map((value) => ({ value, name: value })),
+          },
+        ]
+      : []),
     {
       ...options[1],
       currentValue: effort,
@@ -101,6 +114,11 @@ for await (const line of createInterface({ input: process.stdin })) {
         result: { sessionId: native, configOptions: selectionOptions() },
       });
       if (mode === "selection-early-text") chunk("opened", "opened");
+    } else if (mode === "legacy-current") {
+      send({
+        id,
+        result: { sessionId: native, models: { currentModelId: "opus" } },
+      });
     } else if (mode === "catalog") {
       send({
         method: "session/update",
@@ -129,7 +147,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (params.configId === "engine") {
       model = params.value;
       effort = "low";
-    } else {
+    } else if (params.configId === "mode") sessionMode = params.value;
+    else {
       if (mode === "selection-hang-effort") continue;
       if (mode === "selection-auth") {
         send({

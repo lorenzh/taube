@@ -13,6 +13,7 @@ import {
   advertisedEffort,
   advertisedModeIds,
   advertisedModelIds,
+  currentModelId,
   GenericAcpClient,
 } from "./direct-session.ts";
 import type { Target } from "./targets.ts";
@@ -125,6 +126,7 @@ function sessionSurfaces({
   commandNames,
 }: Awaited<ReturnType<typeof probeSession>>) {
   return {
+    currentModelId: currentModelId(session),
     modeIds: advertisedModeIds(session) ?? null,
     configOptions: session.configOptions ?? null,
     agentCapabilities: session.agentCapabilities ?? null,

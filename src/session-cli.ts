@@ -10,6 +10,11 @@ import {
   resolveCaller,
 } from "./caller.ts";
 import type { DirectOptions } from "./direct-session.ts";
+import {
+  type DispatchDefaults,
+  effectiveDefaults,
+  readConfig,
+} from "./dispatch-defaults.ts";
 import { loadGroup, selectMembers } from "./groups.ts";
 import { taubeChildEnv } from "./home.ts";
 import {
@@ -202,6 +207,7 @@ export async function runDispatch(
 }
 
 type FollowUpOptions = {
+  outputSource?: "cli" | "defaults" | "builtin";
   queueTimeoutMs?: number;
   resultFile?: string;
   target?: Target;
@@ -247,6 +253,30 @@ async function resumeTarget(
   return target;
 }
 
+function inheritedDefaults(
+  source: SessionRecord,
+  target: Target,
+  output: "text" | "json",
+  { allowances, permissionMode, outputSource }: FollowUpOptions,
+) {
+  const goal = source.restoreFailed
+    ? source.selection.requested
+    : source.selection?.confirmed;
+  const dispatchDefaults: DispatchDefaults =
+    structuredClone(source.dispatchDefaults) ?? effectiveDefaults({}, target);
+  Object.assign(dispatchDefaults.values, {
+    model: goal?.model ?? null,
+    effort: goal?.effort ?? null,
+    mode: source.sessionMode?.requested ?? null,
+    allow: allowances ?? source.allowances ?? [],
+    permissionMode: permissionMode ?? source.permissionMode ?? "deny",
+    output,
+  });
+  dispatchDefaults.sources.output = outputSource ?? "builtin";
+  if (permissionMode) dispatchDefaults.sources.permissionMode = "cli";
+  if (allowances) dispatchDefaults.sources.allow = ["cli"];
+  return dispatchDefaults;
+}
 async function runResumedSession(
   source: SessionRecord,
   prompt: ReturnType<typeof promptSource>,
@@ -256,6 +286,7 @@ async function runResumedSession(
   {
     permissionMode,
     allowances,
+    outputSource,
     queueTimeoutMs,
     target: selectedTarget,
     resultFile,
@@ -270,9 +301,11 @@ async function runResumedSession(
   if (!isAbsolute(source.cwd))
     throw new Error("The source has no absolute working directory.");
   const target = await resumeTarget(source, selectedTarget);
-  const goal = source.restoreFailed
-    ? source.selection.requested
-    : source.selection?.confirmed;
+  const dispatchDefaults = inheritedDefaults(source, target, output, {
+    allowances,
+    permissionMode,
+    outputSource,
+  });
   return runDispatch(
     target,
     {
@@ -281,11 +314,13 @@ async function runResumedSession(
       ...prompt,
       resultFile,
       output,
+      mode: source.sessionMode?.requested ?? undefined,
+      dispatchDefaults,
       group: source.group,
       cwd: source.cwd,
       dispatcher,
-      model: goal?.model ?? undefined,
-      effort: goal?.effort ?? undefined,
+      model: dispatchDefaults.values.model ?? undefined,
+      effort: dispatchDefaults.values.effort ?? undefined,
       permissionMode: permissionMode ?? source.permissionMode,
       allowances: allowances ?? source.allowances,
       ...provenance,
@@ -633,6 +668,10 @@ function checkResumeStatus(
   }
 }
 
+function outputSource(flag?: string, configured?: string) {
+  if (flag !== undefined) return "cli";
+  return configured ? "defaults" : "builtin";
+}
 async function resumeSession(
   command: "resume" | "continue",
   args: string[],
@@ -658,7 +697,8 @@ async function resumeSession(
     console.log(help);
     return 0;
   }
-  const output = values.output ?? "text";
+  const { defaults } = await readConfig();
+  const output = values.output ?? defaults?.output ?? "text";
   if (output !== "text" && output !== "json")
     throw new Error("--output must be text or json.");
   try {
@@ -696,6 +736,7 @@ async function resumeSession(
         queueTimeoutMs: queueTimeout(values["queue-timeout-ms"]),
         permissionMode,
         allowances: parseAllowances(values.allow),
+        outputSource: outputSource(values.output, defaults?.output),
       },
     );
   } catch (error) {

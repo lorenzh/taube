@@ -42,11 +42,12 @@ export class ModeError extends Error {
   constructor(
     code: "mode_unavailable" | "mode_unconfirmed",
     acpErrorCode?: number,
+    mode = "acceptEdits",
   ) {
     super(
       code === "mode_unavailable"
         ? "The adapter does not advertise the acceptEdits mode."
-        : "The adapter did not confirm the acceptEdits mode.",
+        : `The adapter did not confirm the ${mode} mode.`,
     );
     this.failure = {
       code,

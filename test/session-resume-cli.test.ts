@@ -1760,6 +1760,13 @@ test.each(["--request-id", "--alias"])(
         expect(launch.code, launch.err).toBe(0);
         const receipt = JSON.parse(launch.out);
         expect(receipt).toEqual({
+          dispatchDefaults: expect.objectContaining({
+            values: expect.objectContaining({ permissionMode: "caller" }),
+            sources: expect.objectContaining({
+              permissionMode: "cli",
+              output: "builtin",
+            }),
+          }),
           sessionId: expect.any(String),
           resumedFromSessionId: source.sessionId,
           requestId: byAlias ? null : name,
@@ -1831,6 +1838,7 @@ test("follow-ups reject new-conversation options and alias with request ID", asy
       ["--model", "m"],
       ["--effort", "high"],
       ["--accept-edits"],
+      ["--mode", "act"],
     ]) {
       const result = await start([
         "dispatch",
@@ -1841,7 +1849,7 @@ test("follow-ups reject new-conversation options and alias with request ID", asy
       ]).result;
       expect(result.code).toBe(1);
       expect(result.err.trim()).toBe(
-        "taube: A follow-up accepts --prompt, --prompt-file, --output, --permission-mode, --dispatcher, --detach, --request-id and --allow. --cwd, --model, --effort and --accept-edits apply only to a new conversation.",
+        "taube: A follow-up accepts --prompt, --prompt-file, --output, --permission-mode, --dispatcher, --detach, --request-id and --allow. --cwd, --model, --effort, --mode and --accept-edits apply only to a new conversation.",
       );
     }
   }
@@ -1977,4 +1985,102 @@ test("queued native follow-up blocks a second resume and keeps following wait pe
     ).toBe(0);
     await start(["sessions", "wait", receipt.sessionId]).result;
   }
+});
+
+test("dispatch defaults apply in the adapter and resume reuses the recorded request", async () => {
+  await configure("selection-modes");
+  await mkdir(state, { recursive: true });
+  const file = join(state, "config.json");
+  const defaults = {
+    permissionMode: "caller",
+    allow: ["read"],
+    output: "json",
+    targets: { claude: { model: "latest", mode: "act", allow: ["edit"] } },
+  };
+  await writeFile(file, JSON.stringify({ defaults }));
+  const source = await json([
+    "dispatch",
+    "claude",
+    "--allow",
+    "read",
+    "--allow",
+    "search",
+    "--prompt",
+    "first",
+  ]);
+  expect(source.dispatchDefaults.values).toMatchObject({
+    permissionMode: "caller",
+    allow: ["read", "edit", "search"],
+    model: "latest",
+  });
+  expect(JSON.parse(await record(source.sessionId)).session).toMatchObject({
+    permissionMode: "caller",
+    allowances: ["read", "edit", "search"],
+    sessionMode: { requested: "act", applied: "act" },
+  });
+  expect(source.selection.requested.model).toBe("fixture/default");
+  expect(source.sessionMode).toEqual({ requested: "act", applied: "act" });
+  await writeFile(
+    file,
+    JSON.stringify({
+      defaults: {
+        output: "json",
+        permissionMode: "deny",
+        targets: { claude: { mode: "other", output: "text" } },
+      },
+    }),
+  );
+  await configure("selection");
+  const next = await json([
+    "sessions",
+    "resume",
+    source.sessionId,
+    "--prompt",
+    "again",
+  ]);
+  expect(next.exitCode).toBe(0);
+  expect(next.sessionMode).toEqual({ requested: "act", applied: null });
+  expect(next.warnings[0]).toContain("act");
+  expect(next.dispatchDefaults.values).toMatchObject({
+    permissionMode: "caller",
+    allow: ["read", "edit", "search"],
+    model: "fixture/default",
+    output: "json",
+  });
+  const rejected = await start([
+    "dispatch",
+    "--session",
+    next.sessionId,
+    "--mode",
+    "other",
+    "--prompt",
+    "again",
+  ]).result;
+  expect(rejected.code).toBe(1);
+  expect(rejected.err).toContain("--mode");
+});
+
+test("latest accepts a legacy alias and fails without a current model", async () => {
+  await configure("legacy-current");
+  expect((await dispatch("--model", "latest")).selection.requested.model).toBe(
+    "opus",
+  );
+  await configure();
+  expect((await dispatch("--model", "latest")).error).toContain(
+    "current model",
+  );
+});
+test("unadvertised mode records the confirmed fallback and conflicts with accept-edits", async () => {
+  await configure("selection-modes");
+  const result = await dispatch("--mode", "unknown");
+  expect(result.sessionMode).toEqual({ requested: "unknown", applied: "plan" });
+  expect(result.warnings[0]).toContain("unknown");
+  const rejected = await start([
+    "dispatch",
+    "claude",
+    "--mode",
+    "act",
+    "--accept-edits",
+  ]).result;
+  expect(rejected.err).toContain("cannot be combined");
 });
