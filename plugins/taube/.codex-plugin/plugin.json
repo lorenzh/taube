@@ -1,6 +1,6 @@
 {
   "name": "taube",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Dispatch coding agents, collect their results, and look up Taube commands offline.",
   "license": "MIT",
   "skills": "./skills/",

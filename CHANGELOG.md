@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.6.0
+
+<!-- release-pr minor 8e27da65c2703469d20d05a6680567d155a91b12 8ea513ae0721ced5b9462a6596fabeace76f1937 -->
+
+## Features
+
+- **cli**: show per-command help for sessions (#211) (c0d869a4cb9b)
+- **cli**: point adapter usage errors to surfaces (#213) (53984bd94449)
+- **sessions**: add text output to list and watch (#214) (c0d5affa9173)
+- **sessions**: suggest next step when sending to a finished session (#215) (040c20ac5835)
+- **sessions**: report the model that actually ran (#217) (8ee0fc475ef3)
+- **cli**: save dispatch and wait results to files (#223) (62df780c251c)
+- **dispatch**: run each dispatch in its own worktree (#224) (e7bd55248428)
+- **sessions**: limit concurrent sessions and queue the rest (#226) (683d2d370449)
+- **dispatch**: send one brief to a group of targets (#227) (55751b2cafab)
+
+## Fixes
+
+- **sessions**: persist lost owners and fence stale runners (#216) (7e4353ae30f5)
+- **worktree**: remove the branch when worktree add fails (#228) (d9b9bb5b427d)
+- **registry**: load the bundled snapshot without a JSON import (#230) (8e27da65c270)
+
+## Documentation
+
+- **workflow**: add the workflow engine concept (#210) (3a49b88a8132)
+
+## Performance
+
+- **cli**: defer adapter imports on startup (#212) (ce2ab25a34cd)
+
 ## 0.5.1
 
 <!-- release-pr patch 629856cd2853b3a1923b13fbb77ed8aab01adb02 2190ffa09d596aa5b7efefecc3f805cc63397255 -->
