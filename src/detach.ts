@@ -1,12 +1,18 @@
 import { type ChildProcess, fork } from "node:child_process";
 import { on } from "node:events";
 import { stat } from "node:fs/promises";
+import { resolve } from "node:path";
 import type { DirectOptions } from "./direct-session.ts";
+import { membership, planGroup, registerGroup } from "./groups.ts";
 import { taubeChildEnv } from "./home.ts";
 import { readPrompt } from "./prompt.ts";
-import type { QueuePosition } from "./session-queue.ts";
-import type { Target } from "./targets.ts";
-import type { Worktree } from "./worktree.ts";
+import { type QueuePosition, reserveQueueSequences } from "./session-queue.ts";
+import { findTarget, type Target } from "./targets.ts";
+import {
+  validWorktreeName,
+  type Worktree,
+  worktreeSnapshot,
+} from "./worktree.ts";
 
 type Job = { target: Target; options: DirectOptions };
 type Registration =
@@ -35,7 +41,7 @@ function inbox(peer: Peer) {
   };
 }
 
-export async function dispatchDetached(
+async function registerDetached(
   entry: string,
   target: Target,
   options: DirectOptions,
@@ -78,19 +84,109 @@ export async function dispatchDetached(
       resultFile: options.resultFile ?? null,
       resultFileSource: null,
     };
-    await new Promise<void>((resolve, reject) => {
-      process.stdout.once("error", reject);
-      process.stdout.write(`${JSON.stringify(receipt)}\n`, (error) => {
-        if (error) return reject(error);
-        process.stdout.off("error", reject);
-        resolve();
-      });
+    return {
+      receipt,
+      start: () => send(worker, "start"),
+      close: () => closeWorker(worker),
+    };
+  } catch (error) {
+    closeWorker(worker);
+    throw error;
+  }
+}
+function closeWorker(worker: ChildProcess) {
+  if (worker.connected) worker.disconnect();
+  worker.unref();
+}
+async function printReceipt(receipt: unknown) {
+  await new Promise<void>((resolve, reject) => {
+    process.stdout.once("error", reject);
+    process.stdout.write(`${JSON.stringify(receipt)}\n`, (error) => {
+      if (error) return reject(error);
+      process.stdout.off("error", reject);
+      resolve();
     });
-    await send(worker, "start");
+  });
+}
+export async function dispatchDetached(
+  entry: string,
+  target: Target,
+  options: DirectOptions,
+) {
+  const worker = await registerDetached(entry, target, options);
+  try {
+    await printReceipt(worker.receipt);
+    await worker.start();
     return 0;
   } finally {
-    if (worker.connected) worker.disconnect();
-    worker.unref();
+    worker.close();
+  }
+}
+export async function dispatchGroup(
+  entry: string,
+  specs: string[],
+  name: string | undefined,
+  options: DirectOptions,
+  resultDir?: string,
+) {
+  const claim = planGroup(specs, options.dispatcher ?? null, name);
+  const prompt = await readPrompt(options);
+  const cwd = options.cwd ?? process.cwd();
+  for (const member of claim.members)
+    if (!(await validWorktreeName(cwd, member.requestId)))
+      throw new Error(
+        `Invalid worktree name ${member.requestId}; choose another label=NAME.`,
+      );
+  const snapshot =
+    options.worktree === undefined
+      ? undefined
+      : await worktreeSnapshot(cwd, options.worktreeBase);
+  const workers: Awaited<ReturnType<typeof registerDetached>>[] = [];
+  try {
+    await registerGroup(claim, async (errors) => {
+      const first = await reserveQueueSequences(specs.length);
+      await Promise.all(
+        claim.members.map(async (m) => {
+          try {
+            const target = await findTarget(m.target, { required: true });
+            if (!target) throw new Error(`Unknown target: ${m.target}`);
+            workers[m.index - 1] = await registerDetached(entry, target, {
+              ...options,
+              prompt,
+              promptFile: undefined,
+              model: m.model ?? undefined,
+              effort: m.effort ?? undefined,
+              requestId: m.requestId,
+              memberId: m.sessionId,
+              group: membership(claim, m),
+              reservedQueueSeq: first + m.index - 1,
+              worktreeSnapshot: snapshot,
+              resultFile: resultDir && resolve(resultDir, `${m.requestId}.md`),
+            });
+          } catch (error) {
+            errors.set(
+              m.index,
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+        }),
+      );
+      if (errors.size) throw new Error([...errors.values()].join("\n"));
+    });
+    const participants = workers.map(({ receipt }, i) => ({
+      ...receipt,
+      label: claim.members[i].label,
+      index: i + 1,
+    }));
+    await printReceipt({
+      group: claim.group,
+      status: "registered",
+      participants,
+    });
+    await Promise.all(workers.map((w) => w.start()));
+    return 0;
+  } finally {
+    for (const worker of workers) worker?.close();
   }
 }
 

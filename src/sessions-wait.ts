@@ -1,7 +1,10 @@
+import { loadGroup, selectMembers } from "./groups.ts";
 import { noResultFile, resultPaths, writeResultFile } from "./result-file.ts";
 import { watchSessions } from "./session-watch.ts";
 import {
   findSessionByRequestId,
+  isTerminal,
+  listSessions,
   matchesStatus,
   type SessionRecord,
 } from "./sessions.ts";
@@ -41,6 +44,19 @@ type WaitResult<T = WaitSession> = {
   pendingRequestIds?: string[];
 };
 
+function parseWaitTimeout(timeout?: string) {
+  const timeoutMs = timeout === undefined ? undefined : Number(timeout);
+  if (
+    timeoutMs !== undefined &&
+    (!/^\d+$/.test(timeout ?? "") || timeoutMs < 1 || timeoutMs > 2_147_483_647)
+  )
+    throw new Error(
+      "--timeout-ms must be a positive integer up to 2147483647.",
+    );
+
+  return timeoutMs;
+}
+
 export async function waitForSessions({
   dispatcher,
   matchesCaller,
@@ -69,15 +85,7 @@ export async function waitForSessions({
   if (requestIds.some((id) => !id.trim()))
     throw new Error("--request-id needs a non-empty name.");
 
-  const timeoutMs = timeout === undefined ? undefined : Number(timeout);
-  if (
-    timeoutMs !== undefined &&
-    (!/^\d+$/.test(timeout ?? "") || timeoutMs < 1 || timeoutMs > 2_147_483_647)
-  )
-    throw new Error(
-      "--timeout-ms must be a positive integer up to 2147483647.",
-    );
-
+  const timeoutMs = parseWaitTimeout(timeout);
   const targetAliases = exact
     ? new Map<string, string>()
     : await sessionTargetAliases();
@@ -184,16 +192,42 @@ export async function waitForSessions({
     throw new Error(
       `Timed out after ${timeoutMs} ms waiting for ${pending}. Check the selectors or increase --timeout-ms.`,
     );
-  const paths = resultDir && resultPaths(resultDir, result.sessions);
-  const sessions = await Promise.all(
-    result.sessions.map(async (session, index) => {
+  const sessions = await waitEntries(result.sessions, {
+    resultDir,
+    resultFile,
+    includeResult,
+    includeResponse,
+    includeFinalResponse,
+  });
+  return { ...result, sessions };
+}
+async function waitEntries(
+  records: SelectedSession[],
+  {
+    resultDir,
+    resultFile,
+    includeResult,
+    includeResponse,
+    includeFinalResponse,
+  }: Pick<
+    WaitOptions,
+    | "resultDir"
+    | "resultFile"
+    | "includeResult"
+    | "includeResponse"
+    | "includeFinalResponse"
+  >,
+) {
+  const paths = resultDir && resultPaths(resultDir, records);
+  return Promise.all(
+    records.map(async (session, index) => {
       const path = resultFile || paths?.[index];
       const completedResult = includeResult && session.status === "completed";
       const text = await readLatestTurnText(
         session.id,
         includeResponse || !!path,
         includeFinalResponse || !!path,
-        completedResult,
+        !!completedResult,
       ).catch((error) => {
         // Metadata-only waits still report the outcome if a journal is unreadable.
         if (path || includeResponse || includeFinalResponse || completedResult)
@@ -220,5 +254,107 @@ export async function waitForSessions({
       };
     }),
   );
-  return { ...result, sessions };
+}
+
+export async function waitForGroup(name: string, options: WaitOptions) {
+  if (options.resultFile)
+    throw new Error("Use --result-dir with several sessions.");
+  const ms = parseWaitTimeout(options.timeout);
+  const aliases = options.exact
+    ? new Map<string, string>()
+    : await sessionTargetAliases();
+  const controller = new AbortController();
+  const timer =
+    ms === undefined ? undefined : setTimeout(() => controller.abort(), ms);
+  let pending: string[] = [];
+  try {
+    let claim = await loadGroup(
+      options.dispatcher,
+      name,
+      options.dispatcher === null,
+      options.matchesCaller
+        ? new Set(
+            (await listSessions())
+              .filter(options.matchesCaller)
+              .map((s) => s.id),
+          )
+        : undefined,
+    );
+    pending = claim.members.map((m) => m.label);
+    for await (const event of watchSessions({
+      dispatcher: null,
+      signal: controller.signal,
+      snapshots: true,
+    })) {
+      if (event.type !== "snapshot") continue;
+      let records = event.sessions;
+      if (claim.phase === "registering") {
+        claim = await loadGroup(claim.dispatcher, name);
+        records = await listSessions();
+      }
+      const { latest } = conversationSnapshot(records, aliases);
+      const selected = selectMembers(claim, records, options.matchesCaller).map(
+        (s) => {
+          if (!s || "registrationError" in s || options.exact) return s;
+          const next = latest(
+            s,
+            (item) =>
+              item.dispatcher === claim.dispatcher &&
+              (options.matchesCaller?.(item) ?? true),
+          );
+          return next.id === s.id ? s : { ...next, followedFrom: s.id };
+        },
+      );
+      const unfinished = selected.flatMap((s, i) =>
+        !s || !isTerminal(s.status)
+          ? [
+              {
+                id: s && "id" in s ? s.id : claim.members[i].sessionId,
+                label: claim.members[i].label,
+              },
+            ]
+          : [],
+      );
+      pending = unfinished.map((m) => m.label);
+      if (
+        unfinished.length &&
+        (!options.any || unfinished.length === selected.length)
+      )
+        continue;
+      const done = selected
+        .filter((s) => s !== undefined)
+        .filter((s) => isTerminal(s.status));
+      const hydrated = await waitEntries(
+        done.filter((s): s is SelectedSession => "id" in s),
+        options,
+      );
+      const sessions = [
+        ...hydrated,
+        ...done.filter((s) => "registrationError" in s),
+      ].sort((a, b) => (a.group?.index ?? 0) - (b.group?.index ?? 0));
+      const count = (status: string) =>
+        sessions.filter((s) => s.status === status).length;
+      return {
+        group: {
+          id: name,
+          size: selected.length,
+          completed: count("completed"),
+          failed: count("failed"),
+          interrupted: count("interrupted"),
+        },
+        sessions,
+        ...(options.any
+          ? {
+              pendingSessionIds: unfinished.map((m) => m.id),
+              pendingRequestIds: [],
+            }
+          : {}),
+      };
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  throw new Error(
+    `Timed out after ${ms} ms waiting for group members ${pending.join(", ")}.`,
+  );
 }

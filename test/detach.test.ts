@@ -1753,3 +1753,438 @@ test("two registered detached waiters race for one stale slot", async () => {
     await writeFile(join(project, "release"), "");
   }
 });
+
+const groupArgs = [
+  "dispatch",
+  "--detach",
+  "--group",
+  "compare",
+  "--cwd",
+  "project dir",
+];
+const groupWait = [
+  "sessions",
+  "wait",
+  "--group",
+  "compare",
+  "--timeout-ms",
+  "10000",
+];
+test("group receipt, stdin, selections, results and immutable membership", async () => {
+  await writeFile(
+    join(project, ".acpxrc.json"),
+    JSON.stringify({
+      agents: Object.fromEntries(
+        ["codex", "claude"].map((id) => [
+          id,
+          { argv: [process.execPath, peer, id] },
+        ]),
+      ),
+    }),
+  );
+  const flags = [
+    ...groupArgs,
+    "--target",
+    "codex,model=alternate[effort=high],effort=high",
+    "--target",
+    "claude,model=standard,effort=low",
+    "--result-dir",
+    "answers",
+  ];
+  const receipt = await run(flags, "one brief");
+  expect(receipt.code, receipt.err).toBe(0);
+  const { participants } = JSON.parse(receipt.out);
+  const names = ["1-codex", "2-claude"];
+  expect(participants.map((p: { label: string }) => p.label)).toEqual(names);
+  const claimPath =
+    (await readdir(join(home, "groups"))).find((p) => p.endsWith(".json")) ??
+    "";
+  const claim = await Bun.file(join(home, "groups", claimPath)).json();
+  expect(claim.phase).toBe("final");
+  expect(claim.members.map((m: { sessionId: string }) => m.sessionId)).toEqual(
+    participants.map((p: { sessionId: string }) => p.sessionId),
+  );
+  const result = await json([...groupWait, "--include-response"]);
+  expect(result.group).toEqual({
+    id: "compare",
+    size: 2,
+    completed: 2,
+    failed: 0,
+    interrupted: 0,
+  });
+  for (const [i, s] of result.sessions.entries()) {
+    expect(s).toMatchObject({
+      id: participants[i].sessionId,
+      target: i ? "claude" : "codex",
+      group: { id: "compare", label: names[i], index: i + 1, size: 2 },
+      reportedModelSource: "unavailable",
+      selection: {
+        confirmed: {
+          model: i ? "standard" : "alternate[effort=high]",
+          effort: i ? "low" : "high",
+        },
+      },
+    });
+    expect(JSON.parse(s.response).instruction).toBe("one brief");
+    expect(
+      await Bun.file(join(home, "answers", `compare.${names[i]}.md`)).text(),
+    ).toBe(s.response);
+  }
+  expect(
+    (await json(["sessions", "list", "--group", "compare"])).sessions.map(
+      (s: { id: string }) => s.id,
+    ),
+  ).toEqual(participants.map((p: { sessionId: string }) => p.sessionId));
+  expect((await run(flags, "again")).code).toBe(1);
+  expect((await json(["sessions", "list"])).sessions.length).toBe(2);
+  const records = await readdir(join(home, "sessions"));
+  await rm(
+    join(home, "sessions", records.find((n) => n.endsWith(".json")) ?? ""),
+  );
+  expect((await run(groupWait)).err).toContain("was not found");
+});
+test("group wait delivers completed and failed runs together", async () => {
+  await adapter(peer);
+  await json([
+    ...groupArgs,
+    "--target",
+    "codex",
+    "--target",
+    "codex,model=unknown",
+    "--prompt",
+    "go",
+  ]);
+  const { group, sessions } = await json(groupWait);
+  expect(group).toMatchObject({ completed: 1, failed: 1 });
+  expect(sessions.map((s: { status: string }) => s.status)).toEqual([
+    "completed",
+    "failed",
+  ]);
+});
+test("group request collision aborts every worker and preserves the unrelated session", async () => {
+  await adapter(peer);
+  const ordinary = await json([
+    ...foreground,
+    "--request-id",
+    "compare.1-codex",
+    "--prompt",
+    "ordinary",
+    "--output",
+    "json",
+  ]);
+  const res = await run([
+    ...groupArgs,
+    "--target",
+    "codex,model=standard,effort=low",
+    "--target",
+    "codex",
+    "--prompt",
+    "never sent",
+  ]);
+  expect(res.code).toBe(1);
+  const { sessions, group } = await json([
+    ...groupWait,
+    "--result-dir",
+    "failed-files",
+  ]);
+  expect(group.failed).toBe(2);
+  expect(sessions[0]).toEqual({
+    sessionId: expect.any(String),
+    group: { id: "compare", label: "1-codex", index: 1, size: 2 },
+    target: "codex",
+    status: "failed",
+    registrationError: expect.stringContaining("already exists"),
+    selection: {
+      requested: { model: "standard", effort: "low" },
+      confirmed: { model: null, effort: null },
+    },
+    reportedModelSource: "unavailable",
+    resultFile: null,
+    resultFileSource: null,
+  });
+  expect(sessions[0].sessionId).not.toBe(ordinary.sessionId);
+  expect(sessions[1]).toMatchObject({
+    status: "failed",
+    error: "Dispatch IPC channel closed.",
+    turnNumber: null,
+  });
+  expect(
+    await Bun.file(join(home, "failed-files", "compare.1-codex.md")).exists(),
+  ).toBe(false);
+});
+test("group rejects unsafe writes, named worktrees and invalid labels before claim", async () => {
+  for (const flags of [
+    ["--target", "codex", "--target", "codex", "--allow", "delete"],
+    ["--target", "codex", "--target", "codex", "--worktree", "named"],
+    ["--target", "codex,label=lock", "--target", "codex"],
+    ["--target", "codex,label=One", "--target", "codex,label=one"],
+  ])
+    expect(
+      (await run([...groupArgs, ...flags, "--prompt", "unused"])).code,
+    ).toBe(1);
+  expect(await readdir(home)).not.toContain("groups");
+});
+test.each([1, 2])(
+  "group admission runs %i members before the next release",
+  async (limit) => {
+    await adapter(peer);
+    await writeFile(
+      join(home, "config.json"),
+      JSON.stringify({
+        maxSessions: limit,
+        maxSessionsPerTarget: { codex: limit },
+      }),
+    );
+    const args = Array.from({ length: limit + 1 }, () => [
+      "--target",
+      "codex",
+    ]).flat();
+    const preload = join(home, "tickets.cjs");
+    await writeFile(
+      preload,
+      `
+      const fs=require("node:fs/promises");
+      const rename=fs.rename;
+      fs.rename=async function(from,to) {
+        if(to.includes("/groups/") && to.endsWith(".json")) {
+          const records=await Promise.all((await fs.readdir("sessions")).filter(n=>n.endsWith(".json")).map(async n=>JSON.parse(await fs.readFile("sessions/"+n)).session));
+          const tickets=await fs.readdir("queue/local");
+          await fs.writeFile("registration.json",JSON.stringify({records,tickets}));
+        }
+        return rename(from,to);
+      };
+      require("node:module").syncBuiltinESMExports();
+    `,
+    );
+    const registered = await run(
+      [...groupArgs, ...args, "--prompt", "hold after usage"],
+      "",
+      { env: { NODE_OPTIONS: `--require "${preload}"` } },
+    );
+    expect(registered.code, registered.err).toBe(0);
+    const { participants } = JSON.parse(registered.out);
+    const { records, tickets } = await Bun.file(
+      join(home, "registration.json"),
+    ).json();
+    expect(records.map((s: { status: string }) => s.status)).toEqual(
+      Array(limit + 1).fill("queued"),
+    );
+    expect(tickets.sort().map((n: string) => n.slice(16, -5))).toEqual(
+      participants.map((p: { sessionId: string }) => p.sessionId),
+    );
+    expect(participants.every((p: { queue?: object }) => !!p.queue)).toBe(true);
+    try {
+      let states: string[] = [];
+      for (let i = 0; i < 30; i++) {
+        const { sessions } = await json([
+          "sessions",
+          "list",
+          "--group",
+          "compare",
+        ]);
+        states = sessions.map((s: { status: string }) => s.status);
+        if (states.filter((s) => s === "running").length === limit) break;
+        await delay(50);
+      }
+      expect(states).toEqual([...Array(limit).fill("running"), "queued"]);
+      const timeout = await run([...groupWait, "--timeout-ms", "80"]);
+      expect(timeout.code).toBe(1);
+      expect(timeout.out).toBe("");
+      expect(timeout.err).toContain(`${limit + 1}-codex`);
+      await json(["sessions", "stop", participants[0].sessionId]);
+      const partial = await json([...groupWait, "--any"]);
+      expect(partial.group.interrupted).toBe(1);
+      for (let i = 0; i < 30; i++) {
+        const { sessions } = await json([
+          "sessions",
+          "list",
+          "--group",
+          "compare",
+        ]);
+        if (sessions.at(-1).status === "running") break;
+        await delay(50);
+      }
+      expect(
+        (await json(["sessions", "list", "--group", "compare"])).sessions.at(-1)
+          .status,
+      ).toBe("running");
+    } finally {
+      await json(["sessions", "stop", "--group", "compare"]);
+      await json(groupWait);
+    }
+  },
+);
+
+test.each(["before claim", "before member", "after member"])(
+  "group parent killed %s publication",
+  async (stage) => {
+    await adapter(peer);
+    const preload = join(home, "publication.cjs");
+    const marker = join(home, "reached");
+    const release = join(home, "release");
+    await writeFile(
+      preload,
+      `
+    const fs=require("node:fs/promises");
+    const sync=require("node:fs");
+    const worker=process.argv[2]==="_dispatch-worker";
+    const stage=${JSON.stringify(stage)};
+    const link=fs.link, mkdir=fs.mkdir, rename=fs.rename;
+    async function barrier() {
+      await fs.writeFile(${JSON.stringify(marker)},String(process.pid));
+      while(!sync.existsSync(${JSON.stringify(release)})) await new Promise(r=>setTimeout(r,20));
+    }
+    fs.link=async function(from,to) {
+      if(stage==="before claim" && to.includes("/groups/") && to.endsWith(".json")) await barrier();
+      return link(from,to);
+    };
+    fs.mkdir=async function(dir,...args) {
+      if(worker && stage==="before member" && dir.endsWith("/groups")) await barrier();
+      return mkdir(dir,...args);
+    };
+    fs.rename=async function(from,to) {
+      if(!worker && stage==="after member" && to.includes("/groups/") && to.endsWith(".json")) await barrier();
+      return rename(from,to);
+    };
+    if(worker) process.on("exit",code=>sync.writeFileSync("exit-"+process.pid,String(code)));
+    require("node:module").syncBuiltinESMExports();
+  `,
+    );
+    const parent = Bun.spawn(
+      [
+        "node",
+        cli,
+        ...groupArgs,
+        "--target",
+        "codex",
+        "--target",
+        "codex",
+        "--prompt",
+        "never sent",
+      ],
+      {
+        cwd: home,
+        env: {
+          ...process.env,
+          ...noCaller,
+          CLAUDE_CODE_SESSION_ID: "launch-conversation",
+          TAUBE_DISPATCHER: "caller",
+          LOSOFT_TAUBE_HOME: home,
+          HOME: home,
+          NODE_OPTIONS: `--require "${preload}"`,
+        },
+        stdout: "ignore",
+        stderr: "ignore",
+      },
+    );
+    try {
+      for (let i = 0; i < 500 && !(await Bun.file(marker).exists()); i++)
+        await delay(20);
+      expect(await Bun.file(marker).exists()).toBe(true);
+      parent.kill("SIGKILL");
+      await parent.exited;
+      if (stage === "before claim") {
+        const files = await readdir(join(home, "groups"));
+        expect(files.some((n) => n.endsWith(".json"))).toBe(false);
+        expect(files.some((n) => n.endsWith(".tmp"))).toBe(true);
+        return;
+      }
+      const { group, sessions } = await json([
+        "sessions",
+        "wait",
+        "--group",
+        "compare",
+      ]);
+      expect(group.failed).toBe(2);
+      for (const s of sessions) {
+        if (stage === "before member")
+          expect(s.registrationError).toBe("Registration did not complete.");
+        else
+          expect(s).toMatchObject({
+            status: "failed",
+            error: "Dispatch IPC channel closed.",
+          });
+      }
+      if (stage === "before member") {
+        const pid = await Bun.file(marker).text();
+        await writeFile(release, "");
+        const exit = join(home, `exit-${pid}`);
+        for (let i = 0; i < 300 && !(await Bun.file(exit).exists()); i++)
+          await delay(20);
+        expect(await readFile(exit, "utf8")).toBe("1");
+        expect((await json(["sessions", "list"])).sessions).toEqual([]);
+      }
+    } finally {
+      parent.kill();
+      await writeFile(release, "");
+      await parent.exited;
+    }
+  },
+);
+test("group permission requests identify the deciding channel", async () => {
+  await adapter(peer);
+  const { participants } = await json([
+    ...groupArgs,
+    "--target",
+    "codex",
+    "--target",
+    "codex",
+    "--permission-mode",
+    "caller",
+    "--shared-cwd",
+    "--prompt",
+    "caller permission",
+  ]);
+  try {
+    const received = new Set<string>();
+    for (let i = 0; i < 3 && received.size < 2; i++) {
+      const { requests } = await json([
+        "sessions",
+        "permissions",
+        "--group",
+        "compare",
+        "--wait",
+      ]);
+      for (const r of requests) {
+        expect(r).toMatchObject({
+          label: participants.find(
+            (p: { sessionId: string }) => p.sessionId === r.sessionId,
+          ).label,
+          target: "codex",
+          model: "standard",
+          effort: "low",
+        });
+        await json([
+          "sessions",
+          "permission",
+          r.sessionId,
+          r.requestId,
+          "--cancel",
+        ]);
+        received.add(r.sessionId);
+      }
+    }
+    expect(received.size).toBe(2);
+  } finally {
+    await json(groupWait);
+  }
+});
+
+test("group guides describe target selection and explicit loser disposal", async () => {
+  for (const guide of [
+    "taube-dispatch/SKILL.md",
+    "taube-docs/references/cli.md",
+  ]) {
+    const text = await readFile(
+      join(root, "plugins/taube/skills", guide),
+      "utf8",
+    );
+    for (const term of [
+      "--target '",
+      "sessions wait --group",
+      "--remove-worktree ID --discard-commits",
+      "--remove-worktree ID --discard-commits --apply",
+    ])
+      expect(text).toContain(term);
+  }
+});

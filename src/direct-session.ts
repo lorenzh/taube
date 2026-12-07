@@ -16,6 +16,12 @@ import type {
 import type { Target } from "./targets.ts";
 
 export type DirectOptions = DispatchProvenance & {
+  group?: SessionRecord["group"];
+  memberId?: string;
+  worktreeSnapshot?: Pick<
+    NonNullable<SessionRecord["worktree"]>,
+    "base" | "baseRef" | "dirtyAtStart"
+  >;
   queueTimeoutMs?: number;
   reservedQueueSeq?: number;
   worktree?: string;

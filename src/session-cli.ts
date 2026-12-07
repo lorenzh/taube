@@ -10,6 +10,7 @@ import {
   resolveCaller,
 } from "./caller.ts";
 import type { DirectOptions } from "./direct-session.ts";
+import { loadGroup, selectMembers } from "./groups.ts";
 import { taubeChildEnv } from "./home.ts";
 import {
   type PermissionMode,
@@ -272,6 +273,7 @@ async function runResumedSession(
       ...prompt,
       resultFile,
       output,
+      group: source.group,
       cwd: source.cwd,
       dispatcher,
       model: goal?.model ?? undefined,
@@ -693,7 +695,12 @@ async function controlSession(
     options: {
       ...scopeOptions,
       ...callerOptions,
-      ...(command === "stop" ? { force: { type: "boolean" as const } } : {}),
+      ...(command === "stop"
+        ? {
+            group: { type: "string" as const },
+            force: { type: "boolean" as const },
+          }
+        : {}),
       alias: { type: "string", multiple: true },
       "request-id": { type: "string", multiple: true },
       prompt: { type: "string" },
@@ -715,6 +722,33 @@ async function controlSession(
     (values.prompt !== undefined || values["prompt-file"] !== undefined)
   )
     throw new Error(`sessions ${command} takes no prompt.`);
+  if (typeof values.group === "string") {
+    if (positionals.length || aliases.length || requestIds.length)
+      throw new Error("Use --group without other session selectors.");
+    rejectCallerOptions(values);
+    const claim = await loadGroup(
+      sessionScope(values),
+      values.group,
+      values.all,
+    );
+    const sessions = await Promise.all(
+      selectMembers(claim, await listSessions()).map(async (s, i) => {
+        if (!s)
+          return {
+            sessionId: claim.members[i].sessionId,
+            status: "registering",
+          };
+        if ("registrationError" in s) return s;
+        if (isTerminal(s.status)) {
+          if (values.force) await releaseTerminalSlots(s);
+          return { sessionId: s.id, status: s.status };
+        }
+        return stopRecord(s, !!values.force);
+      }),
+    );
+    console.log(JSON.stringify({ sessions }));
+    return 0;
+  }
   if (
     (command !== "send" && requestIds.length > 1) ||
     (command === "compact" && alias !== undefined) ||
@@ -763,23 +797,7 @@ async function controlSession(
     );
   }
   if (command === "stop") {
-    try {
-      await stopSession(session.id);
-    } catch (error) {
-      if (!(error instanceof SessionChannelUnreachable)) throw error;
-      const current = await persistOrphan(
-        sessionRecordPath(session),
-        session.id,
-        values.force === true,
-      );
-      if (current?.failure?.code !== "owner_lost") throw error;
-      if (values.force) await releaseTerminalSlots(current);
-      console.log(
-        JSON.stringify({ sessionId: current.id, status: current.status }),
-      );
-      return 0;
-    }
-    console.log(JSON.stringify({ sessionId: session.id, status: "stopping" }));
+    console.log(JSON.stringify(await stopRecord(session, !!values.force)));
     return 0;
   }
   const messageId =
@@ -790,6 +808,23 @@ async function controlSession(
     JSON.stringify({ sessionId: session.id, status: "queued", messageId }),
   );
   return 0;
+}
+
+async function stopRecord(session: SessionRecord, force: boolean) {
+  try {
+    await stopSession(session.id);
+  } catch (error) {
+    if (!(error instanceof SessionChannelUnreachable)) throw error;
+    const current = await persistOrphan(
+      sessionRecordPath(session),
+      session.id,
+      force,
+    );
+    if (current?.failure?.code !== "owner_lost") throw error;
+    if (force) await releaseTerminalSlots(current);
+    return { sessionId: current.id, status: current.status };
+  }
+  return { sessionId: session.id, status: "stopping" };
 }
 
 async function streamEvents<T>(
@@ -891,6 +926,7 @@ async function waitSessions(args: string[], help: string) {
       alias: { type: "string", multiple: true },
       "request-id": { type: "string", multiple: true },
       "timeout-ms": { type: "string" },
+      group: { type: "string" },
       any: { type: "boolean" },
       exact: { type: "boolean" },
       "result-file": { type: "string" },
@@ -911,7 +947,7 @@ async function waitSessions(args: string[], help: string) {
   }
   if (values["result-file"] && values["result-dir"])
     throw new Error("Choose one of --result-file or --result-dir.");
-  const { waitForSessions } = await import("./sessions-wait.ts");
+  const { waitForSessions, waitForGroup } = await import("./sessions-wait.ts");
   const aliases = values.alias ?? [];
   const requestIds = values["request-id"] ?? [];
   const { dispatcher, matchesCaller } =
@@ -922,7 +958,12 @@ async function waitSessions(args: string[], help: string) {
     aliases.length && !values.exact
       ? await aliasSources(aliases, values)
       : undefined;
-  const result = await waitForSessions({
+  if (
+    values.group !== undefined &&
+    (aliases.length || positionals.length || requestIds.length)
+  )
+    throw new Error("Use --group without other session selectors.");
+  const options: Parameters<typeof waitForSessions>[0] = {
     ids: positionals,
     requestIds,
     dispatcher,
@@ -950,10 +991,14 @@ async function waitSessions(args: string[], help: string) {
     includeResult: values["include-result"],
     includeResponse: values["include-response"],
     includeFinalResponse: values["include-final-response"],
-  });
+  };
+  const result =
+    values.group === undefined
+      ? await waitForSessions(options)
+      : await waitForGroup(values.group, options);
   console.log(JSON.stringify(result));
   return (values["result-file"] || values["result-dir"]) &&
-    result.sessions.some((s) => s.resultFileError)
+    result.sessions.some((s) => "resultFileError" in s && s.resultFileError)
     ? 1
     : 0;
 }
@@ -998,6 +1043,7 @@ async function sessionPermission(list: boolean, args: string[], help: string) {
     options: {
       ...callerOptions,
       dispatcher: scopeOptions.dispatcher,
+      ...(list ? { group: { type: "string" as const } } : {}),
       wait: { type: "boolean" },
       "include-action": { type: "boolean" },
       "report-finished": { type: "boolean" },
@@ -1014,7 +1060,7 @@ async function sessionPermission(list: boolean, args: string[], help: string) {
   if (
     (!list &&
       (values.wait || values["include-action"] || values["report-finished"])) ||
-    positionals.length !== (list ? 1 : 2) ||
+    positionals.length !== (list ? (values.group === undefined ? 1 : 0) : 2) ||
     choices !== (list ? 0 : 1)
   )
     throw new Error(
@@ -1026,6 +1072,58 @@ async function sessionPermission(list: boolean, args: string[], help: string) {
     "./permission-channel.ts"
   );
   const [id, requestId] = positionals;
+  if (typeof values.group === "string") {
+    const deadline = performance.now() + 15000;
+    for (;;) {
+      const claim = await loadGroup(dispatcher, values.group);
+      const sessions = selectMembers(claim, await listSessions());
+      const requests = (
+        await Promise.all(
+          sessions.map(async (s, i) => {
+            if (
+              !s ||
+              "registrationError" in s ||
+              s.status !== "running" ||
+              s.permissionMode !== "caller"
+            )
+              return [];
+            try {
+              const result = (await permissionCommand(
+                s.id,
+                caller,
+                dispatcher,
+                { action: values["include-action"] ? "list-actions" : "list" },
+              )) as { requests: object[] };
+              return result.requests.map((request) => ({
+                ...request,
+                sessionId: s.id,
+                label: claim.members[i].label,
+                target: s.target,
+                model:
+                  s.reportedModel ??
+                  s.selection.confirmed.model ??
+                  s.selection.requested.model,
+                effort: s.selection.confirmed.effort,
+              }));
+            } catch (error) {
+              if (error instanceof PermissionChannelUnavailable) return [];
+              throw error;
+            }
+          }),
+        )
+      ).flat();
+      if (
+        requests.length ||
+        !values.wait ||
+        performance.now() >= deadline ||
+        sessions.every((s) => s && isTerminal(s.status))
+      ) {
+        console.log(JSON.stringify({ requests }));
+        return 0;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
   if (list) {
     // Stay within a foreground host tool call.
     const deadline = performance.now() + 15_000;
@@ -1129,6 +1227,7 @@ export async function showSessions(args: string[], help: string) {
   const options = {
     ...scopeOptions,
     ...callerOptions,
+    ...(!watching ? { group: { type: "string" as const } } : {}),
     alias: { type: "string", multiple: true },
     status: { type: "string" },
     output: { type: "string" },
@@ -1214,6 +1313,37 @@ export async function showSessions(args: string[], help: string) {
     );
   if (values.id !== undefined || values.once)
     throw new Error("Use --id and --once with taube sessions watch.");
+  if (typeof values.group === "string") {
+    const records = await listSessions();
+    const claim = await loadGroup(
+      dispatcher,
+      values.group,
+      dispatcher === null,
+      matchesCaller
+        ? new Set(records.filter(matchesCaller).map((s) => s.id))
+        : undefined,
+    );
+    const sessions = selectMembers(
+      claim,
+      await listSessions(),
+      matchesCaller,
+    ).filter(
+      (s) =>
+        s &&
+        (!status ||
+          (status === "finished" ? isTerminal(s.status) : s.status === status)),
+    );
+    if (output === "text") {
+      for (const s of sessions)
+        if (s)
+          console.log(
+            "registrationError" in s
+              ? `${s.group.label} failed ${s.registrationError}`
+              : sessionLine(s, s.startedAt),
+          );
+    } else console.log(JSON.stringify({ sessions }));
+    return 0;
+  }
   const sessions = (await listSessions()).filter(
     (session) =>
       (dispatcher === null || session.dispatcher === dispatcher) &&
