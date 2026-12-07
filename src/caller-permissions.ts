@@ -135,7 +135,7 @@ export function allowanceCommand(
     claude,
     sessionCwd,
   );
-  if (!input || !inside(sessionCwd, input.cwd)) return;
+  if (!input) return;
   try {
     if (
       !inside(realpathSync.native(sessionCwd), realpathSync.native(input.cwd))

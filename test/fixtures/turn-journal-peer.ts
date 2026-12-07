@@ -136,10 +136,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue;
     }
     const prompt = params.prompt[0].text;
-    if (prompt === "allowance") {
+    if (prompt === "allowance" || prompt === "open tools") {
       permissionPrompt = id;
       const scenario = await Bun.file("allowance.json").json();
-      for (const update of scenario.updates ?? [])
+      const updates =
+        prompt === "open tools" ? scenario.open : scenario.updates;
+      for (const update of updates ?? [])
         send({
           method: "session/update",
           params: {
@@ -147,6 +149,12 @@ for await (const line of createInterface({ input: process.stdin })) {
             update: { sessionUpdate: "tool_call", title: "Execute", ...update },
           },
         });
+      if (prompt === "open tools") {
+        chunk("agent_message_chunk", "tools open");
+        while (!existsSync("release")) await Bun.sleep(10);
+        send({ id, result: { stopReason: "end_turn" } });
+        continue;
+      }
       send({
         method: "session/request_permission",
         id: "allowance-request",

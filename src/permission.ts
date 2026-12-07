@@ -4,7 +4,7 @@ import {
   type PermissionPresentation,
   permissionPresentation,
 } from "./caller-permissions.ts";
-import { maxToolCallIdLength } from "./tool-limits.ts";
+import { maxToolsPerScope, validToolCallId } from "./tool-limits.ts";
 
 export type PermissionMode = "deny" | "caller";
 
@@ -141,7 +141,9 @@ export class PermissionTools {
 
   private readonly capturePresentation: boolean;
 
-  // Keep the authorization history through the prompt even when a preview is evicted.
+  // An untracked call may ask again without its name. Once full, keep admission
+  // closed so that such a request cannot acquire a fresh, unnamed identity.
+  private saturated = false;
   private readonly identities?: Map<
     string,
     { toolKind?: ToolKind; shellName?: "Bash" | null }
@@ -156,13 +158,12 @@ export class PermissionTools {
     if (
       typeof sessionId === "string" &&
       sessionId.length <= 256 &&
-      typeof call.toolCallId === "string" &&
-      call.toolCallId.length <= maxToolCallIdLength
+      validToolCallId(call.toolCallId)
     )
       return JSON.stringify([sessionId, call.toolCallId]);
   }
 
-  update(sessionId: string, call: ToolCallUpdate) {
+  update(sessionId: string, call: ToolCallUpdate, admitIdentity: boolean) {
     const key = this.key(sessionId, call);
     const previous = key ? this.calls.get(key) : undefined;
     const identity = key ? this.identities?.get(key) : undefined;
@@ -183,16 +184,25 @@ export class PermissionTools {
       toolName: toolName(call, previous?.toolName),
     };
     if (!key) return tracked;
-    if (this.identities) {
-      const name = toolName(call, identity?.shellName);
-      this.identities.set(key, {
-        toolKind: summary.toolKind,
-        shellName:
-          identity?.shellName === null ||
-          (name !== undefined && name !== "Bash")
-            ? null
-            : name,
-      });
+    if (call.status === "completed" || call.status === "failed") {
+      this.identities?.delete(key);
+      this.calls.delete(key);
+      return tracked;
+    }
+    if (this.identities && (identity || (admitIdentity && !this.saturated))) {
+      if (!identity && this.identities.size >= maxToolsPerScope) {
+        this.saturated = true;
+      } else {
+        const name = toolName(call, identity?.shellName);
+        this.identities.set(key, {
+          toolKind: summary.toolKind,
+          shellName:
+            identity?.shellName === null ||
+            (name !== undefined && name !== "Bash")
+              ? null
+              : name,
+        });
+      }
     }
     this.calls.delete(key);
     if (this.calls.size >= 128) {
@@ -204,7 +214,7 @@ export class PermissionTools {
   }
 
   denied(sessionId: string, call: ToolCallUpdate): ToolSummary {
-    const { summary, toolName } = this.update(sessionId, call);
+    const { summary, toolName } = this.update(sessionId, call, true);
     return typeof toolName === "string" ? { ...summary, toolName } : summary;
   }
 
@@ -241,7 +251,6 @@ export class PermissionTools {
   }
 
   clear() {
-    this.identities?.clear();
     this.calls.clear();
   }
 }
