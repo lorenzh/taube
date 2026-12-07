@@ -437,8 +437,8 @@ function renderHelp(entries: HelpEntry[], global = false) {
 
 const help = renderHelp(Object.values(commandHelp), true);
 
-async function showSurfaces(args: string[]) {
-  const { values, positionals } = parseArgs({
+function parseSurfacesArgs(args: string[]) {
+  return parseArgs({
     args,
     allowPositionals: true,
     options: {
@@ -450,35 +450,46 @@ async function showSurfaces(args: string[]) {
       help: { type: "boolean", short: "h" },
     },
   });
+}
+
+type SurfacesArgs = ReturnType<typeof parseSurfacesArgs>;
+
+async function showRegistry({ values, positionals }: SurfacesArgs) {
+  if (
+    values.models ||
+    values.full ||
+    values.caller ||
+    values.cwd !== undefined ||
+    positionals.length
+  )
+    throw new Error("Usage: taube surfaces --registry");
+  const { catalog } = await import("./registry.ts");
+  const index = await catalog();
+  console.log(JSON.stringify({ version: "1.0.0", ...index }, null, 2));
+  return index.warning && !index.agents.length ? 1 : 0;
+}
+
+function showCaller({ values, positionals }: SurfacesArgs) {
+  if (
+    values.models ||
+    values.full ||
+    values.cwd !== undefined ||
+    positionals.length
+  )
+    throw new Error("Usage: taube surfaces --caller");
+  console.log(JSON.stringify({ caller: probeCaller(process.env) }));
+  return 0;
+}
+
+async function showSurfaces(args: string[]) {
+  const parsed = parseSurfacesArgs(args);
+  const { values, positionals } = parsed;
   if (values.help) {
     console.log(renderHelp([commandHelp.surfaces]));
     return 0;
   }
-  if (values.registry) {
-    if (
-      values.models ||
-      values.full ||
-      values.caller ||
-      values.cwd !== undefined ||
-      positionals.length
-    )
-      throw new Error("Usage: taube surfaces --registry");
-    const { catalog } = await import("./registry.ts");
-    const index = await catalog();
-    console.log(JSON.stringify({ version: "1.0.0", ...index }, null, 2));
-    return index.warning && !index.agents.length ? 1 : 0;
-  }
-  if (values.caller) {
-    if (
-      values.models ||
-      values.full ||
-      values.cwd !== undefined ||
-      positionals.length
-    )
-      throw new Error("Usage: taube surfaces --caller");
-    console.log(JSON.stringify({ caller: probeCaller(process.env) }));
-    return 0;
-  }
+  if (values.registry) return showRegistry(parsed);
+  if (values.caller) return showCaller(parsed);
   const { findTarget, surfaces } = await import("./targets.ts");
   const target = await findTarget(positionals[0], {
     forListing: true,
@@ -497,6 +508,14 @@ async function showSurfaces(args: string[]) {
     console.log(JSON.stringify(await surfaces({ full: values.full }), null, 2));
     return 0;
   }
+  return probeSurfaces(surfaces, target, values);
+}
+
+async function probeSurfaces(
+  surfaces: TargetsModule["surfaces"],
+  target: Awaited<ReturnType<TargetsModule["findTarget"]>>,
+  values: SurfacesArgs["values"],
+) {
   const controller = new AbortController();
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   const interrupt = (signal: NodeJS.Signals) => controller.abort(signal);
@@ -517,24 +536,48 @@ async function showSurfaces(args: string[]) {
   }
 }
 
-async function main([command, targetId, ...args]: string[]) {
-  if (command === "_adapter-update" && targetId && process.send) {
-    const { checkAdapter, reportWorkerFailure } = await import(
-      "./adapter-update.ts"
+type TargetsModule = typeof import("./targets.ts");
+type SessionCli = typeof import("./session-cli.ts");
+type PermissionModule = typeof import("./permission.ts");
+type Target = NonNullable<Awaited<ReturnType<TargetsModule["findTarget"]>>>;
+
+async function adapterUpdateWorker(targetId: string, args: string[]) {
+  const { checkAdapter, reportWorkerFailure } = await import(
+    "./adapter-update.ts"
+  );
+  try {
+    await checkAdapter(targetId, true, args[0] === "npx");
+  } catch (error) {
+    await reportWorkerFailure(
+      targetId,
+      error,
+      process.connected
+        ? (message) => process.send?.(message, () => {})
+        : undefined,
     );
-    try {
-      await checkAdapter(targetId, true, args[0] === "npx");
-    } catch (error) {
-      await reportWorkerFailure(
-        targetId,
-        error,
-        process.connected
-          ? (message) => process.send?.(message, () => {})
-          : undefined,
-      );
-    }
-    return 0;
   }
+  return 0;
+}
+
+function printHome(targetId: string | undefined) {
+  if (targetId !== undefined) throw new Error("Usage: taube --print-home");
+  const home = taubeHome();
+  if (/[\r\n]/.test(home))
+    throw new Error(
+      "--print-home needs a Taube home path without line breaks.",
+    );
+  console.log(home);
+  return 0;
+}
+
+// Internal worker entries and global flags run before help and commands.
+async function runEarly(
+  command: string | undefined,
+  targetId: string | undefined,
+  args: string[],
+): Promise<number | undefined> {
+  if (command === "_adapter-update" && targetId && process.send)
+    return adapterUpdateWorker(targetId, args);
   if (command === "_dispatch-worker" && process.send) {
     const { runDetachedWorker } = await import("./detach.ts");
     return runDetachedWorker();
@@ -544,132 +587,125 @@ async function main([command, targetId, ...args]: string[]) {
     console.log(manifest.version);
     return 0;
   }
-  if (command === "--print-home") {
-    if (targetId !== undefined) throw new Error("Usage: taube --print-home");
-    const home = taubeHome();
-    if (/[\r\n]/.test(home))
-      throw new Error(
-        "--print-home needs a Taube home path without line breaks.",
-      );
-    console.log(home);
-    return 0;
-  }
-  if (
+  if (command === "--print-home") return printHome(targetId);
+}
+
+function wantsHelp(command: string | undefined, targetId: string | undefined) {
+  return (
     !command ||
     command === "--help" ||
     command === "-h" ||
     targetId === "--help" ||
     targetId === "-h"
-  ) {
+  );
+}
+
+async function registryCommand(
+  command: string,
+  targetId: string | undefined,
+  args: string[],
+) {
+  const { editRegistry } = await import("./registry-overlay.ts");
+  const [id, flag, ...argv] = args;
+  if (targetId === "add" && id && (flag === undefined || flag === "--argv")) {
     console.log(
-      command === "surfaces" || command === "dispatch"
-        ? renderHelp([commandHelp[command]])
-        : help,
+      JSON.stringify(await editRegistry("add", id, flag ? argv : undefined)),
     );
-    return 0;
-  }
-  if (command === "registry" || command === "adapters") {
-    const { editRegistry } = await import("./registry-overlay.ts");
-    const [id, flag, ...argv] = args;
-    if (targetId === "add" && id && (flag === undefined || flag === "--argv")) {
-      console.log(
-        JSON.stringify(await editRegistry("add", id, flag ? argv : undefined)),
-      );
-    } else if (
-      command === "registry" &&
-      targetId === "remove" &&
-      id &&
-      flag === undefined
-    ) {
-      console.log(JSON.stringify(await editRegistry("remove", id)));
-    } else {
-      throw new Error(
-        `Usage: taube ${command} add <id> [--argv <cmd> [args...]]` +
-          (command === "registry" ? " or taube registry remove <id>" : "") +
-          `\n${installedAdaptersHelp} Browse the catalog with taube surfaces --registry.`,
-      );
-    }
-    return 0;
-  }
-  if (command === "install") {
-    if (targetId === "--update") {
-      if (args.length > 1)
-        throw new Error("Usage: taube install --update [target]");
-      const { updateInstalled } = await import("./adapter-update.ts");
-      return updateInstalled(args[0]);
-    }
-    if (
-      !targetId ||
-      args.length !== 1 ||
-      !["npx", "binary", "uvx"].includes(args[0])
-    )
-      throw new Error("Usage: taube install <target> <npx|binary>");
-    const { targetIdPattern, registryIndex } = await import(
-      "./registry-overlay.ts"
-    );
-    const { resolvedRegistryId, unknownTarget } = await import("./targets.ts");
-    if (!targetIdPattern.test(targetId))
-      throw new Error("Invalid registry ID.");
-    const index = await registryIndex({ forDispatch: false });
-    const id = resolvedRegistryId(targetId, index);
-    const error = index.errors.get(id);
-    if (error) throw new Error(error);
-    const { registrationForListing, install } = await import("./install.ts");
-    const registered = (await registrationForListing(id))?.manifest;
-    const entry =
-      (args[0] === "npx" ? index.agents.get(id) : undefined) ??
-      (registered ? index.registered(registered) : index.agents.get(id));
-    if (!entry) throw await unknownTarget(targetId, index);
-    const { "x-taube": _metadata, ...manifest } = entry;
-    console.log(JSON.stringify(await install(manifest, args[0])));
-    return 0;
-  }
-  if (command === "surfaces")
-    return showSurfaces(targetId === undefined ? [] : [targetId, ...args]);
-  if (command === "auth") {
-    if (targetId !== "check" || args.length !== 1)
-      throw new Error("Usage: taube auth check <target>.");
-    const { checkAuth } = await import("./auth-check.ts");
-    const result = await checkAuth(args[0]);
-    console.log(JSON.stringify(result, null, 2));
-    if (result.authenticated === null)
-      console.error(`taube: ${result.target} session opens, login not proven.`);
-    return result.authenticated === false ? 1 : 0;
-  }
-  if (command === "sessions") {
-    const { showSessions } = await import("./session-cli.ts");
-    return showSessions(
-      targetId === undefined ? [] : [targetId, ...args],
-      targetId && Object.hasOwn(commandHelp, `sessions ${targetId}`)
-        ? renderHelp([commandHelp[`sessions ${targetId}`]])
-        : help,
-    );
-  }
-  if (command !== "dispatch")
+  } else if (
+    command === "registry" &&
+    targetId === "remove" &&
+    id &&
+    flag === undefined
+  ) {
+    console.log(JSON.stringify(await editRegistry("remove", id)));
+  } else {
     throw new Error(
-      "Expected registry, adapters, install, surfaces, auth, sessions or dispatch, or the flag --version or --print-home. See taube --help.",
+      `Usage: taube ${command} add <id> [--argv <cmd> [args...]]` +
+        (command === "registry" ? " or taube registry remove <id>" : "") +
+        `\n${installedAdaptersHelp} Browse the catalog with taube surfaces --registry.`,
     );
-  const { findTarget } = await import("./targets.ts");
-  const {
-    currentDispatcher,
-    dispatchProvenance,
-    dispatchToSession,
-    findDispatchAlias,
-    printPreflightFailure,
-    runDispatch,
-  } = await import("./session-cli.ts");
-  const { parseAllowances, parsePermissionMode, permissionModeOptions } =
-    await import("./permission.ts");
-  const { queueTimeout } = await import("./session-queue.ts");
-  const { promptSource } = await import("./prompt.ts");
-  const targetArg = targetId?.startsWith("-") ? undefined : targetId;
-  const target = await findTarget(targetArg, { required: true });
-  const { values, tokens } = parseArgs({
-    args: rewriteWorktreeArgs(
-      targetArg === undefined && targetId !== undefined
-        ? [targetId, ...args]
-        : args,
-    ),
+  }
+  return 0;
+}
+
+async function installCommand(
+  _command: string,
+  targetId: string | undefined,
+  args: string[],
+) {
+  if (targetId === "--update") {
+    if (args.length > 1)
+      throw new Error("Usage: taube install --update [target]");
+    const { updateInstalled } = await import("./adapter-update.ts");
+    return updateInstalled(args[0]);
+  }
+  if (
+    !targetId ||
+    args.length !== 1 ||
+    !["npx", "binary", "uvx"].includes(args[0])
+  )
+    throw new Error("Usage: taube install <target> <npx|binary>");
+  const manifest = await installManifest(targetId, args[0]);
+  const { install } = await import("./install.ts");
+  console.log(JSON.stringify(await install(manifest, args[0])));
+  return 0;
+}
+
+async function installManifest(targetId: string, method: string) {
+  const { targetIdPattern, registryIndex } = await import(
+    "./registry-overlay.ts"
+  );
+  const { resolvedRegistryId, unknownTarget } = await import("./targets.ts");
+  if (!targetIdPattern.test(targetId)) throw new Error("Invalid registry ID.");
+  const index = await registryIndex({ forDispatch: false });
+  const id = resolvedRegistryId(targetId, index);
+  const error = index.errors.get(id);
+  if (error) throw new Error(error);
+  const { registrationForListing } = await import("./install.ts");
+  const registered = (await registrationForListing(id))?.manifest;
+  const entry =
+    (method === "npx" ? index.agents.get(id) : undefined) ??
+    (registered ? index.registered(registered) : index.agents.get(id));
+  if (!entry) throw await unknownTarget(targetId, index);
+  const { "x-taube": _metadata, ...manifest } = entry;
+  return manifest;
+}
+
+async function authCommand(
+  _command: string,
+  targetId: string | undefined,
+  args: string[],
+) {
+  if (targetId !== "check" || args.length !== 1)
+    throw new Error("Usage: taube auth check <target>.");
+  const { checkAuth } = await import("./auth-check.ts");
+  const result = await checkAuth(args[0]);
+  console.log(JSON.stringify(result, null, 2));
+  if (result.authenticated === null)
+    console.error(`taube: ${result.target} session opens, login not proven.`);
+  return result.authenticated === false ? 1 : 0;
+}
+
+async function sessionsCommand(
+  _command: string,
+  targetId: string | undefined,
+  args: string[],
+) {
+  const { showSessions } = await import("./session-cli.ts");
+  return showSessions(
+    targetId === undefined ? [] : [targetId, ...args],
+    targetId && Object.hasOwn(commandHelp, `sessions ${targetId}`)
+      ? renderHelp([commandHelp[`sessions ${targetId}`]])
+      : help,
+  );
+}
+
+function parseDispatchArgs(
+  args: string[],
+  permissionModeOptions: PermissionModule["permissionModeOptions"],
+) {
+  return parseArgs({
+    args: rewriteWorktreeArgs(args),
     tokens: true,
     options: {
       ...callerOptions,
@@ -697,10 +733,23 @@ async function main([command, targetId, ...args]: string[]) {
       help: { type: "boolean", short: "h" },
     },
   });
-  if (values.help) {
-    console.log(renderHelp([commandHelp.dispatch]));
-    return 0;
-  }
+}
+
+type DispatchArgs = ReturnType<typeof parseDispatchArgs>;
+
+type DispatchRequest = ReturnType<typeof dispatchRequest>;
+
+// Validates dispatch flags in the order the CLI has always reported them.
+function dispatchRequest(
+  { values, tokens }: DispatchArgs,
+  targetArg: string | undefined,
+  target: Target | undefined,
+  modules: {
+    permission: PermissionModule;
+    queueTimeout: (value: string | undefined) => number | undefined;
+    promptSource: typeof import("./prompt.ts").promptSource;
+  },
+) {
   const {
     prompt,
     "prompt-file": file,
@@ -708,32 +757,55 @@ async function main([command, targetId, ...args]: string[]) {
     detach,
     session,
     alias,
+    help: _help,
     ...settings
   } = values;
-  const source = promptSource(prompt, file);
+  const source = modules.promptSource(prompt, file);
   if (output !== "text" && output !== "json")
     throw new Error("--output must be text or json.");
   for (const [name, value] of Object.entries(settings)) {
     if (name !== "worktree" && typeof value === "string" && !value.trim())
       throw new Error(`--${name} needs a non-empty value`);
   }
-  const {
-    "request-id": requestId,
-    "accept-edits": acceptEdits,
-    cwd,
-    model,
-    effort,
-  } = settings;
   if (
     settings["worktree-base"] !== undefined &&
     settings.worktree === undefined
   )
     throw new Error("--worktree-base requires --worktree.");
-  const resultFile =
-    settings["result-file"] && resolve(settings["result-file"]);
-  const queueTimeoutMs = queueTimeout(settings["queue-timeout-ms"]);
-  const allowances = parseAllowances(settings.allow);
-  const permissionMode = parsePermissionMode(settings["permission-mode"]);
+  const request = {
+    values,
+    source,
+    output,
+    detach,
+    session,
+    alias,
+    settings,
+    targetArg,
+    target,
+    resultFile: settings["result-file"] && resolve(settings["result-file"]),
+    queueTimeoutMs: modules.queueTimeout(settings["queue-timeout-ms"]),
+    allowances: modules.permission.parseAllowances(settings.allow),
+    permissionMode: modules.permission.parsePermissionMode(
+      settings["permission-mode"],
+    ),
+  } as const;
+  checkDispatchSelectors(request, tokens);
+  return request;
+}
+
+function checkDispatchSelectors(
+  {
+    session,
+    alias,
+    settings,
+    targetArg,
+    target,
+  }: Pick<
+    DispatchRequestFields,
+    "session" | "alias" | "settings" | "targetArg" | "target"
+  >,
+  tokens: DispatchArgs["tokens"],
+) {
   const selectors = tokens.filter(
     (token) =>
       token.kind === "option" &&
@@ -743,7 +815,10 @@ async function main([command, targetId, ...args]: string[]) {
     throw new Error("Choose one of --session ID or --alias NAME.");
   if (session !== undefined && (!session.trim() || targetArg !== undefined))
     throw new Error("Use --session with a Taube session ID and no target.");
-  if (alias !== undefined && (!alias.trim() || requestId !== undefined))
+  if (
+    alias !== undefined &&
+    (!alias.trim() || settings["request-id"] !== undefined)
+  )
     throw new Error("Use --alias with a non-empty name and no --request-id.");
   if (
     !settings.target &&
@@ -754,65 +829,134 @@ async function main([command, targetId, ...args]: string[]) {
     throw new Error(
       "Choose a registry ID or alias. Browse taube surfaces --registry for available IDs.",
     );
+}
 
-  let caller: ReturnType<typeof resolveCaller>;
-  try {
-    caller = resolveCaller(process.env, values);
-  } catch (error) {
-    if (output === "json" && error instanceof CallerError)
-      printPreflightFailure(error);
-    throw error;
-  }
-  const dispatcher = currentDispatcher(settings.dispatcher, caller);
-  const provenance = await dispatchProvenance(caller);
-  if (settings.target) {
-    if (
-      !detach ||
-      targetArg ||
-      model ||
-      effort ||
-      session ||
-      alias ||
-      requestId
-    )
-      throw new Error(
-        "Group dispatch requires --detach and separate --target specifications without a positional target, --model, --effort, --session, --alias or --request-id.",
-      );
-    if (resultFile) throw new Error("Use --result-dir with several targets.");
-    if (settings.worktree)
-      throw new Error("Use --worktree without a name with several targets.");
-    if (
-      settings.worktree === undefined &&
-      !settings["shared-cwd"] &&
-      (acceptEdits ||
-        permissionMode === "caller" ||
-        allowances?.some(
-          (a) => !["read", "search", "think", "fetch"].includes(a),
-        ))
-    )
-      throw new Error(
-        "Write-capable group members require --worktree or --shared-cwd.",
-      );
-    const { dispatchGroup } = await import("./detach.ts");
-    return dispatchGroup(
-      import.meta.url,
-      settings.target,
-      settings.group,
-      {
-        ...source,
-        ...provenance,
-        dispatcher,
-        cwd,
-        allowances,
-        acceptEdits,
-        permissionMode,
-        queueTimeoutMs,
-        worktree: settings.worktree,
-        worktreeBase: settings["worktree-base"],
-      },
-      settings["result-dir"],
+type DispatchRequestFields = {
+  session: string | undefined;
+  alias: string | undefined;
+  settings: Omit<
+    DispatchArgs["values"],
+    | "prompt"
+    | "prompt-file"
+    | "output"
+    | "detach"
+    | "session"
+    | "alias"
+    | "help"
+  >;
+  targetArg: string | undefined;
+  target: Target | undefined;
+};
+
+type DispatchContext = {
+  request: DispatchRequest;
+  dispatcher: string | null;
+  provenance: Awaited<ReturnType<SessionCli["dispatchProvenance"]>>;
+  sessionCli: SessionCli;
+};
+
+async function dispatchGroupCommand(
+  { request, dispatcher, provenance }: DispatchContext,
+  targets: string[],
+) {
+  const { settings, resultFile, allowances, permissionMode } = request;
+  if (
+    !request.detach ||
+    request.targetArg ||
+    settings.model ||
+    settings.effort ||
+    request.session ||
+    request.alias ||
+    settings["request-id"]
+  )
+    throw new Error(
+      "Group dispatch requires --detach and separate --target specifications without a positional target, --model, --effort, --session, --alias or --request-id.",
     );
-  }
+  if (resultFile) throw new Error("Use --result-dir with several targets.");
+  if (settings.worktree)
+    throw new Error("Use --worktree without a name with several targets.");
+  if (
+    settings.worktree === undefined &&
+    !settings["shared-cwd"] &&
+    (settings["accept-edits"] ||
+      permissionMode === "caller" ||
+      allowances?.some(
+        (a) => !["read", "search", "think", "fetch"].includes(a),
+      ))
+  )
+    throw new Error(
+      "Write-capable group members require --worktree or --shared-cwd.",
+    );
+  const { dispatchGroup } = await import("./detach.ts");
+  return dispatchGroup(
+    import.meta.url,
+    targets,
+    settings.group,
+    {
+      ...request.source,
+      ...provenance,
+      dispatcher,
+      cwd: settings.cwd,
+      allowances,
+      acceptEdits: settings["accept-edits"],
+      permissionMode,
+      queueTimeoutMs: request.queueTimeoutMs,
+      worktree: settings.worktree,
+      worktreeBase: settings["worktree-base"],
+    },
+    settings["result-dir"],
+  );
+}
+
+function followUpCommand(
+  { request, dispatcher, provenance, sessionCli }: DispatchContext,
+  followUpId: string,
+  known: Awaited<ReturnType<SessionCli["findDispatchAlias"]>> | undefined,
+  detachedEntry: string | undefined,
+) {
+  const { settings } = request;
+  if (settings.worktree !== undefined)
+    throw new Error("--worktree applies only to a new conversation.");
+  if (
+    settings.cwd !== undefined ||
+    settings.model !== undefined ||
+    settings.effort !== undefined ||
+    settings["accept-edits"]
+  )
+    throw new Error(
+      "A follow-up accepts --prompt, --prompt-file, --output, --permission-mode, --dispatcher, --detach, --request-id and --allow. --cwd, --model, --effort and --accept-edits apply only to a new conversation.",
+    );
+  if (
+    known &&
+    settings.dispatcher !== undefined &&
+    known.dispatcher !== dispatcher
+  )
+    throw new Error(
+      `Alias ${request.alias} belongs to a different dispatcher.`,
+    );
+  return sessionCli.dispatchToSession(
+    followUpId,
+    request.source,
+    request.output,
+    known ? known.dispatcher : dispatcher,
+    provenance,
+    {
+      target: request.target,
+      queueTimeoutMs: request.queueTimeoutMs,
+      byAlias: known !== undefined,
+      allowances: request.allowances,
+      permissionMode: request.permissionMode,
+      requestId: settings["request-id"],
+      resultFile: request.resultFile,
+      detachedEntry,
+    },
+  );
+}
+
+async function routeDispatch(context: DispatchContext) {
+  const { request, dispatcher, provenance, sessionCli } = context;
+  const { settings, alias } = request;
+  if (settings.target) return dispatchGroupCommand(context, settings.target);
   if (settings.group || settings["shared-cwd"] || settings["result-dir"])
     throw new Error(
       "--group, --shared-cwd and --result-dir require several --target specifications.",
@@ -820,68 +964,116 @@ async function main([command, targetId, ...args]: string[]) {
   const known =
     alias === undefined
       ? undefined
-      : await findDispatchAlias(alias, provenance);
-  const detachedEntry = detach ? import.meta.url : undefined;
-  const followUpId = session ?? known?.id;
-  if (followUpId !== undefined) {
-    if (settings.worktree !== undefined)
-      throw new Error("--worktree applies only to a new conversation.");
-    if (
-      cwd !== undefined ||
-      model !== undefined ||
-      effort !== undefined ||
-      acceptEdits
-    )
-      throw new Error(
-        "A follow-up accepts --prompt, --prompt-file, --output, --permission-mode, --dispatcher, --detach, --request-id and --allow. --cwd, --model, --effort and --accept-edits apply only to a new conversation.",
-      );
-    if (
-      known &&
-      settings.dispatcher !== undefined &&
-      known.dispatcher !== dispatcher
-    )
-      throw new Error(`Alias ${alias} belongs to a different dispatcher.`);
-    return dispatchToSession(
-      followUpId,
-      source,
-      output,
-      known ? known.dispatcher : dispatcher,
-      provenance,
-      {
-        target,
-        queueTimeoutMs,
-        byAlias: known !== undefined,
-        allowances,
-        permissionMode,
-        requestId,
-        resultFile,
-        detachedEntry,
-      },
-    );
-  }
-  if (!target)
+      : await sessionCli.findDispatchAlias(alias, provenance);
+  const detachedEntry = request.detach ? import.meta.url : undefined;
+  const followUpId = request.session ?? known?.id;
+  if (followUpId !== undefined)
+    return followUpCommand(context, followUpId, known, detachedEntry);
+  if (!request.target)
     throw new Error(
       `Alias ${alias} does not exist in this caller conversation and project. Supply a target to start it.`,
     );
   const dispatch: DirectOptions = {
-    resultFile,
-    queueTimeoutMs,
+    resultFile: request.resultFile,
+    queueTimeoutMs: request.queueTimeoutMs,
     worktree: settings.worktree,
     worktreeBase: settings["worktree-base"],
-    cwd,
-    model,
-    effort,
-    acceptEdits,
-    allowances,
-    permissionMode,
-    requestId: alias ?? requestId,
+    cwd: settings.cwd,
+    model: settings.model,
+    effort: settings.effort,
+    acceptEdits: settings["accept-edits"],
+    allowances: request.allowances,
+    permissionMode: request.permissionMode,
+    requestId: alias ?? settings["request-id"],
     requestIdScope: alias === undefined ? undefined : "caller-project",
-    ...source,
-    output,
+    ...request.source,
+    output: request.output,
     dispatcher,
     ...provenance,
   };
-  return runDispatch(target, dispatch, detachedEntry);
+  return sessionCli.runDispatch(request.target, dispatch, detachedEntry);
+}
+
+async function dispatchCommand(
+  _command: string,
+  targetId: string | undefined,
+  args: string[],
+) {
+  const { findTarget } = await import("./targets.ts");
+  const sessionCli = await import("./session-cli.ts");
+  const permission = await import("./permission.ts");
+  const { queueTimeout } = await import("./session-queue.ts");
+  const { promptSource } = await import("./prompt.ts");
+  const targetArg = targetId?.startsWith("-") ? undefined : targetId;
+  const target = await findTarget(targetArg, { required: true });
+  const parsed = parseDispatchArgs(
+    targetArg === undefined && targetId !== undefined
+      ? [targetId, ...args]
+      : args,
+    permission.permissionModeOptions,
+  );
+  if (parsed.values.help) {
+    console.log(renderHelp([commandHelp.dispatch]));
+    return 0;
+  }
+  const request = dispatchRequest(parsed, targetArg, target, {
+    permission,
+    queueTimeout,
+    promptSource,
+  });
+  let caller: ReturnType<typeof resolveCaller>;
+  try {
+    caller = resolveCaller(process.env, parsed.values);
+  } catch (error) {
+    if (request.output === "json" && error instanceof CallerError)
+      sessionCli.printPreflightFailure(error);
+    throw error;
+  }
+  const dispatcher = sessionCli.currentDispatcher(
+    request.settings.dispatcher,
+    caller,
+  );
+  const provenance = await sessionCli.dispatchProvenance(caller);
+  return routeDispatch({ request, dispatcher, provenance, sessionCli });
+}
+
+type Command = (
+  command: string,
+  targetId: string | undefined,
+  args: string[],
+) => Promise<number>;
+
+const commands = new Map<string, Command>([
+  ["registry", registryCommand],
+  ["adapters", registryCommand],
+  ["install", installCommand],
+  [
+    "surfaces",
+    (_command, targetId, args) =>
+      showSurfaces(targetId === undefined ? [] : [targetId, ...args]),
+  ],
+  ["auth", authCommand],
+  ["sessions", sessionsCommand],
+  ["dispatch", dispatchCommand],
+]);
+
+async function main([command, targetId, ...args]: string[]) {
+  const early = await runEarly(command, targetId, args);
+  if (early !== undefined) return early;
+  if (wantsHelp(command, targetId)) {
+    console.log(
+      command === "surfaces" || command === "dispatch"
+        ? renderHelp([commandHelp[command]])
+        : help,
+    );
+    return 0;
+  }
+  const run = commands.get(command);
+  if (!run)
+    throw new Error(
+      "Expected registry, adapters, install, surfaces, auth, sessions or dispatch, or the flag --version or --print-home. See taube --help.",
+    );
+  return run(command, targetId, args);
 }
 
 // Older supported Node releases do not expose import.meta.main.

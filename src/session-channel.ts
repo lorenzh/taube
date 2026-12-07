@@ -65,6 +65,36 @@ function decodeRequest(payload: Buffer): SessionRequest {
   return { type: "message", text };
 }
 
+// Reads one length-prefixed frame; "wait" asks for more data.
+function readFrame(
+  socket: Socket,
+  frame: { length?: number },
+): Buffer | "wait" | "invalid" {
+  if (frame.length === undefined) {
+    const header: Buffer | null = socket.read(4);
+    if (!header) return "wait";
+    frame.length = header.length === 4 ? header.readUInt32BE() : 0;
+    if (frame.length < overhead || frame.length > maxTextBytes + overhead)
+      return "invalid";
+  }
+  const bytes: Buffer | null = socket.read(frame.length);
+  if (!bytes) return "wait";
+  return bytes.length === frame.length ? bytes : "invalid";
+}
+
+function decryptFrame(key: Buffer, bytes: Buffer) {
+  const decipher = createDecipheriv(
+    "aes-256-gcm",
+    key,
+    bytes.subarray(0, nonceBytes),
+  );
+  decipher.setAuthTag(bytes.subarray(-tagBytes));
+  return Buffer.concat([
+    decipher.update(bytes.subarray(nonceBytes, -tagBytes)),
+    decipher.final(),
+  ]);
+}
+
 export async function openSessionChannel(
   id: string,
   accept: (
@@ -91,35 +121,17 @@ export async function openSessionChannel(
       clearTimeout(deadline);
       incoming.delete(socket);
     });
-    let length: number | undefined;
+    const frame: { length?: number } = {};
     async function readMessage() {
-      if (length === undefined) {
-        const header: Buffer | null = socket.read(4);
-        if (!header) return;
-        length = header.length === 4 ? header.readUInt32BE() : 0;
-        if (length < overhead || length > maxTextBytes + overhead) {
-          socket.destroy();
-          return;
-        }
-      }
-      const bytes: Buffer | null = socket.read(length);
-      if (!bytes) return;
-      if (bytes.length !== length) {
+      const bytes = readFrame(socket, frame);
+      if (bytes === "wait") return;
+      if (bytes === "invalid") {
         socket.destroy();
         return;
       }
       socket.off("readable", readMessage);
       try {
-        const decipher = createDecipheriv(
-          "aes-256-gcm",
-          key,
-          bytes.subarray(0, nonceBytes),
-        );
-        decipher.setAuthTag(bytes.subarray(-tagBytes));
-        const plain = Buffer.concat([
-          decipher.update(bytes.subarray(nonceBytes, -tagBytes)),
-          decipher.final(),
-        ]);
+        const plain = decryptFrame(key, bytes);
         const request = decodeRequest(plain.subarray(receiptBytes));
         // Once accept runs, shutdown must allow this response to flush.
         incoming.delete(socket);
@@ -211,6 +223,49 @@ export function stopSession(id: string) {
   return sendFollowUp(id, { type: "stop" });
 }
 
+type ReplyOutcome =
+  | { accepted: true; messageId: string | undefined }
+  | { accepted: false; error: Error };
+
+// An unmatched reply has no outcome; closing the socket reports it unknown.
+function replyOutcome(
+  reply: Buffer,
+  receipt: Buffer,
+  tracked: boolean,
+  request: SessionRequest,
+): ReplyOutcome | undefined {
+  const length = 1 + receiptBytes + (tracked ? uuidBytes : 0);
+  if (
+    reply.length !== length ||
+    !reply.subarray(1, 1 + receiptBytes).equals(receipt)
+  )
+    return;
+  const messageId = tracked
+    ? reply.toString("utf8", 1 + receiptBytes)
+    : undefined;
+  if (
+    reply[0] === 1 &&
+    (messageId === undefined || uuidPattern.test(messageId))
+  )
+    return { accepted: true, messageId };
+  if (reply[0] === 0)
+    return {
+      accepted: false,
+      error: new FollowUpNotAccepted(
+        request.type === "stop"
+          ? "Session declined the stop request."
+          : "Session declined the follow-up message.",
+      ),
+    };
+  if (reply[0] === 2 && request.type === "compact")
+    return {
+      accepted: false,
+      error: new Error(
+        "The adapter does not advertise /compact for this session.",
+      ),
+    };
+}
+
 async function sendFollowUp(id: string, request: SessionRequest) {
   const closedMessage =
     request.type === "stop"
@@ -283,36 +338,13 @@ async function sendFollowUp(id: string, request: SessionRequest) {
     socket.on("readable", () => {
       // Older senders can still consume the original authenticated prefix.
       // Older receivers return only that prefix and cannot attest to an ID.
-      const length = 1 + receiptBytes + (tracked ? uuidBytes : 0);
-      const reply: Buffer | null = socket.read(length);
+      const reply: Buffer | null = socket.read(
+        1 + receiptBytes + (tracked ? uuidBytes : 0),
+      );
       if (!reply) return;
-      if (
-        reply.length === length &&
-        reply.subarray(1, 1 + receiptBytes).equals(receipt)
-      ) {
-        const messageId = tracked
-          ? reply.toString("utf8", 1 + receiptBytes)
-          : undefined;
-        if (
-          reply[0] === 1 &&
-          (messageId === undefined || uuidPattern.test(messageId))
-        )
-          resolve(messageId);
-        if (reply[0] === 0)
-          reject(
-            new FollowUpNotAccepted(
-              request.type === "stop"
-                ? "Session declined the stop request."
-                : "Session declined the follow-up message.",
-            ),
-          );
-        if (reply[0] === 2 && request.type === "compact")
-          reject(
-            new Error(
-              "The adapter does not advertise /compact for this session.",
-            ),
-          );
-      }
+      const outcome = replyOutcome(reply, receipt, tracked, request);
+      if (outcome?.accepted) resolve(outcome.messageId);
+      else if (outcome) reject(outcome.error);
       socket.destroy();
     });
     socket.once("error", (error: NodeJS.ErrnoException) => {

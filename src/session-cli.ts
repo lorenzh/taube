@@ -211,28 +211,10 @@ type FollowUpOptions = {
   detachedEntry?: string;
 };
 
-async function runResumedSession(
+async function resumeTarget(
   source: SessionRecord,
-  prompt: ReturnType<typeof promptSource>,
-  output: "text" | "json",
-  dispatcher: string | null,
-  provenance: DispatchProvenance,
-  {
-    permissionMode,
-    allowances,
-    queueTimeoutMs,
-    target: selectedTarget,
-    resultFile,
-    requestId,
-    detachedEntry,
-  }: FollowUpOptions,
-) {
-  if (isActive(source.status))
-    throw new Error("Cannot resume a running session.");
-  if (typeof source.acpSessionId !== "string" || !source.acpSessionId.trim())
-    throw new Error("The source has no ACP session ID.");
-  if (!isAbsolute(source.cwd))
-    throw new Error("The source has no absolute working directory.");
+  selectedTarget: Target | undefined,
+): Promise<Target> {
   const { findTarget, sessionTargetAliases } = await import("./targets.ts");
   async function sourceTarget(id: string) {
     try {
@@ -262,6 +244,32 @@ async function runResumedSession(
     };
   }
   if (!target) throw new Error(`Unknown source target: ${source.target}.`);
+  return target;
+}
+
+async function runResumedSession(
+  source: SessionRecord,
+  prompt: ReturnType<typeof promptSource>,
+  output: "text" | "json",
+  dispatcher: string | null,
+  provenance: DispatchProvenance,
+  {
+    permissionMode,
+    allowances,
+    queueTimeoutMs,
+    target: selectedTarget,
+    resultFile,
+    requestId,
+    detachedEntry,
+  }: FollowUpOptions,
+) {
+  if (isActive(source.status))
+    throw new Error("Cannot resume a running session.");
+  if (typeof source.acpSessionId !== "string" || !source.acpSessionId.trim())
+    throw new Error("The source has no ACP session ID.");
+  if (!isAbsolute(source.cwd))
+    throw new Error("The source has no absolute working directory.");
+  const target = await resumeTarget(source, selectedTarget);
   const goal = source.restoreFailed
     ? source.selection.requested
     : source.selection?.confirmed;
@@ -315,30 +323,15 @@ function latestFollowUpSource(
 
   const seen = new Set([source.id]);
   while (source.acpSessionId) {
-    const parent: SessionRecord = source;
-    const children = sessions.filter(
-      (entry) =>
-        entry.resumedFromSessionId === parent.id &&
-        (entry.targetId ?? canonical(entry.target, targetAliases)) ===
-          (parent.targetId ?? canonical(parent.target, targetAliases)),
+    const next = nextRun(
+      sessions,
+      source,
+      targetAliases,
+      aliasScope,
+      includeUnattached,
     );
-    const attached = children.filter(
-      (entry) => entry.acpSessionId === parent.acpSessionId,
-    );
-    const loading = aliasScope
-      ? children.find(
-          (entry) => entry.acpSessionId === null && isActive(entry.status),
-        )
-      : undefined;
-    // A live load can accept messages, and an attached retry supersedes failed loads.
-    const next =
-      loading ??
-      attached[0] ??
-      (includeUnattached
-        ? children.find((entry) => entry.acpSessionId === null)
-        : undefined);
     if (!next) break;
-    if (attached.length > 1 || seen.has(next.id))
+    if (seen.has(next.id))
       throw new Error("Cannot identify the latest run of this conversation.");
     if (
       next.dispatcher !== dispatcher ||
@@ -351,6 +344,39 @@ function latestFollowUpSource(
     source = next;
   }
   return source;
+}
+
+function nextRun(
+  sessions: SessionRecord[],
+  parent: SessionRecord,
+  targetAliases: ReadonlyMap<string, string>,
+  aliasScope: DispatchProvenance | undefined,
+  includeUnattached: boolean,
+) {
+  const children = sessions.filter(
+    (entry) =>
+      entry.resumedFromSessionId === parent.id &&
+      (entry.targetId ?? canonical(entry.target, targetAliases)) ===
+        (parent.targetId ?? canonical(parent.target, targetAliases)),
+  );
+  const attached = children.filter(
+    (entry) => entry.acpSessionId === parent.acpSessionId,
+  );
+  const loading = aliasScope
+    ? children.find(
+        (entry) => entry.acpSessionId === null && isActive(entry.status),
+      )
+    : undefined;
+  // A live load can accept messages, and an attached retry supersedes failed loads.
+  const next =
+    loading ??
+    attached[0] ??
+    (includeUnattached
+      ? children.find((entry) => entry.acpSessionId === null)
+      : undefined);
+  if (next && attached.length > 1)
+    throw new Error("Cannot identify the latest run of this conversation.");
+  return next;
 }
 
 function findAlias(
@@ -469,6 +495,75 @@ function rejectCallerOptions(flags: CallerFlags) {
   if (option) throw new Error(`Unknown option '--${option}'`);
 }
 
+function checkFollowUpTarget(
+  source: SessionRecord,
+  target: Target | undefined,
+  aliases: ReadonlyMap<string, string>,
+  id: string,
+) {
+  if (
+    target !== undefined &&
+    (source.targetId ?? canonical(source.target, aliases)) !==
+      (target.registryId ?? target.id)
+  )
+    throw new Error(
+      `Session ${id} uses ${source.target}, expected ${target.id}.`,
+    );
+}
+
+function checkQueuedFollowUp(
+  source: SessionRecord,
+  {
+    resultFile,
+    allowances,
+    requestId,
+    permissionMode,
+  }: FollowUpOptions & { byAlias: boolean },
+) {
+  if (resultFile)
+    throw new Error(
+      `Use sessions wait ${source.id} --result-file PATH for a queued follow-up.`,
+    );
+  if (
+    allowances &&
+    JSON.stringify(allowances) !== JSON.stringify(source.allowances ?? [])
+  )
+    throw new Error("Cannot change --allow for a running session.");
+  if (requestId !== undefined)
+    throw new Error(
+      `A queued follow-up cannot claim --request-id. Use sessions wait ${source.id} to collect this run.`,
+    );
+  if (
+    permissionMode !== undefined &&
+    permissionMode !== (source.permissionMode ?? "deny")
+  )
+    throw new Error("Cannot change --permission-mode for a running session.");
+}
+
+// Returns 0 once the running session queued the prompt, or the ended run to resume.
+async function queueFollowUp(
+  source: SessionRecord,
+  prompt: string,
+  options: FollowUpOptions & { byAlias: boolean },
+  latest: (id: string) => Promise<SessionRecord>,
+): Promise<0 | SessionRecord> {
+  checkQueuedFollowUp(source, options);
+  try {
+    const messageId = await sendSessionMessage(source.id, prompt);
+    console.log(
+      JSON.stringify({ sessionId: source.id, status: "queued", messageId }),
+    );
+    return 0;
+  } catch (error) {
+    // A missing receipt is ambiguous. Only consider resume after a
+    // definitive refusal and a fresh terminal record for the same run.
+    if (!(error instanceof FollowUpNotAccepted)) throw error;
+    const ended = await latest(source.id);
+    if (ended.id !== source.id || isActive(ended.status)) throw error;
+    return ended;
+  }
+}
+
 export async function dispatchToSession(
   id: string,
   promptInput: ReturnType<typeof promptSource>,
@@ -478,7 +573,7 @@ export async function dispatchToSession(
   options: FollowUpOptions & { byAlias: boolean },
 ) {
   try {
-    const { target, byAlias, permissionMode, requestId } = options;
+    const { target, byAlias } = options;
     if (dispatcher === null && !byAlias)
       throw new Error(
         "Could not identify the current dispatcher. Use --dispatcher ID.",
@@ -486,74 +581,25 @@ export async function dispatchToSession(
     const aliasScope = byAlias ? provenance : undefined;
     const { sessionTargetAliases } = await import("./targets.ts");
     const aliases = await sessionTargetAliases();
-    let source = latestFollowUpSource(
-      await listSessions(),
-      aliases,
-      dispatcher,
-      id,
-      aliasScope,
-    );
-    if (
-      target !== undefined &&
-      (source.targetId ?? canonical(source.target, aliases)) !==
-        (target.registryId ?? target.id)
-    )
-      throw new Error(
-        `Session ${id} uses ${source.target}, expected ${target.id}.`,
+    const latest = async (sourceId: string) =>
+      latestFollowUpSource(
+        await listSessions(),
+        aliases,
+        dispatcher,
+        sourceId,
+        aliasScope,
       );
+    let source = await latest(id);
+    checkFollowUpTarget(source, target, aliases, id);
     if (source.status === "queued") throw queuedHint(source);
     const prompt = await readPrompt(promptInput);
     // The run can finish or be resumed while the caller writes to stdin.
-    source = latestFollowUpSource(
-      await listSessions(),
-      aliases,
-      dispatcher,
-      source.id,
-      aliasScope,
-    );
+    source = await latest(source.id);
     if (source.status === "queued") throw queuedHint(source);
     if (isActive(source.status)) {
-      if (options.resultFile)
-        throw new Error(
-          `Use sessions wait ${source.id} --result-file PATH for a queued follow-up.`,
-        );
-      if (
-        options.allowances &&
-        JSON.stringify(options.allowances) !==
-          JSON.stringify(source.allowances ?? [])
-      )
-        throw new Error("Cannot change --allow for a running session.");
-      if (requestId !== undefined)
-        throw new Error(
-          `A queued follow-up cannot claim --request-id. Use sessions wait ${source.id} to collect this run.`,
-        );
-      if (
-        permissionMode !== undefined &&
-        permissionMode !== (source.permissionMode ?? "deny")
-      )
-        throw new Error(
-          "Cannot change --permission-mode for a running session.",
-        );
-      try {
-        const messageId = await sendSessionMessage(source.id, prompt);
-        console.log(
-          JSON.stringify({ sessionId: source.id, status: "queued", messageId }),
-        );
-        return 0;
-      } catch (error) {
-        // A missing receipt is ambiguous. Only consider resume after a
-        // definitive refusal and a fresh terminal record for the same run.
-        if (!(error instanceof FollowUpNotAccepted)) throw error;
-        const ended = latestFollowUpSource(
-          await listSessions(),
-          aliases,
-          dispatcher,
-          source.id,
-          aliasScope,
-        );
-        if (ended.id !== source.id || isActive(ended.status)) throw error;
-        source = ended;
-      }
+      const queued = await queueFollowUp(source, prompt, options, latest);
+      if (queued === 0) return 0;
+      source = queued;
     }
     return await runResumedSession(
       source,
@@ -566,6 +612,24 @@ export async function dispatchToSession(
   } catch (error) {
     if (output === "json") printPreflightFailure(error);
     throw error;
+  }
+}
+
+function checkResumeStatus(
+  source: SessionRecord,
+  command: "resume" | "continue",
+) {
+  const sourceStatus = source.status;
+  if (
+    isActive(sourceStatus) ||
+    (command === "resume" && sourceStatus !== "completed") ||
+    (command === "continue" && sourceStatus === "completed")
+  ) {
+    const expected =
+      command === "resume" ? "completed" : "failed or interrupted";
+    throw new Error(
+      `Session ${source.id} is ${sourceStatus}. Use sessions ${command} with a ${expected} session.`,
+    );
   }
 }
 
@@ -621,18 +685,7 @@ async function resumeSession(
       values,
       command,
     );
-    const sourceStatus = source.status;
-    if (
-      isActive(sourceStatus) ||
-      (command === "resume" && sourceStatus !== "completed") ||
-      (command === "continue" && sourceStatus === "completed")
-    ) {
-      const expected =
-        command === "resume" ? "completed" : "failed or interrupted";
-      throw new Error(
-        `Session ${source.id} is ${sourceStatus}. Use sessions ${command} with a ${expected} session.`,
-      );
-    }
+    checkResumeStatus(source, command);
     return await runResumedSession(
       source,
       prompt,
@@ -684,12 +737,10 @@ function sendHint(session: SessionRecord, alias?: string) {
     : `${hint}\nA follow-up started just now may not have registered yet; retry in a moment.`;
 }
 
-async function controlSession(
-  command: "send" | "compact" | "stop",
-  args: string[],
-  help: string,
-) {
-  const { values, positionals } = parseArgs({
+type ControlCommand = "send" | "compact" | "stop";
+
+function parseControlArgs(command: ControlCommand, args: string[]) {
+  return parseArgs({
     args,
     allowPositionals: true,
     options: {
@@ -708,47 +759,59 @@ async function controlSession(
       help: { type: "boolean", short: "h" },
     },
   });
-  if (values.help) {
-    console.log(help);
-    return 0;
-  }
-  const [id] = positionals;
-  const requestIds = values["request-id"] ?? [];
-  const requestId = requestIds.at(-1);
-  const aliases = values.alias ?? [];
-  const [alias] = aliases;
+}
+
+type ControlValues = ReturnType<typeof parseControlArgs>["values"];
+
+type ControlSelectors = {
+  id: string | undefined;
+  positionals: string[];
+  requestIds: string[];
+  requestId: string | undefined;
+  aliases: string[];
+  alias: string | undefined;
+};
+
+async function stopGroup(
+  group: string,
+  values: ControlValues,
+  { positionals, aliases, requestIds }: ControlSelectors,
+) {
+  if (positionals.length || aliases.length || requestIds.length)
+    throw new Error("Use --group without other session selectors.");
+  rejectCallerOptions(values);
+  const claim = await loadGroup(sessionScope(values), group, values.all);
+  const sessions = await Promise.all(
+    selectMembers(claim, await listSessions()).map(async (s, i) => {
+      if (!s)
+        return {
+          sessionId: claim.members[i].sessionId,
+          status: "registering",
+        };
+      if ("registrationError" in s) return s;
+      if (isTerminal(s.status)) {
+        if (values.force) await releaseTerminalSlots(s);
+        return { sessionId: s.id, status: s.status };
+      }
+      return stopRecord(s, !!values.force);
+    }),
+  );
+  console.log(JSON.stringify({ sessions }));
+  return 0;
+}
+
+function checkNoPrompt(command: ControlCommand, values: ControlValues) {
   if (
     command !== "send" &&
     (values.prompt !== undefined || values["prompt-file"] !== undefined)
   )
     throw new Error(`sessions ${command} takes no prompt.`);
-  if (typeof values.group === "string") {
-    if (positionals.length || aliases.length || requestIds.length)
-      throw new Error("Use --group without other session selectors.");
-    rejectCallerOptions(values);
-    const claim = await loadGroup(
-      sessionScope(values),
-      values.group,
-      values.all,
-    );
-    const sessions = await Promise.all(
-      selectMembers(claim, await listSessions()).map(async (s, i) => {
-        if (!s)
-          return {
-            sessionId: claim.members[i].sessionId,
-            status: "registering",
-          };
-        if ("registrationError" in s) return s;
-        if (isTerminal(s.status)) {
-          if (values.force) await releaseTerminalSlots(s);
-          return { sessionId: s.id, status: s.status };
-        }
-        return stopRecord(s, !!values.force);
-      }),
-    );
-    console.log(JSON.stringify({ sessions }));
-    return 0;
-  }
+}
+
+function checkControlUsage(
+  command: ControlCommand,
+  { id, positionals, requestIds, requestId, aliases, alias }: ControlSelectors,
+) {
   if (
     (command !== "send" && requestIds.length > 1) ||
     (command === "compact" && alias !== undefined) ||
@@ -759,43 +822,90 @@ async function controlSession(
     throw new Error(
       `Usage: taube sessions ${command} (ID | --request-id NAME${command === "compact" ? "" : " | --alias NAME"})${command === "send" ? " [--prompt TEXT | --prompt-file FILE]" : ""}`,
     );
-  const source = promptSource(values.prompt, values["prompt-file"]);
-  if (alias === undefined) rejectCallerOptions(values);
-  let session =
-    alias === undefined
-      ? await resolveSession(
-          sessionScope(values),
-          id,
-          requestId,
-          undefined,
-          values,
-          command === "compact" ? command : undefined,
-        )
-      : (await resolveAliases(aliases, values, command !== "send"))[0];
+}
+
+async function controlTarget(
+  command: ControlCommand,
+  values: ControlValues,
+  { id, requestId, aliases, alias }: ControlSelectors,
+) {
+  if (alias !== undefined)
+    return (await resolveAliases(aliases, values, command !== "send"))[0];
+  return resolveSession(
+    sessionScope(values),
+    id,
+    requestId,
+    undefined,
+    values,
+    command === "compact" ? command : undefined,
+  );
+}
+
+// Persists a lost owner before a stop. Returns undefined after it reported a
+// session that is already terminal.
+async function settleStop(session: SessionRecord, force: boolean) {
   if (
-    command === "stop" &&
-    (session.failure?.code === "owner_lost" ||
-      (values.force && isTerminal(session.status)))
-  ) {
-    const current = await persistOrphan(sessionRecordPath(session), session.id);
-    if (!current) throw new Error(`Session ${session.id} no longer exists.`);
+    session.failure?.code !== "owner_lost" &&
+    !(force && isTerminal(session.status))
+  )
+    return session;
+  const current = await persistOrphan(sessionRecordPath(session), session.id);
+  if (!current) throw new Error(`Session ${session.id} no longer exists.`);
+  if (!isTerminal(current.status)) return current;
+  if (force) await releaseTerminalSlots(current);
+  console.log(
+    JSON.stringify({ sessionId: current.id, status: current.status }),
+  );
+  return undefined;
+}
+
+function terminalError(
+  session: SessionRecord,
+  command: ControlCommand,
+  { id, requestId, alias }: ControlSelectors,
+) {
+  const message = `Session ${alias ?? requestId ?? id} is ${session.status}.`;
+  return new Error(
+    command === "send" ? `${message}\n${sendHint(session, alias)}` : message,
+  );
+}
+
+async function controlSession(
+  command: ControlCommand,
+  args: string[],
+  help: string,
+) {
+  const { values, positionals } = parseControlArgs(command, args);
+  if (values.help) {
+    console.log(help);
+    return 0;
+  }
+  const requestIds = values["request-id"] ?? [];
+  const aliases = values.alias ?? [];
+  const selectors: ControlSelectors = {
+    id: positionals[0],
+    positionals,
+    requestIds,
+    requestId: requestIds.at(-1),
+    aliases,
+    alias: aliases[0],
+  };
+  checkNoPrompt(command, values);
+  if (typeof values.group === "string")
+    return stopGroup(values.group, values, selectors);
+  checkControlUsage(command, selectors);
+  const source = promptSource(values.prompt, values["prompt-file"]);
+  if (selectors.alias === undefined) rejectCallerOptions(values);
+  let session = await controlTarget(command, values, selectors);
+  if (command === "stop") {
+    const current = await settleStop(session, !!values.force);
+    if (!current) return 0;
     session = current;
-    if (isTerminal(session.status)) {
-      if (values.force) await releaseTerminalSlots(session);
-      console.log(
-        JSON.stringify({ sessionId: session.id, status: session.status }),
-      );
-      return 0;
-    }
   }
   if (session.status === "queued" && command !== "stop")
     throw queuedHint(session);
-  if (isTerminal(session.status)) {
-    const message = `Session ${alias ?? requestId ?? id} is ${session.status}.`;
-    throw new Error(
-      command === "send" ? `${message}\n${sendHint(session, alias)}` : message,
-    );
-  }
+  if (isTerminal(session.status))
+    throw terminalError(session, command, selectors);
   if (command === "stop") {
     console.log(JSON.stringify(await stopRecord(session, !!values.force)));
     return 0;
@@ -916,8 +1026,8 @@ async function showTurns(args: string[], help: string) {
   );
 }
 
-async function waitSessions(args: string[], help: string) {
-  const { values, positionals } = parseArgs({
+function parseWaitArgs(args: string[]) {
+  return parseArgs({
     args,
     allowPositionals: true,
     options: {
@@ -937,16 +1047,55 @@ async function waitSessions(args: string[], help: string) {
       help: { type: "boolean", short: "h" },
     },
   });
-  if (values.help) {
-    console.log(help);
-    return 0;
-  }
+}
+
+type WaitValues = ReturnType<typeof parseWaitArgs>["values"];
+type WaitOptions = Parameters<
+  typeof import("./sessions-wait.ts").waitForSessions
+>[0];
+
+function checkResultFlags(values: WaitValues) {
   for (const flag of ["result-file", "result-dir"] as const) {
     if (values[flag] !== undefined && !values[flag].trim())
       throw new Error(`--${flag} needs a non-empty value`);
   }
   if (values["result-file"] && values["result-dir"])
     throw new Error("Choose one of --result-file or --result-dir.");
+}
+
+function aliasMatcher(
+  aliasSelection: Awaited<ReturnType<typeof aliasSources>> | undefined,
+  values: WaitValues,
+): WaitOptions["matchesAlias"] {
+  return (
+    aliasSelection &&
+    ((session, source) =>
+      matchesAliasScope(session, aliasSelection.provenance) &&
+      (values.all === true ||
+        (values["caller-harness"] !== undefined &&
+          !values.mine &&
+          values.dispatcher === undefined) ||
+        session.dispatcher === source.dispatcher))
+  );
+}
+
+async function aliasIds(
+  aliases: string[],
+  aliasSelection: Awaited<ReturnType<typeof aliasSources>> | undefined,
+  values: WaitValues,
+) {
+  if (aliasSelection) return aliasSelection.sources.map(({ id }) => id);
+  if (!aliases.length) return [];
+  return (await resolveAliases(aliases, values)).map(({ id }) => id);
+}
+
+async function waitSessions(args: string[], help: string) {
+  const { values, positionals } = parseWaitArgs(args);
+  if (values.help) {
+    console.log(help);
+    return 0;
+  }
+  checkResultFlags(values);
   const { waitForSessions, waitForGroup } = await import("./sessions-wait.ts");
   const aliases = values.alias ?? [];
   const requestIds = values["request-id"] ?? [];
@@ -963,26 +1112,14 @@ async function waitSessions(args: string[], help: string) {
     (aliases.length || positionals.length || requestIds.length)
   )
     throw new Error("Use --group without other session selectors.");
-  const options: Parameters<typeof waitForSessions>[0] = {
+  const options: WaitOptions = {
     ids: positionals,
     requestIds,
     dispatcher,
     matchesCaller,
     exact: values.exact,
-    matchesAlias:
-      aliasSelection &&
-      ((session, source) =>
-        matchesAliasScope(session, aliasSelection.provenance) &&
-        (values.all === true ||
-          (values["caller-harness"] !== undefined &&
-            !values.mine &&
-            values.dispatcher === undefined) ||
-          session.dispatcher === source.dispatcher)),
-    aliasIds: aliasSelection
-      ? aliasSelection.sources.map(({ id }) => id)
-      : aliases.length
-        ? (await resolveAliases(aliases, values)).map(({ id }) => id)
-        : [],
+    matchesAlias: aliasMatcher(aliasSelection, values),
+    aliasIds: await aliasIds(aliases, aliasSelection, values),
     onMissingRequest: requestIds.length ? requestAliasHint(values) : undefined,
     timeout: values["timeout-ms"],
     any: values.any,
@@ -997,10 +1134,14 @@ async function waitSessions(args: string[], help: string) {
       ? await waitForSessions(options)
       : await waitForGroup(values.group, options);
   console.log(JSON.stringify(result));
-  return (values["result-file"] || values["result-dir"]) &&
-    result.sessions.some((s) => "resultFileError" in s && s.resultFileError)
-    ? 1
-    : 0;
+  return resultFileFailed(values, result.sessions) ? 1 : 0;
+}
+
+function resultFileFailed(values: WaitValues, sessions: object[]) {
+  return (
+    (values["result-file"] || values["result-dir"]) &&
+    sessions.some((s) => "resultFileError" in s && s.resultFileError)
+  );
 }
 
 async function prune(args: string[], help: string) {
@@ -1036,8 +1177,8 @@ async function prune(args: string[], help: string) {
   return result.failedIds.length ? 1 : 0;
 }
 
-async function sessionPermission(list: boolean, args: string[], help: string) {
-  const { values, positionals } = parseArgs({
+function parsePermissionArgs(list: boolean, args: string[]) {
+  return parseArgs({
     args,
     allowPositionals: true,
     options: {
@@ -1052,10 +1193,22 @@ async function sessionPermission(list: boolean, args: string[], help: string) {
       help: { type: "boolean", short: "h" },
     },
   });
-  if (values.help) {
-    console.log(help);
-    return 0;
-  }
+}
+
+type PermissionValues = ReturnType<typeof parsePermissionArgs>["values"];
+type PermissionChannel = typeof import("./permission-channel.ts");
+type PermissionScope = {
+  values: PermissionValues;
+  caller: ResolvedCaller;
+  dispatcher: string | null;
+  channel: PermissionChannel;
+};
+
+function checkPermissionUsage(
+  list: boolean,
+  values: PermissionValues,
+  positionals: string[],
+) {
   const choices = (values.option?.length ?? 0) + (values.cancel?.length ?? 0);
   if (
     (!list &&
@@ -1066,110 +1219,144 @@ async function sessionPermission(list: boolean, args: string[], help: string) {
     throw new Error(
       "Use permissions ID or permission ID REQUEST_ID (--option OPTION_ID | --cancel).",
     );
-  const caller = resolveCaller(process.env, values);
-  const dispatcher = currentDispatcher(values.dispatcher, caller);
-  const { permissionCommand, PermissionChannelUnavailable } = await import(
-    "./permission-channel.ts"
+}
+
+function listAction(values: PermissionValues) {
+  return values["include-action"] ? "list-actions" : "list";
+}
+
+async function memberRequests(
+  s: ReturnType<typeof selectMembers>[number],
+  label: string,
+  { values, caller, dispatcher, channel }: PermissionScope,
+) {
+  if (
+    !s ||
+    "registrationError" in s ||
+    s.status !== "running" ||
+    s.permissionMode !== "caller"
+  )
+    return [];
+  try {
+    const result = (await channel.permissionCommand(s.id, caller, dispatcher, {
+      action: listAction(values),
+    })) as { requests: object[] };
+    return result.requests.map((request) => ({
+      ...request,
+      sessionId: s.id,
+      label,
+      target: s.target,
+      model:
+        s.reportedModel ??
+        s.selection.confirmed.model ??
+        s.selection.requested.model,
+      effort: s.selection.confirmed.effort,
+    }));
+  } catch (error) {
+    if (error instanceof channel.PermissionChannelUnavailable) return [];
+    throw error;
+  }
+}
+
+async function listGroupPermissions(group: string, scope: PermissionScope) {
+  const deadline = performance.now() + 15000;
+  for (;;) {
+    const claim = await loadGroup(scope.dispatcher, group);
+    const sessions = selectMembers(claim, await listSessions());
+    const requests = (
+      await Promise.all(
+        sessions.map((s, i) =>
+          memberRequests(s, claim.members[i].label, scope),
+        ),
+      )
+    ).flat();
+    if (
+      requests.length ||
+      !scope.values.wait ||
+      performance.now() >= deadline ||
+      sessions.every((s) => s && isTerminal(s.status))
+    ) {
+      console.log(JSON.stringify({ requests }));
+      return 0;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
+// Returns true once a closed channel proved that the session finished.
+async function reportFinished(
+  error: unknown,
+  id: string,
+  deadline: number,
+  { values, caller, dispatcher, channel }: PermissionScope,
+) {
+  if (
+    !(error instanceof channel.PermissionChannelUnavailable) ||
+    !values["report-finished"]
+  )
+    throw error;
+  const sessions = await listSessions().catch(() => []);
+  const session = sessions.find(
+    (entry) =>
+      entry.id === id &&
+      entry.dispatcher === dispatcher &&
+      entry.caller?.host === caller.host &&
+      entry.caller.conversationId === caller.conversationId,
   );
-  const [id, requestId] = positionals;
-  if (typeof values.group === "string") {
-    const deadline = performance.now() + 15000;
-    for (;;) {
-      const claim = await loadGroup(dispatcher, values.group);
-      const sessions = selectMembers(claim, await listSessions());
-      const requests = (
-        await Promise.all(
-          sessions.map(async (s, i) => {
-            if (
-              !s ||
-              "registrationError" in s ||
-              s.status !== "running" ||
-              s.permissionMode !== "caller"
-            )
-              return [];
-            try {
-              const result = (await permissionCommand(
-                s.id,
-                caller,
-                dispatcher,
-                { action: values["include-action"] ? "list-actions" : "list" },
-              )) as { requests: object[] };
-              return result.requests.map((request) => ({
-                ...request,
-                sessionId: s.id,
-                label: claim.members[i].label,
-                target: s.target,
-                model:
-                  s.reportedModel ??
-                  s.selection.confirmed.model ??
-                  s.selection.requested.model,
-                effort: s.selection.confirmed.effort,
-              }));
-            } catch (error) {
-              if (error instanceof PermissionChannelUnavailable) return [];
-              throw error;
-            }
-          }),
-        )
-      ).flat();
+  if (session && matchesStatus(session, "finished")) {
+    console.log(JSON.stringify({ finished: true }));
+    return true;
+  }
+  // The channel can close before the worker records its final status.
+  if (
+    !values.wait ||
+    session?.permissionMode !== "caller" ||
+    performance.now() >= deadline
+  )
+    throw error;
+  return false;
+}
+
+async function listPermissions(id: string, scope: PermissionScope) {
+  const { values, caller, dispatcher, channel } = scope;
+  // Stay within a foreground host tool call.
+  const deadline = performance.now() + 15_000;
+  while (true) {
+    try {
+      const result = (await channel.permissionCommand(id, caller, dispatcher, {
+        action: listAction(values),
+      })) as { requests: unknown[] };
       if (
-        requests.length ||
         !values.wait ||
-        performance.now() >= deadline ||
-        sessions.every((s) => s && isTerminal(s.status))
+        result.requests.length ||
+        performance.now() >= deadline
       ) {
-        console.log(JSON.stringify({ requests }));
+        console.log(JSON.stringify(result));
         return 0;
       }
-      await new Promise((resolve) => setTimeout(resolve, 250));
+    } catch (error) {
+      if (await reportFinished(error, id, deadline, scope)) return 0;
     }
+    await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  if (list) {
-    // Stay within a foreground host tool call.
-    const deadline = performance.now() + 15_000;
-    while (true) {
-      try {
-        const result = (await permissionCommand(id, caller, dispatcher, {
-          action: values["include-action"] ? "list-actions" : "list",
-        })) as { requests: unknown[] };
-        if (
-          !values.wait ||
-          result.requests.length ||
-          performance.now() >= deadline
-        ) {
-          console.log(JSON.stringify(result));
-          return 0;
-        }
-      } catch (error) {
-        if (
-          !(error instanceof PermissionChannelUnavailable) ||
-          !values["report-finished"]
-        )
-          throw error;
-        const sessions = await listSessions().catch(() => []);
-        const session = sessions.find(
-          (entry) =>
-            entry.id === id &&
-            entry.dispatcher === dispatcher &&
-            entry.caller?.host === caller.host &&
-            entry.caller.conversationId === caller.conversationId,
-        );
-        if (session && matchesStatus(session, "finished")) {
-          console.log(JSON.stringify({ finished: true }));
-          return 0;
-        }
-        // The channel can close before the worker records its final status.
-        if (
-          !values.wait ||
-          session?.permissionMode !== "caller" ||
-          performance.now() >= deadline
-        )
-          throw error;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
+}
+
+async function sessionPermission(list: boolean, args: string[], help: string) {
+  const { values, positionals } = parsePermissionArgs(list, args);
+  if (values.help) {
+    console.log(help);
+    return 0;
   }
-  const result = await permissionCommand(
+  checkPermissionUsage(list, values, positionals);
+  const caller = resolveCaller(process.env, values);
+  const dispatcher = currentDispatcher(values.dispatcher, caller);
+  const channel = await import("./permission-channel.ts");
+  const scope = { values, caller, dispatcher, channel };
+  const [id, requestId] = positionals;
+  if (typeof values.group === "string")
+    return listGroupPermissions(values.group, scope);
+  if (list) return listPermissions(id, scope);
+  const result = await channel.permissionCommand(
     id,
     caller,
     dispatcher,
@@ -1212,18 +1399,28 @@ function watchText(event: SessionEvent) {
   return event.sessions.map((session) => sessionLine(session, time)).join("\n");
 }
 
+type SessionsCommand = (args: string[], help: string) => Promise<number>;
+
+const sessionsCommands = new Map<string, SessionsCommand>([
+  ["permissions", (args, help) => sessionPermission(true, args, help)],
+  ["permission", (args, help) => sessionPermission(false, args, help)],
+  ["resume", (args, help) => resumeSession("resume", args, help)],
+  ["continue", (args, help) => resumeSession("continue", args, help)],
+  ["prune", prune],
+  ["turns", showTurns],
+  ["send", (args, help) => controlSession("send", args, help)],
+  ["compact", (args, help) => controlSession("compact", args, help)],
+  ["stop", (args, help) => controlSession("stop", args, help)],
+  ["wait", waitSessions],
+]);
+
 export async function showSessions(args: string[], help: string) {
-  if (args[0] === "permissions" || args[0] === "permission")
-    return sessionPermission(args[0] === "permissions", args.slice(1), help);
-  if (args[0] === "resume" || args[0] === "continue")
-    return resumeSession(args[0], args.slice(1), help);
-  if (args[0] === "prune") return prune(args.slice(1), help);
-  if (args[0] === "turns") return showTurns(args.slice(1), help);
-  if (args[0] === "send" || args[0] === "compact" || args[0] === "stop")
-    return controlSession(args[0], args.slice(1), help);
-  if (args[0] === "wait") return waitSessions(args.slice(1), help);
-  const watching = args[0] === "watch";
-  const sessionArgs = watching || args[0] === "list" ? args.slice(1) : args;
+  const command = sessionsCommands.get(args[0]);
+  if (command) return command(args.slice(1), help);
+  return listOrWatchSessions(args, help);
+}
+
+function parseSessionsArgs(watching: boolean, args: string[]) {
   const options = {
     ...scopeOptions,
     ...callerOptions,
@@ -1236,11 +1433,27 @@ export async function showSessions(args: string[], help: string) {
     once: { type: "boolean" },
     help: { type: "boolean", short: "h" },
   } as const;
-  const { values } = parseArgs({ args: sessionArgs, options });
-  if (values.help) {
-    console.log(help);
-    return 0;
-  }
+  return parseArgs({ args, options });
+}
+
+type SessionsValues = ReturnType<typeof parseSessionsArgs>["values"];
+type ListOptions = {
+  dispatcher: string | null;
+  matchesCaller?: (session: SessionRecord) => boolean;
+  status: string | undefined;
+  output: string;
+};
+
+const listStatuses = [
+  "queued",
+  "running",
+  "finished",
+  "completed",
+  "failed",
+  "interrupted",
+];
+
+function checkListFlags(values: SessionsValues, watching: boolean) {
   const aliases = values.alias ?? [];
   const output = values.output ?? "json";
   if (output !== "json" && output !== "text")
@@ -1250,100 +1463,135 @@ export async function showSessions(args: string[], help: string) {
       "Use --alias with sessions turns, wait, stop, send or watch.",
     );
   if (watching && !aliases.length) rejectCallerOptions(values);
-  const { dispatcher, matchesCaller } = watching
+  return { aliases, output };
+}
+
+function listScope(
+  values: SessionsValues,
+  watching: boolean,
+  aliases: string[],
+) {
+  return watching
     ? {
         dispatcher: aliases.length ? null : sessionScope(values),
         matchesCaller: undefined,
       }
     : readScope(values);
-  const statuses = [
-    "queued",
-    "running",
-    "finished",
-    "completed",
-    "failed",
-    "interrupted",
-  ];
-  const status = values.status;
-  if (status !== undefined && !statuses.includes(status))
-    throw new Error(`Choose a --status: ${statuses.join(", ")}.`);
-  const requestId = values["request-id"];
-  if (watching) {
-    if (
-      Number(values.id !== undefined) +
-        Number(requestId !== undefined) +
-        aliases.length >
-      1
-    )
-      throw new Error(
-        "Choose one of --id ID, --request-id NAME or --alias NAME.",
-      );
-    if (values.id !== undefined && !values.id.trim())
-      throw new Error("--id needs a Taube session ID.");
-    const id = aliases.length
-      ? (await resolveAliases(aliases, values))[0].id
-      : requestId === undefined
-        ? values.id
-        : (
-            await resolveSession(
-              dispatcher,
-              undefined,
-              requestId,
-              undefined,
-              values,
-            )
-          ).id;
-    return streamEvents(
-      (signal) =>
-        watchSessions({
-          persistOrphans: true,
-          dispatcher,
-          status,
-          id,
-          once: values.once,
-          signal,
-          exitOnFinish: values.id !== undefined,
-        }),
-      output === "text" ? watchText : undefined,
-    );
+}
+
+async function listOrWatchSessions(args: string[], help: string) {
+  const watching = args[0] === "watch";
+  const { values } = parseSessionsArgs(
+    watching,
+    watching || args[0] === "list" ? args.slice(1) : args,
+  );
+  if (values.help) {
+    console.log(help);
+    return 0;
   }
-  if (requestId !== undefined)
+  const { aliases, output } = checkListFlags(values, watching);
+  const { dispatcher, matchesCaller } = listScope(values, watching, aliases);
+  const status = values.status;
+  if (status !== undefined && !listStatuses.includes(status))
+    throw new Error(`Choose a --status: ${listStatuses.join(", ")}.`);
+  const options = { dispatcher, matchesCaller, status, output };
+  if (watching) return watchCommand(values, aliases, options);
+  if (values["request-id"] !== undefined)
     throw new Error(
       "Use --request-id with taube sessions send, compact, stop, resume, continue, turns, watch or wait.",
     );
   if (values.id !== undefined || values.once)
     throw new Error("Use --id and --once with taube sessions watch.");
-  if (typeof values.group === "string") {
-    const records = await listSessions();
-    const claim = await loadGroup(
-      dispatcher,
-      values.group,
-      dispatcher === null,
-      matchesCaller
-        ? new Set(records.filter(matchesCaller).map((s) => s.id))
-        : undefined,
+  if (typeof values.group === "string") return listGroup(values.group, options);
+  return listAll(options);
+}
+
+async function watchId(
+  values: SessionsValues,
+  aliases: string[],
+  dispatcher: string | null,
+) {
+  const requestId = values["request-id"];
+  if (aliases.length) return (await resolveAliases(aliases, values))[0].id;
+  if (requestId === undefined) return values.id;
+  return (
+    await resolveSession(dispatcher, undefined, requestId, undefined, values)
+  ).id;
+}
+
+async function watchCommand(
+  values: SessionsValues,
+  aliases: string[],
+  { dispatcher, status, output }: ListOptions,
+) {
+  if (
+    Number(values.id !== undefined) +
+      Number(values["request-id"] !== undefined) +
+      aliases.length >
+    1
+  )
+    throw new Error(
+      "Choose one of --id ID, --request-id NAME or --alias NAME.",
     );
-    const sessions = selectMembers(
-      claim,
-      await listSessions(),
-      matchesCaller,
-    ).filter(
-      (s) =>
-        s &&
-        (!status ||
-          (status === "finished" ? isTerminal(s.status) : s.status === status)),
-    );
-    if (output === "text") {
-      for (const s of sessions)
-        if (s)
-          console.log(
-            "registrationError" in s
-              ? `${s.group.label} failed ${s.registrationError}`
-              : sessionLine(s, s.startedAt),
-          );
-    } else console.log(JSON.stringify({ sessions }));
-    return 0;
-  }
+  if (values.id !== undefined && !values.id.trim())
+    throw new Error("--id needs a Taube session ID.");
+  const id = await watchId(values, aliases, dispatcher);
+  return streamEvents(
+    (signal) =>
+      watchSessions({
+        persistOrphans: true,
+        dispatcher,
+        status,
+        id,
+        once: values.once,
+        signal,
+        exitOnFinish: values.id !== undefined,
+      }),
+    output === "text" ? watchText : undefined,
+  );
+}
+
+async function listGroup(
+  group: string,
+  { dispatcher, matchesCaller, status, output }: ListOptions,
+) {
+  const records = await listSessions();
+  const claim = await loadGroup(
+    dispatcher,
+    group,
+    dispatcher === null,
+    matchesCaller
+      ? new Set(records.filter(matchesCaller).map((s) => s.id))
+      : undefined,
+  );
+  const sessions = selectMembers(
+    claim,
+    await listSessions(),
+    matchesCaller,
+  ).filter(
+    (s) =>
+      s &&
+      (!status ||
+        (status === "finished" ? isTerminal(s.status) : s.status === status)),
+  );
+  if (output === "text") {
+    for (const s of sessions)
+      if (s)
+        console.log(
+          "registrationError" in s
+            ? `${s.group.label} failed ${s.registrationError}`
+            : sessionLine(s, s.startedAt),
+        );
+  } else console.log(JSON.stringify({ sessions }));
+  return 0;
+}
+
+async function listAll({
+  dispatcher,
+  matchesCaller,
+  status,
+  output,
+}: ListOptions) {
   const sessions = (await listSessions()).filter(
     (session) =>
       (dispatcher === null || session.dispatcher === dispatcher) &&

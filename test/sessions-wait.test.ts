@@ -944,3 +944,75 @@ test("wait assigns safe distinct result paths to returned sessions with --any", 
     `taube: could not write result file ${dir}: ${entry.resultFileError}\n`,
   );
 });
+
+test("wait validates its selectors and timeout before reading sessions", async () => {
+  const wait = (options: Partial<Parameters<typeof waitForSessions>[0]>) =>
+    waitForSessions({
+      ids: [],
+      requestIds: [],
+      dispatcher: "mine",
+      ...options,
+    });
+  await expect(wait({})).rejects.toThrow(
+    "Provide a Taube session ID or --request-id NAME or --alias NAME.",
+  );
+  await expect(wait({ resultFile: join(home, "out") })).rejects.toThrow(
+    "Use --result-dir with several sessions.",
+  );
+  await expect(wait({ ids: [" "] })).rejects.toThrow(
+    "Taube session IDs must be non-empty.",
+  );
+  await expect(wait({ requestIds: [""] })).rejects.toThrow(
+    "--request-id needs a non-empty name.",
+  );
+  for (const timeout of ["0", "1.5", "2147483648"])
+    await expect(wait({ ids: ["x"], timeout })).rejects.toThrow(
+      "--timeout-ms must be a positive integer up to 2147483647.",
+    );
+});
+
+test("a missing request ID fails at once without a dispatcher or with a caller scope", async () => {
+  const missing: string[] = [];
+  await expect(
+    waitForSessions({
+      ids: [],
+      requestIds: ["missing"],
+      dispatcher: null,
+      timeout: "1000",
+      onMissingRequest: async (_sessions, name) => {
+        missing.push(name);
+      },
+    }),
+  ).rejects.toThrow(
+    'Request ID "missing" was not found. Use --dispatcher ID or --mine to wait for registration.',
+  );
+  expect(missing).toEqual(["missing"]);
+  await expect(
+    waitForSessions({
+      ids: [],
+      requestIds: ["missing"],
+      dispatcher: "mine",
+      matchesCaller: () => true,
+      timeout: "1000",
+    }),
+  ).rejects.toThrow(
+    'Request ID "missing" was not found in the selected scope.',
+  );
+});
+
+test("any returns finished sessions with the pending selectors", async () => {
+  const done = await completedRequest("done", "mine");
+  const running = await startSession("codex", home, "mine");
+  const result = await waitForSessions({
+    ids: [running.id],
+    requestIds: ["done", "late"],
+    dispatcher: "mine",
+    any: true,
+    timeout: "1000",
+  });
+  expect(result).toMatchObject({
+    sessions: [{ id: done, status: "completed" }],
+    pendingSessionIds: [running.id],
+    pendingRequestIds: ["late"],
+  });
+});

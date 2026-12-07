@@ -57,23 +57,12 @@ function parseWaitTimeout(timeout?: string) {
   return timeoutMs;
 }
 
-export async function waitForSessions({
-  dispatcher,
-  matchesCaller,
+function checkSelectors({
   ids,
   requestIds,
   aliasIds = [],
-  exact = false,
-  matchesAlias,
-  onMissingRequest,
-  any,
-  timeout,
   resultFile,
-  resultDir,
-  includeResult = false,
-  includeResponse = false,
-  includeFinalResponse = false,
-}: WaitOptions): Promise<WaitResult> {
+}: Pick<WaitOptions, "ids" | "requestIds" | "aliasIds" | "resultFile">) {
   if (ids.length === 0 && requestIds.length === 0 && aliasIds.length === 0) {
     if (resultFile) throw new Error("Use --result-dir with several sessions.");
     throw new Error(
@@ -84,15 +73,116 @@ export async function waitForSessions({
     throw new Error("Taube session IDs must be non-empty.");
   if (requestIds.some((id) => !id.trim()))
     throw new Error("--request-id needs a non-empty name.");
+}
 
+type SnapshotSelection = {
+  selected: Map<string, SelectedSession>;
+  unregistered: string[];
+};
+
+async function selectSnapshot(
+  sessions: SessionRecord[],
+  targetAliases: Map<string, string>,
+  registered: Map<string, string>,
+  options: WaitOptions,
+): Promise<SnapshotSelection> {
+  const { dispatcher, matchesCaller, exact = false, matchesAlias } = options;
+  const { byId, latest } = conversationSnapshot(sessions, targetAliases);
+  const inScope = (s: SessionRecord) =>
+    (dispatcher === null || s.dispatcher === dispatcher) &&
+    (!matchesCaller || matchesCaller(s));
+  const selected = new Map<string, SelectedSession>();
+  function select(id: string, alias = false) {
+    const source = byId.get(id);
+    const allowed = (s: SessionRecord) =>
+      alias ? !!source && (matchesAlias?.(s, source) ?? true) : inScope(s);
+    if (!source || !allowed(source))
+      throw new Error(`Session ${id} was not found in the selected scope.`);
+    const session = exact ? source : latest(source, allowed);
+    if (!selected.has(session.id))
+      selected.set(
+        session.id,
+        session.id === id ? session : { ...session, followedFrom: id },
+      );
+  }
+  for (const id of new Set(options.ids)) select(id);
+  for (const id of new Set(options.aliasIds ?? [])) select(id, true);
+  const unregistered: string[] = [];
+  const requestSessions = matchesCaller
+    ? sessions.filter(matchesCaller)
+    : sessions;
+  for (const name of new Set(options.requestIds)) {
+    const id =
+      registered.get(name) ??
+      findSessionByRequestId(requestSessions, name, dispatcher)?.id;
+    if (id) {
+      if (!exact) registered.set(name, id);
+      select(id);
+      continue;
+    }
+    await onMissingRequest(sessions, name, options);
+    unregistered.push(name);
+  }
+  return { selected, unregistered };
+}
+
+async function onMissingRequest(
+  sessions: SessionRecord[],
+  name: string,
+  { dispatcher, matchesCaller, onMissingRequest }: WaitOptions,
+) {
+  await onMissingRequest?.(sessions, name);
+  if (matchesCaller)
+    throw new Error(
+      `Request ID ${JSON.stringify(name)} was not found in the selected scope.`,
+    );
+  if (dispatcher === null)
+    throw new Error(
+      `Request ID ${JSON.stringify(name)} was not found. Use --dispatcher ID or --mine to wait for registration.`,
+    );
+}
+
+// Returns the wait result once the selection is done, or what it still waits for.
+function settle(
+  { selected, unregistered }: SnapshotSelection,
+  { any, dispatcher }: WaitOptions,
+): { result: WaitResult<SelectedSession> } | { pending: string } {
+  const finished: SelectedSession[] = [];
+  const running: string[] = [];
+  for (const session of selected.values()) {
+    if (matchesStatus(session, "finished")) finished.push(session);
+    else running.push(session.id);
+  }
+  if (any && finished.length > 0)
+    return {
+      result: {
+        sessions: finished,
+        pendingSessionIds: running,
+        pendingRequestIds: unregistered,
+      },
+    };
+  if (!any && !unregistered.length && !running.length)
+    return { result: { sessions: finished } };
+  return {
+    pending: [
+      unregistered.length &&
+        `request IDs ${unregistered.map((name) => JSON.stringify(name)).join(", ")} to register with dispatcher ${JSON.stringify(dispatcher)}`,
+      running.length && `sessions ${running.join(", ")} to finish`,
+    ]
+      .filter(Boolean)
+      .join(" and "),
+  };
+}
+
+export async function waitForSessions(
+  options: WaitOptions,
+): Promise<WaitResult> {
+  const { exact = false, timeout, resultFile } = options;
+  checkSelectors(options);
   const timeoutMs = parseWaitTimeout(timeout);
   const targetAliases = exact
     ? new Map<string, string>()
     : await sessionTargetAliases();
-  const inScope = (s: SessionRecord) =>
-    (dispatcher === null || s.dispatcher === dispatcher) &&
-    (!matchesCaller || matchesCaller(s));
-  const names = new Set(requestIds);
   const registered = new Map<string, string>();
   const controller = new AbortController();
   const timer =
@@ -108,82 +198,23 @@ export async function waitForSessions({
       snapshots: true,
     })) {
       if (event.type !== "snapshot") continue;
-      const { byId, latest } = conversationSnapshot(
+      const selection = await selectSnapshot(
         event.sessions,
         targetAliases,
+        registered,
+        options,
       );
-      const selected = new Map<string, SelectedSession>();
-      function select(id: string, alias = false) {
-        const source = byId.get(id);
-        const allowed = (s: SessionRecord) =>
-          alias ? !!source && (matchesAlias?.(s, source) ?? true) : inScope(s);
-        if (!source || !allowed(source))
-          throw new Error(`Session ${id} was not found in the selected scope.`);
-        const session = exact ? source : latest(source, allowed);
-        if (!selected.has(session.id))
-          selected.set(
-            session.id,
-            session.id === id ? session : { ...session, followedFrom: id },
-          );
-      }
-      for (const id of new Set(ids)) select(id);
-      for (const id of new Set(aliasIds)) select(id, true);
-      const unregistered: string[] = [];
-      const requestSessions = matchesCaller
-        ? event.sessions.filter(matchesCaller)
-        : event.sessions;
-      for (const name of names) {
-        const registeredId = registered.get(name);
-        if (registeredId) {
-          select(registeredId);
-          continue;
-        }
-        const session = findSessionByRequestId(
-          requestSessions,
-          name,
-          dispatcher,
-        );
-        if (session) {
-          if (!exact) registered.set(name, session.id);
-          select(session.id);
-        } else {
-          await onMissingRequest?.(event.sessions, name);
-          if (matchesCaller)
-            throw new Error(
-              `Request ID ${JSON.stringify(name)} was not found in the selected scope.`,
-            );
-          if (dispatcher === null)
-            throw new Error(
-              `Request ID ${JSON.stringify(name)} was not found. Use --dispatcher ID or --mine to wait for registration.`,
-            );
-          unregistered.push(name);
-        }
-      }
-      if (resultFile && selected.size + unregistered.length > 1)
+      if (
+        resultFile &&
+        selection.selected.size + selection.unregistered.length > 1
+      )
         throw new Error("Use --result-dir with several sessions.");
-      const finished: SelectedSession[] = [];
-      const running: string[] = [];
-      for (const session of selected.values()) {
-        if (matchesStatus(session, "finished")) finished.push(session);
-        else running.push(session.id);
-      }
-      if (any ? finished.length > 0 : !unregistered.length && !running.length) {
-        result = any
-          ? {
-              sessions: finished,
-              pendingSessionIds: running,
-              pendingRequestIds: unregistered,
-            }
-          : { sessions: finished };
+      const settled = settle(selection, options);
+      if ("result" in settled) {
+        result = settled.result;
         break;
       }
-      pending = [
-        unregistered.length &&
-          `request IDs ${unregistered.map((name) => JSON.stringify(name)).join(", ")} to register with dispatcher ${JSON.stringify(dispatcher)}`,
-        running.length && `sessions ${running.join(", ")} to finish`,
-      ]
-        .filter(Boolean)
-        .join(" and ");
+      pending = settled.pending;
     }
   } finally {
     clearTimeout(timer);
@@ -193,11 +224,11 @@ export async function waitForSessions({
       `Timed out after ${timeoutMs} ms waiting for ${pending}. Check the selectors or increase --timeout-ms.`,
     );
   const sessions = await waitEntries(result.sessions, {
-    resultDir,
+    resultDir: options.resultDir,
     resultFile,
-    includeResult,
-    includeResponse,
-    includeFinalResponse,
+    includeResult: options.includeResult ?? false,
+    includeResponse: options.includeResponse ?? false,
+    includeFinalResponse: options.includeFinalResponse ?? false,
   });
   return { ...result, sessions };
 }
@@ -222,22 +253,10 @@ async function waitEntries(
   return Promise.all(
     records.map(async (session, index) => {
       const path = resultFile || paths?.[index];
-      const completedResult = includeResult && session.status === "completed";
-      const text = await readLatestTurnText(
-        session.id,
-        includeResponse || !!path,
-        includeFinalResponse || !!path,
-        !!completedResult,
-      ).catch((error) => {
-        // Metadata-only waits still report the outcome if a journal is unreadable.
-        if (path || includeResponse || includeFinalResponse || completedResult)
-          throw error;
-        return {
-          turnNumber: null,
-          response: undefined,
-          finalResponse: undefined,
-          result: undefined,
-        };
+      const text = await readWaitText(session, path, {
+        includeResult,
+        includeResponse,
+        includeFinalResponse,
       });
       const file = path
         ? await writeResultFile(path, text, !!resultDir)
@@ -254,6 +273,96 @@ async function waitEntries(
       };
     }),
   );
+}
+
+function readWaitText(
+  session: SelectedSession,
+  path: string | undefined,
+  {
+    includeResult,
+    includeResponse,
+    includeFinalResponse,
+  }: Pick<
+    WaitOptions,
+    "includeResult" | "includeResponse" | "includeFinalResponse"
+  >,
+) {
+  const completedResult = includeResult && session.status === "completed";
+  return readLatestTurnText(
+    session.id,
+    includeResponse || !!path,
+    includeFinalResponse || !!path,
+    !!completedResult,
+  ).catch((error) => {
+    // Metadata-only waits still report the outcome if a journal is unreadable.
+    if (path || includeResponse || includeFinalResponse || completedResult)
+      throw error;
+    return {
+      turnNumber: null,
+      response: undefined,
+      finalResponse: undefined,
+      result: undefined,
+    };
+  });
+}
+
+type GroupClaim = Awaited<ReturnType<typeof loadGroup>>;
+type GroupMember = ReturnType<typeof selectMembers>[number];
+
+function selectGroup(
+  claim: GroupClaim,
+  records: SessionRecord[],
+  aliases: Map<string, string>,
+  options: WaitOptions,
+) {
+  const { latest } = conversationSnapshot(records, aliases);
+  return selectMembers(claim, records, options.matchesCaller).map((s) => {
+    if (!s || "registrationError" in s || options.exact) return s;
+    const next = latest(
+      s,
+      (item) =>
+        item.dispatcher === claim.dispatcher &&
+        (options.matchesCaller?.(item) ?? true),
+    );
+    return next.id === s.id ? s : { ...next, followedFrom: s.id };
+  });
+}
+
+async function groupResult(
+  name: string,
+  selected: (GroupMember | SelectedSession)[],
+  unfinished: { id: string; label: string }[],
+  options: WaitOptions,
+) {
+  const done = selected
+    .filter((s) => s !== undefined)
+    .filter((s) => isTerminal(s.status));
+  const hydrated = await waitEntries(
+    done.filter((s): s is SelectedSession => "id" in s),
+    options,
+  );
+  const sessions = [
+    ...hydrated,
+    ...done.filter((s) => "registrationError" in s),
+  ].sort((a, b) => (a.group?.index ?? 0) - (b.group?.index ?? 0));
+  const count = (status: string) =>
+    sessions.filter((s) => s.status === status).length;
+  return {
+    group: {
+      id: name,
+      size: selected.length,
+      completed: count("completed"),
+      failed: count("failed"),
+      interrupted: count("interrupted"),
+    },
+    sessions,
+    ...(options.any
+      ? {
+          pendingSessionIds: unfinished.map((m) => m.id),
+          pendingRequestIds: [],
+        }
+      : {}),
+  };
 }
 
 export async function waitForGroup(name: string, options: WaitOptions) {
@@ -292,19 +401,7 @@ export async function waitForGroup(name: string, options: WaitOptions) {
         claim = await loadGroup(claim.dispatcher, name);
         records = await listSessions();
       }
-      const { latest } = conversationSnapshot(records, aliases);
-      const selected = selectMembers(claim, records, options.matchesCaller).map(
-        (s) => {
-          if (!s || "registrationError" in s || options.exact) return s;
-          const next = latest(
-            s,
-            (item) =>
-              item.dispatcher === claim.dispatcher &&
-              (options.matchesCaller?.(item) ?? true),
-          );
-          return next.id === s.id ? s : { ...next, followedFrom: s.id };
-        },
-      );
+      const selected = selectGroup(claim, records, aliases, options);
       const unfinished = selected.flatMap((s, i) =>
         !s || !isTerminal(s.status)
           ? [
@@ -321,35 +418,7 @@ export async function waitForGroup(name: string, options: WaitOptions) {
         (!options.any || unfinished.length === selected.length)
       )
         continue;
-      const done = selected
-        .filter((s) => s !== undefined)
-        .filter((s) => isTerminal(s.status));
-      const hydrated = await waitEntries(
-        done.filter((s): s is SelectedSession => "id" in s),
-        options,
-      );
-      const sessions = [
-        ...hydrated,
-        ...done.filter((s) => "registrationError" in s),
-      ].sort((a, b) => (a.group?.index ?? 0) - (b.group?.index ?? 0));
-      const count = (status: string) =>
-        sessions.filter((s) => s.status === status).length;
-      return {
-        group: {
-          id: name,
-          size: selected.length,
-          completed: count("completed"),
-          failed: count("failed"),
-          interrupted: count("interrupted"),
-        },
-        sessions,
-        ...(options.any
-          ? {
-              pendingSessionIds: unfinished.map((m) => m.id),
-              pendingRequestIds: [],
-            }
-          : {}),
-      };
+      return groupResult(name, selected, unfinished, options);
     }
   } finally {
     clearTimeout(timer);

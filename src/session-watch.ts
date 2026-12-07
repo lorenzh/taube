@@ -63,6 +63,110 @@ export type SessionEvent =
   | { type: "snapshot"; sessions: SessionRecord[] }
   | { type: "status"; session: SessionRecord };
 
+type RoundOptions = Pick<WatchOptions, "id" | "once" | "signal" | "status">;
+
+// A replacement snapshot lets monitors drop flights that were pruned.
+function dropRemoved(
+  baseline: Map<string, SessionRecord> | undefined,
+  current: Map<string, SessionRecord>,
+  offsets: Map<string, number>,
+) {
+  if (!baseline) return false;
+  const removed = Array.from(baseline.keys()).some((id) => !current.has(id));
+  if (removed)
+    for (const id of offsets.keys()) if (!current.has(id)) offsets.delete(id);
+  return removed;
+}
+
+async function* sampledEvents(
+  sessions: SessionRecord[],
+  baseline: Map<string, SessionRecord>,
+  offsets: Map<string, number>,
+  sampled: Set<string>,
+  status: string | undefined,
+): AsyncGenerator<SessionEvent, void> {
+  for (const session of sessions) {
+    const tree = session.worktree;
+    const seen = baseline.get(session.id)?.worktree?.changesSeq ?? 0;
+    if (!tree) continue;
+    for await (const sample of unseenSamples(session, seen, offsets)) {
+      const event = {
+        ...session,
+        status: sample.status,
+        worktree: {
+          ...tree,
+          changes: sample.changes,
+          changesSeq: sample.seq,
+          changesError: undefined,
+        },
+      };
+      if (sample.status === session.status) sampled.add(session.id);
+      if (matchesStatus(event, status))
+        yield { type: "status", session: event };
+    }
+  }
+}
+
+function sameDetails(before: SessionRecord, session: SessionRecord) {
+  return (
+    before.acpSessionId === session.acpSessionId &&
+    before.permissionPending === session.permissionPending &&
+    before.contextWindow?.used === session.contextWindow?.used &&
+    before.contextWindow?.size === session.contextWindow?.size &&
+    before.selection?.confirmedAt === session.selection?.confirmedAt &&
+    before.selection?.confirmed?.model ===
+      session.selection?.confirmed?.model &&
+    before.selection?.confirmed?.effort ===
+      session.selection?.confirmed?.effort &&
+    before.reportedModel === session.reportedModel
+  );
+}
+
+function reportsStatus(
+  session: SessionRecord,
+  baseline: Map<string, SessionRecord> | undefined,
+  { id, once, status }: RoundOptions,
+) {
+  if (!matchesStatus(session, status)) {
+    if (once && id !== undefined && isTerminal(session.status))
+      throw new Error(
+        `Session ${id} is ${session.status} and cannot match --status ${status}.`,
+      );
+    return false;
+  }
+  if (!baseline && (id === undefined || isActive(session.status))) return false;
+  const before = baseline?.get(session.id);
+  if (before?.status !== session.status) return true;
+  return !(once || sameDetails(before, session));
+}
+
+async function* roundEvents(
+  sessions: SessionRecord[],
+  baseline: Map<string, SessionRecord> | undefined,
+  current: Map<string, SessionRecord>,
+  offsets: Map<string, number>,
+  options: RoundOptions,
+): AsyncGenerator<SessionEvent, void> {
+  const removed = dropRemoved(baseline, current, offsets);
+  const sampled = new Set<string>();
+  if (baseline)
+    yield* sampledEvents(sessions, baseline, offsets, sampled, options.status);
+  if (!options.once && (!baseline || removed)) {
+    yield {
+      type: "snapshot",
+      sessions: sessions.filter((session) =>
+        matchesStatus(session, options.status),
+      ),
+    };
+    return;
+  }
+  for (const session of sessions) {
+    if (options.signal?.aborted) return;
+    if (!sampled.has(session.id) && reportsStatus(session, baseline, options))
+      yield { type: "status", session };
+  }
+}
+
 export async function* watchSessions({
   dispatcher,
   exitOnFinish,
@@ -116,112 +220,60 @@ export async function* watchSessions({
   }
   signal?.addEventListener("abort", close, { once: true });
 
+  // Returns undefined when the watch was aborted.
+  async function scan() {
+    if (!dirty)
+      await new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+    resume = undefined;
+    if (signal?.aborted) return;
+    if (!watcher) subscribe();
+    // Also reconcile killed owners and missed notifications on an active watch.
+    clearTimeout(reconcile);
+    reconcile = setTimeout(wake, watcher ? 5_000 : 100);
+    dirty = false;
+    const sessions = (await listSessions(persistOrphans && inScope)).filter(
+      inScope,
+    );
+    if (signal?.aborted) return;
+    if (id !== undefined && sessions.length === 0)
+      throw new Error(`Session ${id} was not found in the selected scope.`);
+    return sessions;
+  }
+  function finished(sessions: SessionRecord[]) {
+    return exitOnFinish && id !== undefined && isTerminal(sessions[0].status);
+  }
+
   try {
     const offsets = new Map<string, number>();
+    const options = { id, once, signal, status };
     let previous: Map<string, SessionRecord> | undefined;
     while (!signal?.aborted) {
-      if (!dirty)
-        await new Promise<void>((resolve) => {
-          resume = resolve;
-        });
-      resume = undefined;
-      if (signal?.aborted) return;
-      if (!watcher) subscribe();
-      // Also reconcile killed owners and missed notifications on an active watch.
-      clearTimeout(reconcile);
-      reconcile = setTimeout(wake, watcher ? 5_000 : 100);
-      dirty = false;
-      const sessions = (await listSessions(persistOrphans && inScope)).filter(
-        inScope,
-      );
-      if (signal?.aborted) return;
-      if (id !== undefined && sessions.length === 0)
-        throw new Error(`Session ${id} was not found in the selected scope.`);
-      const finished =
-        exitOnFinish && id !== undefined && isTerminal(sessions[0].status);
-
+      const sessions = await scan();
+      if (!sessions) return;
       if (snapshots) {
         yield { type: "snapshot", sessions };
         continue;
       }
-
       const baseline = previous;
-      const current = new Map(sessions.map((session) => [session.id, session]));
-      previous = current;
-      // A replacement snapshot lets monitors drop flights that were pruned.
-      const removed =
-        baseline && Array.from(baseline.keys()).some((id) => !current.has(id));
-      if (removed)
-        for (const id of offsets.keys())
-          if (!current.has(id)) offsets.delete(id);
-      const sampled = new Set<string>();
-      for (const session of sessions) {
-        const tree = session.worktree;
-        const seen = baseline?.get(session.id)?.worktree?.changesSeq ?? 0;
-        if (!baseline || !tree) continue;
-        for await (const sample of unseenSamples(session, seen, offsets)) {
-          const event = {
-            ...session,
-            status: sample.status,
-            worktree: {
-              ...tree,
-              changes: sample.changes,
-              changesSeq: sample.seq,
-              changesError: undefined,
-            },
-          };
-          if (sample.status === session.status) sampled.add(session.id);
-          if (!matchesStatus(event, status)) continue;
-          if (once) close();
-          yield { type: "status", session: event };
-          if (once) return;
+      previous = new Map(sessions.map((session) => [session.id, session]));
+      const events = roundEvents(
+        sessions,
+        baseline,
+        previous,
+        offsets,
+        options,
+      );
+      for await (const event of events) {
+        if (once) {
+          close();
+          yield event;
+          return;
         }
+        yield event;
       }
-      if (!once && (!baseline || removed)) {
-        yield {
-          type: "snapshot",
-          sessions: sessions.filter((session) =>
-            matchesStatus(session, status),
-          ),
-        };
-        if (finished) return;
-        continue;
-      }
-
-      for (const session of sessions) {
-        if (signal?.aborted) return;
-        if (sampled.has(session.id)) continue;
-        if (!matchesStatus(session, status)) {
-          if (once && id !== undefined && isTerminal(session.status))
-            throw new Error(
-              `Session ${id} is ${session.status} and cannot match --status ${status}.`,
-            );
-          continue;
-        }
-        if (!baseline && (id === undefined || isActive(session.status)))
-          continue;
-        const before = baseline?.get(session.id);
-        if (
-          before?.status === session.status &&
-          (once ||
-            (before.acpSessionId === session.acpSessionId &&
-              before.permissionPending === session.permissionPending &&
-              before.contextWindow?.used === session.contextWindow?.used &&
-              before.contextWindow?.size === session.contextWindow?.size &&
-              before.selection?.confirmedAt ===
-                session.selection?.confirmedAt &&
-              before.selection?.confirmed?.model ===
-                session.selection?.confirmed?.model &&
-              before.selection?.confirmed?.effort ===
-                session.selection?.confirmed?.effort &&
-              before.reportedModel === session.reportedModel))
-        )
-          continue;
-        if (once) close();
-        yield { type: "status", session };
-        if (once) return;
-      }
-      if (finished) return;
+      if (finished(sessions)) return;
     }
   } finally {
     close();

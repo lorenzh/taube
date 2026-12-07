@@ -15,7 +15,11 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { type SessionRecord, sessionRecordName } from "../src/sessions.ts";
+import {
+  currentOwner,
+  type SessionRecord,
+  sessionRecordName,
+} from "../src/sessions.ts";
 import { useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
@@ -542,3 +546,58 @@ test("prune skips a replacement session at the selected request path", async () 
   expect(JSON.parse(await readFile(item.path, "utf8"))).toEqual(replacement);
   expect(await Bun.file(item.journal).exists()).toBe(true);
 });
+
+// Markers carry the same owner fields as the pruner's own marker.
+async function pruneMarker(
+  owner: string | Awaited<ReturnType<typeof currentOwner>>,
+) {
+  const encoded = Buffer.from(
+    typeof owner === "string"
+      ? owner
+      : JSON.stringify({
+          pid: owner.pid,
+          identity: owner.identity,
+          pidNamespace: owner.pidNamespace,
+          timeNamespace: owner.timeNamespace,
+        }),
+  ).toString("base64url");
+  const marker = join(sessions, `.prune.${encoded}.${randomUUID()}`);
+  await writeFile(marker, "");
+  return marker;
+}
+
+test("a live or unidentifiable pruner marker makes apply give up without deleting", async () => {
+  const old = await seed();
+  for (const owner of [await currentOwner(), "not json"]) {
+    const marker = await pruneMarker(owner);
+    const result = await run([...age, "--apply"]);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain(
+      "Another session prune is active. Retry after it finishes.",
+    );
+    expect(await Bun.file(marker).exists()).toBe(true);
+    expect(await Bun.file(old.path).exists()).toBe(true);
+    await rm(marker);
+  }
+}, 15_000);
+
+test.skipIf(process.platform !== "linux")(
+  "a dead pruner's marker is removed and apply proceeds",
+  async () => {
+    const owner = await currentOwner();
+    if (!owner.identity || !owner.timeNamespace) return;
+    const [boot, start] = owner.identity.split(":");
+    const marker = await pruneMarker({
+      ...owner,
+      identity: `${boot}:${Number(start) + 1}`,
+    });
+    const old = await seed();
+    const result = await run([...age, "--apply"]);
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.out)).toMatchObject({
+      selectedIds: [old.id],
+      deletedCount: 1,
+    });
+    expect(await Bun.file(marker).exists()).toBe(false);
+  },
+);

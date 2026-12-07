@@ -36,29 +36,40 @@ export async function withFileLock<T>(
     );
   } catch (error) {
     // A runner waking after prune must not recreate its deleted lock.
-    if (existingOnly && (error as { errcode?: number }).errcode === 14) {
-      try {
-        await access(path);
-      } catch (probe) {
-        if ((probe as NodeJS.ErrnoException).code === "ENOENT") return;
-      }
-    }
+    if (existingOnly && (await lockFileDeleted(error, path))) return;
     throw error;
   }
   try {
-    const deadline = performance.now() + timeoutMs;
-    for (;;) {
-      try {
-        lock.exec("BEGIN IMMEDIATE");
-        break;
-      } catch (error) {
-        if ((error as { errcode?: number }).errcode !== 5) throw error;
-        if (performance.now() >= deadline) return;
-        await delay(100);
-      }
-    }
+    if (!(await beginImmediate(lock, timeoutMs))) return;
     return await work();
   } finally {
     lock.close();
+  }
+}
+
+async function lockFileDeleted(error: unknown, path: string) {
+  if ((error as { errcode?: number }).errcode !== 14) return false;
+  try {
+    await access(path);
+  } catch (probe) {
+    if ((probe as NodeJS.ErrnoException).code === "ENOENT") return true;
+  }
+  return false;
+}
+
+async function beginImmediate(
+  lock: { exec(sql: string): void },
+  timeoutMs: number,
+) {
+  const deadline = performance.now() + timeoutMs;
+  for (;;) {
+    try {
+      lock.exec("BEGIN IMMEDIATE");
+      return true;
+    } catch (error) {
+      if ((error as { errcode?: number }).errcode !== 5) throw error;
+      if (performance.now() >= deadline) return false;
+      await delay(100);
+    }
   }
 }
