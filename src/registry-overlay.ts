@@ -370,27 +370,18 @@ export async function registryIndex({
   return { ...index, warning: warnings.join(" ") || undefined };
 }
 
-function mergeRegistry(
-  base: Manifest[],
+type OverlayCandidate = {
+  entry: RegistryEntry;
+  patch: Record<string, unknown>;
+  full: boolean;
+};
+function overlayCandidates(
+  agents: Map<string, RegistryEntry>,
   overlay: unknown[],
-  warnings: string[] = [],
+  warnings: string[],
+  errors: Map<string, string>,
 ) {
-  const officialIds = new Set(base.map(({ id }) => id));
-  const official = new Map(
-    base.map((entry) => [entry.id, applyBundled(entry, true)]),
-  );
-  const agents = new Map(official);
-  const candidates = new Map<
-    string,
-    {
-      entry: RegistryEntry;
-      patch: Record<string, unknown>;
-      full: boolean;
-    }
-  >();
-  const patches = new Map<string, Record<string, unknown>>();
-  const errors = new Map<string, string>();
-  const userEntries = new Set<string>();
+  const candidates = new Map<string, OverlayCandidate>();
   const seen = new Set<string>();
   for (const [offset, patch] of overlay.entries()) {
     if (
@@ -432,21 +423,19 @@ function mergeRegistry(
     seen.add(id);
     candidates.set(id, { entry, patch, full });
   }
+  return candidates;
+}
+
+function rejectAliasConflicts(
+  agents: Map<string, RegistryEntry>,
+  candidates: Map<string, OverlayCandidate>,
+  errors: Map<string, string>,
+  officialIds: Set<string>,
+) {
   let rejected: boolean;
   do {
     rejected = false;
-    const claims = new Map<string, Set<string>>();
-    const merged = new Map(agents);
-    for (const [id, { entry }] of candidates) {
-      if (!errors.has(id)) merged.set(id, entry);
-    }
-    for (const [id, entry] of merged) {
-      for (const alias of entry["x-taube"]?.aliases ?? []) {
-        const owners = claims.get(alias) ?? new Set<string>();
-        owners.add(id);
-        claims.set(alias, owners);
-      }
-    }
+    const claims = aliasClaims(agents, candidates, errors);
     for (const [id, { entry }] of candidates) {
       if (errors.has(id)) continue;
       if (
@@ -463,6 +452,43 @@ function mergeRegistry(
       }
     }
   } while (rejected);
+}
+
+function aliasClaims(
+  agents: Map<string, RegistryEntry>,
+  candidates: Map<string, OverlayCandidate>,
+  errors: Map<string, string>,
+) {
+  const claims = new Map<string, Set<string>>();
+  const merged = new Map(agents);
+  for (const [id, { entry }] of candidates) {
+    if (!errors.has(id)) merged.set(id, entry);
+  }
+  for (const [id, entry] of merged) {
+    for (const alias of entry["x-taube"]?.aliases ?? []) {
+      const owners = claims.get(alias) ?? new Set<string>();
+      owners.add(id);
+      claims.set(alias, owners);
+    }
+  }
+  return claims;
+}
+
+function mergeRegistry(
+  base: Manifest[],
+  overlay: unknown[],
+  warnings: string[] = [],
+) {
+  const officialIds = new Set(base.map(({ id }) => id));
+  const official = new Map(
+    base.map((entry) => [entry.id, applyBundled(entry, true)]),
+  );
+  const agents = new Map(official);
+  const patches = new Map<string, Record<string, unknown>>();
+  const errors = new Map<string, string>();
+  const userEntries = new Set<string>();
+  const candidates = overlayCandidates(agents, overlay, warnings, errors);
+  rejectAliasConflicts(agents, candidates, errors, officialIds);
   for (const [id, { entry, patch, full }] of candidates) {
     if (errors.has(id)) continue;
     agents.set(id, entry);
@@ -582,17 +608,15 @@ export async function editRegistry(
         : canonical(requested, index.aliases);
     const next = current.filter((entry) => overlayId(entry) !== id);
     if (action === "remove") {
-      return withAdapterStateLock(id, async () => {
-        const receipt = await registrationForListing(id);
-        if (current.length === next.length && !receipt?.manifest)
-          throw new Error(`No user registry entry for ${requested}.`);
-        if (receipt?.manifest && receipt.configError)
-          throw new Error(receipt.configError);
-        await save(next, id, mergeRegistry(base, next).aliases);
-        if (receipt) await removeReceiptManifest(receipt);
-        return { id };
-      });
+      return removeEntry(id, next, current.length === next.length);
     }
+    return addEntry(id, next, index);
+  });
+  async function addEntry(
+    id: string,
+    next: unknown[],
+    index: ReturnType<typeof mergeRegistry>,
+  ) {
     if (local && index.aliases.has(id))
       throw new Error(
         `Target ID ${id} is a registry alias for ${index.aliases.get(id)}.`,
@@ -616,8 +640,20 @@ export async function editRegistry(
     if (error) throw new Error(error);
     await withAdapterStateLock(id, () => save(next, id, effective.aliases));
     return { id, version: pin.version };
-  });
+  }
 
+  async function removeEntry(id: string, next: unknown[], unchanged: boolean) {
+    return withAdapterStateLock(id, async () => {
+      const receipt = await registrationForListing(id);
+      if (unchanged && !receipt?.manifest)
+        throw new Error(`No user registry entry for ${requested}.`);
+      if (receipt?.manifest && receipt.configError)
+        throw new Error(receipt.configError);
+      await save(next, id, mergeRegistry(base, next).aliases);
+      if (receipt) await removeReceiptManifest(receipt);
+      return { id };
+    });
+  }
   async function save(
     next: unknown[],
     id: string,

@@ -98,6 +98,15 @@ async function installBinary(entry: Manifest, dir: string) {
   );
   if (value.sha256 && hash.digest("hex") !== value.sha256.toLowerCase())
     throw new Error("Archive SHA-256 mismatch.");
+  return unpackBinary(dir, member, url, archive);
+}
+
+async function unpackBinary(
+  dir: string,
+  member: string,
+  url: URL,
+  archive: string,
+) {
   const binDir = join(dir, "bin");
   await mkdir(binDir);
   if (process.platform === "win32" && !member.toLowerCase().endsWith(".exe"))
@@ -232,6 +241,7 @@ export function installationTree(id: string, command: string) {
 function receiptPath(id: string) {
   return join(taubeHome(), "adapters", id, "active.json");
 }
+
 export async function registrations() {
   let directories: Dirent[];
   try {
@@ -262,6 +272,7 @@ export async function registrations() {
   );
   return records.filter((record) => record !== undefined);
 }
+
 type Installation = {
   command: string;
   args: string[];
@@ -350,6 +361,7 @@ export async function registration(id: string) {
   if (record?.configError) throw new Error(record.configError);
   return record;
 }
+
 // The v0.2.0 reader accepts a bare installation object.
 export async function removeReceiptManifest(record: Registration) {
   if (!record.manifest) return;

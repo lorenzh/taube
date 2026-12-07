@@ -111,12 +111,7 @@ export function registryBinNames(
   return names;
 }
 
-async function npmLauncher(
-  entry: RegistryEntry,
-  lookup: LookupExecutable,
-  publishedBin?: string,
-) {
-  const { name } = registryPackage(entry, "npx");
+function npmPathRoots(name: string) {
   const roots = new Set<string>();
   for (const dir of (process.env.PATH ?? "")
     .split(delimiter)
@@ -128,8 +123,17 @@ async function npmLauncher(
     if (process.platform === "win32")
       roots.add(join(dir, "node_modules", name));
   }
+  return roots;
+}
+
+async function addLinkedRoots(
+  roots: Set<string>,
+  name: string,
+  candidates: Set<string>,
+  lookup: LookupExecutable,
+) {
   // Also recognize symlinked package managers and manual bin links.
-  for (const candidate of new Set([publishedBin ?? basename(name), entry.id])) {
+  for (const candidate of candidates) {
     const file = lookup(candidate);
     if (!file) continue;
     const dest = await realpath(file).catch(() => undefined);
@@ -137,39 +141,69 @@ async function npmLauncher(
     for (let dir = dirname(dest); dirname(dir) !== dir; dir = dirname(dir))
       if (basename(dir) === basename(name)) roots.add(dir);
   }
+}
+
+async function npmLauncher(
+  entry: RegistryEntry,
+  lookup: LookupExecutable,
+  publishedBin?: string,
+) {
+  const { name } = registryPackage(entry, "npx");
+  const roots = npmPathRoots(name);
+  await addLinkedRoots(
+    roots,
+    name,
+    new Set([publishedBin ?? basename(name), entry.id]),
+    lookup,
+  );
   for (const root of roots) {
     try {
-      const pkg = JSON.parse(
-        await readFile(join(root, "package.json"), "utf8"),
+      const adapter = await installedNpmLauncher(
+        root,
+        entry,
+        name,
+        lookup,
+        publishedBin,
       );
-      if (pkg.name !== name || typeof pkg.version !== "string") continue;
-      const bin = packageBin(name, pkg.bin);
-      if (!bin || (publishedBin && bin.name !== publishedBin)) continue;
-      const command = lookup(bin.name);
-      if (!command || /\.(bat|cmd)$/i.test(command)) continue;
-      const declared = await realpath(resolve(root, bin.file));
-      const inside = relative(await realpath(root), declared);
-      if (
-        isAbsolute(inside) ||
-        inside === ".." ||
-        inside.startsWith(`..${sep}`) ||
-        declared !== (await realpath(command))
-      )
-        continue;
-      const { args, env } = distribution(entry, "npx");
-      return {
-        name: bin.name,
-        command,
-        args,
-        env,
-        verified: true,
-        onPath: true,
-        installedVersion: pkg.version,
-      };
+      if (adapter) return adapter;
     } catch {
       /* Missing or incomplete installation. */
     }
   }
+}
+
+async function installedNpmLauncher(
+  root: string,
+  entry: RegistryEntry,
+  name: string,
+  lookup: LookupExecutable,
+  publishedBin?: string,
+): Promise<PathAdapter | undefined> {
+  const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+  if (pkg.name !== name || typeof pkg.version !== "string") return;
+  const bin = packageBin(name, pkg.bin);
+  if (!bin || (publishedBin && bin.name !== publishedBin)) return;
+  const command = lookup(bin.name);
+  if (!command || /\.(bat|cmd)$/i.test(command)) return;
+  const declared = await realpath(resolve(root, bin.file));
+  const inside = relative(await realpath(root), declared);
+  if (
+    isAbsolute(inside) ||
+    inside === ".." ||
+    inside.startsWith(`..${sep}`) ||
+    declared !== (await realpath(command))
+  )
+    return;
+  const { args, env } = distribution(entry, "npx");
+  return {
+    name: bin.name,
+    command,
+    args,
+    env,
+    verified: true,
+    onPath: true,
+    installedVersion: pkg.version,
+  };
 }
 
 async function uvLauncher(entry: RegistryEntry, lookup: LookupExecutable) {
@@ -191,37 +225,43 @@ async function uvLauncher(entry: RegistryEntry, lookup: LookupExecutable) {
       : (await readdir(lib))
           .filter((n) => /^python\d+\.\d+$/.test(n))
           .map((n) => join(lib, n, "site-packages"));
+  for (const site of sites) {
+    const version = await wheelVersion(site, name, script);
+    if (!version) continue;
+    const { args, env } = distribution(entry, "uvx");
+    return {
+      name,
+      command,
+      args,
+      env,
+      verified: true,
+      onPath: true,
+      installedVersion: version,
+    };
+  }
+}
+
+async function wheelVersion(site: string, name: string, script: string) {
   const normalize = (text: string) =>
     text.replace(/[-_.]+/g, "-").toLowerCase();
-  for (const site of sites) {
-    for (const dir of await readdir(site)) {
-      if (
-        !dir.endsWith(".dist-info") ||
-        !normalize(dir).startsWith(`${normalize(name)}-`)
-      )
-        continue;
-      const metadata = await readFile(join(site, dir, "METADATA"), "utf8");
-      const pkg = /^Name: ([^\r\n]+)/m.exec(metadata)?.[1];
-      const version = /^Version: ([^\r\n]+)/m.exec(metadata)?.[1];
-      if (!pkg || normalize(pkg) !== normalize(name) || !version) continue;
-      const record = await readFile(join(site, dir, "RECORD"), "utf8");
-      if (
-        !record
-          .split(/\r?\n/)
-          .some((line) => resolve(site, line.split(",")[0]) === script)
-      )
-        continue;
-      const { args, env } = distribution(entry, "uvx");
-      return {
-        name,
-        command,
-        args,
-        env,
-        verified: true,
-        onPath: true,
-        installedVersion: version,
-      };
-    }
+  for (const dir of await readdir(site)) {
+    if (
+      !dir.endsWith(".dist-info") ||
+      !normalize(dir).startsWith(`${normalize(name)}-`)
+    )
+      continue;
+    const metadata = await readFile(join(site, dir, "METADATA"), "utf8");
+    const pkg = /^Name: ([^\r\n]+)/m.exec(metadata)?.[1];
+    const version = /^Version: ([^\r\n]+)/m.exec(metadata)?.[1];
+    if (!pkg || normalize(pkg) !== normalize(name) || !version) continue;
+    const record = await readFile(join(site, dir, "RECORD"), "utf8");
+    if (
+      !record
+        .split(/\r?\n/)
+        .some((line) => resolve(site, line.split(",")[0]) === script)
+    )
+      continue;
+    return version;
   }
 }
 
@@ -302,72 +342,13 @@ export async function detectPathAdapters(
     }
   }
 
-  if (entry.distribution.binary) {
+  const detectors = { binary: detectBinary, npx: detectNpm, uvx: detectUv };
+  for (const kind of ["binary", "npx", "uvx"] as const) {
+    if (!entry.distribution[kind]) continue;
     try {
-      const launch = binaryLauncher(entry);
-      if (launch) {
-        const { name, args, env, auto } = launch;
-        const command = auto ? nativeCommand(lookup(name)) : undefined;
-        if (command)
-          onPath.push({
-            name,
-            args,
-            env,
-            command,
-            verified: true,
-            onPath: true,
-          });
-        findInHome({ args, env }, auto ? name : undefined);
-      }
+      await detectors[kind]();
     } catch {
-      // Another distribution may be usable on this host.
-    }
-  }
-  if (entry.distribution.npx) {
-    try {
-      const { name, version } = registryPackage(entry, "npx");
-      const exact = version ? bins[`${name}@${version}`] : undefined;
-      const publishedBin = packageBin(name, exact)?.name;
-      const owned =
-        exact === undefined || publishedBin
-          ? await npmLauncher(entry, lookup, publishedBin)
-          : undefined;
-      const bin =
-        publishedBin ??
-        (exact === undefined
-          ? packageBin(name, latestNpmBins(name, bins))?.name
-          : undefined);
-      if (owned) onPath.push(owned);
-      const launch = distribution(entry, "npx");
-      if (bin && bin !== owned?.name) {
-        const command = nativeCommand(lookup(bin));
-        const dest =
-          command && (await realpath(command).catch(() => undefined));
-        // An executable belonging to another npm package cannot stand in for this one.
-        if (command && dest && !dest.split(sep).includes("node_modules"))
-          onPath.push({
-            name: bin,
-            args: launch.args,
-            env: launch.env,
-            command,
-            verified: false,
-            onPath: true,
-          });
-      }
-      findInHome({ args: launch.args, env: launch.env }, bin ?? owned?.name);
-    } catch {
-      // Incomplete metadata cannot identify a PATH adapter.
-    }
-  }
-  if (entry.distribution.uvx) {
-    try {
-      const { name } = registryPackage(entry, "uvx");
-      const { args, env } = distribution(entry, "uvx");
-      const owned = await uvLauncher(entry, lookup).catch(() => undefined);
-      if (owned) onPath.push(owned);
-      findInHome({ args, env }, name);
-    } catch {
-      // Incomplete metadata cannot identify a PATH adapter.
+      /* Another distribution may be usable on this host. */
     }
   }
   if (overlayLaunch) {
@@ -375,4 +356,59 @@ export async function detectPathAdapters(
       findOffPath(path, overlayLaunch);
   }
   return [...onPath, ...offPath];
+  function detectBinary() {
+    const launch = binaryLauncher(entry);
+    if (!launch) return;
+    const { name, args, env, auto } = launch;
+    const command = auto ? nativeCommand(lookup(name)) : undefined;
+    if (command)
+      onPath.push({
+        name,
+        args,
+        env,
+        command,
+        verified: true,
+        onPath: true,
+      });
+    findInHome({ args, env }, auto ? name : undefined);
+  }
+  async function detectNpm() {
+    const { name, version } = registryPackage(entry, "npx");
+    const exact = version ? bins[`${name}@${version}`] : undefined;
+    const publishedBin = packageBin(name, exact)?.name;
+    const owned =
+      exact === undefined || publishedBin
+        ? await npmLauncher(entry, lookup, publishedBin)
+        : undefined;
+    const bin =
+      publishedBin ??
+      (exact === undefined
+        ? packageBin(name, latestNpmBins(name, bins))?.name
+        : undefined);
+    if (owned) onPath.push(owned);
+    const launch = distribution(entry, "npx");
+    if (bin && bin !== owned?.name) await detectUnownedBin(bin, launch);
+    findInHome({ args: launch.args, env: launch.env }, bin ?? owned?.name);
+  }
+  async function detectUnownedBin(bin: string, launch: LaunchFields) {
+    const command = nativeCommand(lookup(bin));
+    const dest = command && (await realpath(command).catch(() => undefined));
+    // An executable belonging to another npm package cannot stand in for this one.
+    if (command && dest && !dest.split(sep).includes("node_modules"))
+      onPath.push({
+        name: bin,
+        args: launch.args,
+        env: launch.env,
+        command,
+        verified: false,
+        onPath: true,
+      });
+  }
+  async function detectUv() {
+    const { name } = registryPackage(entry, "uvx");
+    const { args, env } = distribution(entry, "uvx");
+    const owned = await uvLauncher(entry, lookup).catch(() => undefined);
+    if (owned) onPath.push(owned);
+    findInHome({ args, env }, name);
+  }
 }

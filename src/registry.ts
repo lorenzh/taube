@@ -119,6 +119,42 @@ export async function withSnapshot(agents: Manifest[]): Promise<Manifest[]> {
   return [...agents, ...snapshot.agents.filter(({ id }) => !ids.has(id))];
 }
 
+async function fetchCatalog(
+  path: string,
+  forUpdate: boolean,
+): Promise<Catalog> {
+  if (process.env.TAUBE_OFFLINE === "1") throw new Error("Offline mode.");
+  const failurePath = `${path}.error`;
+  const failure = await readTimedFile(failurePath).catch(() => undefined);
+  // Older versions cached raw fetch errors, which can include private data.
+  if (
+    failure &&
+    failure.age < retryDelayMs &&
+    (cachedFailurePattern.test(failure.text) ||
+      [
+        fetchTimeoutMessage,
+        malformedJson,
+        unsupportedIndex,
+        invalidEntry,
+      ].includes(failure.text))
+  )
+    throw new Error(failure.text);
+  const { text, agents } = await fetchRegistry().catch(async (error: Error) => {
+    await writeCacheFile(failurePath, error.message).catch(() => {});
+    throw error;
+  });
+  if (!forUpdate) {
+    const { npmBins } = await import("./npm-bins.ts");
+    await npmBins(agents, true);
+  }
+  try {
+    await writeCacheFile(path, text);
+  } catch {
+    return { agents, warning: "Could not cache the ACP registry." };
+  }
+  return { agents };
+}
+
 type Catalog = { agents: Manifest[]; warning?: string };
 export async function catalog({
   forDispatch = false,
@@ -138,38 +174,7 @@ export async function catalog({
       /* Refresh a missing or invalid cache. */
     }
     if (forDispatch) return { agents: await withSnapshot(cached ?? []) };
-    if (process.env.TAUBE_OFFLINE === "1") throw new Error("Offline mode.");
-    const failurePath = `${path}.error`;
-    const failure = await readTimedFile(failurePath).catch(() => undefined);
-    // Older versions cached raw fetch errors, which can include private data.
-    if (
-      failure &&
-      failure.age < retryDelayMs &&
-      (cachedFailurePattern.test(failure.text) ||
-        [
-          fetchTimeoutMessage,
-          malformedJson,
-          unsupportedIndex,
-          invalidEntry,
-        ].includes(failure.text))
-    )
-      throw new Error(failure.text);
-    const { text, agents } = await fetchRegistry().catch(
-      async (error: Error) => {
-        await writeCacheFile(failurePath, error.message).catch(() => {});
-        throw error;
-      },
-    );
-    if (!forUpdate) {
-      const { npmBins } = await import("./npm-bins.ts");
-      await npmBins(agents, true);
-    }
-    try {
-      await writeCacheFile(path, text);
-    } catch {
-      return { agents, warning: "Could not cache the ACP registry." };
-    }
-    return { agents };
+    return await fetchCatalog(path, forUpdate);
   } catch (error) {
     return {
       agents: cached ?? [],

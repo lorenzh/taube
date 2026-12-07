@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { taubeChildEnv, taubeHome } from "./home.ts";
 import {
   installationTree,
+  type Registration,
   registration,
   registrations,
   saveRegistration,
@@ -11,7 +12,11 @@ import {
   withAdapterStateLock,
 } from "./install.ts";
 import { newerVersion, object, writeCacheFile } from "./registry.ts";
-import { registryIndex, targetIdPattern } from "./registry-overlay.ts";
+import {
+  type RegistryEntry,
+  registryIndex,
+  targetIdPattern,
+} from "./registry-overlay.ts";
 import { isActive, listSessions } from "./sessions.ts";
 
 type Check = {
@@ -204,42 +209,50 @@ export async function checkAdapter(id: string, daily = false, npx = false) {
       if (!entry) throw new Error(`Missing registry entry for ${id}.`);
       state.latestVersion = entry.version;
       if (npx || !initial || !installationTree(id, initial.command)) return;
-      const newer = newerVersion(entry.version, initial.version);
-      const staged = newer
-        ? await stageDistribution(
-            entry,
-            initial.binDirectory ? "npx" : "binary",
-            true,
-          )
-        : undefined;
-      let activated = false;
-      try {
-        await withAdapterStateLock(id, async () => {
-          const current = (await registration(id))?.installation;
-          const effective = await registryIndex();
-          if (
-            current?.command !== initial.command ||
-            effective.userEntries.has(id) ||
-            effective.errors.has(id) ||
-            effective.warning
-          )
-            return;
-          if (staged) {
-            const { "x-taube": _fields, ...manifest } = entry;
-            await saveRegistration({
-              manifest,
-              installation: { ...staged.receipt, managed: initial.managed },
-            });
-            activated = true;
-          }
-          await clean(id, staged?.receipt.command ?? current.command);
-        });
-      } finally {
-        if (staged && !activated)
-          await rm(staged.dir, { recursive: true, force: true });
-      }
+      await refreshInstallation(id, initial, entry);
     }
   });
+}
+
+async function refreshInstallation(
+  id: string,
+  initial: NonNullable<Registration["installation"]>,
+  entry: RegistryEntry,
+) {
+  const newer = newerVersion(entry.version, initial.version);
+  const staged = newer
+    ? await stageDistribution(
+        entry,
+        initial.binDirectory ? "npx" : "binary",
+        true,
+      )
+    : undefined;
+  let activated = false;
+  try {
+    await withAdapterStateLock(id, async () => {
+      const current = (await registration(id))?.installation;
+      const effective = await registryIndex();
+      if (
+        current?.command !== initial.command ||
+        effective.userEntries.has(id) ||
+        effective.errors.has(id) ||
+        effective.warning
+      )
+        return;
+      if (staged) {
+        const { "x-taube": _fields, ...manifest } = entry;
+        await saveRegistration({
+          manifest,
+          installation: { ...staged.receipt, managed: initial.managed },
+        });
+        activated = true;
+      }
+      await clean(id, staged?.receipt.command ?? current.command);
+    });
+  } finally {
+    if (staged && !activated)
+      await rm(staged.dir, { recursive: true, force: true });
+  }
 }
 
 export async function updateInstalled(requested?: string) {

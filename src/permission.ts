@@ -131,6 +131,7 @@ export function toolName(call: ToolCallUpdate, previous?: string | null) {
     : null;
 }
 
+type ToolIdentity = { toolKind?: ToolKind; shellName?: "Bash" | null };
 export class PermissionTools {
   private calls = new Map<
     string,
@@ -146,10 +147,7 @@ export class PermissionTools {
   // An untracked call may ask again without its name. Once full, keep admission
   // closed so that such a request cannot acquire a fresh, unnamed identity.
   private saturated = false;
-  private readonly identities?: Map<
-    string,
-    { toolKind?: ToolKind; shellName?: "Bash" | null }
-  >;
+  private readonly identities?: Map<string, ToolIdentity>;
 
   constructor(capturePresentation = false, trackAllowances = false) {
     if (trackAllowances) this.identities = new Map();
@@ -191,6 +189,22 @@ export class PermissionTools {
       this.calls.delete(key);
       return tracked;
     }
+    this.updateIdentity(key, call, summary, identity, admitIdentity);
+    this.calls.delete(key);
+    if (this.calls.size >= 128) {
+      const oldest = this.calls.keys().next();
+      if (!oldest.done) this.calls.delete(oldest.value);
+    }
+    this.calls.set(key, tracked);
+    return tracked;
+  }
+  private updateIdentity(
+    key: string,
+    call: ToolCallUpdate,
+    summary: ToolSummary,
+    identity: ToolIdentity | undefined,
+    admitIdentity: boolean,
+  ) {
     if (this.identities && (identity || (admitIdentity && !this.saturated))) {
       if (!identity && this.identities.size >= maxToolsPerScope) {
         this.saturated = true;
@@ -206,13 +220,6 @@ export class PermissionTools {
         });
       }
     }
-    this.calls.delete(key);
-    if (this.calls.size >= 128) {
-      const oldest = this.calls.keys().next();
-      if (!oldest.done) this.calls.delete(oldest.value);
-    }
-    this.calls.set(key, tracked);
-    return tracked;
   }
 
   denied(sessionId: string, call: ToolCallUpdate): ToolSummary {

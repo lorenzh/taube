@@ -17,6 +17,15 @@ import { distribution, type Manifest, pinnedPackage } from "./registry.ts";
 import { reservedTargetId, targetTaubeFields } from "./registry-overlay.ts";
 import type { Target } from "./targets.ts";
 
+function executableFile(candidate: string) {
+  try {
+    accessSync(candidate, fsConstants.X_OK);
+    return statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
 export function executableOnPath(command: string, configured = false) {
   const extensions =
     process.platform === "win32" && !(configured && extname(command))
@@ -29,12 +38,7 @@ export function executableOnPath(command: string, configured = false) {
     if (configured && !isAbsolute(directory) && !isAbsolute(command)) continue;
     for (const extension of extensions) {
       const candidate = resolve(directory, command + extension);
-      try {
-        accessSync(candidate, fsConstants.X_OK);
-        if (statSync(candidate).isFile()) return candidate;
-      } catch {
-        // Continue searching PATH.
-      }
+      if (executableFile(candidate)) return candidate;
     }
   }
 }
@@ -175,26 +179,47 @@ export class PathInitializationError extends Error {
   }
 }
 
-export async function resolveAdapter(
+async function configuredLauncher(
   target: Target,
   cwd: string,
-  {
-    signal,
-    materialize = true,
-    recorded,
-    lock,
-  }: {
-    signal?: AbortSignal;
-    materialize?: boolean;
-    recorded?: SessionLauncher;
-    lock?: typeof withAdapterStateLock;
-  } = {},
-): Promise<Adapter> {
-  if (!recorded && target.configError) throw new Error(target.configError);
-  const installId = target.registryId ?? target.id;
+  fields: ReturnType<typeof targetTaubeFields>,
+): Promise<SessionLauncher | undefined> {
+  const path = join(cwd, ".acpxrc.json");
+  const agents = target.argv ? undefined : await readAgentConfig(path);
+  const profile =
+    agents &&
+    [
+      target.typedId ?? target.id,
+      ...(fields?.profiles ?? []),
+      target.registryId ?? target.id,
+    ].find((id) => Object.hasOwn(agents, id));
+  const worktree =
+    agents && profile !== undefined
+      ? parseArgv(agents[profile], profile, path)
+      : undefined;
+  const override = worktree ?? target.argv;
+  if (!override) return;
+  const [executable, ...args] = override;
+  const command = worktree ? executable : executableOnPath(executable, true);
+  if (!command)
+    throw new Error(
+      `Cannot find an executable for configured target ${target.id}. Check agents.${target.id}.argv and PATH.`,
+    );
+  if (requiresWindowsShell(command))
+    throw new Error(
+      "On Windows, set the adapter command to a native executable or an interpreter.",
+    );
+  return {
+    source: worktree ? "worktree-override" : "user-config",
+    command,
+    args,
+    version: null,
+  };
+}
+
+function adapterLauncher(fields: ReturnType<typeof targetTaubeFields>) {
   const inherited = taubeChildEnv();
   const fromPath = new Map<string, string>();
-  const fields = targetTaubeFields(target);
   for (const [variable, bin] of Object.entries(fields?.envFromPath ?? {})) {
     if (
       process.env[variable] !== undefined ||
@@ -205,7 +230,7 @@ export async function resolveAdapter(
     if (executable) fromPath.set(variable, executable);
   }
   const env = { ...inherited, ...Object.fromEntries(fromPath) };
-  function launch(
+  return function launch(
     launcher: SessionLauncher,
     installedVersion?: string,
   ): Adapter {
@@ -225,7 +250,47 @@ export async function resolveAdapter(
       },
       installedVersion,
     };
-  }
+  };
+}
+
+function registryUvx(manifest: Manifest): SessionLauncher {
+  const { name, version } = pinnedPackage(manifest, "uvx");
+  const runner = executableOnPath("uvx", true);
+  if (!runner || requiresWindowsShell(runner))
+    throw new Error(
+      `Install uv (including uvx on PATH) to run ${name}, or configure literal argv.`,
+    );
+  const spec = `${name}==${version}`;
+  const { args, env: defaults } = distribution(manifest, "uvx");
+  return {
+    source: "uvx",
+    command: runner,
+    args: ["--from", spec, name, ...args],
+    defaults,
+    spec,
+    version,
+  };
+}
+
+export async function resolveAdapter(
+  target: Target,
+  cwd: string,
+  {
+    signal,
+    materialize = true,
+    recorded,
+    lock,
+  }: {
+    signal?: AbortSignal;
+    materialize?: boolean;
+    recorded?: SessionLauncher;
+    lock?: typeof withAdapterStateLock;
+  } = {},
+): Promise<Adapter> {
+  if (!recorded && target.configError) throw new Error(target.configError);
+  const installId = target.registryId ?? target.id;
+  const fields = targetTaubeFields(target);
+  const launch = adapterLauncher(fields);
   async function restoreManaged(command: string, version: string | null) {
     if (executableOnPath(command, true) || !materialize) return;
     const { repairManagedNpm } = await import("./install.ts");
@@ -237,38 +302,8 @@ export async function resolveAdapter(
     return launch(recorded);
   }
 
-  const path = join(cwd, ".acpxrc.json");
-  const agents = target.argv ? undefined : await readAgentConfig(path);
-  const profile =
-    agents &&
-    [
-      target.typedId ?? target.id,
-      ...(fields?.profiles ?? []),
-      target.registryId ?? target.id,
-    ].find((id) => Object.hasOwn(agents, id));
-  const worktree =
-    agents && profile !== undefined
-      ? parseArgv(agents[profile], profile, path)
-      : undefined;
-  const override = worktree ?? target.argv;
-  if (override) {
-    const [executable, ...args] = override;
-    const command = worktree ? executable : executableOnPath(executable, true);
-    if (!command)
-      throw new Error(
-        `Cannot find an executable for configured target ${target.id}. Check agents.${target.id}.argv and PATH.`,
-      );
-    if (requiresWindowsShell(command))
-      throw new Error(
-        "On Windows, set the adapter command to a native executable or an interpreter.",
-      );
-    return launch({
-      source: worktree ? "worktree-override" : "user-config",
-      command,
-      args,
-      version: null,
-    });
-  }
+  const override = await configuredLauncher(target, cwd, fields);
+  if (override) return launch(override);
   function installedAdapter(
     installed: NonNullable<Registration["installation"]>,
   ) {
@@ -326,38 +361,24 @@ export async function resolveAdapter(
     throw new Error(
       `Another registry entry claims the PATH executable for ${target.id}. Check taube surfaces for the matching registry ID or configure literal argv.`,
     );
-  const { manifest } = target;
-  if (manifest?.distribution.npx) {
-    if (process.platform === "win32")
-      return launch(await registryNpx(manifest));
-    if (materialize) {
-      const { materializeNpm } = await import("./install.ts");
-      return installedAdapter(await materializeNpm(manifest, signal, lock));
+  return registryAdapter();
+  async function registryAdapter() {
+    const { manifest } = target;
+    if (manifest?.distribution.npx) {
+      if (process.platform === "win32")
+        return launch(await registryNpx(manifest));
+      if (materialize) {
+        const { materializeNpm } = await import("./install.ts");
+        return installedAdapter(await materializeNpm(manifest, signal, lock));
+      }
     }
-  }
-  if (manifest?.distribution.uvx) {
-    const { name, version } = pinnedPackage(manifest, "uvx");
-    const runner = executableOnPath("uvx", true);
-    if (!runner || requiresWindowsShell(runner))
+    if (manifest?.distribution.uvx) return launch(registryUvx(manifest));
+    if (manifest?.distribution.binary)
       throw new Error(
-        `Install uv (including uvx on PATH) to run ${name}, or configure literal argv.`,
+        `No matching PATH installation for ${target.id}. Run taube install ${installId} binary or configure literal argv.`,
       );
-    const spec = `${name}==${version}`;
-    const { args, env: defaults } = distribution(manifest, "uvx");
-    return launch({
-      source: "uvx",
-      command: runner,
-      args: ["--from", spec, name, ...args],
-      defaults,
-      spec,
-      version,
-    });
-  }
-  if (manifest?.distribution.binary)
     throw new Error(
-      `No matching PATH installation for ${target.id}. Run taube install ${installId} binary or configure literal argv.`,
+      `No matching PATH installation for ${target.id}. Configure literal argv or run taube install ${installId} <npx|binary>.`,
     );
-  throw new Error(
-    `No matching PATH installation for ${target.id}. Configure literal argv or run taube install ${installId} <npx|binary>.`,
-  );
+  }
 }
