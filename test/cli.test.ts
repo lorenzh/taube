@@ -164,6 +164,7 @@ test("help and invalid invocations", async () => {
     "taube surfaces <target> --models [--cwd DIR] [--full]",
   );
   expect(out).toContain("Use --full if you read targets[].registry.");
+  expect(out).toContain("Installed adapters appear in taube surfaces.");
   expect(out).toContain("LOSOFT_TAUBE_HOME");
   expect(out).not.toContain("LOSOFT_TABE_HOME");
   for (const args of [
@@ -178,6 +179,25 @@ test("help and invalid invocations", async () => {
     expect((await runCli(args)).status).not.toBe(0);
   }
 }, 30_000);
+test.each([
+  ["adapters", "taube adapters add <id> [--argv <cmd> [args...]]"],
+  ["adapters list", "taube adapters add <id> [--argv <cmd> [args...]]"],
+  [
+    "registry",
+    "taube registry add <id> [--argv <cmd> [args...]] or taube registry remove <id>",
+  ],
+  [
+    "registry list",
+    "taube registry add <id> [--argv <cmd> [args...]] or taube registry remove <id>",
+  ],
+])("%s points to surfaces after the usage line", async (command, usage) => {
+  expect(await runCli(command.split(" "))).toEqual({
+    status: 1,
+    out: "",
+    err: `taube: Usage: ${usage}\nInstalled adapters appear in taube surfaces. Browse the catalog with taube surfaces --registry.\n`,
+  });
+});
+
 test.each(["--registry", "--caller"])(
   "surfaces rejects --full with %s",
   async (mode) => {

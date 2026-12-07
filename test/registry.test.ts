@@ -643,6 +643,15 @@ async function invoke(...args: string[]) {
   return JSON.parse(out);
 }
 
+test("adapters add prints the pinned adapter receipt", async () => {
+  await index(fixture);
+  expect(await runCli("adapters", "add", fixture.id)).toEqual({
+    status: 0,
+    out: `${JSON.stringify({ id: fixture.id, version: fixture.version })}\n`,
+    err: "",
+  });
+});
+
 test("registry add pins the official entry by alias and remove reveals the catalog", async () => {
   const copilot = { ...fixture, id: "github-copilot-cli" };
   await index(copilot);

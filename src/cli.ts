@@ -12,6 +12,7 @@ import type { DirectOptions } from "./direct-session.ts";
 import { taubeHome } from "./home.ts";
 
 const callerPair = "--caller-harness NAME --caller-session-id ID";
+const installedAdaptersHelp = "Installed adapters appear in taube surfaces.";
 const fallbackUsage = `[${callerPair}]`;
 const readScopeUsage = `[--dispatcher ID | --mine | --all | ${callerPair}]`;
 const waitOptionsUsage =
@@ -119,7 +120,9 @@ export const commandHelp: Record<string, HelpEntry> = {
   "adapters add": {
     usage: ["  taube adapters add <id> [--argv <cmd> [args...]]"],
     flags: [],
-    prose: ["adapters add is an alias for registry add."],
+    prose: [
+      `adapters add is an alias for registry add. ${installedAdaptersHelp}`,
+    ],
   },
   install: {
     usage: [
@@ -517,7 +520,8 @@ async function main([command, targetId, ...args]: string[]) {
     } else {
       throw new Error(
         `Usage: taube ${command} add <id> [--argv <cmd> [args...]]` +
-          (command === "registry" ? " or taube registry remove <id>" : ""),
+          (command === "registry" ? " or taube registry remove <id>" : "") +
+          `\n${installedAdaptersHelp} Browse the catalog with taube surfaces --registry.`,
       );
     }
     return 0;
