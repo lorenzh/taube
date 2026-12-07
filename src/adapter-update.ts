@@ -88,6 +88,50 @@ export async function showUpdateHint(id: string) {
   });
 }
 
+class RecordedUpdateError extends Error {
+  readonly at: string;
+
+  constructor(at: string, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.at = at;
+  }
+}
+
+function deliverHint(id: string, at: string, text: string, mark: boolean) {
+  return changeState(id, (state) => {
+    if (state.lastUpdateError?.at !== at || state.hintShown) return false;
+    console.error(text);
+    if (mark) state.hintShown = true;
+    return mark;
+  });
+}
+
+type HintMessage = string | { at: string; hint: string };
+
+export async function receiveUpdateHint(id: string, message: HintMessage) {
+  if (typeof message === "string") {
+    console.error(message);
+    return;
+  }
+  try {
+    await deliverHint(id, message.at, message.hint, !!process.stderr.isTTY);
+  } catch (error) {
+    console.error(`taube: update ${id}: ${(error as Error).message}`);
+  }
+}
+
+export async function reportWorkerFailure(
+  id: string,
+  error: unknown,
+  send?: (message: HintMessage) => void,
+) {
+  const hint = `taube: update ${id}: ${(error as Error).message}`;
+  const message =
+    error instanceof RecordedUpdateError ? { at: error.at, hint } : hint;
+  if (send) send(message);
+  else await receiveUpdateHint(id, message);
+}
+
 async function clean(id: string, command: string) {
   const active = installationTree(id, command);
   const candidates = (await readdir(root(id), { withFileTypes: true })).filter(
@@ -139,11 +183,9 @@ export async function checkAdapter(id: string, daily = false, npx = false) {
       await refresh();
       delete state.lastUpdateError;
     } catch (error) {
-      state.lastUpdateError = {
-        at,
-        message: error instanceof Error ? error.message : String(error),
-      };
-      throw error;
+      const failure = new RecordedUpdateError(at, error);
+      state.lastUpdateError = { at, message: failure.message };
+      throw failure;
     } finally {
       await changeState(id, (current) => {
         current.latestVersion = state.latestVersion;
@@ -217,7 +259,10 @@ export async function updateInstalled(requested?: string) {
     try {
       await checkAdapter(id);
     } catch (error) {
-      console.error(`taube: update ${id}: ${(error as Error).message}`);
+      const hint = `taube: update ${id}: ${(error as Error).message}`;
+      if (error instanceof RecordedUpdateError)
+        await deliverHint(id, error.at, hint, true);
+      else console.error(hint);
       status = 1;
     }
   }
@@ -241,7 +286,9 @@ export async function startUpdate(id: string, npx: boolean) {
       env: taubeChildEnv(),
     },
   );
-  worker.on("message", (message) => console.error(message));
+  worker.on("message", (message: HintMessage) =>
+    receiveUpdateHint(id, message),
+  );
   worker.on("error", (error) =>
     console.error(`taube: update ${id}: ${error.message}`),
   );
