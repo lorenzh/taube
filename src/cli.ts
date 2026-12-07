@@ -11,6 +11,7 @@ import {
 } from "./caller.ts";
 import type { DirectOptions } from "./direct-session.ts";
 import { taubeHome } from "./home.ts";
+import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
 const callerPair = "--caller-harness NAME --caller-session-id ID";
 const installedAdaptersHelp = "Installed adapters appear in taube surfaces.";
@@ -24,6 +25,13 @@ const flagHelp = {
   "result-file": "  --result-file PATH  Save the latest turn’s answer to PATH.",
   "result-dir":
     "  --result-dir DIR    Save each returned session’s answer in DIR.",
+  worktree:
+    "  --worktree [NAME]  Create an isolated git worktree for this dispatch.",
+  "worktree-base": "  --worktree-base REF  Start the worktree at REF.",
+  "remove-worktree":
+    "  --remove-worktree ID  Remove a terminal session’s worktree with --apply.",
+  "discard-commits":
+    "  --discard-commits  Also delete the recorded worktree branch.",
   cwd: "  --cwd DIR       Run the adapter in DIR (default: current directory).",
   prompt:
     "  --prompt TEXT   Use TEXT as the instruction. With no input flag, read stdin to EOF (sessions continue skips terminal input).",
@@ -160,9 +168,18 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   "sessions prune": {
     usage: [
+      "  taube sessions prune --remove-worktree ID [--discard-commits] [--dispatcher ID | --mine | --all] [--apply]",
       "  taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]",
     ],
-    flags: ["dispatcher", "mine", "all", "older-than", "apply"],
+    flags: [
+      "dispatcher",
+      "mine",
+      "all",
+      "older-than",
+      "remove-worktree",
+      "discard-commits",
+      "apply",
+    ],
     prose: [
       "sessions prune previews terminal sessions by recorded finish time. With --apply, it deletes their local records and transcripts. It also removes stale permission descriptors in the selected dispatcher scope.",
     ],
@@ -338,7 +355,7 @@ export const commandHelp: Record<string, HelpEntry> = {
     usage: [
       `  taube dispatch --session ID [--detach] [--result-file PATH] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
       `  taube dispatch [<target>] --alias NAME [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
-      `  taube dispatch <target> [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] ${permissionModeUsage} [--cwd DIR] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
+      `  taube dispatch <target> [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
     ],
     flags: [
       "cwd",
@@ -353,6 +370,8 @@ export const commandHelp: Record<string, HelpEntry> = {
       "effort",
       "allow",
       "permission-mode",
+      "worktree",
+      "worktree-base",
       "accept-edits",
       "dispatcher",
       "caller-harness",
@@ -617,13 +636,16 @@ async function main([command, targetId, ...args]: string[]) {
   const targetArg = targetId?.startsWith("-") ? undefined : targetId;
   const target = await findTarget(targetArg, { required: true });
   const { values, tokens } = parseArgs({
-    args:
+    args: rewriteWorktreeArgs(
       targetArg === undefined && targetId !== undefined
         ? [targetId, ...args]
         : args,
+    ),
     tokens: true,
     options: {
       ...callerOptions,
+      worktree: { type: "string" },
+      "worktree-base": { type: "string" },
       session: { type: "string" },
       alias: { type: "string" },
       cwd: { type: "string" },
@@ -658,7 +680,7 @@ async function main([command, targetId, ...args]: string[]) {
   if (output !== "text" && output !== "json")
     throw new Error("--output must be text or json.");
   for (const [name, value] of Object.entries(settings)) {
-    if (typeof value === "string" && !value.trim())
+    if (name !== "worktree" && typeof value === "string" && !value.trim())
       throw new Error(`--${name} needs a non-empty value`);
   }
   const {
@@ -668,6 +690,11 @@ async function main([command, targetId, ...args]: string[]) {
     model,
     effort,
   } = settings;
+  if (
+    settings["worktree-base"] !== undefined &&
+    settings.worktree === undefined
+  )
+    throw new Error("--worktree-base requires --worktree.");
   const resultFile =
     settings["result-file"] && resolve(settings["result-file"]);
   const allowances = parseAllowances(settings.allow);
@@ -705,6 +732,8 @@ async function main([command, targetId, ...args]: string[]) {
   const detachedEntry = detach ? import.meta.url : undefined;
   const followUpId = session ?? known?.id;
   if (followUpId !== undefined) {
+    if (settings.worktree !== undefined)
+      throw new Error("--worktree applies only to a new conversation.");
     if (
       cwd !== undefined ||
       model !== undefined ||
@@ -743,6 +772,8 @@ async function main([command, targetId, ...args]: string[]) {
     );
   const dispatch: DirectOptions = {
     resultFile,
+    worktree: settings.worktree,
+    worktreeBase: settings["worktree-base"],
     cwd,
     model,
     effort,

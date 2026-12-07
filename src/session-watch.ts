@@ -1,10 +1,50 @@
-import { type FSWatcher, watch } from "node:fs";
+import { createReadStream, type FSWatcher, watch } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { taubeHome } from "./home.ts";
+import { uuidPattern } from "./session-channel.ts";
 import {
   listSessions,
   matchesStatus,
   type SessionRecord,
   sessionsDirectory,
 } from "./sessions.ts";
+
+type ChangeSample = {
+  seq: number;
+  status: SessionRecord["status"];
+  changes: NonNullable<SessionRecord["worktree"]>["changes"];
+};
+
+async function* unseenSamples(
+  session: SessionRecord,
+  seen: number,
+  offsets: Map<string, number>,
+) {
+  const tree = session.worktree;
+  if (!tree || tree.changesSeq <= seen || !uuidPattern.test(session.id)) return;
+  let offset = offsets.get(session.id) ?? 0;
+  const file = createReadStream(
+    join(taubeHome(), "worktree-changes", `${session.id}.ndjson`),
+    { start: offset, encoding: "utf8" },
+  );
+  const lines = createInterface({ input: file, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      const sample: ChangeSample = JSON.parse(line);
+      offset += Buffer.byteLength(line) + 1;
+      offsets.set(session.id, offset);
+      if (sample.seq > seen) yield sample;
+      if (sample.seq === tree.changesSeq) return;
+    }
+  } catch (error) {
+    // Prune may have removed the samples since the record scan.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  } finally {
+    lines.close();
+    file.destroy();
+  }
+}
 
 type WatchOptions = {
   dispatcher: string | null;
@@ -75,6 +115,7 @@ export async function* watchSessions({
   signal?.addEventListener("abort", close, { once: true });
 
   try {
+    const offsets = new Map<string, number>();
     let previous: Map<string, SessionRecord> | undefined;
     while (!signal?.aborted) {
       if (!dirty)
@@ -108,6 +149,32 @@ export async function* watchSessions({
       // A replacement snapshot lets monitors drop flights that were pruned.
       const removed =
         baseline && Array.from(baseline.keys()).some((id) => !current.has(id));
+      if (removed)
+        for (const id of offsets.keys())
+          if (!current.has(id)) offsets.delete(id);
+      const sampled = new Set<string>();
+      for (const session of sessions) {
+        const tree = session.worktree;
+        const seen = baseline?.get(session.id)?.worktree?.changesSeq ?? 0;
+        if (!baseline || !tree) continue;
+        for await (const sample of unseenSamples(session, seen, offsets)) {
+          const event = {
+            ...session,
+            status: sample.status,
+            worktree: {
+              ...tree,
+              changes: sample.changes,
+              changesSeq: sample.seq,
+              changesError: undefined,
+            },
+          };
+          if (sample.status === session.status) sampled.add(session.id);
+          if (!matchesStatus(event, status)) continue;
+          if (once) close();
+          yield { type: "status", session: event };
+          if (once) return;
+        }
+      }
       if (!once && (!baseline || removed)) {
         yield {
           type: "snapshot",
@@ -121,6 +188,7 @@ export async function* watchSessions({
 
       for (const session of sessions) {
         if (signal?.aborted) return;
+        if (sampled.has(session.id)) continue;
         if (!matchesStatus(session, status)) {
           if (once && id !== undefined && session.status !== "running")
             throw new Error(

@@ -62,6 +62,15 @@ import type { Target } from "./targets.ts";
 import { readLatestTurnText } from "./turn-history.ts";
 import { openTurnJournal } from "./turn-journal.ts";
 
+import {
+  createWorktree,
+  freshWorktree,
+  ownsWorktree,
+  planWorktree,
+  type Worktree,
+  withWorktreeLock,
+} from "./worktree.ts";
+
 type SessionHandle = Awaited<ReturnType<typeof startSession>>;
 type TurnJournal = Awaited<ReturnType<typeof openTurnJournal>>;
 type Outcome = {
@@ -144,7 +153,7 @@ async function rememberAuth(target: Target, authenticated: boolean) {
 export async function runDirectAcp(
   target: Target,
   options: DirectOptions,
-  onRegistered?: (sessionId: string) => Promise<void>,
+  onRegistered?: (sessionId: string, worktree?: Worktree) => Promise<void>,
 ): Promise<number> {
   const controller = new AbortController();
   const requestedStop = new Error("Interrupted by session stop request.");
@@ -174,7 +183,8 @@ export async function runDirectAcp(
     options.output === "json" ? [] : undefined;
   let outcome: Outcome;
   try {
-    const cwd = resolve(options.cwd ?? ".");
+    const originalCwd = resolve(options.cwd ?? ".");
+    let cwd = originalCwd;
     const instruction = await readPrompt(
       options,
       controller.signal,
@@ -183,15 +193,6 @@ export async function runDirectAcp(
         : undefined,
     );
     controller.signal.throwIfAborted();
-    if (options.resume) {
-      const { acquireResume } = await import("./session-resume.ts");
-      resumeLock = await acquireResume(
-        target.registryId ?? target.id,
-        cwd,
-        options.dispatcher ?? null,
-        options.resume,
-      );
-    }
     if (target.registryId && !onRegistered)
       await showUpdateHint(target.registryId).catch((error) =>
         console.error(
@@ -218,14 +219,41 @@ export async function runDirectAcp(
       );
     }
     controller.signal.throwIfAborted();
+    const plan =
+      options.worktree === undefined
+        ? undefined
+        : await planWorktree(
+            cwd,
+            options.worktree,
+            options.requestId,
+            id,
+            options.worktreeBase,
+          );
+    const tree =
+      plan?.tree ??
+      (options.resume?.worktree && freshWorktree(options.resume.worktree));
+    if (plan) cwd = plan.cwd;
     const prepare = async () => {
+      if (options.resume && tree && !(await ownsWorktree(tree, true)))
+        throw new Error(
+          `Worktree ${tree.path} of session ${options.resume.sourceId} no longer exists.`,
+        );
+      if (options.resume) {
+        const { acquireResume } = await import("./session-resume.ts");
+        resumeLock = await acquireResume(
+          target.registryId ?? target.id,
+          cwd,
+          options.dispatcher ?? null,
+          options.resume,
+        );
+      }
       const current =
         target.registryId && !options.resume
           ? await registration(target.registryId)
           : undefined;
       const adapter = await resolveAdapter(
         current ? { ...target, installation: current.installation } : target,
-        cwd,
+        originalCwd,
         {
           signal: controller.signal,
           recorded: options.resume?.launcher,
@@ -240,6 +268,7 @@ export async function runDirectAcp(
         options.dispatcher ?? null,
         id,
         {
+          worktree: tree,
           launcher: adapter.launcher,
           targetId: target.registryId,
           requestId: options.requestId,
@@ -254,15 +283,19 @@ export async function runDirectAcp(
           onFenced: () => controller.abort(ownerLost),
         },
       );
+      record = handle;
+      if (plan) await createWorktree(plan.tree, plan.common);
       return { adapter, handle };
     };
+    const register = () =>
+      tree ? withWorktreeLock(tree.path, prepare) : prepare();
     const { adapter, handle } = target.registryId
       ? await withAdapterStateLock(
           target.registryId,
-          prepare,
+          register,
           controller.signal,
         )
-      : await prepare();
+      : await register();
     record = handle;
     if (permissions)
       permissionChannel = await openPermissionChannel(
@@ -275,7 +308,7 @@ export async function runDirectAcp(
     journalReady.resolve(journal);
     if (onRegistered) {
       controller.signal.throwIfAborted();
-      await onRegistered(id);
+      await onRegistered(id, record.worktree);
       registered = true;
     }
     outcome = await runAdapter(
@@ -324,7 +357,9 @@ export async function runDirectAcp(
     else if (controller.signal.aborted)
       outcome = signalOutcome(controller.signal.reason);
     try {
+      const lastTurn = journal?.activeTurn;
       await journal?.close(outcome.status);
+      if (lastTurn != null) await record?.sample(lastTurn, "running");
     } catch (error) {
       const message = `could not finish turn journal: ${error instanceof Error ? error.message : String(error)}`;
       if (outcome.exitCode === 0)
@@ -344,6 +379,7 @@ export async function runDirectAcp(
       reportedModelSource: "unavailable" as const,
     };
     try {
+      await record?.sample(null, outcome.status);
       await record?.finish(outcome.status, outcome.exitCode, {
         error: outcome.error,
         failure: outcome.failure,
@@ -388,6 +424,7 @@ export async function runDirectAcp(
           resumedFromSessionId: options.resume?.sourceId,
           acpSessionId: record?.acpSessionId ?? null,
           selection: record?.selection ?? selection,
+          worktree: record?.worktree,
           ...record?.times,
           ...outcome,
           ...file,
@@ -422,6 +459,8 @@ async function runAdapter(
   foreground: boolean,
   permissions?: CallerPermissions,
 ): Promise<Outcome> {
+  signal.throwIfAborted();
+  await record.adapterProcess("starting");
   signal.throwIfAborted();
   const { child, finishStderr } = spawnAdapter(adapter, cwd, {
     ...adapter.env,
@@ -983,7 +1022,9 @@ async function runAdapter(
         await rememberAuth(target, true);
         let next = followUps.next();
         if (next === undefined) return result.stopReason;
+        const turn = journal.activeTurn;
         await journal.end("completed");
+        if (turn !== null) await record.sample(turn, "running");
         for (;;) {
           await next.ready;
           if (finished || signal.aborted || permissionDenied) return;
@@ -1016,7 +1057,13 @@ async function runAdapter(
   let exitSignal: NodeJS.Signals | null = null;
   let status: number | null = null;
   try {
-    stopReason = await Promise.race([run(), failed]);
+    const start = async () => {
+      if (child.pid)
+        await record.adapterProcess({ pid: child.pid, pgid: child.pid });
+      signal.throwIfAborted();
+      return run();
+    };
+    stopReason = await Promise.race([start(), failed]);
   } catch (error) {
     failure = error;
   } finally {

@@ -1,0 +1,780 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { Readable } from "node:stream";
+import { watchSessions } from "../src/session-watch.ts";
+import {
+  currentOwner,
+  type StoredSession,
+  sessionRecordPath,
+  startSession,
+} from "../src/sessions.ts";
+import { pruneSessions } from "../src/sessions-prune.ts";
+import {
+  changes,
+  createWorktree,
+  git,
+  planWorktree,
+  type Worktree,
+  withWorktreeLock,
+} from "../src/worktree.ts";
+import { rewriteWorktreeArgs } from "../src/worktree-args.ts";
+import { noCaller } from "./fixtures/caller-env.ts";
+import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
+let tmp: string, root: string, sub: string, home: string;
+const previousHome = process.env.LOSOFT_TAUBE_HOME;
+const cli = resolve(import.meta.dir, "../src/cli.ts");
+const peer = resolve(import.meta.dir, "../fixtures/resume-agent.ts");
+beforeEach(async () => {
+  tmp = await realpath(await mkdtemp(join(tmpdir(), "taube-worktrees-")));
+  root = join(tmp, "main");
+  sub = join(root, "sub");
+  home = join(tmp, "store");
+  process.env.LOSOFT_TAUBE_HOME = home;
+  await mkdir(sub, { recursive: true });
+  await git(root, "init", "-b", "main");
+  await git(root, "config", "user.name", "Fixture");
+  await git(root, "config", "user.email", "fixture@example.invalid");
+  await writeFile(join(sub, "tracked"), "base\n");
+  await git(root, "add", ".");
+  await git(root, "commit", "-m", "base");
+});
+afterEach(async () => {
+  if (previousHome === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+  else process.env.LOSOFT_TAUBE_HOME = previousHome;
+  await rm(tmp, { recursive: true, force: true });
+});
+async function command(args: string[], success = true) {
+  const child = Bun.spawn(["node", cli, ...args], {
+    cwd: root,
+    env: {
+      ...process.env,
+      ...noCaller,
+      CODEX_THREAD_ID: "test-thread",
+      TAUBE_DISPATCHER: "fixture",
+      GIT_CEILING_DIRECTORIES: tmp,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [code, out, err] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  expect(code, err + out).toBe(success ? 0 : 1);
+  return success ? JSON.parse(out) : err;
+}
+function dispatch(flags: string[], success = true, cwd = sub) {
+  return command(
+    [
+      "dispatch",
+      "claude",
+      "--cwd",
+      cwd,
+      "--prompt",
+      "test",
+      "--output",
+      "json",
+      ...flags,
+    ],
+    success,
+  );
+}
+const age = { dispatcher: null, apply: true, olderThan: "1d" };
+async function old(id: string) {
+  const path = join(home, "sessions", `${id}.json`);
+  const record = JSON.parse(await readFile(path, "utf8"));
+  record.session.startedAt = record.session.finishedAt =
+    "2000-01-01T00:00:00.000Z";
+  await writeFile(path, JSON.stringify(record));
+}
+async function managed(name = "topic", ref?: string) {
+  const id = crypto.randomUUID();
+  const plan = await planWorktree(sub, name, undefined, id, ref);
+  await createWorktree(plan.tree, plan.common);
+  const handle = await startSession("agent", plan.cwd, "fixture", id, {
+    worktree: plan.tree,
+  });
+  await handle.finish("completed", 0);
+  await old(id);
+  return plan.tree;
+}
+async function commit(cwd: string) {
+  await git(cwd, "commit", "--allow-empty", "-m", "new work");
+  return (await git(cwd, "rev-parse", "HEAD")).trim();
+}
+function remove(tree: Worktree, apply: boolean, discardCommits = false) {
+  return pruneSessions({
+    dispatcher: null,
+    removeWorktree: tree.rootSessionId,
+    apply,
+    discardCommits,
+  });
+}
+async function adapter() {
+  await writeFile(
+    join(sub, ".acpxrc.json"),
+    JSON.stringify({
+      agents: { claude: { argv: [process.execPath, peer, "unique"] } },
+    }),
+  );
+}
+
+test("optional name rewrite includes the first and last argument", () => {
+  expect(rewriteWorktreeArgs(["--worktree", "--prompt", "x"])).toEqual([
+    "--worktree=",
+    "--prompt",
+    "x",
+  ]);
+  expect(rewriteWorktreeArgs(["--worktree"])).toEqual(["--worktree="]);
+  expect(rewriteWorktreeArgs(["--worktree", "one", "--worktree=two"])).toEqual([
+    "--worktree",
+    "one",
+    "--worktree=two",
+  ]);
+});
+test("isolated dispatch, receipts, wait and follow-up samples", async () => {
+  await adapter();
+  const a = await dispatch(["--worktree", "one"]);
+  const b = await dispatch(["--worktree=two", "--detach"]);
+  expect(b.worktree).toMatchObject({
+    changes: null,
+    changesSeq: 0,
+    path: join(root, ".worktrees", "two"),
+    branch: "taube/two",
+  });
+  expect(a.worktree).toMatchObject({
+    path: join(root, ".worktrees", "one"),
+    branch: "taube/one",
+    base: (await git(root, "rev-parse", "HEAD")).trim(),
+    dirtyAtStart: true,
+    rootSessionId: a.sessionId,
+    baseRef: "main",
+    changesSeq: 2,
+  });
+  const waited = await command(["sessions", "wait", b.sessionId]);
+  expect(waited.sessions[0].worktree.changesSeq).toBe(2);
+  const follow = await command([
+    "dispatch",
+    "--session",
+    a.sessionId,
+    "--prompt",
+    "again",
+    "--detach",
+  ]);
+  expect(follow.worktree).toEqual({
+    ...a.worktree,
+    changes: null,
+    changesSeq: 0,
+  });
+  const done = await command(["sessions", "wait", follow.sessionId]);
+  expect(done.sessions[0]).toMatchObject({
+    cwd: join(a.worktree.path, "sub"),
+    worktree: { rootSessionId: a.sessionId, changesSeq: 2 },
+  });
+  const samples = (
+    await readFile(
+      join(home, "worktree-changes", `${follow.sessionId}.ndjson`),
+      "utf8",
+    )
+  )
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(samples.map((s) => [s.seq, s.turn, s.status])).toEqual([
+    [1, 1, "running"],
+    [2, null, "completed"],
+  ]);
+  expect(await git(root, "status", "--porcelain")).toBe(
+    "?? sub/.acpxrc.json\n",
+  );
+  expect(
+    (await readFile(join(root, ".git/info/exclude"), "utf8")).split(
+      "/.worktrees/",
+    ),
+  ).toHaveLength(2);
+});
+test("preflight rejects invalid names, refs, collisions and non-repositories before registration", async () => {
+  await adapter();
+  for (const flags of [
+    ["--worktree", "../bad"],
+    ["--request-id", "bad/id", "--worktree"],
+    ["--worktree-base", "HEAD"],
+    ["--worktree", "--worktree-base", "unknown"],
+  ])
+    await dispatch(flags, false);
+  await git(root, "branch", "taube/taken");
+  await dispatch(["--worktree=taken"], false);
+  await dispatch(["--worktree"], false, tmp);
+  expect(await Bun.file(join(sub, "trace")).exists()).toBe(false);
+  expect(await readdir(join(home, "sessions")).catch(() => [])).toEqual([]);
+  const a = await dispatch(["--request-id", "named", "--worktree"]);
+  expect(a.worktree.branch).toBe("taube/named");
+  const b = await dispatch(["--worktree", "--prompt", "default"]);
+  expect(b.worktree.branch).toBe(`taube/run-${b.sessionId.slice(0, 8)}`);
+});
+test("main checkout discovery and Git-assigned marker directory", async () => {
+  const other = join(tmp, "topic");
+  await git(root, "worktree", "add", "--detach", other);
+  const plan = await planWorktree(
+    join(other, "sub"),
+    "topic",
+    undefined,
+    crypto.randomUUID(),
+  );
+  expect(plan.cwd).toBe(join(root, ".worktrees/topic/sub"));
+  await createWorktree(plan.tree, plan.common);
+  const admin = (
+    await git(plan.tree.path, "rev-parse", "--absolute-git-dir")
+  ).trim();
+  expect(admin).not.toBe(
+    (await git(other, "rev-parse", "--absolute-git-dir")).trim(),
+  );
+  expect(
+    JSON.parse(await readFile(join(admin, "taube.json"), "utf8")).rootSessionId,
+  ).toBe(plan.tree.rootSessionId);
+  expect(
+    await Bun.file(join(root, ".git/worktrees/topic/taube.json")).exists(),
+  ).toBe(false);
+  const separate = join(tmp, "separate"),
+    linked = join(tmp, "linked");
+  await git(
+    root,
+    "clone",
+    "--separate-git-dir",
+    join(tmp, "admin"),
+    root,
+    separate,
+  );
+  expect(
+    (await planWorktree(join(separate, "sub"), "one", undefined, "id")).cwd,
+  ).toBe(join(separate, ".worktrees/one/sub"));
+  await git(separate, "worktree", "add", "--detach", linked);
+  await expect(planWorktree(linked, "one", undefined, "id")).rejects.toThrow(
+    "Cannot find the main checkout",
+  );
+  await git(
+    root,
+    "-c",
+    "protocol.file.allow=always",
+    "submodule",
+    "add",
+    separate,
+    "module",
+  );
+  const module = join(root, "module");
+  await git(module, "worktree", "add", "--detach", join(tmp, "mod-link"));
+  for (const checkout of [module, join(tmp, "mod-link")])
+    expect(
+      (await planWorktree(join(checkout, "sub"), "one", undefined, "id")).cwd,
+    ).toBe(join(module, ".worktrees/one/sub"));
+});
+test("dirty and committed work survives age prune; explicit discard previews the loss", async () => {
+  const tree = await managed("changes", "HEAD");
+  await writeFile(join(tree.path, "sub/tracked"), "new\nmore\n");
+  await writeFile(join(tree.path, "binary"), Buffer.from([0, 5]));
+  expect(await changes(tree)).toMatchObject({
+    files: 2,
+    added: 2,
+    removed: 1,
+    uncommitted: 2,
+  });
+  expect(await pruneSessions(age)).toMatchObject({
+    keptWorktrees: [{ reason: "uncommitted" }],
+    deletedCount: 0,
+  });
+  await git(tree.path, "add", ".");
+  await git(tree.path, "commit", "-m", "edits");
+  expect(await pruneSessions(age)).toMatchObject({
+    keptWorktrees: [{ reason: "commits" }],
+    deletedCount: 0,
+  });
+  expect(await changes(tree)).toMatchObject({ commits: 1, merged: false });
+  expect(await remove(tree, false, true)).toMatchObject({
+    commits: [expect.stringContaining("edits")],
+  });
+  await writeFile(join(tree.path, "local"), "untracked");
+  await remove(tree, true);
+  expect(await changes(tree)).toMatchObject({
+    exists: false,
+    commits: 1,
+    merged: false,
+    files: null,
+    uncommitted: null,
+  });
+  const other = await managed("discard");
+  await commit(other.path);
+  await remove(other, true, true);
+  expect(await changes(other)).toMatchObject({
+    exists: false,
+    commits: null,
+    merged: null,
+  });
+  expect(await git(root, "symbolic-ref", "--short", "HEAD")).toBe("main\n");
+  expect(
+    await Bun.file(
+      join(home, "sessions", `${other.rootSessionId}.json`),
+    ).exists(),
+  ).toBe(true);
+  await command(["sessions", "prune", "--discard-commits", "--all"], false);
+});
+test("unmerged base and detached HEAD retention", async () => {
+  await git(root, "switch", "-c", "other");
+  const base = await commit(root);
+  await git(root, "switch", "main");
+  await git(root, "branch", "-D", "other");
+  const clean = await managed("clean", base);
+  expect(await pruneSessions({ ...age, apply: false })).toMatchObject({
+    selectedWorktrees: [{ base, branch: clean.branch }],
+  });
+  expect(await pruneSessions(age)).toMatchObject({ deletedCount: 1 });
+  expect((await changes(clean)).commits).toBeNull();
+  const detached = await managed("detached", base);
+  await git(detached.path, "checkout", "--detach");
+  await expect(remove(detached, true)).rejects.toThrow("--discard-commits");
+  const orphan = await commit(detached.path);
+  expect(await pruneSessions(age)).toMatchObject({
+    keptWorktrees: [{ reason: "detached" }],
+  });
+  await expect(remove(detached, true)).rejects.toThrow("--discard-commits");
+  expect(await remove(detached, false, true)).toMatchObject({
+    commits: [expect.stringContaining(orphan.slice(0, 7))],
+  });
+});
+test("pruned root and reused path reject stale continuation and cleanup", async () => {
+  await adapter();
+  const source = await dispatch(["--worktree=again"]);
+  const follow = await command([
+    "sessions",
+    "resume",
+    source.sessionId,
+    "--prompt",
+    "follow",
+    "--output",
+    "json",
+  ]);
+  await remove(source.worktree, true);
+  await old(source.sessionId);
+  await pruneSessions(age);
+  const replacement = await dispatch(["--worktree=again"]);
+  await commit(replacement.worktree.path);
+  const activeRun = await startSession(
+    "agent",
+    replacement.worktree.path,
+    "other",
+  );
+  try {
+    await old(follow.sessionId);
+    expect(
+      await command(
+        ["sessions", "resume", follow.sessionId, "--prompt", "again"],
+        false,
+      ),
+    ).toContain("no longer exists");
+    expect(
+      await command(
+        [
+          "sessions",
+          "prune",
+          "--remove-worktree",
+          follow.sessionId,
+          "--discard-commits",
+          "--apply",
+          "--all",
+        ],
+        false,
+      ),
+    ).toContain("belongs to another dispatch");
+    for (const apply of [false, true])
+      expect(await pruneSessions({ ...age, apply })).toMatchObject({
+        keptWorktrees: [{ sessionId: follow.sessionId, reason: "missing" }],
+      });
+    expect(
+      await git(replacement.worktree.path, "rev-parse", "--abbrev-ref", "HEAD"),
+    ).toBe("taube/again\n");
+  } finally {
+    await activeRun.finish("completed", 0);
+  }
+});
+test("orphaned adapters and legacy cwd-only sessions retain the checkout and lease evidence", async () => {
+  const tree = await managed();
+  const handle = await startSession("agent", join(tree.path, "sub"), "foreign");
+  await handle.finish("interrupted", 130, { failure: { code: "owner_lost" } });
+  await old(handle.id);
+  const path = sessionRecordPath({ id: handle.id, dispatcher: "foreign" });
+  const stored: StoredSession = JSON.parse(await readFile(path, "utf8"));
+  const owner = await currentOwner();
+  const child = Bun.spawn(["sleep", "30"], { detached: true });
+  try {
+    for (const adapterProcess of [
+      undefined,
+      "starting" as const,
+      { pid: child.pid, pgid: child.pid },
+    ]) {
+      await writeFile(
+        path,
+        JSON.stringify({
+          ...stored,
+          owner,
+          session: { ...stored.session, adapterProcess },
+        }),
+      );
+      await expect(remove(tree, true, true)).rejects.toThrow(
+        `in use by session ${handle.id}`,
+      );
+      for (const apply of [false, true])
+        expect(await pruneSessions({ ...age, apply })).toMatchObject({
+          keptWorktrees: [{ reason: "active" }],
+          keptSessions: [{ sessionId: handle.id, reason: "worktree" }],
+          deletedCount: 0,
+        });
+    }
+    const lease = join(home, "leases", handle.id);
+    await writeFile(lease, "");
+    await utimes(lease, new Date(0), new Date(0));
+    await writeFile(
+      path,
+      JSON.stringify({
+        owner: { ...owner, pidNamespace: "other", lease: true },
+        session: {
+          ...stored.session,
+          status: "running",
+          failure: undefined,
+          finishedAt: null,
+          exitCode: null,
+          adapterProcess: "starting",
+        },
+      }),
+    );
+    await expect(remove(tree, true)).rejects.toThrow(
+      `in use by session ${handle.id}`,
+    );
+    expect(JSON.parse(await readFile(path, "utf8")).session.failure.code).toBe(
+      "owner_lost",
+    );
+  } finally {
+    child.kill();
+    await child.exited;
+  }
+});
+test("watch replays coalesced samples before replacement snapshots using sample status", async () => {
+  const tree = await managed();
+  const run = await startSession("agent", tree.path, null, undefined, {
+    worktree: tree,
+  });
+  const watches = [undefined, "running"].map((status) =>
+    watchSessions({ dispatcher: null, status }),
+  );
+  try {
+    for (const watch of watches)
+      expect((await watch.next()).value?.type).toBe("snapshot");
+    await run.sample(1, "running");
+    await writeFile(join(tree.path, "new"), "line\n");
+    await run.sample(2, "running");
+    await rm(join(tree.path, "new"));
+    await run.sample(3, "running");
+    await run.sample(null, "completed");
+    await run.finish("completed", 0);
+    await rm(join(home, "sessions", `${tree.rootSessionId}.json`));
+    for (const [index, watch] of watches.entries()) {
+      for (const [n, added] of (index ? [0, 1, 0] : [0, 1, 0, 0]).entries())
+        expect((await watch.next()).value).toMatchObject({
+          type: "status",
+          session: {
+            status: n === 3 ? "completed" : "running",
+            worktree: { changesSeq: n + 1, changes: { added } },
+          },
+        });
+      expect((await watch.next()).value?.type).toBe("snapshot");
+    }
+  } finally {
+    for (const watch of watches) await watch.return();
+  }
+});
+
+test.each(["moved", "checked-out"])(
+  "compare-and-delete race retains branch (%s) and holds the path lock",
+  async (reason) => {
+    const tree = await managed();
+    const other = join(tmp, "other");
+    await git(root, "worktree", "add", "--detach", other);
+    const moved = await commit(other);
+    const bin = join(tmp, "bin");
+    await mkdir(bin);
+    const original = process.env.PATH;
+    const shim = join(bin, "git"),
+      realGit = Bun.which("git");
+    await writeFile(
+      shim,
+      `#!/bin/sh
+if [ "$1" = update-ref ] && [ "$2" = -d ]; then
+  touch "$GIT_TEST_BARRIER/entered"
+  while [ ! -f "$GIT_TEST_BARRIER/go" ]; do sleep 0.02; done
+fi
+exec "${realGit}" "$@"
+`,
+    );
+    await chmod(shim, 0o755);
+    process.env.PATH = `${bin}:${original}`;
+    process.env.GIT_TEST_BARRIER = tmp;
+    let competing = false;
+    try {
+      const pruning = pruneSessions(age);
+      while (!(await Bun.file(join(tmp, "entered")).exists()))
+        await Bun.sleep(20);
+      const lock = withWorktreeLock(tree.path, async () => {
+        competing = true;
+      });
+      if (reason === "moved")
+        await git(
+          root,
+          "update-ref",
+          `refs/heads/${tree.branch}`,
+          moved,
+          tree.base,
+        );
+      else await git(other, "switch", tree.branch);
+      await Bun.sleep(120);
+      expect(competing).toBe(false);
+      await writeFile(join(tmp, "go"), "");
+      expect(await pruning).toMatchObject({
+        deletedCount: 1,
+        keptBranches: [{ branch: tree.branch, reason }],
+      });
+      await lock;
+      expect((await git(root, "rev-parse", tree.branch)).trim()).toBe(
+        reason === "moved" ? moved : tree.base,
+      );
+    } finally {
+      await writeFile(join(tmp, "go"), "");
+      process.env.PATH = original;
+      delete process.env.GIT_TEST_BARRIER;
+    }
+  },
+);
+test("an already checked-out branch survives worktree removal", async () => {
+  const tree = await managed();
+  await git(
+    root,
+    "worktree",
+    "add",
+    "--force",
+    join(tmp, "other"),
+    tree.branch,
+  );
+  expect(await remove(tree, true)).toMatchObject({
+    keptBranches: [{ branch: tree.branch, reason: "checked-out" }],
+  });
+  expect((await git(root, "rev-parse", tree.branch)).trim()).toBe(tree.base);
+});
+test("follow-up registration and removal serialize in both orders", async () => {
+  await adapter();
+  const source = await dispatch(["--worktree=locked"]);
+  const tree = source.worktree;
+  const registering = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const started = withWorktreeLock(tree.path, async () => {
+    registering.resolve();
+    await release.promise;
+    return startSession("agent", join(tree.path, "sub"), "foreign", undefined, {
+      worktree: tree,
+      resumedFromSessionId: source.sessionId,
+    });
+  });
+  await registering.promise;
+  const refused = remove(tree, true).then(
+    () => "",
+    (error) => error.message,
+  );
+  release.resolve();
+  const follow = await started;
+  try {
+    expect(await refused).toBe(
+      `Worktree ${tree.path} is in use by session ${follow.id}.`,
+    );
+  } finally {
+    await follow.finish("completed", 0);
+  }
+  const before = await readdir(join(home, "sessions"));
+  await remove(tree, true);
+  expect(
+    await command(
+      ["sessions", "resume", source.sessionId, "--prompt", "again"],
+      false,
+    ),
+  ).toContain(
+    `Worktree ${tree.path} of session ${source.sessionId} no longer exists.`,
+  );
+  expect((await readdir(join(home, "sessions"))).sort()).toEqual(before.sort());
+});
+
+test("sample errors preserve counts and clear after recovery", async () => {
+  const tree = await managed("sample");
+  // An explicitly recorded ref can disappear after a turn.
+  await commit(tree.path);
+  const runner = await startSession("agent", tree.path, null, undefined, {
+    worktree: tree,
+  });
+  await runner.sample(1, "running");
+  const prior = runner.worktree;
+  await git(root, "branch", "-m", "renamed");
+  await runner.sample(2, "running");
+  expect(runner.worktree?.changes).toEqual(prior?.changes);
+  expect(runner.worktree?.changesError).toBeTruthy();
+  await git(root, "branch", "main", tree.base);
+  await runner.sample(3, "running");
+  expect(runner.worktree?.changesError).toBeUndefined();
+  expect(runner.worktree?.changesSeq).toBe(2);
+  await runner.finish("completed", 0);
+});
+test("CLI reference documents destructive prune and interrupted ref repair", async () => {
+  const text = await readFile(
+    resolve(
+      import.meta.dir,
+      "../plugins/taube/skills/taube-docs/references/cli.md",
+    ),
+    "utf8",
+  );
+  for (const term of [
+    "--discard-commits",
+    "reflog",
+    "git branch taube/<name> <base>",
+  ])
+    expect(text).toContain(term);
+});
+
+test("built watch stream reports both live turns and the terminal sample", async () => {
+  const trace = join(tmp, "calls"),
+    release = join(tmp, "release");
+  await writeFile(
+    join(sub, ".acpxrc.json"),
+    JSON.stringify({
+      agents: {
+        claude: {
+          argv: [
+            process.execPath,
+            resolve(import.meta.dir, "../fixtures/session-send-agent.ts"),
+          ],
+        },
+      },
+    }),
+  );
+  const env = {
+    ...process.env,
+    ...noCaller,
+    CODEX_THREAD_ID: "test-thread",
+    TAUBE_DISPATCHER: "fixture",
+    TAUBE_TEST_SEND_TRACE: trace,
+    TAUBE_TEST_SEND_RELEASE: release,
+  };
+  const bin = resolve(import.meta.dir, "../dist/cli.js");
+  const runner = Bun.spawn(
+    [
+      "node",
+      bin,
+      "dispatch",
+      "claude",
+      "--cwd",
+      sub,
+      "--worktree=turns",
+      "--prompt",
+      "hold initial turn",
+      "--output",
+      "json",
+    ],
+    { cwd: root, env, stdout: "pipe", stderr: "pipe", timeout: 20000 },
+  );
+  const response = new Response(runner.stdout).text();
+  const diagnostic = new Response(runner.stderr).text();
+  const watcher = Bun.spawn(["node", bin, "sessions", "watch", "--all"], {
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const lines = createInterface({ input: Readable.from(watcher.stdout) });
+  const events = lines[Symbol.asyncIterator]();
+  const stream: string[] = [];
+  async function next() {
+    const { value, done } = await events.next();
+    if (done) throw new Error("Watch ended before the terminal event.");
+    stream.push(value);
+    return JSON.parse(value);
+  }
+  try {
+    expect((await next()).type).toBe("snapshot");
+    while (
+      !(
+        await Bun.file(trace)
+          .text()
+          .catch(() => "")
+      ).includes("hold initial turn")
+    ) {
+      if (runner.exitCode !== null) throw new Error(await diagnostic);
+      await Bun.sleep(20);
+    }
+    const records = await readdir(join(home, "sessions"));
+    const id = records.find((name) => name.endsWith(".json"))?.slice(0, -5);
+    if (!id) throw new Error("Missing session record.");
+    await command(["sessions", "send", id, "--prompt", "hold next turn"]);
+    await writeFile(join(root, ".worktrees/turns/local"), "one\n");
+    await writeFile(release, "");
+    while (!(await Bun.file(trace).text()).includes("hold next turn"))
+      await Bun.sleep(20);
+    await rm(join(root, ".worktrees/turns/local"));
+    await writeFile(`${release}-next`, "");
+    expect(await runner.exited, await diagnostic).toBe(0);
+    const samples = [];
+    for (;;) {
+      const event = await next(),
+        record = event.session;
+      if (record?.worktree?.changesSeq)
+        samples.push([
+          record.status,
+          record.worktree.changesSeq,
+          record.worktree.changes.added,
+        ]);
+      if (record?.status === "completed") {
+        expect(record.worktree).toEqual(JSON.parse(await response).worktree);
+        break;
+      }
+    }
+    expect(samples).toEqual([
+      ["running", 1, 1],
+      ["running", 2, 0],
+      ["completed", 3, 0],
+    ]);
+    // Set this to a Monitor source archive to verify its actual stream decoder.
+    if (process.env.TAUBE_MONITOR_SOURCE) {
+      const { readEvents } = await import(
+        resolve(process.env.TAUBE_MONITOR_SOURCE, "src/events.ts")
+      );
+      const decoded = [];
+      for await (const event of readEvents(
+        Readable.from([Buffer.from(`${stream.join("\n")}\n`)]),
+        (_session: unknown, value: unknown) => value,
+      ))
+        decoded.push(event);
+      expect(decoded).toEqual(stream.map((line) => JSON.parse(line)));
+    }
+  } finally {
+    watcher.kill();
+    lines.close();
+    if (runner.exitCode === null) runner.kill();
+    await Promise.all([runner.exited, watcher.exited]);
+  }
+});

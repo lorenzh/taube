@@ -140,6 +140,7 @@ test("concurrent dispatchers see their own running sessions by default", async (
       {
         resultFile: null,
         resultFileSource: null,
+        adapterProcess: { pid: expect.any(Number), pgid: expect.any(Number) },
         id: expect.any(String),
         acpSessionId: expect.any(String),
         permissionMode: "deny",
@@ -177,6 +178,7 @@ test("concurrent dispatchers see their own running sessions by default", async (
     expect(rightSessions).toEqual([
       {
         ...leftSessions[0],
+        adapterProcess: { pid: expect.any(Number), pgid: expect.any(Number) },
         selection: {
           ...leftSessions[0].selection,
           confirmedAt: expect.any(String),

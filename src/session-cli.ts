@@ -274,6 +274,7 @@ async function runResumedSession(
       allowances: allowances ?? source.allowances,
       ...provenance,
       resume: {
+        worktree: source.worktree,
         sourceId: source.id,
         sourceTarget: source.target,
         sourceSelection: source.selection,
@@ -934,6 +935,8 @@ async function prune(args: string[], help: string) {
     options: {
       ...scopeOptions,
       "older-than": { type: "string" },
+      "remove-worktree": { type: "string" },
+      "discard-commits": { type: "boolean" },
       apply: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
@@ -942,7 +945,7 @@ async function prune(args: string[], help: string) {
     console.log(help);
     return 0;
   }
-  for (const name of ["older-than", "dispatcher"]) {
+  for (const name of ["older-than", "dispatcher", "remove-worktree"]) {
     if (tokens.filter((t) => t.kind === "option" && t.name === name).length > 1)
       throw new Error(`Use --${name} only once.`);
   }
@@ -950,6 +953,8 @@ async function prune(args: string[], help: string) {
   const result = await pruneSessions({
     dispatcher: sessionScope(values),
     olderThan: values["older-than"],
+    removeWorktree: values["remove-worktree"],
+    discardCommits: values["discard-commits"],
     apply: !!values.apply,
   });
   console.log(JSON.stringify(result));

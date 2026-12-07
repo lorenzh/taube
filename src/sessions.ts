@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import {
+  appendFile,
   link,
   mkdir,
   open,
@@ -29,6 +30,8 @@ import type { DispatchFailure, PermissionMode } from "./permission.ts";
 import type { ModelReport } from "./reported-model.ts";
 import type { ResultFileOutcome } from "./result-file.ts";
 import { leasePath, withSessionLock } from "./session-lease.ts";
+
+import type { Worktree } from "./worktree.ts";
 
 type FinishedStatus = "completed" | "failed" | "interrupted";
 
@@ -72,6 +75,8 @@ export interface SessionRecord
   caller?: Caller | (CallerIdentity & { source?: undefined }) | null;
   id: string;
   requestId?: string;
+  worktree?: Worktree;
+  adapterProcess?: null | "starting" | { pid: number; pgid: number };
   requestIdScope?: "caller-project";
   resumedFromSessionId?: string;
   permissionMode?: PermissionMode;
@@ -237,6 +242,16 @@ export async function currentOwner(): Promise<Owner> {
   return { pid, identity: null };
 }
 
+export async function ownerProcessesVisible(owner: Owner | undefined) {
+  if (process.platform !== "linux") return true;
+  const view = await linuxProcessView();
+  return (
+    !!view &&
+    owner?.pidNamespace === view.pidNamespace &&
+    owner.identity?.split(":")[0] === view.boot
+  );
+}
+
 export async function ownerState(
   owner: Owner | undefined,
 ): Promise<"alive" | "dead" | "unknown"> {
@@ -315,8 +330,10 @@ export async function startSession(
     caller = unknownCaller,
     dispatcherCwd,
     dispatcherProject,
+    worktree,
     onFenced,
   }: Partial<DispatcherLocation> & {
+    worktree?: Worktree;
     onFenced?: () => void;
     caller?: Caller;
     targetId?: string;
@@ -345,6 +362,8 @@ export async function startSession(
     queueWaitMs: 0,
   };
   let session: SessionRecord = {
+    worktree,
+    adapterProcess: null,
     resultFile: null,
     resultFileSource: null,
     id,
@@ -484,6 +503,52 @@ export async function startSession(
   }
   return {
     id,
+    get worktree() {
+      return session.worktree;
+    },
+    adapterProcess(adapterProcess: SessionRecord["adapterProcess"]) {
+      return update({ adapterProcess });
+    },
+    async sample(turn: number | null, status: SessionRecord["status"]) {
+      const tree = session.worktree;
+      if (!tree) return;
+      const { changes } = await import("./worktree.ts");
+      let next: Worktree;
+      try {
+        const counts = await changes(tree);
+        const seq = tree.changesSeq + 1;
+        const sample = {
+          seq,
+          turn,
+          status,
+          at: new Date().toISOString(),
+          changes: counts,
+        };
+        await checkedWrite(async () => {
+          const dir = join(taubeHome(), "worktree-changes");
+          await mkdir(dir, { recursive: true, mode: 0o700 });
+          await appendFile(
+            join(dir, `${id}.ndjson`),
+            `${JSON.stringify(sample)}\n`,
+            { mode: 0o600 },
+          );
+        });
+        next = {
+          ...tree,
+          changes: counts,
+          changesSeq: seq,
+          changesError: undefined,
+        };
+      } catch (error) {
+        next = {
+          ...tree,
+          changesError: error instanceof Error ? error.message : String(error),
+        };
+      }
+      if (turn === null)
+        session = { ...session, worktree: next }; // Published with the terminal status.
+      else await update({ worktree: next });
+    },
     restoringSelection: false,
     get times() {
       const { startedAt, finishedAt, timing } = session;

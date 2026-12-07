@@ -27,6 +27,13 @@ import {
   sessionsDirectory,
   sessionWorkerIsGone,
 } from "./sessions.ts";
+import { ownsWorktree, withWorktreeLock } from "./worktree.ts";
+import {
+  active,
+  type CleanupReport,
+  pruneWorktree,
+  usesPath,
+} from "./worktree-prune.ts";
 
 const day = 86_400_000;
 
@@ -285,19 +292,33 @@ function removeJournal(id: string) {
 
 export async function pruneSessions(options: {
   olderThan?: string;
+  removeWorktree?: string;
+  discardCommits?: boolean;
   dispatcher: string | null;
   apply: boolean;
 }) {
   const days =
     options.olderThan && /^([1-9]\d*)d$/.exec(options.olderThan)?.[1];
   const age = Number(days) * day;
-  if (!days || !Number.isSafeInteger(age))
+  const explicit = options.removeWorktree !== undefined;
+  if (options.discardCommits && !explicit)
+    throw new Error("--discard-commits requires --remove-worktree.");
+  if (
+    (!explicit || options.olderThan !== undefined) &&
+    (!days || !Number.isSafeInteger(age))
+  )
     throw new Error(
       "--older-than requires a positive whole number of days, for example 30d.",
     );
   const cutoff = Date.now() - age;
   const turns = join(taubeHome(), "turns");
-  const result = {
+  const result: CleanupReport & {
+    mode: string;
+    selectedIds: string[];
+    selectedCount: number;
+    deletedCount: number;
+    failedIds: string[];
+  } = {
     mode: options.apply ? "applied" : "preview",
     selectedIds: [] as string[],
     selectedCount: 0,
@@ -313,6 +334,41 @@ export async function pruneSessions(options: {
     const { records, permissionRecords } = inDirectory(directory, () =>
       select(options.dispatcher, !!permissions),
     );
+    async function allRecords(path: string) {
+      const entries = inDirectory(directory, () => select(null, false).records);
+      const relevant: StoredSession[] = [];
+      for (const { record, name } of entries.values()) {
+        if (!usesPath(record, path)) continue;
+        if (
+          record.session.status === "running" &&
+          (await deriveOrphan(record))
+        ) {
+          await persistOrphan(join(directory.path, name), record.session.id);
+          // A timeout returns a derived view. Removal needs the persisted fence.
+          const current = inDirectory(directory, () => readRecord(name));
+          if (current) relevant.push(current);
+        } else relevant.push(record);
+      }
+      return relevant;
+    }
+    if (explicit) {
+      const record = records.get(options.removeWorktree ?? "")?.record;
+      if (!record?.session.worktree)
+        throw new Error("No worktree for the selected session.");
+      const tree = record.session.worktree;
+      await pruneWorktree(
+        tree,
+        record.session.id,
+        {
+          apply: options.apply,
+          explicit: true,
+          discard: options.discardCommits,
+        },
+        result,
+        () => allRecords(tree.path),
+      );
+      return result;
+    }
     const candidates = new Map<string, string>();
     for (const [id, { name, record }] of records) {
       let session = record.session;
@@ -327,8 +383,55 @@ export async function pruneSessions(options: {
         Number.isSafeInteger(session.exitCode) &&
         storedTime(session.startedAt) <= finished &&
         finished < cutoff
-      )
+      ) {
+        const tree = session.worktree;
+        if (
+          tree &&
+          (await pruneWorktree(
+            tree,
+            id,
+            { apply: options.apply, explicit: false },
+            result,
+            () => allRecords(tree.path),
+          ))
+        ) {
+          if (
+            session.failure?.code === "owner_lost" &&
+            (await active({ ...record, session }))
+          ) {
+            result.keptSessions ??= [];
+            result.keptSessions.push({ sessionId: id, reason: "worktree" });
+          }
+          continue;
+        }
+        if (
+          session.failure?.code === "owner_lost" &&
+          (await active({ ...record, session }))
+        ) {
+          const all = inDirectory(directory, () => select(null, false).records);
+          let retained = false;
+          for (const { record: peer } of all.values()) {
+            const other = peer.session.worktree;
+            if (
+              other &&
+              usesPath(record, other.path) &&
+              (await withWorktreeLock(other.path, () => ownsWorktree(other)))
+            ) {
+              retained = true;
+              break;
+            }
+          }
+          if (retained) {
+            result.keptSessions ??= [];
+            result.keptSessions.push({
+              sessionId: id,
+              reason: "worktree",
+            });
+            continue;
+          }
+        }
         candidates.set(id, name);
+      }
     }
     result.selectedIds = [...candidates.keys()].sort();
     result.selectedCount = result.selectedIds.length;
@@ -356,6 +459,10 @@ export async function pruneSessions(options: {
               )
             )
               return false;
+            const samples = storeDirectory(
+              join(taubeHome(), "worktree-changes"),
+            );
+            if (samples) inDirectory(samples, () => removeJournal(id));
             const journals = storeDirectory(turns);
             if (journals) inDirectory(journals, () => removeJournal(id));
             const leases = storeDirectory(leasesPath);
@@ -386,6 +493,8 @@ export async function pruneSessions(options: {
     return result;
   }
   const directory = storeDirectory(sessionsDirectory());
+  if (!directory && explicit)
+    throw new Error("No worktree for the selected session.");
   if (!directory) return result;
   return options.apply
     ? withPruneLock(directory, () => run(directory))

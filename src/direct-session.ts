@@ -16,6 +16,8 @@ import type {
 import type { Target } from "./targets.ts";
 
 export type DirectOptions = DispatchProvenance & {
+  worktree?: string;
+  worktreeBase?: string;
   prompt?: string;
   resultFile?: string;
   promptFile?: string;
@@ -30,6 +32,7 @@ export type DirectOptions = DispatchProvenance & {
   requestId?: string;
   requestIdScope?: "caller-project";
   resume?: {
+    worktree?: SessionRecord["worktree"];
     sourceId: string;
     sourceTarget: string;
     sourceSelection?: Selection;
