@@ -676,6 +676,44 @@ for (const mode of ["deny", "caller"]) {
   );
 }
 
+test.each([
+  ["PowerShell", "execute:*", "deny"],
+  ["1000 open", "execute:*", "deny"],
+  ["1000 open", "execute", "allowance"],
+])(
+  "queued follow-up with %s and --allow %s",
+  async (scenario, spec, decision) => {
+    const full = scenario === "1000 open";
+    const open = full
+      ? Array.from({ length: 1000 }, (_, i) => ({ toolCallId: String(i) }))
+      : [{ toolCallId: "test", name: "PowerShell", kind: "execute" }];
+    await writeFile(join(home, "claude-shell"), "");
+    await writeFile(
+      join(home, "allowance.json"),
+      JSON.stringify({
+        open,
+        updates: full
+          ? [{ toolCallId: "test", name: "Bash", kind: "execute" }]
+          : [],
+        call: { rawInput: { command: "pwd" } },
+      }),
+    );
+    const run = dispatch("open tools", "json", barrierPeer, ["--allow", spec]);
+    const id = await waitForText("tools open");
+    const messageId = await sendTracked(id, "allowance");
+    await writeFile(join(home, "release"), "");
+    const [code, , err] = await run;
+    expect(code, err).toBe(decision === "deny" ? 1 : 0);
+    const { turns } = await snapshot();
+    expect(turns[1].messageId).toBe(messageId);
+    expect(turns[1].events?.find((e) => e.type === "permission")).toMatchObject(
+      {
+        decidedBy: decision,
+      },
+    );
+  },
+);
+
 async function limitsDispatch(scenario: string) {
   await writeFile(join(home, "tool-limits"), scenario);
   return dispatch("tools", "json", barrierPeer, ["--model", "chosen"]);
