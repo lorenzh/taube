@@ -834,3 +834,35 @@ test("--force admits a caller identified only by the environment on an ownerless
     outcome: "redirected",
   });
 }, 60_000);
+
+test("--exact-turn returns a complete turn when a later journal line is partial", async () => {
+  await scenario([{ prompt: "work", text: "done" }]);
+  const done = await run([
+    "dispatch",
+    "codex",
+    "--cwd",
+    workspace,
+    "--output",
+    "json",
+    "--prompt",
+    "work",
+  ]);
+  const { sessionId } = JSON.parse(done.out);
+  const path = join(state, "turns", `${sessionId}.ndjson`);
+  await writeFile(path, `${await readFile(path, "utf8")}{"type":"sta`);
+  const exact = await run([
+    "sessions",
+    "wait",
+    sessionId,
+    "--exact-turn",
+    "1",
+    "--include-result",
+    "--timeout-ms",
+    "2000",
+  ]);
+  expect(exact.status, exact.err).toBe(0);
+  expect(JSON.parse(exact.out).sessions[0]).toMatchObject({
+    exactTurn: { number: 1, status: "completed", stopReason: "end_turn" },
+    result: { turnNumber: 1, text: "done" },
+  });
+});

@@ -575,7 +575,10 @@ class TurnJournal {
 
   // Turn N as the snapshot shows it, with its result when it completed.
   exactTurn(session: SessionRecord, number: number) {
-    if (this.partial.length) return;
+    // A partial line can only end a turn that is still running; a fully
+    // parsed terminal turn stays valid.
+    const parsed = this.turns.find((t) => t.number === number);
+    if (!parsed || (this.partial.length && parsed.status === "running")) return;
     const turn = this.snapshot(session).turns.find((t) => t.number === number);
     if (!turn) return;
     const completed =
