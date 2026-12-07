@@ -13,5 +13,15 @@
     ]
   },
   "formatter": { "enabled": true, "indentStyle": "space" },
-  "linter": { "enabled": true }
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "complexity": {
+        "noExcessiveCognitiveComplexity": {
+          "level": "error",
+          "options": { "maxAllowedComplexity": 15 }
+        }
+      }
+    }
+  }
 }

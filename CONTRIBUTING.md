@@ -13,6 +13,8 @@ bun run check
 bun test
 ```
 
+`bun run check` fails when a function has a cognitive complexity above 15, also in tests and scripts. Split such a function into smaller ones; do not suppress the rule or raise the limit.
+
 See the [development guide](docs/development.md) for native plugin tests. If your change affects a plugin, keep its host's native plugin format.
 
 ## Open a pull request
