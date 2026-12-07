@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { isAbsolute } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   CallerError,
@@ -90,6 +90,8 @@ export function printPreflightFailure(error: unknown) {
   console.log(
     JSON.stringify({
       sessionId: null,
+      resultFile: null,
+      resultFileSource: null,
       reportedModelSource: "unavailable",
       status: "failed",
       exitCode: 1,
@@ -196,6 +198,7 @@ export async function runDispatch(
 }
 
 type FollowUpOptions = {
+  resultFile?: string;
   target?: Target;
   permissionMode?: PermissionMode;
   allowances?: string[];
@@ -213,6 +216,7 @@ async function runResumedSession(
     permissionMode,
     allowances,
     target: selectedTarget,
+    resultFile,
     requestId,
     detachedEntry,
   }: FollowUpOptions,
@@ -260,6 +264,7 @@ async function runResumedSession(
     {
       requestId,
       ...prompt,
+      resultFile,
       output,
       cwd: source.cwd,
       dispatcher,
@@ -497,6 +502,10 @@ export async function dispatchToSession(
       aliasScope,
     );
     if (source.status === "running") {
+      if (options.resultFile)
+        throw new Error(
+          `Use sessions wait ${source.id} --result-file PATH for a queued follow-up.`,
+        );
       if (
         options.allowances &&
         JSON.stringify(options.allowances) !==
@@ -853,6 +862,8 @@ async function waitSessions(args: string[], help: string) {
       "timeout-ms": { type: "string" },
       any: { type: "boolean" },
       exact: { type: "boolean" },
+      "result-file": { type: "string" },
+      "result-dir": { type: "string" },
       "include-result": { type: "boolean" },
       "include-response": { type: "boolean" },
       "include-final-response": { type: "boolean" },
@@ -863,6 +874,12 @@ async function waitSessions(args: string[], help: string) {
     console.log(help);
     return 0;
   }
+  for (const flag of ["result-file", "result-dir"] as const) {
+    if (values[flag] !== undefined && !values[flag].trim())
+      throw new Error(`--${flag} needs a non-empty value`);
+  }
+  if (values["result-file"] && values["result-dir"])
+    throw new Error("Choose one of --result-file or --result-dir.");
   const { waitForSessions } = await import("./sessions-wait.ts");
   const aliases = values.alias ?? [];
   const requestIds = values["request-id"] ?? [];
@@ -897,12 +914,17 @@ async function waitSessions(args: string[], help: string) {
     onMissingRequest: requestIds.length ? requestAliasHint(values) : undefined,
     timeout: values["timeout-ms"],
     any: values.any,
+    resultFile: values["result-file"] && resolve(values["result-file"]),
+    resultDir: values["result-dir"] && resolve(values["result-dir"]),
     includeResult: values["include-result"],
     includeResponse: values["include-response"],
     includeFinalResponse: values["include-final-response"],
   });
   console.log(JSON.stringify(result));
-  return 0;
+  return (values["result-file"] || values["result-dir"]) &&
+    result.sessions.some((s) => s.resultFileError)
+    ? 1
+    : 0;
 }
 
 async function prune(args: string[], help: string) {

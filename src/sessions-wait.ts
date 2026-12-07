@@ -1,3 +1,4 @@
+import { noResultFile, resultPaths, writeResultFile } from "./result-file.ts";
 import { watchSessions } from "./session-watch.ts";
 import {
   findSessionByRequestId,
@@ -19,6 +20,8 @@ type WaitOptions = {
   onMissingRequest?: (sessions: SessionRecord[], name: string) => Promise<void>;
   any?: boolean;
   timeout?: string;
+  resultFile?: string;
+  resultDir?: string;
   includeResult?: boolean;
   includeResponse?: boolean;
   includeFinalResponse?: boolean;
@@ -49,14 +52,18 @@ export async function waitForSessions({
   onMissingRequest,
   any,
   timeout,
+  resultFile,
+  resultDir,
   includeResult = false,
   includeResponse = false,
   includeFinalResponse = false,
 }: WaitOptions): Promise<WaitResult> {
-  if (ids.length === 0 && requestIds.length === 0 && aliasIds.length === 0)
+  if (ids.length === 0 && requestIds.length === 0 && aliasIds.length === 0) {
+    if (resultFile) throw new Error("Use --result-dir with several sessions.");
     throw new Error(
       "Provide a Taube session ID or --request-id NAME or --alias NAME.",
     );
+  }
   if (ids.some((id) => !id.trim()))
     throw new Error("Taube session IDs must be non-empty.");
   if (requestIds.some((id) => !id.trim()))
@@ -144,6 +151,8 @@ export async function waitForSessions({
           unregistered.push(name);
         }
       }
+      if (resultFile && selected.size + unregistered.length > 1)
+        throw new Error("Use --result-dir with several sessions.");
       const finished: SelectedSession[] = [];
       const running: string[] = [];
       for (const session of selected.values()) {
@@ -175,24 +184,39 @@ export async function waitForSessions({
     throw new Error(
       `Timed out after ${timeoutMs} ms waiting for ${pending}. Check the selectors or increase --timeout-ms.`,
     );
+  const paths = resultDir && resultPaths(resultDir, result.sessions);
   const sessions = await Promise.all(
-    result.sessions.map(async (session) => {
+    result.sessions.map(async (session, index) => {
+      const path = resultFile || paths?.[index];
       const completedResult = includeResult && session.status === "completed";
       const text = await readLatestTurnText(
         session.id,
-        includeResponse,
-        includeFinalResponse,
+        includeResponse || !!path,
+        includeFinalResponse || !!path,
         completedResult,
       ).catch((error) => {
         // Metadata-only waits still report the outcome if a journal is unreadable.
-        if (includeResponse || includeFinalResponse || completedResult)
+        if (path || includeResponse || includeFinalResponse || completedResult)
           throw error;
-        return { turnNumber: null };
+        return {
+          turnNumber: null,
+          response: undefined,
+          finalResponse: undefined,
+          result: undefined,
+        };
       });
+      const file = path
+        ? await writeResultFile(path, text, !!resultDir)
+        : undefined;
+      const { resultFileError, ...record } = session;
       return {
-        ...session,
-        ...(includeResult ? { result: null } : {}),
-        ...text,
+        ...noResultFile,
+        ...record,
+        ...(file ?? (resultFileError ? { resultFileError } : {})),
+        turnNumber: text.turnNumber,
+        ...(includeResult ? { result: text.result ?? null } : {}),
+        ...(includeResponse ? { response: text.response } : {}),
+        ...(includeFinalResponse ? { finalResponse: text.finalResponse } : {}),
       };
     }),
   );

@@ -525,10 +525,15 @@ test("wait can return the final message independently of the full response", asy
     "mine",
     "--include-final-response",
   ];
-  const only = await runWait(args);
+  const path = join(home, "answer.md");
+  await writeFile(path, "old contents", { mode: 0o644 });
+  const only = await runWait([...args, "--result-file", path]);
   expect(only.code).toBe(0);
   const [session] = JSON.parse(only.out).sessions;
   expect(session.finalResponse).toBe("Done.");
+  expect(session.resultFileSource).toBe("final");
+  expect(await Bun.file(path).text()).toBe("Done.");
+  expect((await Bun.file(path).stat()).mode & 0o777).toBe(0o600);
   expect(session).not.toHaveProperty("response");
   const both = await runWait([...args, "--include-response"]);
   expect(JSON.parse(both.out).sessions[0]).toMatchObject({
@@ -855,4 +860,77 @@ test("conversation steps validate links and rank children by attachment, time an
       { ...attached, targetId: "other" },
     ]),
   ).toBe(parent.id);
+});
+
+test("wait assigns safe distinct result paths to returned sessions with --any", async () => {
+  const unsafe = await completedRequest("../escape", "mine");
+  const collision = await completedRequest(unsafe.toUpperCase(), "mine");
+  const chained = await completedRequest(collision, "mine");
+  const duplicate = await completedRequest("Pair", "mine");
+  const other = await completedRequest("pair", "mine");
+  const group = await completedRequest("cmp.1-codex", "mine");
+  const long = await completedRequest("a".repeat(129), "mine");
+  const ids = [unsafe, collision, chained, duplicate, other, group, long];
+  const pending = await startSession("grok", home, "mine");
+  const dir = join(home, "answers");
+  await mkdir(join(home, "turns"));
+  for (const id of ids) {
+    const events = [
+      { type: "start", number: 1, startedAt: "now", prompt: "p" },
+      { type: "text", number: 1, text: id },
+    ];
+    await writeFile(
+      journalPath(id),
+      events.map((e) => `${JSON.stringify(e)}\n`).join(""),
+    );
+  }
+  const rejected = await runWait([
+    ...ids,
+    pending.id,
+    "--any",
+    "--mine",
+    "--result-file",
+    dir,
+  ]);
+  expect(rejected).toEqual({
+    code: 1,
+    out: "",
+    err: "taube: Use --result-dir with several sessions.\n",
+  });
+  const result = await runWait([
+    ...ids,
+    pending.id,
+    "--any",
+    "--mine",
+    "--result-dir",
+    dir,
+  ]);
+  await pending.finish("completed", 0);
+  expect(result.code, result.err).toBe(0);
+  const entries = JSON.parse(result.out).sessions;
+  expect(entries.length).toBe(ids.length);
+  for (const [i, name] of [
+    unsafe,
+    collision,
+    chained,
+    duplicate,
+    other,
+    "cmp.1-codex",
+    "a".repeat(129),
+  ].entries()) {
+    const path = join(dir, `${name}.md`);
+    expect(entries[i]).toMatchObject({
+      resultFile: path,
+      resultFileSource: "transcript",
+    });
+    expect(await Bun.file(path).text()).toBe(ids[i]);
+    expect((await Bun.file(path).stat()).mode & 0o777).toBe(0o600);
+  }
+  const failure = await runWait([group, "--mine", "--result-file", dir]);
+  expect(failure.code).toBe(1);
+  const [entry] = JSON.parse(failure.out).sessions;
+  expect(entry.resultFile).toBeNull();
+  expect(failure.err).toBe(
+    `taube: could not write result file ${dir}: ${entry.resultFileError}\n`,
+  );
 });

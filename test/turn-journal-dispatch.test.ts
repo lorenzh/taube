@@ -154,7 +154,10 @@ test("interrupt after usage retains the active turn model", async () => {
 test.each(["ids", "cancel ids", "chunk ids"])(
   "history separates messages and preserves final selection (%s)",
   async (followUp) => {
-    const result = dispatch("phases", "json", barrierPeer);
+    const result = dispatch("phases", "json", barrierPeer, [
+      "--result-file",
+      "answer",
+    ]);
     const id = await waitForText("α");
     expect(await readLatestFinalResponse(id)).toBeNull();
     const messageId = await sendTracked(id, followUp);
@@ -209,6 +212,12 @@ test.each(["ids", "cancel ids", "chunk ids"])(
       followUp === "ids" ? second : undefined,
     );
     expect(envelope.finalResponse).toBe(turns[1].finalResponse);
+    expect(envelope.resultFileSource).toBe(
+      followUp === "ids" ? "final" : "transcript",
+    );
+    expect(await Bun.file(envelope.resultFile).text()).toBe(
+      turns[1].finalResponse ?? turns[1].response,
+    );
   },
   12000,
 );
@@ -335,9 +344,18 @@ test.each([
 ] as const)(
   "records the terminal outcome of %s",
   async (prompt, text, status, stopReason) => {
-    const [, out] = await dispatch(prompt);
+    const [, out] = await dispatch(prompt, "json", peer, [
+      "--result-file",
+      "answer",
+    ]);
     const envelope = JSON.parse(out);
-    expect(envelope).toMatchObject({ text, status });
+    expect(envelope).toMatchObject({
+      text,
+      status,
+      resultFile: join(home, "answer"),
+      resultFileSource: "transcript",
+    });
+    expect(await Bun.file(envelope.resultFile).text()).toBe(text);
     const lines = entries(await journalText(envelope.sessionId));
     expect(lines[0]).toMatchObject({ type: "start", number: 1, prompt });
     expect(
@@ -356,13 +374,18 @@ test.each([
 );
 
 test("pre-prompt failure leaves an available empty journal", async () => {
+  await Bun.write(join(home, "answer"), "keep");
   const [code, out, err] = await dispatch("never delivered", "json", peer, [
+    "--result-file",
+    "answer",
     "--model",
     "missing",
   ]);
   expect(code).toBe(1);
   if (!out) throw new Error(err || "CLI exited with empty stdout and stderr");
   expect(await journalText(JSON.parse(out).sessionId)).toBe("");
+  expect(JSON.parse(out).resultFile).toBeNull();
+  expect(await Bun.file(join(home, "answer")).text()).toBe("keep");
 });
 
 test("permission denial during setup discards a follow-up queued before any turn", async () => {

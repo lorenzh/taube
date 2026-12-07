@@ -154,6 +154,8 @@ test("dispatch --output json preserves stdin and returns the raw text and both s
   expect(assistant.dispatcher).toEqual(expect.any(String));
   expect(assistant.sessionId).toEqual(expect.any(String));
   expect(envelope).toEqual({
+    resultFile: null,
+    resultFileSource: null,
     reportedModelSource: "unavailable",
     target: "codex",
     sessionId: assistant.dispatcher,
@@ -202,6 +204,8 @@ test("dispatch --output json reports runtime failures and preserves partial assi
     finishedAt: expect.any(String),
     timing: expect.any(Object),
     status: "interrupted",
+    resultFile: null,
+    resultFileSource: null,
     reportedModelSource: "unavailable",
     exitCode: 130,
     text: "partial",
@@ -230,6 +234,8 @@ test("dispatch --output json reports runtime failures and preserves partial assi
         confirmed: { model: null, effort: null },
       },
       status: "failed",
+      resultFile: null,
+      resultFileSource: null,
       reportedModelSource: "unavailable",
       exitCode: 1,
       text: "",

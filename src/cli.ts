@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { constants } from "node:os";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import manifest from "../package.json" with { type: "json" };
 import {
@@ -16,10 +17,13 @@ const installedAdaptersHelp = "Installed adapters appear in taube surfaces.";
 const fallbackUsage = `[${callerPair}]`;
 const readScopeUsage = `[--dispatcher ID | --mine | --all | ${callerPair}]`;
 const waitOptionsUsage =
-  "[--any] [--exact] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result]";
+  "[--any] [--exact] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result] [--result-file PATH | --result-dir DIR]";
 const permissionModeUsage =
   "[--permission-mode deny|caller] [--allow KIND[:PATTERN]]";
 const flagHelp = {
+  "result-file": "  --result-file PATH  Save the latest turn’s answer to PATH.",
+  "result-dir":
+    "  --result-dir DIR    Save each returned session’s answer in DIR.",
   cwd: "  --cwd DIR       Run the adapter in DIR (default: current directory).",
   prompt:
     "  --prompt TEXT   Use TEXT as the instruction. With no input flag, read stdin to EOF (sessions continue skips terminal input).",
@@ -198,6 +202,8 @@ export const commandHelp: Record<string, HelpEntry> = {
       "include-result",
       "include-response",
       "include-final-response",
+      "result-file",
+      "result-dir",
     ],
     prose: [
       "sessions wait prints a single JSON result after all selected sessions finish by default.",
@@ -330,9 +336,9 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   dispatch: {
     usage: [
-      `  taube dispatch --session ID [--detach] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
-      `  taube dispatch [<target>] --alias NAME [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
-      `  taube dispatch <target> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] ${permissionModeUsage} [--cwd DIR] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
+      `  taube dispatch --session ID [--detach] [--result-file PATH] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
+      `  taube dispatch [<target>] --alias NAME [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
+      `  taube dispatch <target> [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] ${permissionModeUsage} [--cwd DIR] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
     ],
     flags: [
       "cwd",
@@ -342,6 +348,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "session",
       "alias",
       "detach",
+      "result-file",
       "model",
       "effort",
       "allow",
@@ -621,6 +628,7 @@ async function main([command, targetId, ...args]: string[]) {
       alias: { type: "string" },
       cwd: { type: "string" },
       dispatcher: { type: "string" },
+      "result-file": { type: "string" },
       detach: { type: "boolean" },
       "request-id": { type: "string" },
       prompt: { type: "string" },
@@ -660,6 +668,8 @@ async function main([command, targetId, ...args]: string[]) {
     model,
     effort,
   } = settings;
+  const resultFile =
+    settings["result-file"] && resolve(settings["result-file"]);
   const allowances = parseAllowances(settings.allow);
   const permissionMode = parsePermissionMode(settings["permission-mode"]);
   const selectors = tokens.filter(
@@ -722,6 +732,7 @@ async function main([command, targetId, ...args]: string[]) {
         allowances,
         permissionMode,
         requestId,
+        resultFile,
         detachedEntry,
       },
     );
@@ -731,6 +742,7 @@ async function main([command, targetId, ...args]: string[]) {
       `Alias ${alias} does not exist in this caller conversation and project. Supply a target to start it.`,
     );
   const dispatch: DirectOptions = {
+    resultFile,
     cwd,
     model,
     effort,

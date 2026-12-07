@@ -182,7 +182,7 @@ test("source CLI closes its pipes while the worker owns a held turn", async () =
   `,
   );
   const prompt = "  detached private prompt\r\n\n雪\n";
-  const args = [...dispatch, "--request-id", "held"];
+  const args = [...dispatch, "--request-id", "held", "--result-file", "answer"];
   const release = () => writeFile(join(project, "release"), "");
   // Bound failures even if a regressed worker keeps the parent's pipes open.
   const safetyRelease = setTimeout(release, 7000);
@@ -213,7 +213,10 @@ test("source CLI closes its pipes while the worker owns a held turn", async () =
       status: "registered",
       sessionId: expect.any(String),
       requestId: "held",
+      resultFile: join(home, "answer"),
+      resultFileSource: null,
     });
+    expect(await Bun.file(receipt.resultFile).exists()).toBe(false);
     // See the first chunk through the public CLI while the adapter waits.
     const history = ["sessions", "turns", receipt.sessionId];
     let live = await json(history);
@@ -268,6 +271,17 @@ test("source CLI closes its pipes while the worker owns a held turn", async () =
         exitCode: 0,
       },
     ]);
+    expect(sessions[0]).toMatchObject({
+      resultFile: receipt.resultFile,
+      resultFileSource: "transcript",
+    });
+    expect(
+      (await json(["sessions", "list", "--mine"])).sessions[0],
+    ).toMatchObject({
+      resultFile: receipt.resultFile,
+      resultFileSource: "transcript",
+    });
+    expect(await Bun.file(receipt.resultFile).text()).toBe(`α\r\n${prompt}`);
     const { turns } = await json(history);
     expect(turns).toMatchObject([
       { prompt, response: `α\r\n${prompt}`, status: "completed" },
@@ -1383,3 +1397,108 @@ test.skipIf(process.env.TAUBE_TEST_CLAUDE_TUI !== "1").each([
   },
   60000,
 );
+
+test.each(["foreground", "detached"])(
+  "%s result write failure preserves run status",
+  async (mode) => {
+    await adapter(peer);
+    const preload = join(home, "exit.cjs");
+    await writeFile(
+      preload,
+      `if (process.argv[2] === "_dispatch-worker") process.on("exit", code => require("node:fs").writeFileSync("worker-exit", String(code)));`,
+    );
+    const result = await run(
+      [
+        ...(mode === "detached" ? dispatch : foreground),
+        "--output",
+        "json",
+        "--prompt",
+        "hello",
+        "--result-file",
+        "project dir",
+      ],
+      "",
+      { env: { NODE_OPTIONS: `--require "${preload}"` } },
+    );
+    const envelope = JSON.parse(result.out);
+    const detached = mode === "detached";
+    expect(result.code).toBe(detached ? 0 : 1);
+    const [record] = (await json(["sessions", "wait", envelope.sessionId]))
+      .sessions;
+    expect(record).toMatchObject({
+      status: "completed",
+      resultFile: null,
+      resultFileSource: null,
+    });
+    expect(typeof record.resultFileError).toBe("string");
+    expect(
+      (await json(["sessions", "list", "--mine"])).sessions[0].resultFileError,
+    ).toBe(record.resultFileError);
+    if (detached) {
+      for (
+        let i = 0;
+        i < 100 && !(await Bun.file(join(home, "worker-exit")).exists());
+        i++
+      )
+        await delay(20);
+      expect(await Bun.file(join(home, "worker-exit")).text()).toBe("1");
+    } else {
+      expect(result.err).toContain(
+        `taube: could not write result file ${project}: ${record.resultFileError}`,
+      );
+      expect(envelope.resultFileError).toBe(record.resultFileError);
+    }
+  },
+);
+
+test("result file exists at the terminal record publication barrier", async () => {
+  await adapter(peer);
+  const preload = join(home, "barrier.cjs");
+  await writeFile(
+    preload,
+    `
+    const fs = require("node:fs/promises");
+    const rename = fs.rename;
+    fs.rename = async function(from, to) {
+      if (to.endsWith(".json") && to.includes("/sessions/") && JSON.parse(await fs.readFile(from)).session.status === "completed") {
+        await fs.writeFile("at-barrier", "");
+        for (let i = 0; i < 500 && !require("node:fs").existsSync("release"); ++i)
+          await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      return rename(from, to);
+    };
+    require("node:module").syncBuiltinESMExports();
+  `,
+  );
+  const job = run(
+    [
+      ...foreground,
+      "--result-file",
+      "answer",
+      "--prompt",
+      "hello",
+      "--output",
+      "json",
+    ],
+    "",
+    { env: { NODE_OPTIONS: `--require "${preload}"` } },
+  );
+  try {
+    for (
+      let i = 0;
+      i < 250 && !(await Bun.file(join(home, "at-barrier")).exists());
+      i++
+    )
+      await delay(20);
+    expect(await Bun.file(join(home, "at-barrier")).exists()).toBe(true);
+    expect(JSON.parse(await readFile(join(home, "answer"), "utf8")).cwd).toBe(
+      project,
+    );
+    expect(
+      (await json(["sessions", "list", "--mine"])).sessions[0].status,
+    ).toBe("running");
+  } finally {
+    await writeFile(join(home, "release"), "");
+    expect((await job).code).toBe(0);
+  }
+});

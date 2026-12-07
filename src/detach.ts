@@ -65,6 +65,8 @@ export async function dispatchDetached(
       target: target.id,
       dispatcher: options.dispatcher ?? null,
       status: "registered",
+      resultFile: options.resultFile ?? null,
+      resultFileSource: null,
     };
     await new Promise<void>((resolve, reject) => {
       process.stdout.once("error", reject);

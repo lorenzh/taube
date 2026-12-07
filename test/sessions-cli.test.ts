@@ -138,6 +138,8 @@ test("concurrent dispatchers see their own running sessions by default", async (
     ]);
     expect(leftSessions).toEqual([
       {
+        resultFile: null,
+        resultFileSource: null,
         id: expect.any(String),
         acpSessionId: expect.any(String),
         permissionMode: "deny",
