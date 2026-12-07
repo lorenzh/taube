@@ -26,6 +26,16 @@ old automatic version bump.
 
 ## Publishing
 
+GitHub holds the `pull_request` workflow runs on the bot-owned release PR
+until a maintainer approves them. Before merging, approve and run the waiting
+**CI** and **PR title event** runs on the PR. Then wait until
+**Build and test** passes on the release commit together with `CI guard` and
+`Conventional PR title`. The CI run that the release workflow dispatches
+reports `CI guard` but does not add **Build and test** to the PR. A merge
+state of `UNSTABLE` with **Build and test** missing means the runs are not
+approved yet; `gh run list --branch release/next` lists them as
+`action_required`.
+
 Merge the release PR when the notes and required statuses are ready.
 `prepare-patch.yml` packs and smoke-tests the exact release commit and publishes
 the stable version of `@losoft/taube` to `latest`. After any upload, the publish
