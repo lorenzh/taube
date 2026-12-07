@@ -46,6 +46,22 @@ Review the recent changes for bugs. Return findings with file names and line num
 BRIEF
 ```
 
+## Limit concurrent sessions
+
+Set positive integers in the Taube home's `config.json`:
+
+```json
+{"maxSessions":8,"maxSessionsPerTarget":{"claude":4},"queueTimeoutMs":600000}
+```
+
+Omit a limit for unlimited capacity. Per-target limits match the typed ID, target ID or registry ID. Dispatch, resume and continue accept `--queue-timeout-ms MS` to override the configured timeout. Without a timeout a queued session waits indefinitely. A timeout sets failure code `queue_timeout` and exit code 1.
+
+Each limited dispatch registers a queued session. Detached registration returns `status: "registered"` and `queue: {"position":1,"pool":"local"}`. Position is a one-based snapshot. Taube starts sessions in ticket order among targets with available capacity. Foreground dispatch prints a notice to stderr if it has to wait. `startedAt` records registration, `queuedAt` records entry into the queue and `runStartedAt` records admission. `timing.slotWaitMs` measures the wait for capacity.
+
+List queued sessions with `taube sessions list --status queued`. Wait and watch follow them through startup. Stop interrupts a queued session before the adapter starts. Send and compact require a running adapter. A queued message waits for delivery on that adapter and consumes no extra slot.
+
+Taube counts running sessions started before a limit was set. Older versions can start additional adapters without checking limits. A legacy session with unknown ownership is excluded from capacity. If a crashed runner left a startup marker, or its adapter is in another PID namespace, verify the adapter has stopped and use `taube sessions stop ID --force` to release the retained capacity. Prune keeps a terminal session and its lease files while it holds a slot.
+
 ## Send a prompt to an existing conversation
 
 Use a Taube ID from a dispatch receipt or the sessions list, or use a named
@@ -74,7 +90,7 @@ use `dispatch --alias NAME --detach` and collect several with
 `sessions wait --alias A --alias B --include-result`. An alias already names
 the conversation and cannot be combined with `--request-id` on dispatch.
 
-A running adapter returns a queue receipt with `status: "queued"`, even with
+A running adapter returns a queued message receipt with `status: "queued"`, even with
 `--detach`. A queued message has no run record, so omit `--request-id` and use
 `taube sessions wait ID` to collect the run. Check message delivery with
 `sessions turns`. If the queue receipt is lost and delivery is unknown, Taube
@@ -125,7 +141,7 @@ npx @losoft/taube sessions --dispatcher review-42 --status finished
 npx @losoft/taube sessions --all
 ```
 
-A session is `running` until the dispatch ends. The `finished` filter matches `completed`, `failed`, and `interrupted`. You can filter by each of those outcomes separately. Each record includes a Taube `id`, the target and dispatcher, working directory, timestamps, exit code, and the adapter's `acpSessionId` once available. If the owner dies before it saves a result, Taube reports `interrupted` with exit code 130 and `failure.code: "owner_lost"`. The finish time uses the last lease renewal or, if the lease is missing, the time Taube detected the loss. It is always at least the session start time.
+A limited dispatch begins as a queued session. Once admitted, the session is `running` until the dispatch ends. The `finished` filter matches `completed`, `failed`, and `interrupted`. You can filter by each of those outcomes separately. Each record includes a Taube `id`, the target and dispatcher, working directory, timestamps, exit code, and the adapter's `acpSessionId` once available. If the owner dies before it saves a result, Taube reports `interrupted` with exit code 130 and `failure.code: "owner_lost"`. The finish time uses the last lease renewal or, if the lease is missing, the time Taube detected the loss. It is always at least the session start time.
 
 A running dispatch renews its lease every 15 seconds. If Taube can verify that the owner is alive, the session stays running. When process identity is unknown, for example across PID namespaces, a missing lease or a lease older than 90 seconds marks the owner as lost. On a host suspended longer than 90 seconds, a reader in another PID namespace can mark a live session interrupted. Its runner aborts when it wakes and finds the terminal record. A reader that can verify the owner in the same namespace keeps it running. The record lock supports processes and containers on one kernel. Sharing a Taube home between hosts over a network filesystem is unsupported.
 
@@ -244,11 +260,11 @@ To process jobs as they finish, add `--any`.
 taube sessions wait --any --request-id implementation --request-id tests
 ```
 
-The first qualifying snapshot returns all selected terminal jobs in `sessions`, running Taube IDs in `pendingSessionIds`, and scoped request names awaiting registration in `pendingRequestIds`. For the next wait, pass only those pending selectors. A job that already finished will otherwise be returned again.
+The first qualifying snapshot returns all selected terminal jobs in `sessions`, IDs of running and queued sessions in `pendingSessionIds`, and scoped request names awaiting registration in `pendingRequestIds`. For the next wait, pass only those pending selectors. A job that already finished will otherwise be returned again.
 
 In a dispatcher scope, the wait can start before a named job registers. Use `--timeout-ms` to bound the time spent waiting for registration and completion. A wait by session UUID requires an existing session. To wait for the latest run linked to an alias, pass `--alias NAME` instead of or next to `--request-id`, and repeat it for several aliases. The same caller and project rules apply as for dispatch, and an explicit `--dispatcher ID` must match the alias's dispatcher. The wait resolves an alias when it starts, so the alias must already exist. The wait also returns jobs that finished before it started. Read each record’s `status` and `exitCode` for the outcome. Add `--include-response` to receive the last turn’s answer as `response` on each record. Interrupted turns may contain partial text. An empty recorded reply is `""`. A session without a recorded turn returns `null`. Use `sessions turns` for the complete conversation. A detached dispatch prints one JSON receipt with `status: "registered"`, `sessionId`, `requestId`, `target`, and `dispatcher` after the session is registered. For a detached follow-up, it also includes `resumedFromSessionId`, the source run's ID. Inspect its outcome with `sessions wait` and its replies with `sessions turns`. A foreground dispatch writes the answer to its stdout. To send a follow-up to the running implementation job, use `taube sessions send --request-id implementation --prompt 'Include the migration check.'`.
 
-On each update, wait follows the selected ID, request ID or alias to the newest run in its conversation, including retries. If that run is outside the selected scope, use a wider scope or pass `--exact` to stay on the initially resolved run. Wait includes queued turns before reporting completion. Each record gives the returned run’s `id` and the run-local `turnNumber` of its latest recorded turn, or `null` before the first turn. When wait follows a continuation, `followedFrom` gives the original session ID.
+On each update, wait follows the selected ID, request ID or alias to the newest run in its conversation, including retries. If that run is outside the selected scope, use a wider scope or pass `--exact` to stay on the initially resolved run. Wait includes queued messages before reporting completion. Each record gives the returned run’s `id` and the run-local `turnNumber` of its latest recorded turn, or `null` before the first turn. When wait follows a continuation, `followedFrom` gives the original session ID.
 
 Use `--include-result` with either wait mode for a single `result` object containing `text`, `source` and `turnNumber`. A `final` source identifies the final assistant message. A `transcript` source contains the latest completed turn’s streamed response and can include progress messages. Failed or interrupted sessions, missing journals, and unfinished turns return `result: null`.
 
@@ -416,7 +432,7 @@ taube sessions send "$session_id" --prompt-file ./review-notes.txt
 
 If the selected run has finished, `sessions send` prints a next step. Use the printed `sessions resume` command for a completed run or `sessions continue` for a failed or interrupted run. If the record lacks a dispatcher or native ACP session ID, the hint suggests a fresh dispatch to the recorded target. When sending by alias, retry in a moment if you just started a follow-up.
 
-With no input flag, `sessions send` reads stdin. It returns a JSON receipt with `sessionId`, `messageId`, and `status: "queued"` after a current runner accepts the message. Use `sessions turns --request-id NAME --watch` for a named request or `sessions turns --alias NAME --watch` for an alias to follow that ID in `messages`. The status is `queued` before transmission, `delivered` with its `turnNumber` once sent to the adapter, or `discarded` if the runner ends first. If the worker dies during transmission and cannot record the outcome, the message reports `unknown`. A delivered turn carries the same `messageId`. Older running Taube receivers can accept a follow-up but omit `messageId` from the receipt. Read the turn's own status to check whether the adapter completed it. The target receives it on the **same ACP session** when the current turn finishes. Follow-ups run in the order Taube accepts them. A foreground `dispatch` streams the replies in order, separated by a newline. In JSON mode, its `text` field contains the combined replies.
+With no input flag, `sessions send` reads stdin. It returns a JSON receipt with `sessionId`, `messageId`, and `status: "queued"` after a current runner accepts the message. Use `sessions turns --request-id NAME --watch` for a named request or `sessions turns --alias NAME --watch` for an alias to follow that ID in `messages`. A queued message has delivery status `queued` before transmission, `delivered` with its `turnNumber` once sent to the adapter, or `discarded` if the runner ends first. If the worker dies during transmission and cannot record the outcome, the message reports `unknown`. A delivered turn carries the same `messageId`. Older running Taube receivers can accept a follow-up but omit `messageId` from the receipt. Read the turn's own status to check whether the adapter completed it. The target receives it on the **same ACP session** when the current turn finishes. Follow-ups run in the order Taube accepts them. A foreground `dispatch` streams the replies in order, separated by a newline. In JSON mode, its `text` field contains the combined replies.
 
 The queue lives in the dispatch process and accepts up to 16 waiting messages of up to 1 MiB of UTF-8 text each. Local senders connect to the dispatch over loopback using a temporary private endpoint file in the Taube home. Taube keeps message text out of that file. Environments that block local connections can still run one-shot dispatches. A failed or interrupted turn ends the dispatch and discards any waiting messages. Use `sessions watch --once --id` with the Taube ID to check the final outcome. A finished dispatch is closed to further messages.
 
@@ -577,17 +593,17 @@ Prefer a narrow command such as `--allow 'execute:node --test test/api.test.js'`
 
 The request must report an absolute directory inside the session directory. Taube resolves symlinks in both directories before checking containment. If either path cannot be resolved, the command pattern does not match. Claude Bash can omit the directory and supply a timeout or description. In that case Taube assumes the session directory. It cannot verify the shell’s actual directory after an earlier `cd`. Background and sandbox-override inputs prevent a command match.
 
-Taube remembers open tool identities across queued prompts. A completed or failed tool frees its slot. If a new tool needs a slot while 1000 identities are open, only identities already tracked remain eligible for command patterns for the rest of the run. Bare kind allowances still apply.
+Taube remembers open tool identities across queued messages. A completed or failed tool frees its slot. If a new tool needs a slot while 1000 identities are open, only identities already tracked remain eligible for command patterns for the rest of the run. Bare kind allowances still apply.
 
 Accepted kinds are `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `switch_mode` and `other`. A bare kind such as `--allow edit` grants the entire ACP tool kind without a path check. During a prompt, Taube selects the first offered `allow_once` for a match and records the matching allowance in the permission event. All other requests follow the effective permission mode. The adapter’s `--accept-edits` setting grants no Taube allowance.
 
-A new run inherits the source record’s `allowances` list. Supplying any `--allow` options replaces that list for the new run. A queued follow-up can repeat the running session’s list in the same order.
+A new run inherits the source record’s `allowances` list. Supplying any `--allow` options replaces that list for the new run. A queued message can repeat the running session’s list in the same order.
 
 ### Answer a live permission request
 
 If its policy permits delegation of permission decisions, the calling harness can select `--permission-mode caller`. The harness applies that policy to each request and obtains any required user consent. Taube reads no host approval setting. If the summary gives too little detail for a decision, cancel the request.
 
-Taube saves the effective mode as `permissionMode` in each run’s session record. Follow-ups with `dispatch --session`, `dispatch --alias`, `sessions resume`, and `sessions continue` inherit the source run’s mode. Older records without the field default to `deny`. To override the mode for the new run, pass `--permission-mode caller` or `--permission-mode deny`. A prompt queued to a running session uses its current mode, and a conflicting override is rejected.
+Taube saves the effective mode as `permissionMode` in each run’s session record. Follow-ups with `dispatch --session`, `dispatch --alias`, `sessions resume`, and `sessions continue` inherit the source run’s mode. Older records without the field default to `deny`. To override the mode for the new run, pass `--permission-mode caller` or `--permission-mode deny`. A queued message for a running session uses its current mode, and a conflicting override is rejected.
 
 ```sh
 taube dispatch codex --detach --permission-mode caller --prompt "Review the sample project."

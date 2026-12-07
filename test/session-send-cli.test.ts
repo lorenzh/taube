@@ -597,6 +597,7 @@ test.each(["text", "json"] as const)(
           firstOutputAt: expect.any(String),
           permissionWaitMs: 0,
           queueWaitMs: expect.any(Number),
+          slotWaitMs: 0,
         },
         status: "completed",
         reportedModelSource: "unavailable",

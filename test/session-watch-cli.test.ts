@@ -144,7 +144,7 @@ test("watch --once emits the registered terminal session and enforces dispatcher
   }
 }, 25_000);
 
-test.each(["completed", "running"] as const)(
+test.each(["completed", "running", "queued"] as const)(
   "continuous watch --id exits when the session starts %s",
   async (status) => {
     const finishedAt = "2026-01-01T00:00:01.000Z";
@@ -156,6 +156,8 @@ test.each(["completed", "running"] as const)(
       dispatcher: "owner",
       status,
       ...(status === "completed" && { reportedModelSource: "unavailable" }),
+      queuedAt: status === "queued" ? "2026-01-01T00:00:00.000Z" : null,
+      runStartedAt: status === "queued" ? null : "2026-01-01T00:00:00.000Z",
       startedAt: "2026-01-01T00:00:00.000Z",
       finishedAt: status === "completed" ? finishedAt : null,
       exitCode: status === "completed" ? 0 : null,
@@ -172,7 +174,7 @@ test.each(["completed", "running"] as const)(
     const watching = await startCli([...watch, "--id", session.id], "owner");
     const snapshot = { type: "snapshot", sessions: [session] };
     const expected: unknown[] = [snapshot];
-    if (status === "running") {
+    if (status !== "completed") {
       const initial = await waitForOutput(watching, (out) =>
         out.includes("\n"),
       );
@@ -205,7 +207,9 @@ test("continuous watch emits metadata-only changes including the ACP session ID"
     cwd: workspace,
     dispatcher: "owner",
     status: "running",
-    startedAt: new Date().toISOString(),
+    queuedAt: null,
+    runStartedAt: "2026-01-01T00:00:00.000Z",
+    startedAt: "2026-01-01T00:00:00.000Z",
     finishedAt: null,
     exitCode: null,
     contextWindow: { used: 12, size: 256 },
@@ -491,6 +495,8 @@ const saved = {
   target: "codex",
   dispatcher: "owner",
   status: "completed",
+  queuedAt: null,
+  runStartedAt: "2020-01-01T10:00:00.000Z",
   startedAt: "2020-01-01T10:00:00.000Z",
   contextWindow: { used: 0, size: 128 },
   selection: {

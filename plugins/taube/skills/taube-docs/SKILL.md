@@ -21,7 +21,10 @@ Use the paths relative to this file. The guides work without a checkout or an in
 - A **Taube session ID** identifies one run. Listings call it `id`. Receipts and foreground results call it `sessionId`. Use this value for a positional `ID`.
 - A **request ID** is an optional name the caller chose for a job. Pass it with `--request-id NAME` in the original dispatcher scope.
 - An **ACP session ID** (`acpSessionId`) identifies the adapter’s native conversation. Taube reads it from the selected run when loading that conversation.
-- A **dispatcher ID** groups jobs and scopes request IDs. Use `--dispatcher ID` to select that scope. A **caller identity** records the harness and conversation that invoked a dispatch, resume, or continue. A **message ID** identifies one queued follow-up in the turn history.
+- A **dispatcher ID** groups jobs and scopes request IDs. Use `--dispatcher ID` to select that scope. A **caller identity** records the harness and conversation that invoked a dispatch, resume, or continue. A **message ID** identifies one queued message in the turn history.
+
+- A **queued session** waits for an adapter slot. Use `maxSessions` and `maxSessionsPerTarget` to limit parallel sessions. Set `queueTimeoutMs` or pass `--queue-timeout-ms MS` to bound the wait.
+- A **queued message** waits for delivery to an existing running adapter.
 
 Try dispatch, resume, and continue without caller flags. If Taube returns `caller_required` or `caller_ambiguous`, supply the calling harness and its actual conversation ID with `--caller-harness NAME --caller-session-id ID`. Use a stable job ID in automation without conversations. See [caller and dispatcher rules](references/cli.md#identify-the-calling-conversation).
 
@@ -37,6 +40,7 @@ Use the explicit session commands when the caller wants a specific operation.
 
 | Source status | Command | What happens |
 | --- | --- | --- |
+| Queued session | `taube sessions wait ID` or `taube sessions stop ID` | Wait for completion or interrupt before adapter startup. |
 | `running` | `taube sessions send ID --prompt TEXT` | Queues another turn on the same runner. Match the receipt’s `messageId` in `sessions turns ID` to check delivery. |
 | `completed` | `taube sessions resume ID --prompt TEXT` | Loads the native conversation for a new instruction. |
 | `failed`, `interrupted` | `taube sessions continue ID` | Loads the native conversation to check partial work and finish the task. An optional prompt replaces that instruction. |

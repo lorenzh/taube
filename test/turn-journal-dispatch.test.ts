@@ -308,6 +308,7 @@ test.each(["text", "json"])(
     expect(session.timing).toEqual({
       firstOutputAt: turns[0].firstOutputAt,
       permissionWaitMs: 0,
+      slotWaitMs: 0,
       queueWaitMs: Date.parse(turns[1].startedAt) - Date.parse(queued.queuedAt),
     });
     expect(turns[0].firstOutputAt).toBe(

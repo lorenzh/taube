@@ -4,13 +4,13 @@ import { stat } from "node:fs/promises";
 import type { DirectOptions } from "./direct-session.ts";
 import { taubeChildEnv } from "./home.ts";
 import { readPrompt } from "./prompt.ts";
+import type { QueuePosition } from "./session-queue.ts";
 import type { Target } from "./targets.ts";
-
 import type { Worktree } from "./worktree.ts";
 
 type Job = { target: Target; options: DirectOptions };
 type Registration =
-  | { sessionId: string; worktree?: Worktree }
+  | { sessionId: string; queue?: QueuePosition; worktree?: Worktree }
   | { error: string };
 type Peer = ChildProcess | NodeJS.Process;
 
@@ -68,6 +68,7 @@ export async function dispatchDetached(
       throw new Error("Missing session ID from dispatch worker.");
     const receipt = {
       sessionId: registration.sessionId,
+      queue: registration.queue,
       worktree: registration.worktree,
       resumedFromSessionId: options.resume?.sourceId,
       requestId: options.requestId ?? null,
@@ -98,12 +99,20 @@ export async function runDetachedWorker() {
   try {
     const { target, options } = await receive<Job>();
     const { runDirectAcp } = await import("./direct-acp.ts");
-    return await runDirectAcp(target, options, async (sessionId, worktree) => {
-      await send(process, { sessionId, worktree } satisfies Registration);
-      if ((await receive<string>()) !== "start")
-        throw new Error("Dispatch registration was not acknowledged.");
-      if (process.connected) process.disconnect?.();
-    });
+    return await runDirectAcp(
+      target,
+      options,
+      async (sessionId, worktree, queue) => {
+        await send(process, {
+          sessionId,
+          worktree,
+          queue,
+        } satisfies Registration);
+        if ((await receive<string>()) !== "start")
+          throw new Error("Dispatch registration was not acknowledged.");
+        if (process.connected) process.disconnect?.();
+      },
+    );
   } catch (error) {
     if (process.connected)
       await send(process, {

@@ -1,5 +1,6 @@
 import { isAbsolute, relative, sep } from "node:path";
-import { ownerProcessesVisible, type StoredSession } from "./sessions.ts";
+import { holdsSlot } from "./session-queue.ts";
+import { adapterIsGone, isActive, type StoredSession } from "./sessions.ts";
 import {
   changes,
   entries,
@@ -10,7 +11,6 @@ import {
   type Worktree,
   withWorktreeLock,
 } from "./worktree.ts";
-
 export function usesPath(record: StoredSession, path: string) {
   const child = relative(path, record.session.cwd);
   return (
@@ -20,25 +20,9 @@ export function usesPath(record: StoredSession, path: string) {
 }
 export async function active(record: StoredSession) {
   const { session, owner } = record;
-  if (session.status === "running") return true;
+  if (isActive(session.status) || (await holdsSlot(session.id))) return true;
   if (session.failure?.code !== "owner_lost") return false;
-  const adapter = session.adapterProcess;
-  if (adapter === null) return false;
-  if (!adapter || adapter === "starting") return true;
-  if (!(await ownerProcessesVisible(owner))) return true;
-  if (
-    !Number.isSafeInteger(adapter.pid) ||
-    adapter.pid < 1 ||
-    !Number.isSafeInteger(adapter.pgid) ||
-    adapter.pgid < 1
-  )
-    return true;
-  try {
-    process.kill(process.platform === "win32" ? adapter.pid : -adapter.pgid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
-  }
+  return !(await adapterIsGone(owner, session.adapterProcess));
 }
 type Reason = "missing" | "active" | "uncommitted" | "detached" | "commits";
 export type CleanupReport = {
@@ -53,7 +37,7 @@ export type CleanupReport = {
     branch: string;
     reason: "moved" | "checked-out";
   }[];
-  keptSessions?: { sessionId: string; reason: "worktree" }[];
+  keptSessions?: { sessionId: string; reason: "worktree" | "slot" }[];
   selectedWorktrees?: {
     sessionId: string;
     path: string;

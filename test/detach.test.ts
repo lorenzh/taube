@@ -10,6 +10,7 @@ import {
   realpath,
   rm,
   symlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1500,5 +1501,255 @@ test("result file exists at the terminal record publication barrier", async () =
   } finally {
     await writeFile(join(home, "release"), "");
     expect((await job).code).toBe(0);
+  }
+});
+
+test("limited dispatch receipts, FIFO admission, filters, stop and queue timeout", async () => {
+  await adapter(heldPeer);
+  await writeFile(
+    join(home, "config.json"),
+    JSON.stringify({ maxSessions: 2 }),
+  );
+  const start = (...flags: string[]) =>
+    json([...dispatch, "--prompt", "hold", ...flags]);
+  const wait = (id: string) =>
+    json(["sessions", "wait", id, "--timeout-ms", "10000"]);
+  const first = await start(),
+    second = await start();
+  const third = await start("--permission-mode", "caller"),
+    fourth = await start();
+  try {
+    expect(third).toMatchObject({
+      status: "registered",
+      queue: { position: 1, pool: "local" },
+    });
+    expect(fourth.queue.position).toBe(2);
+    const queued = await json(["sessions", "list", "--status", "queued"]);
+    expect(queued.sessions.map((s: { id: string }) => s.id).sort()).toEqual(
+      [third.sessionId, fourth.sessionId].sort(),
+    );
+    expect(
+      (await json(["sessions", "list", "--status", "finished"])).sessions,
+    ).toEqual([]);
+    expect(
+      (await run(["sessions", "wait", third.sessionId, "--timeout-ms", "80"]))
+        .code,
+    ).toBe(1);
+    expect(await readdir(home)).not.toContain("permissions");
+    for (const args of [
+      ["sessions", "send", third.sessionId, "--prompt", "later"],
+      ["sessions", "compact", third.sessionId],
+      ["dispatch", "--session", third.sessionId, "--prompt", "later"],
+    ]) {
+      const result = await run(args);
+      expect(result.code).toBe(1);
+      expect(result.err).toContain(
+        `Next: taube sessions wait ${third.sessionId} or taube sessions stop ${third.sessionId}.`,
+      );
+    }
+    for (const action of ["resume", "continue"])
+      expect(
+        (await run(["sessions", action, third.sessionId, "--prompt", "later"]))
+          .code,
+      ).toBe(1);
+    await json(["sessions", "stop", fourth.sessionId]);
+    expect((await wait(fourth.sessionId)).sessions[0]).toMatchObject({
+      status: "interrupted",
+      exitCode: 130,
+      acpSessionId: null,
+      runStartedAt: null,
+    });
+    const timed = await run([
+      ...foreground,
+      "--queue-timeout-ms",
+      "80",
+      "--prompt",
+      "expire",
+      "--output",
+      "json",
+    ]);
+    expect(timed.code).toBe(1);
+    expect(timed.err).toContain("position 2 in pool local.");
+    const failure = JSON.parse(timed.out);
+    expect(failure).toMatchObject({
+      failure: { code: "queue_timeout" },
+      error: "Queue timeout after 80 ms.",
+    });
+    expect(
+      (await run(["sessions", "send", failure.sessionId, "--prompt", "again"]))
+        .err,
+    ).toContain("Next: taube dispatch codex.");
+    await json(["sessions", "stop", first.sessionId]);
+    await wait(first.sessionId);
+    const deadline = Date.now() + 5000;
+    while (
+      (await json(["sessions", "list", "--status", "queued"])).sessions
+        .length &&
+      Date.now() < deadline
+    )
+      await delay(30);
+    expect(
+      (await json(["sessions", "list", "--status", "running"])).sessions
+        .map((s: { id: string }) => s.id)
+        .sort(),
+    ).toEqual([second.sessionId, third.sessionId].sort());
+  } finally {
+    await writeFile(join(project, "release"), "");
+    await Promise.all([
+      wait(first.sessionId),
+      wait(second.sessionId),
+      wait(third.sessionId),
+      wait(fourth.sessionId),
+    ]);
+  }
+  const instant = await run([...foreground, "--prompt", "immediate"]);
+  expect(instant.code, instant.err).toBe(0);
+  expect(instant.err).not.toContain("queued session");
+});
+
+async function pausedRunner(phase: string) {
+  const result = await run([...dispatch, "--prompt", "hold"], "", {
+    env: {
+      NODE_OPTIONS: `--require="${join(import.meta.dir, "fixtures/slot-barrier.cjs")}"`,
+      TAUBE_TEST_SLOT_PHASE: phase,
+    },
+  });
+  expect(result.code, result.err).toBe(0);
+  const receipt = JSON.parse(result.out);
+  const path = join(home, "sessions", `${receipt.sessionId}.json`);
+  const disk = await Bun.file(path).json();
+  const marker = join(home, `${phase}-${disk.owner.pid}`);
+  const deadline = Date.now() + 5000;
+  while (!(await Bun.file(marker).exists()) && Date.now() < deadline)
+    await delay(15);
+  return {
+    id: receipt.sessionId,
+    path,
+    marker,
+    pid: disk.owner.pid,
+    barrier: await Bun.file(marker).json(),
+  };
+}
+test
+  .skipIf(process.platform !== "linux")
+  .each(["creation", "before", "spawned", "published"])(
+  "slot crash and spawn fence at %s barrier",
+  async (phase) => {
+    await adapter(heldPeer);
+    await writeFile(
+      join(home, "config.json"),
+      JSON.stringify({ maxSessions: 1 }),
+    );
+    const paused = await pausedRunner(phase);
+    const slot = join(home, "slots/local/global/0");
+    const next = () =>
+      run([
+        ...foreground,
+        "--queue-timeout-ms",
+        "80",
+        "--prompt",
+        "next",
+        "--output",
+        "json",
+      ]);
+    try {
+      if (phase === "creation") {
+        expect(await Bun.file(slot).exists()).toBe(false);
+        expect((await Bun.file(paused.barrier.from).json()).sessionId).toBe(
+          paused.id,
+        );
+        process.kill(paused.pid, "SIGKILL");
+      } else if (phase === "spawned") {
+        expect((await Bun.file(slot).json()).adapter).toBe("starting");
+        process.kill(paused.pid, "SIGKILL");
+        expect(JSON.parse((await next()).out).failure.code).toBe(
+          "queue_timeout",
+        );
+        expect((await Bun.file(paused.path).json()).session.failure.code).toBe(
+          "owner_lost",
+        );
+        await json(["sessions", "stop", paused.id, "--force"]);
+      } else {
+        const raw = await Bun.file(paused.path).json();
+        raw.owner.pidNamespace = "foreign";
+        await writeFile(paused.path, JSON.stringify(raw));
+        await utimes(join(home, "leases", paused.id), new Date(0), new Date(0));
+        expect((await json(["sessions", "stop", paused.id])).status).toBe(
+          "interrupted",
+        );
+        if (phase === "published") {
+          expect((await Bun.file(slot).json()).adapter).toEqual(paused.barrier);
+          process.kill(-paused.barrier.pgid, 0);
+          expect(JSON.parse((await next()).out).failure.code).toBe(
+            "queue_timeout",
+          );
+        } else {
+          expect((await Bun.file(slot).json()).adapter).toBe(null);
+        }
+        await writeFile(`${paused.marker}.go`, "");
+        const deadline = Date.now() + 5000;
+        while ((await Bun.file(slot).exists()) && Date.now() < deadline)
+          await delay(25);
+        expect(await Bun.file(slot).exists()).toBe(false);
+        expect((await Bun.file(paused.path).json()).session.acpSessionId).toBe(
+          null,
+        );
+      }
+      await writeFile(join(project, "release"), "");
+      expect((await next()).code).toBe(0);
+    } finally {
+      await writeFile(`${paused.marker}.go`, "");
+      await writeFile(join(project, "release"), "");
+      if (phase === "spawned") {
+        try {
+          process.kill(-paused.barrier.pgid, "SIGKILL");
+        } catch {}
+      }
+    }
+  },
+);
+
+test("two registered detached waiters race for one stale slot", async () => {
+  await adapter(heldPeer);
+  await writeFile(
+    join(home, "config.json"),
+    JSON.stringify({ maxSessions: 1 }),
+  );
+  const a = await pausedRunner("registered"),
+    b = await pausedRunner("registered");
+  const slot = join(home, "slots/local/global/0");
+  try {
+    for (const runner of [a, b])
+      expect((await Bun.file(runner.path).json()).session).toMatchObject({
+        status: "queued",
+        runStartedAt: null,
+      });
+    expect(await Bun.file(slot).exists()).toBe(false);
+    await mkdir(join(home, "slots/local/global"), { recursive: true });
+    await writeFile(
+      slot,
+      JSON.stringify({ sessionId: randomUUID(), owner: {}, adapter: null }),
+    );
+    await Promise.all([a, b].map((r) => writeFile(`${r.marker}.go`, "")));
+    const deadline = Date.now() + 5000;
+    while (
+      !(await Bun.file(a.path).json()).session.acpSessionId &&
+      Date.now() < deadline
+    )
+      await delay(20);
+    expect((await Bun.file(slot).json()).sessionId).toBe(a.id);
+    expect((await Bun.file(b.path).json()).session).toMatchObject({
+      status: "queued",
+      adapterProcess: null,
+    });
+    await json(["sessions", "stop", a.id]);
+    await writeFile(join(project, "release"), "");
+    expect(
+      (await json(["sessions", "wait", b.id, "--timeout-ms", "6000"]))
+        .sessions[0].status,
+    ).toBe("completed");
+  } finally {
+    for (const r of [a, b]) await writeFile(`${r.marker}.go`, "");
+    await writeFile(join(project, "release"), "");
   }
 });

@@ -57,6 +57,12 @@ import {
   writeResultFile,
 } from "./result-file.ts";
 import { type FollowUp, openSessionChannel } from "./session-channel.ts";
+import {
+  enterQueue,
+  type QueuePosition,
+  QueueTimeout,
+  sessionLimits,
+} from "./session-queue.ts";
 import { initialSelection, type Selection, startSession } from "./sessions.ts";
 import type { Target } from "./targets.ts";
 import { readLatestTurnText } from "./turn-history.ts";
@@ -153,7 +159,11 @@ async function rememberAuth(target: Target, authenticated: boolean) {
 export async function runDirectAcp(
   target: Target,
   options: DirectOptions,
-  onRegistered?: (sessionId: string, worktree?: Worktree) => Promise<void>,
+  onRegistered?: (
+    sessionId: string,
+    worktree?: Worktree,
+    queue?: QueuePosition,
+  ) => Promise<void>,
 ): Promise<number> {
   const controller = new AbortController();
   const requestedStop = new Error("Interrupted by session stop request.");
@@ -178,6 +188,8 @@ export async function runDirectAcp(
   let record: SessionHandle | undefined;
   let journal: TurnJournal | undefined;
   let resumeLock: { close(): void } | undefined;
+  let queue: Awaited<ReturnType<typeof enterQueue>> | undefined;
+  let admitted = false;
   let registered = false;
   const chunks: string[] | undefined =
     options.output === "json" ? [] : undefined;
@@ -199,6 +211,7 @@ export async function runDirectAcp(
           `taube: update ${target.registryId}: ${(error as Error).message}`,
         ),
       );
+    const limits = await sessionLimits(target, options.queueTimeoutMs);
     const id = randomUUID();
     try {
       channel = await openSessionChannel(id, async (request, messageId) => {
@@ -210,6 +223,7 @@ export async function runDirectAcp(
           controller.abort(requestedStop);
           return true;
         }
+        if (queue && !admitted) return false;
         return followUps.accept(request, messageId, writer);
       });
     } catch {
@@ -268,6 +282,7 @@ export async function runDirectAcp(
         options.dispatcher ?? null,
         id,
         {
+          queued: !!limits,
           worktree: tree,
           launcher: adapter.launcher,
           targetId: target.registryId,
@@ -297,6 +312,36 @@ export async function runDirectAcp(
         )
       : await register();
     record = handle;
+    if (limits)
+      queue = await enterQueue(
+        id,
+        handle.owner,
+        limits,
+        options.reservedQueueSeq,
+      );
+    journal = await openTurnJournal(id);
+    journalReady.resolve(journal);
+    if (onRegistered) {
+      controller.signal.throwIfAborted();
+      await onRegistered(id, record.worktree, queue?.position);
+      registered = true;
+    }
+    if (queue) {
+      const { position } = queue.position;
+      await queue.wait(
+        controller.signal,
+        onRegistered
+          ? undefined
+          : () =>
+              console.error(
+                `taube: queued session ${id}, position ${position} in pool local.`,
+              ),
+      );
+      controller.signal.throwIfAborted();
+      await handle.admitted();
+      controller.signal.throwIfAborted();
+    }
+    admitted = true;
     if (permissions)
       permissionChannel = await openPermissionChannel(
         id,
@@ -304,13 +349,6 @@ export async function runDirectAcp(
         options.dispatcher ?? null,
         permissions,
       );
-    journal = await openTurnJournal(id);
-    journalReady.resolve(journal);
-    if (onRegistered) {
-      controller.signal.throwIfAborted();
-      await onRegistered(id, record.worktree);
-      registered = true;
-    }
     outcome = await runAdapter(
       target,
       adapter,
@@ -323,13 +361,19 @@ export async function runDirectAcp(
       journal,
       options,
       !onRegistered,
+      queue,
       permissions,
     );
   } catch (error) {
     outcome = {
       status: "failed",
       exitCode: 1,
-      failure: error instanceof ModeError ? error.failure : undefined,
+      failure:
+        error instanceof QueueTimeout
+          ? { code: "queue_timeout" }
+          : error instanceof ModeError
+            ? error.failure
+            : undefined,
       error:
         (error instanceof Error ? error.message : String(error)) ||
         "Dispatch failed.",
@@ -436,6 +480,7 @@ export async function runDirectAcp(
       );
   } finally {
     resumeLock?.close();
+    await queue?.close();
     for (const signal of signals) process.off(signal, onSignal);
   }
   return outcome.exitCode;
@@ -457,17 +502,49 @@ async function runAdapter(
     allowances = [],
   }: Pick<DirectOptions, "acceptEdits" | "resume" | "allowances">,
   foreground: boolean,
+  queue: Awaited<ReturnType<typeof enterQueue>> | undefined,
   permissions?: CallerPermissions,
 ): Promise<Outcome> {
   signal.throwIfAborted();
   await record.adapterProcess("starting");
   signal.throwIfAborted();
-  const { child, finishStderr } = spawnAdapter(adapter, cwd, {
-    ...adapter.env,
-    TAUBE_DISPATCHER: record.id,
-    ...(process.platform === "linux" && { TAUBE_PROCESS_OWNER: record.id }),
-    TAUBE_INHERITED_CALLER_SIGNALS: adapterCallerBaseline(adapter.env),
-  });
+  const { promise: failed, reject: fail } = Promise.withResolvers<never>();
+  void failed.catch(() => {});
+  function launch() {
+    const spawned = spawnAdapter(adapter, cwd, {
+      ...adapter.env,
+      TAUBE_DISPATCHER: record.id,
+      ...(process.platform === "linux" && { TAUBE_PROCESS_OWNER: record.id }),
+      TAUBE_INHERITED_CALLER_SIGNALS: adapterCallerBaseline(adapter.env),
+    });
+    const { child } = spawned;
+    const exited = new Promise<void>((done) => {
+      child.once("exit", () => done());
+      child.once("error", (error) => {
+        fail(error);
+        done();
+      });
+    });
+    return { ...spawned, exited };
+  }
+  let spawned: ReturnType<typeof launch> | undefined;
+  try {
+    await record.checkedWrite(async () => {
+      await queue?.mark("starting");
+      signal.throwIfAborted();
+      spawned = launch();
+      const pid = spawned.child.pid;
+      await queue?.mark(pid ? { pid, pgid: pid } : null);
+    });
+  } catch (error) {
+    if (spawned) await stopAdapter(spawned.child, spawned.exited, record.id);
+    throw error;
+  }
+  if (!spawned) {
+    signal.throwIfAborted();
+    throw new Error("Session fenced before adapter startup.");
+  }
+  const { child, finishStderr, exited } = spawned;
   if (
     target.registryId &&
     ["managed", "registry-install", "npx"].includes(adapter.source)
@@ -480,19 +557,11 @@ async function runAdapter(
       },
     );
   }
-  const { promise: failed, reject: fail } = Promise.withResolvers<never>();
   const adapterTransportErrors = new WeakSet<Error>();
   const failTransport = (error: Error) => {
     adapterTransportErrors.add(error);
     fail(error);
   };
-  const exited = new Promise<void>((done) => {
-    child.once("exit", () => done());
-    child.once("error", (error) => {
-      fail(error);
-      done();
-    });
-  });
   let sessionId: string | undefined;
   // session/new can advertise commands before we know which session it opened.
   const earlyCompact = new Set<string>();
@@ -926,7 +995,8 @@ async function runAdapter(
         new Error("The adapter exited before completing the ACP exchange."),
       );
   };
-  child.once("exit", onExit);
+  if (child.exitCode !== null || child.signalCode !== null) void onExit();
+  else child.once("exit", onExit);
 
   const acp = new GenericAcpClient(agent);
   const run = async () => {

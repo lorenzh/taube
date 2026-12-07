@@ -66,9 +66,11 @@ const flagHelp = {
   "request-id":
     "  --request-id NAME  Identify a dispatch by a caller-chosen name unique to its dispatcher. Repeat with sessions wait.",
   once: "  --once           Wait for one matching status event, print it, then exit.",
-  any: "  --any            Return as soon as any selected session finishes. Include all finished selections, pendingSessionIds for running sessions and pendingRequestIds for requests awaiting registration.",
+  any: "  --any            Return as soon as any selected session finishes. Include all finished selections, pendingSessionIds for running and queued sessions and pendingRequestIds for requests awaiting registration.",
   exact:
     "  --exact            Wait for the resolved run without following continuations.",
+  "queue-timeout-ms":
+    "  --queue-timeout-ms MS  Limit the time a queued session waits for a slot.",
   "timeout-ms":
     "  --timeout-ms MS    Limit the wait for session registration and completion.",
   "include-result":
@@ -78,11 +80,11 @@ const flagHelp = {
   "include-final-response":
     "  --include-final-response  Add the final assistant message as finalResponse, or null when unavailable.",
   status:
-    "  --status STATUS  Filter by running, finished, completed, failed or interrupted.",
+    "  --status STATUS  Select queued sessions with --status queued, or filter by running, finished, completed, failed or interrupted.",
   "older-than":
     "  --older-than Nd  Select sessions finished more than N whole 24-hour days ago (N > 0).",
   force:
-    "  --force          Close a legacy session with unknown ownership if its runner cannot be reached.",
+    "  --force          Release slots held by a terminal session. Close an unreachable legacy session with unknown ownership.",
   apply:
     "  --apply          Delete the sessions selected by prune. Omit to preview.",
   version: "  -V, --version    Print the installed Taube version.",
@@ -291,13 +293,14 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   "sessions resume": {
     usage: [
-      `  taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}`,
+      `  taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}`,
     ],
     flags: [
       "request-id",
       "prompt",
       "prompt-file",
       "output",
+      "queue-timeout-ms",
       "permission-mode",
       "allow",
       "dispatcher",
@@ -308,13 +311,14 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   "sessions continue": {
     usage: [
-      `  taube sessions continue (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}`,
+      `  taube sessions continue (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}`,
     ],
     flags: [
       "request-id",
       "prompt",
       "prompt-file",
       "output",
+      "queue-timeout-ms",
       "permission-mode",
       "allow",
       "dispatcher",
@@ -353,9 +357,9 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   dispatch: {
     usage: [
-      `  taube dispatch --session ID [--detach] [--result-file PATH] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
-      `  taube dispatch [<target>] --alias NAME [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
-      `  taube dispatch <target> [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
+      `  taube dispatch --session ID [--detach] [--result-file PATH] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
+      `  taube dispatch [<target>] --alias NAME [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
+      `  taube dispatch <target> [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
     ],
     flags: [
       "cwd",
@@ -369,6 +373,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "model",
       "effort",
       "allow",
+      "queue-timeout-ms",
       "permission-mode",
       "worktree",
       "worktree-base",
@@ -632,6 +637,7 @@ async function main([command, targetId, ...args]: string[]) {
   } = await import("./session-cli.ts");
   const { parseAllowances, parsePermissionMode, permissionModeOptions } =
     await import("./permission.ts");
+  const { queueTimeout } = await import("./session-queue.ts");
   const { promptSource } = await import("./prompt.ts");
   const targetArg = targetId?.startsWith("-") ? undefined : targetId;
   const target = await findTarget(targetArg, { required: true });
@@ -645,6 +651,7 @@ async function main([command, targetId, ...args]: string[]) {
     options: {
       ...callerOptions,
       worktree: { type: "string" },
+      "queue-timeout-ms": { type: "string" },
       "worktree-base": { type: "string" },
       session: { type: "string" },
       alias: { type: "string" },
@@ -697,6 +704,7 @@ async function main([command, targetId, ...args]: string[]) {
     throw new Error("--worktree-base requires --worktree.");
   const resultFile =
     settings["result-file"] && resolve(settings["result-file"]);
+  const queueTimeoutMs = queueTimeout(settings["queue-timeout-ms"]);
   const allowances = parseAllowances(settings.allow);
   const permissionMode = parsePermissionMode(settings["permission-mode"]);
   const selectors = tokens.filter(
@@ -757,6 +765,7 @@ async function main([command, targetId, ...args]: string[]) {
       provenance,
       {
         target,
+        queueTimeoutMs,
         byAlias: known !== undefined,
         allowances,
         permissionMode,
@@ -772,6 +781,7 @@ async function main([command, targetId, ...args]: string[]) {
     );
   const dispatch: DirectOptions = {
     resultFile,
+    queueTimeoutMs,
     worktree: settings.worktree,
     worktreeBase: settings["worktree-base"],
     cwd,

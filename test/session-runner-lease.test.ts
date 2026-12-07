@@ -49,25 +49,31 @@ test("registration creates the lease before publishing the running record", asyn
   }
 });
 
-test("a running session renews its lease every 15 seconds without fencing", async () => {
-  const onFenced = mock(() => {});
-  const timer = spyOn(globalThis, "setInterval");
-  try {
-    const handle = await startSession("grok", ".", null, undefined, {
-      onFenced,
-    });
-    const [tick, interval] = timer.mock.lastCall ?? [];
-    expect(interval).toBe(15_000);
-    const lease = leasePath(handle.id);
-    await fs.utimes(lease, new Date(0), new Date(0));
-    await (tick as () => Promise<void>)();
-    expect((await fs.stat(lease)).mtimeMs).toBeGreaterThan(Date.now() - 90_000);
-    expect(onFenced).not.toHaveBeenCalled();
-    await handle.finish("completed", 0);
-  } finally {
-    timer.mockRestore();
-  }
-});
+test.each([false, true])(
+  "session renews its lease every 15 seconds without fencing (queued=%s)",
+  async (queued) => {
+    const onFenced = mock(() => {});
+    const timer = spyOn(globalThis, "setInterval");
+    try {
+      const handle = await startSession("grok", ".", null, undefined, {
+        queued,
+        onFenced,
+      });
+      const [tick, interval] = timer.mock.lastCall ?? [];
+      expect(interval).toBe(15_000);
+      const lease = leasePath(handle.id);
+      await fs.utimes(lease, new Date(0), new Date(0));
+      await (tick as () => Promise<void>)();
+      expect((await fs.stat(lease)).mtimeMs).toBeGreaterThan(
+        Date.now() - 90_000,
+      );
+      expect(onFenced).not.toHaveBeenCalled();
+      await handle.finish("completed", 0);
+    } finally {
+      timer.mockRestore();
+    }
+  },
+);
 
 test("an owner_lost commit fences a delayed runner write and all following snapshots", async () => {
   const onFenced = mock(() => {});

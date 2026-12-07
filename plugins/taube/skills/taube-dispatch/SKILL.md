@@ -61,7 +61,7 @@ If the shell tool yields a command session for a still-running waiter, resume th
 
 If `sessions wait` may outlast the harness's foreground limit (for example, 10 minutes), run it as a background job with a long harness timeout. Collect output from that same job and keep only one active waiter per request.
 
-Use `sessions send --request-id NAME` for a targeted follow-up and `sessions turns --request-id NAME` for earlier turns. Match a follow-up receipt's `messageId` to its turn, or check `messages` for queued or discarded delivery. Later turns respect model and effort changes made in the conversation. Report the latest adapter selection from `selection.confirmed`. When present, `reportedModel` identifies the concrete model reported for the turn.
+Use `sessions send --request-id NAME` for a targeted follow-up and `sessions turns --request-id NAME` for earlier turns. Match a follow-up receipt's `messageId` to its turn, or check `messages` for queued messages or discarded messages. Later turns respect model and effort changes made in the conversation. Report the latest adapter selection from `selection.confirmed`. When present, `reportedModel` identifies the concrete model reported for the turn.
 
 Done when the foreground dispatch returns, the detached wait has started, or Taube reports a dispatch error. Registration alone suffices only for an explicitly start-only request.
 
@@ -89,7 +89,7 @@ By default, Taube cancels unmatched ACP permission requests. If the calling harn
 
 For a failed or interrupted run with an ACP ID, use `taube sessions continue ID --output json` in the same dispatcher scope. You can also select the source with `--request-id NAME`. At a terminal or with blank stdin, the agent checks partial work before continuing the original task. Supply a different instruction with `--prompt TEXT`, `--prompt-file FILE`, or piped text. Save the new Taube ID from the result. If the adapter cannot load the session, report the error.
 
-When a running session needs context space, use `taube sessions compact ID`. Check the queued turn and the next reported `contextWindow` for its outcome. To clean up old local history, preview `taube sessions prune --older-than 30d` in the requested dispatcher scope. Add `--apply` when the user has authorized removal.
+When a running session needs context space, use `taube sessions compact ID`. Check the queued message and the next reported `contextWindow` for its outcome. To clean up old local history, preview `taube sessions prune --older-than 30d` in the requested dispatcher scope. Add `--apply` when the user has authorized removal.
 
 Use `taube sessions wait ID --include-result` to collect the result. For live metadata, run the continuous `taube sessions watch --id ID` in the same dispatcher scope. It streams updates including `acpSessionId` and `permissionPending` and exits when that run finishes.
 

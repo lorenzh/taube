@@ -33,7 +33,19 @@ import { leasePath, withSessionLock } from "./session-lease.ts";
 
 import type { Worktree } from "./worktree.ts";
 
-type FinishedStatus = "completed" | "failed" | "interrupted";
+export type FinishedStatus = "completed" | "failed" | "interrupted";
+
+export type SessionStatus = FinishedStatus | "queued" | "running";
+export function isActive(
+  status: SessionStatus,
+): status is "queued" | "running" {
+  return status === "running" || status === "queued";
+}
+export function isTerminal(status: SessionStatus): status is FinishedStatus {
+  return (
+    status === "completed" || status === "failed" || status === "interrupted"
+  );
+}
 
 // Node's VT stripper can leave OSC payloads that contain spaces.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: Match OSC and its BEL or ST terminators.
@@ -92,11 +104,14 @@ export interface SessionRecord
   launcher?: SessionLauncher;
   cwd: string;
   dispatcher: string | null;
-  status: "running" | FinishedStatus;
+  status: SessionStatus;
+  queuedAt?: string | null;
+  runStartedAt?: string | null;
   timing?: {
     firstOutputAt: string | null;
     permissionWaitMs: number;
     queueWaitMs: number;
+    slotWaitMs?: number;
   };
   startedAt: string;
   finishedAt: string | null;
@@ -190,7 +205,7 @@ export function matchesStatus(session: SessionRecord, status?: string) {
   return (
     status === undefined ||
     (status === "finished"
-      ? session.status !== "running"
+      ? isTerminal(session.status)
       : session.status === status)
   );
 }
@@ -242,14 +257,46 @@ export async function currentOwner(): Promise<Owner> {
   return { pid, identity: null };
 }
 
-export async function ownerProcessesVisible(owner: Owner | undefined) {
+async function ownerProcessesVisible(
+  owner: Owner | undefined,
+  sameBoot: boolean,
+) {
   if (process.platform !== "linux") return true;
   const view = await linuxProcessView();
   return (
     !!view &&
     owner?.pidNamespace === view.pidNamespace &&
-    owner.identity?.split(":")[0] === view.boot
+    (!sameBoot || owner.identity?.split(":")[0] === view.boot)
   );
+}
+
+// A terminal record fences its runner. A spawned adapter may still own a
+// separate process group, so reclamation also needs evidence that it is gone.
+export async function adapterIsGone(
+  owner: StoredSession["owner"],
+  adapter: SessionRecord["adapterProcess"],
+  sameBoot = true,
+) {
+  if (adapter === null) return true;
+  if (
+    !adapter ||
+    adapter === "starting" ||
+    !(await ownerProcessesVisible(owner, sameBoot))
+  )
+    return false;
+  if (
+    !Number.isSafeInteger(adapter.pid) ||
+    adapter.pid < 1 ||
+    !Number.isSafeInteger(adapter.pgid) ||
+    adapter.pgid < 1
+  )
+    return false;
+  try {
+    process.kill(process.platform === "win32" ? adapter.pid : -adapter.pgid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
 }
 
 export async function ownerState(
@@ -300,7 +347,11 @@ export async function ownerIsDead(owner: Owner | undefined) {
   return (await ownerState(owner)) === "dead";
 }
 
-async function save(path: string, value: StoredSession, publish = rename) {
+export async function publishJson(
+  path: string,
+  value: unknown,
+  publish = rename,
+) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     await writeFile(temporary, JSON.stringify(value), {
@@ -331,9 +382,11 @@ export async function startSession(
     dispatcherCwd,
     dispatcherProject,
     worktree,
+    queued = false,
     onFenced,
   }: Partial<DispatcherLocation> & {
     worktree?: Worktree;
+    queued?: boolean;
     onFenced?: () => void;
     caller?: Caller;
     targetId?: string;
@@ -360,7 +413,9 @@ export async function startSession(
     firstOutputAt: null,
     permissionWaitMs: 0,
     queueWaitMs: 0,
+    slotWaitMs: 0,
   };
+  const startedAt = new Date().toISOString();
   let session: SessionRecord = {
     worktree,
     adapterProcess: null,
@@ -382,9 +437,11 @@ export async function startSession(
     caller,
     dispatcherCwd,
     dispatcherProject,
-    status: "running",
+    status: queued ? "queued" : "running",
+    queuedAt: queued ? startedAt : null,
+    runStartedAt: queued ? null : startedAt,
     timing: initialTiming,
-    startedAt: new Date().toISOString(),
+    startedAt,
     finishedAt: null,
     exitCode: null,
   };
@@ -399,7 +456,7 @@ export async function startSession(
       async () => {
         await writeFile(lease, "", { mode: 0o600, flag: "wx" });
         try {
-          await save(
+          await publishJson(
             path,
             { session, owner },
             requestId === undefined ? rename : link,
@@ -443,10 +500,7 @@ export async function startSession(
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
           }
-          if (
-            current?.session.id !== id ||
-            current.session.status !== "running"
-          ) {
+          if (current?.session.id !== id || !isActive(current.session.status)) {
             return false;
           }
           await operation();
@@ -466,7 +520,7 @@ export async function startSession(
   }
   let renewing = false;
   const heartbeat = setInterval(async () => {
-    if (renewing || session.status !== "running") return;
+    if (renewing || isTerminal(session.status)) return;
     renewing = true;
     try {
       await checkedWrite(() => {
@@ -483,8 +537,8 @@ export async function startSession(
     session = { ...session, ...changes };
     const snapshot = { owner, session };
     return checkedWrite(async () => {
-      await save(path, snapshot);
-      if (snapshot.session.status !== "running") {
+      await publishJson(path, snapshot);
+      if (isTerminal(snapshot.session.status)) {
         close();
         await rm(lease, { force: true });
       }
@@ -503,6 +557,19 @@ export async function startSession(
   }
   return {
     id,
+    owner,
+    checkedWrite,
+    admitted() {
+      const now = new Date();
+      return update({
+        status: "running",
+        runStartedAt: now.toISOString(),
+        timing: {
+          ...initialTiming,
+          slotWaitMs: Math.max(0, now.getTime() - Date.parse(startedAt)),
+        },
+      });
+    },
     get worktree() {
       return session.worktree;
     },
@@ -615,14 +682,14 @@ export async function startSession(
     setPermissionPending(pending: boolean) {
       const permissionPending = pending ? true : undefined;
       if (
-        session.status === "running" &&
+        isActive(session.status) &&
         session.permissionPending !== permissionPending
       )
         return update({ permissionPending });
     },
     reportContextWindow({ used, size }: ContextWindow) {
       if (
-        session.status !== "running" ||
+        isTerminal(session.status) ||
         !Number.isSafeInteger(used) ||
         used < 0 ||
         !Number.isSafeInteger(size) ||
@@ -658,6 +725,12 @@ export async function startSession(
             ).toWellFormed() || `Dispatch ${status}.`;
       return update({
         status,
+        ...(session.status === "queued" && {
+          timing: {
+            ...initialTiming,
+            slotWaitMs: Math.max(0, Date.now() - Date.parse(startedAt)),
+          },
+        }),
         exitCode,
         reportedModelSource: details.reportedModel ? "adapter" : "unavailable",
         ...details,
@@ -686,7 +759,7 @@ export async function deriveOrphan(
   { session, owner }: StoredSession,
   forceLegacy = false,
 ): Promise<SessionRecord | undefined> {
-  if (session.status !== "running") return;
+  if (isTerminal(session.status)) return;
   const state = await ownerState(owner);
   if (state === "alive") return;
   let mtime: number | undefined;
@@ -719,6 +792,10 @@ export async function deriveOrphan(
 }
 
 function applyReadDefaults(session: SessionRecord) {
+  session.queuedAt ??= null;
+  if (session.runStartedAt === undefined)
+    session.runStartedAt = session.startedAt;
+  if (session.timing) session.timing.slotWaitMs ??= 0;
   session.selection ??= initialSelection();
   if (["completed", "failed", "interrupted"].includes(session.status))
     session.reportedModelSource ??= session.reportedModel
@@ -756,7 +833,8 @@ export async function persistOrphan(
     if (record.session.id !== selectedId) return;
     applyReadDefaults(record.session);
     const orphan = await deriveOrphan(record, forceLegacy && write);
-    if (orphan && write) await save(path, { ...record, session: orphan });
+    if (orphan && write)
+      await publishJson(path, { ...record, session: orphan });
     return orphan ?? record.session;
   }
   const locked = await withSessionLock(
