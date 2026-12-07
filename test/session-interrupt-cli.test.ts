@@ -208,6 +208,12 @@ test("an interrupt cancels the running turn and continues the same run with the 
     number: 1,
     status: "interrupted",
     stopReason: "cancelled",
+  });
+  // The link follows the end and precedes the replacement's start.
+  const link = entries.findIndex((entry) => entry.type === "redirect");
+  expect(entries[link]).toEqual({
+    type: "redirect",
+    number: 1,
     interruptedBy: {
       messageId: receipt.messageId,
       dispatcher: "lead",
@@ -216,6 +222,10 @@ test("an interrupt cancels the running turn and continues the same run with the 
       outcome: "redirected",
     },
   });
+  expect(link).toBeGreaterThan(entries.indexOf(ends[0]));
+  expect(
+    entries.findIndex((entry) => entry.type === "start" && entry.number === 2),
+  ).toBeGreaterThan(link);
   const starts = entries.filter((entry) => entry.type === "start");
   expect(starts.map((entry) => [entry.number, entry.messageId])).toEqual([
     [1, undefined],
@@ -239,7 +249,7 @@ test("an interrupt cancels the running turn and continues the same run with the 
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line));
-  const end = stream.findIndex(
+  const end = stream.findLastIndex(
     (delta) => delta.type === "turn_end" && delta.turn === 1,
   );
   expect(stream[end].interruptedBy).toMatchObject({
@@ -644,36 +654,157 @@ test("interrupt usage, selection and state errors are one JSON line", async () =
   expect(exact.sessions[0].result).toBeUndefined();
 }, 60_000);
 
-test("an adapter lost during the handoff leaves no redirected turn and keeps the backlog", async () => {
-  const exiting = resolve(
-    import.meta.dir,
-    "../fixtures/interrupt-exit-agent.ts",
-  );
+const handoffAgent = resolve(
+  import.meta.dir,
+  "../fixtures/interrupt-exit-agent.ts",
+);
+
+async function useHandoffAgent(...args: string[]) {
   await writeFile(
     join(workspace, ".acpxrc.json"),
     JSON.stringify({
-      agents: { codex: { argv: [process.execPath, exiting] } },
+      agents: {
+        codex: { argv: [process.execPath, handoffAgent, ...args] },
+      },
     }),
   );
+}
+
+test.each([
+  ["exit", ["not_running", "outcome_unknown"]],
+  // A session-wide update does not show that the adapter took the prompt.
+  ["usage", ["outcome_unknown"]],
+])(
+  "an adapter lost during the handoff (%s) leaves a plain interrupted turn and keeps the backlog",
+  async (mode, codes) => {
+    await useHandoffAgent(mode);
+    const { running, id } = await dispatch("work");
+    const backlog = await json(["sessions", "send", id, "--prompt", "queued"]);
+    const sent = await interrupt(id, "next", "--discard-queued");
+    expect(sent.status).toBe(1);
+    expect(codes).toContain(JSON.parse(sent.out).code);
+    expect((await running.done).status).not.toBe(0);
+    const entries = await journal(id);
+    expect(entries.filter((entry) => entry.type === "start")).toHaveLength(1);
+    expect(entries.some((entry) => entry.type === "redirect")).toBe(false);
+    const end = entries.find((entry) => entry.type === "end");
+    expect(end).toMatchObject({
+      number: 1,
+      status: "interrupted",
+      stopReason: "cancelled",
+    });
+    expect(end.interruptedBy).toBeUndefined();
+    expect(
+      entries.some(
+        (entry) =>
+          entry.type === "discarded" && entry.messageId === backlog.messageId,
+      ),
+    ).toBe(false);
+    expect((await record(id)).interrupted).toBeUndefined();
+  },
+  60_000,
+);
+
+test("a silent replacement ends the cancelled turn at once and releases the reservation", async () => {
+  const gate = join(home, "gate");
+  await useHandoffAgent("silent", gate);
   const { running, id } = await dispatch("work");
-  const backlog = await json(["sessions", "send", id, "--prompt", "queued"]);
-  const sent = await interrupt(id, "next", "--discard-queued");
+  const first = start([
+    "sessions",
+    "send",
+    id,
+    "--interrupt",
+    "--interrupt-timeout-ms",
+    "1000",
+    "--prompt",
+    "next",
+  ]);
+  await waitFor(
+    async () => (await Bun.file(`${gate}-read`).exists()) || undefined,
+  );
+  const exact = await run([
+    "sessions",
+    "wait",
+    id,
+    "--exact-turn",
+    "1",
+    "--timeout-ms",
+    "2000",
+  ]);
+  expect(exact.status, exact.err).toBe(0);
+  expect(JSON.parse(exact.out).sessions[0]).toMatchObject({
+    status: "running",
+    exactTurn: { number: 1, status: "interrupted", stopReason: "cancelled" },
+  });
+  // The unconfirmed handoff ends after its bound and frees the reservation.
+  const sent = await first.done;
   expect(sent.status).toBe(1);
-  const reply = JSON.parse(sent.out);
-  expect(["not_running", "outcome_unknown"]).toContain(reply.code);
-  expect((await running.done).status).not.toBe(0);
-  const entries = await journal(id);
-  expect(entries.filter((entry) => entry.type === "start")).toHaveLength(1);
-  const end = entries.find((entry) => entry.type === "end");
-  expect(end).toMatchObject({ number: 1, status: expect.any(String) });
-  expect(end.interruptedBy).toBeUndefined();
-  expect(
-    entries.some(
-      (entry) =>
-        entry.type === "discarded" && entry.messageId === backlog.messageId,
-    ),
-  ).toBe(false);
-  expect((await record(id)).interrupted).toBeUndefined();
+  expect(JSON.parse(sent.out)).toMatchObject({ code: "outcome_unknown" });
+  const second = await interrupt(id, "again");
+  expect(second.status, second.out).toBe(0);
+  expect(JSON.parse(second.out)).toMatchObject({ status: "queued" });
+
+  await writeFile(gate, "");
+  expect((await running.done).status).toBe(0);
+  const turns = (await json(["sessions", "turns", id])).turns;
+  expect(turns.map((turn: { prompt: string }) => turn.prompt)).toEqual([
+    "work",
+    `${note}next`,
+    "again",
+  ]);
+  expect(turns[0].interruptedBy).toMatchObject({
+    messageId: turns[1].messageId,
+    outcome: "redirected",
+  });
+  expect(turns[0].finishedAt <= turns[1].startedAt).toBe(true);
+}, 60_000);
+
+test("the cancelled turn keeps its reported model", async () => {
+  await useHandoffAgent("model");
+  const { running, id } = await dispatch("work");
+  expect((await interrupt(id, "next")).status).toBe(0);
+  expect((await running.done).status).toBe(0);
+  const end = (await journal(id)).find(
+    (entry) => entry.type === "end" && entry.number === 1,
+  );
+  expect(end).toMatchObject({
+    status: "interrupted",
+    reportedModel: "model-one",
+  });
+}, 60_000);
+
+test("worktree samples of a redirect are ordered and the cancelled turn excludes replacement edits", async () => {
+  const git = async (...args: string[]) => {
+    const child = Bun.spawn(["git", ...args], {
+      cwd: workspace,
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    expect(await child.exited).toBe(0);
+  };
+  await git("init", "-b", "main");
+  await git("config", "user.name", "Fixture");
+  await git("config", "user.email", "fixture@example.invalid");
+  await writeFile(join(workspace, "tracked"), "base\n");
+  await git("add", "tracked");
+  await git("commit", "-m", "base");
+  await useHandoffAgent("edit");
+  const { running, id } = await dispatch("work", "--worktree", "redirect");
+  expect((await interrupt(id, "next")).status).toBe(0);
+  expect((await running.done).status).toBe(0);
+  const samples = (
+    await readFile(join(state, "worktree-changes", `${id}.ndjson`), "utf8")
+  )
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(samples.map((sample) => [sample.seq, sample.turn])).toEqual([
+    [1, 1],
+    [2, 2],
+    [3, null],
+  ]);
+  expect(samples[0].changes.files).toBe(0);
+  expect(samples[1].changes.files).toBe(2);
 }, 60_000);
 
 test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
@@ -827,8 +958,8 @@ test("--force admits a caller identified only by the environment on an ownerless
   const finished = await running.done;
   expect(finished.status).toBe(0);
   expect(finished.err).toContain("taube: turn 1 interrupted by grok:fixture");
-  const end = (await journal(id)).find((entry) => entry.type === "end");
-  expect(end.interruptedBy).toMatchObject({
+  const link = (await journal(id)).find((entry) => entry.type === "redirect");
+  expect(link.interruptedBy).toMatchObject({
     dispatcher: null,
     caller: { host: "grok", conversationId: "fixture" },
     outcome: "redirected",

@@ -175,6 +175,16 @@ export class InterruptControl {
     }
   }
 
+  // The adapter did not take the message within the bound. A later
+  // confirmation still records the redirect, but the sender is released.
+  unconfirmed(reservation: Reservation) {
+    this.settle(reservation, {
+      status: "error",
+      code: "outcome_unknown",
+      message: `The adapter did not confirm the interrupt message within ${reservation.request.timeoutMs} ms.`,
+    });
+  }
+
   unpersisted() {
     this.unsaved = true;
   }

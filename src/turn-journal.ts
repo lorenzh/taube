@@ -51,7 +51,9 @@ type Entry =
       reportedModel?: string;
       finalResponse?: string;
       interruptedBy?: InterruptedBy;
-    };
+    }
+  // Links an interrupted turn to the turn that runs its message next.
+  | { type: "redirect"; number: number; interruptedBy: InterruptedBy };
 
 type JournalFile = Awaited<ReturnType<typeof open>>;
 
@@ -207,6 +209,12 @@ export async function openTurnJournal(id: string) {
     interrupt(by: InterruptedBy) {
       checkActive();
       interruptedBy = by;
+    },
+    // Links the last turn, ended by an interrupt, to the next turn start.
+    redirect(by: InterruptedBy) {
+      if (closed || active || number === 0)
+        throw new Error("No ended journal turn to redirect.");
+      return enqueue({ type: "redirect", number, interruptedBy: by });
     },
     start(
       prompt: string,

@@ -878,6 +878,18 @@ function isToolUpdate(
   );
 }
 
+// Updates that belong to a turn, unlike session-wide state such as usage.
+const turnUpdates = new Set([
+  "agent_message_chunk",
+  "agent_thought_chunk",
+  "tool_call",
+  "tool_call_update",
+  "plan",
+]);
+function isTurnUpdate(update: SessionUpdate) {
+  return turnUpdates.has(update.sessionUpdate);
+}
+
 function offersCompact(update: UpdateOf<"available_commands_update">) {
   return (
     Array.isArray(update.availableCommands) &&
@@ -1246,10 +1258,13 @@ async function runAdapter(
         return onMessageChunk(id, update);
     }
   }
+  // A turn update after a redirect's prompt shows that the adapter took it.
+  function confirmFromUpdate(id: string, update: SessionUpdate) {
+    if (id === sessionId && isTurnUpdate(update)) confirmStart();
+  }
   function onSessionUpdate({ sessionId: id, update }: SessionNotification) {
     if (finished || (sessionId !== undefined && id !== sessionId)) return;
-    // An update after a redirect's prompt shows that the adapter took it.
-    if (id === sessionId) confirmStart();
+    confirmFromUpdate(id, update);
     if (isToolUpdate(update)) return onToolUpdate(id, update);
     if (update.sessionUpdate === "available_commands_update")
       return onCommandsUpdate(id, update);
@@ -1802,12 +1817,11 @@ async function runAdapter(
     await rememberAuth(target, true);
     return { done: false, stopReason: result.stopReason };
   }
-  // After the replacement prompt was written: ends the cancelled turn,
+  // Once the adapter took the replacement prompt: links the cancelled turn,
   // discards the backlog and journals the message ahead of its turn start.
   function commitRedirect(reservation: Reservation) {
     const { turn, request } = reservation;
-    journal.interrupt(interruptedBy(reservation, "redirected"));
-    persist(journal.end("interrupted"));
+    persist(journal.redirect(interruptedBy(reservation, "redirected")));
     const removed = request.discardQueued
       ? followUps.remove(reservation.backlog)
       : [];
@@ -1830,16 +1844,18 @@ async function runAdapter(
       discarded,
     });
     persist(record.recordInterrupt(interruptEntry(reservation, "redirected")));
-    persist(record.sample(turn, "running"));
   }
-  // Sends the interrupt's message next. The cancelled turn ends only once
-  // the replacement prompt reached the adapter.
+  // The cancel took effect: the turn ends now with its model evidence and
+  // worktree sample. The redirect link waits until the adapter took the
+  // interrupt's message, for at most the grace period.
   async function redirect(reservation: Reservation): Promise<TurnStep> {
     await reservation.cancelled;
     clearTimeout(reservation.timer);
     interruption = undefined;
+    const { turn, request } = reservation;
+    await journal.end("interrupted");
+    await record.sample(turn, "running");
     if (stopped()) return { end: true, stopReason: undefined };
-    const { request } = reservation;
     queuedAt = reservation.at;
     let discarded: string[] = [];
     return {
@@ -1851,6 +1867,10 @@ async function runAdapter(
       hooks: {
         sending() {
           reservation.transmitting = true;
+          reservation.timer = setTimeout(
+            () => interrupts.unconfirmed(reservation),
+            request.timeoutMs,
+          );
         },
         sent() {
           discarded = commitRedirect(reservation);
