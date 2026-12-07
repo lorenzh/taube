@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.1
+
+<!-- release-pr patch 629856cd2853b3a1923b13fbb77ed8aab01adb02 2190ffa09d596aa5b7efefecc3f805cc63397255 -->
+
+## Fixes
+
+- **journal**: bound tool call ids and buffered omissions (#202) (5553d933a6d9)
+- **permissions**: retain open tool identities across prompts (#203) (bab0bcc8ae93)
+- **cli**: show adapter update hints once per failure (#206) (cc745d75631c)
+
+## Documentation
+
+- clarify session workflows and CLI results (#205) (ceedd3221a2e)
+- **permissions**: document reachable decisions and workflow answers (#207) (629856cd2853)
+
 ## 0.5.0
 
 <!-- release-pr minor e1c1f665ec3083a751fbfc2924244d4b1fa22fc3 a198bf783ee6bea2125c5e2c2c7ecc88213742c5 -->
