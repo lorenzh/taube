@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   closeSync,
+  lstatSync,
   mkdtempSync,
   openSync,
   readdirSync,
@@ -17,6 +18,7 @@ useCliTestTimeout();
 const repo = resolve(import.meta.dir, "..");
 const plugin = join(repo, "plugins", "taube");
 const workflows = ["taube-cross-family-review", "taube-orchestrating"];
+const referencesPath = "plugins/taube/skills/taube-docs/references";
 const skillNames = [
   "taube-collect",
   "taube-dispatch",
@@ -161,6 +163,85 @@ test("dispatch collects detached follow-ups together", () => {
   );
 });
 
+test.each(workflows)("%s links the live permission answer command", (name) => {
+  const skill = readFileSync(join(plugin, "skills", name, "SKILL.md"), "utf8");
+  expect(skill).toContain(
+    "`taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel`",
+  );
+  expect(skill).toContain(
+    "original Taube home, caller identity, and dispatcher",
+  );
+  expect(skill).toContain(
+    `(https://github.com/lorenzh/taube/blob/main/${referencesPath}/cli.md#answer-a-live-permission-request)`,
+  );
+  expect(readFileSync(join(repo, referencesPath, "cli.md"), "utf8")).toMatch(
+    /^### Answer a live permission request$/m,
+  );
+});
+
+test("README workflow bullet links the standalone installation section", () => {
+  const bullet = readFileSync(join(repo, "README.md"), "utf8")
+    .split("\n")
+    .find(
+      (line) =>
+        line.startsWith("- ") && workflows.every((name) => line.includes(name)),
+    );
+  expect(
+    bullet?.endsWith(
+      `[Workflow skills](${referencesPath}/installation.md#install-standalone-skills)`,
+    ),
+  ).toBe(true);
+  expect(
+    readFileSync(join(repo, referencesPath, "installation.md"), "utf8"),
+  ).toMatch(/^## Install standalone skills$/m);
+});
+
+test("CLI guide lists the permission values and reachable decisions", () => {
+  const cli = readFileSync(join(repo, referencesPath, "cli.md"), "utf8");
+  expect(cli).toContain(
+    "The `outcome` values are `pending`, `selected`, `denied`, `expired` and `cancelled`.",
+  );
+  expect(cli).toContain(
+    "The `decidedBy` values are `caller`, `deny`, `expiry`, `allowance`, `adapter`, `runner` and null.",
+  );
+  expect(cli).toContain("unknown values as opaque strings");
+  const table = cli
+    .split("| outcome | decidedBy | optionId / optionKind | Cause |\n")[1]
+    ?.split("\n\n")[0];
+  const decisions = table
+    ?.split("\n")
+    .slice(1)
+    .map((row) =>
+      row
+        .split("|")
+        .slice(1, 4)
+        .map((cell) => cell.trim().replaceAll("`", ""))
+        .join(" "),
+    );
+  expect(decisions).toEqual([
+    "pending null null",
+    "selected caller set",
+    "selected allowance set",
+    "denied deny null",
+    "expired expiry null",
+    "cancelled caller null",
+    "cancelled adapter null",
+    "cancelled runner null",
+  ]);
+});
+
+test("CLI guide documents tool IDs, admission limits and omission counts", () => {
+  const cli = readFileSync(join(repo, referencesPath, "cli.md"), "utf8");
+  for (const rule of [
+    "Tool events always carry `toolCallId`.",
+    "Permission events omit `toolCallId` when it is longer than 256 UTF-16 code units.",
+    "Each turn, and the events buffered before a prompt starts, admit up to 1000 distinct tool IDs.",
+    "`omittedEvents` counts omitted initial tool observations; repeated invalid IDs, and overflow IDs beyond the deduplication limit, can count more than once.",
+    "A run that ends before its first prompt keeps at most 1000 tools in `runEvents`; run-level omissions have no counter.",
+  ])
+    expect(cli).toContain(rule);
+});
+
 test.each(workflows)(
   "%s appears in the README and installation guide",
   (name) => {
@@ -196,6 +277,9 @@ test("standalone docs contain the repository guides and resolve links offline", 
   const root = join(plugin, "skills", "taube-docs");
   const index = join(root, "SKILL.md");
   const references = join(root, "references");
+  const cli = join(repo, "docs/cli.md");
+  expect(lstatSync(cli).isSymbolicLink()).toBe(true);
+  expect(realpathSync(cli)).toBe(join(references, "cli.md"));
   const guides = [
     "cli.md",
     "installation.md",

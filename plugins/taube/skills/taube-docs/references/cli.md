@@ -318,9 +318,24 @@ taube sessions turns --request-id implementation --watch
 
 By default, the command returns one JSON object. Named lookups use the current dispatcher. When a name is ambiguous under `--all`, select one dispatcher with `--dispatcher ID`. With `--watch`, Taube emits one JSON snapshot per line as the conversation changes and exits after the final snapshot. Each started turn has a number, status, timestamps, its original prompt and the visible assistant response. Follow-ups accepted by `sessions send` get their own turn when the adapter receives them. A session from before recording was introduced reports `available: false`.
 
-Each turn with timed output or activity has an `events` array in journal arrival order. Text segments split at assistant message boundaries and intervening events. A tool call keeps its original position as its status changes. It includes a structured, redacted title, kind, optional tool name, start time and finish time. A null finish time means the tool was still open at the last update. Taube retains up to 1000 distinct tools per turn and counts further tools in `omittedEvents`. Even below that limit, a tool call ID longer than 256 UTF-16 code units increments `omittedEvents` without setting `firstOutputAt`.
+Each turn with timed output or activity has an `events` array in journal arrival order. Text segments split at assistant message boundaries and intervening events. A tool call keeps its original position as its status changes. It includes a structured, redacted title, kind, optional tool name, start time and finish time. A null finish time means the tool was still open at the last update.
 
-Permission events keep their request ID, redacted description, offered options and request time. An admitted caller request includes its expiry. Watch the same event for its decision time and selected option. The `outcome` values are `pending`, `selected`, `denied`, `expired` and `cancelled`. The `decidedBy` values are `caller`, `deny`, `expiry`, `allowance`, `adapter`, `runner` and null. Selection events show the previous and new model or effort. Display a selection dated before the turn start above its prompt. Display other events below the prompt in array order. A run that ends before its first prompt can have top-level `runEvents` and an empty `turns` array. Use the session status for its end line.
+Tool events always carry `toolCallId`. Permission events omit `toolCallId` when it is longer than 256 UTF-16 code units. Each turn, and the events buffered before a prompt starts, admit up to 1000 distinct tool IDs. `omittedEvents` counts omitted initial tool observations; repeated invalid IDs, and overflow IDs beyond the deduplication limit, can count more than once. A run that ends before its first prompt keeps at most 1000 tools in `runEvents`; run-level omissions have no counter. An oversized ID does not set `firstOutputAt`.
+
+Permission events keep their request ID, redacted description, offered options and request time. An admitted caller request includes its expiry. Watch the same event for its decision time and selected option. The `outcome` values are `pending`, `selected`, `denied`, `expired` and `cancelled`. The `decidedBy` values are `caller`, `deny`, `expiry`, `allowance`, `adapter`, `runner` and null. Consumers treat unknown values as opaque strings. Correlate permission events by `requestId`. A valid `toolCallId` stays on the permission event even when the tool cap excludes the tool.
+
+| outcome | decidedBy | optionId / optionKind | Cause |
+| --- | --- | --- | --- |
+| `pending` | `null` | null | Taube observed the request. A non-null `expiresAt` means Taube admitted it for a caller answer. With `expiresAt: null`, a `deny` or `runner` decision immediately replaces the pending event. |
+| `selected` | `caller` | set | The caller answered with `--option`. A `reject_*` option kind means the caller rejected the request. |
+| `selected` | `allowance` | set | An `--allow` spec matched. The `allowance` field holds that spec. |
+| `denied` | `deny` | null | The permission mode was `deny` (the default). |
+| `expired` | `expiry` | null | The caller did not answer before `expiresAt`. |
+| `cancelled` | `caller` | null | The caller answered with `--cancel`. |
+| `cancelled` | `adapter` | null | The adapter withdrew the request. Taube records `runner` if the connection was already aborted. |
+| `cancelled` | `runner` | null | The run or connection ended, caller mode did not admit the request, or the end of a turn or run projected a pending request as cancelled. For a projected decision, `decidedAt` equals `finishedAt` and can be null. |
+
+Selection events show the previous and new model or effort. Display a selection dated before the turn start above its prompt. Display other events below the prompt in array order. A run that ends before its first prompt can have top-level `runEvents` and an empty `turns` array. Use the session status for its end line.
 
 Old journals and empty turns can omit `events`. Display the prompt, the response at the turn start, and the end line in that case. Queued messages include `messages[].prompt` and `messages[].queuedAt` when recorded. Use the message ID and status for older entries. Read journals with a CLI at least as recent as their writer.
 
