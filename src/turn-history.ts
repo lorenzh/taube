@@ -389,20 +389,19 @@ class TurnJournal {
 
   message(
     messageId: string,
-    sessionStatus: SessionRecord["status"],
-    finishedAt: string | null,
+    session: Pick<SessionRecord, "status" | "finishedAt" | "failure">,
   ) {
     const number = this.messages.get(messageId);
     let status: "queued" | "delivered" | "discarded" | "unknown" = "queued";
     if (typeof number === "number") status = "delivered";
     else if (number === "discarded") status = "discarded";
     else if (
-      sessionStatus === "interrupted" &&
-      finishedAt === null &&
+      session.status === "interrupted" &&
+      (session.finishedAt === null || session.failure?.code === "owner_lost") &&
       messageId === this.inFlight
     )
       status = "unknown";
-    else if (sessionStatus !== "running") status = "discarded";
+    else if (session.status !== "running") status = "discarded";
     return {
       ...this.messageInfo.get(messageId),
       messageId,
@@ -414,7 +413,7 @@ class TurnJournal {
   private emitMessage(messageId: string) {
     this.deltas?.push({
       type: "message",
-      message: this.message(messageId, "running", null),
+      message: this.message(messageId, { status: "running", finishedAt: null }),
     });
   }
 
@@ -431,7 +430,7 @@ class TurnJournal {
       if (number === null)
         this.deltas?.push({
           type: "message",
-          message: this.message(id, session.status, session.finishedAt),
+          message: this.message(id, session),
         });
     }
   }
@@ -553,7 +552,7 @@ class TurnJournal {
             ? [...turn.events]
             : project(turn.events, turn.finishedAt);
     const messages = Array.from(this.messages.keys(), (id) =>
-      this.message(id, session.status, session.finishedAt),
+      this.message(id, session),
     );
     return {
       sessionId: session.id,

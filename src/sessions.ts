@@ -1,15 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import {
   link,
   mkdir,
+  open,
   readdir,
   readFile,
   readlink,
   rename,
   rm,
+  stat,
+  utimes,
   writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import type { SessionLauncher } from "./adapter.ts";
 import {
@@ -21,6 +25,8 @@ import {
 import { taubeHome } from "./home.ts";
 import { linuxHostId, recordedLocalBoot } from "./linux-boot.ts";
 import type { DispatchFailure, PermissionMode } from "./permission.ts";
+
+import { leasePath, withSessionLock } from "./session-lease.ts";
 
 type FinishedStatus = "completed" | "failed" | "interrupted";
 
@@ -91,6 +97,7 @@ export interface SessionRecord extends Partial<DispatcherLocation> {
 }
 
 type Owner = {
+  lease?: true;
   pid: number;
   identity: string | null;
   hostId?: string;
@@ -226,45 +233,52 @@ export async function currentOwner(): Promise<Owner> {
   return { pid, identity: null };
 }
 
-export async function ownerIsDead(owner: Owner | undefined) {
+export async function ownerState(
+  owner: Owner | undefined,
+): Promise<"alive" | "dead" | "unknown"> {
   if (
     !owner?.pidNamespace ||
     typeof owner.identity !== "string" ||
     !Number.isSafeInteger(owner.pid) ||
     owner.pid <= 0
   )
-    return false;
+    return "unknown";
   const identity = /^([^:]+):(\d+)$/.exec(owner.identity);
-  if (!identity) return false;
+  if (!identity) return "unknown";
   const [, boot, start] = identity;
   const view = await linuxProcessView();
-  if (!view) return false;
+  if (!view) return "unknown";
   if (boot !== view.boot) {
-    return owner.hostId
+    const local = owner.hostId
       ? owner.hostId === (await linuxHostId())
-      : recordedLocalBoot(boot, view.boot);
+      : await recordedLocalBoot(boot, view.boot);
+    return local ? "dead" : "unknown";
   }
-  if (owner.pidNamespace !== view.pidNamespace) return false;
+  if (owner.pidNamespace !== view.pidNamespace) return "unknown";
   try {
     const stat = await linuxProcessStat(owner.pid);
-    // Start times in /proc are relative to the reader's time namespace.
-    return (
-      !!stat &&
-      (stat.zombie ||
-        (!!owner.timeNamespace &&
-          owner.timeNamespace === view.timeNamespace &&
-          start !== stat.start))
-    );
+    if (stat?.zombie) return "dead";
+    if (
+      !stat ||
+      !owner.timeNamespace ||
+      owner.timeNamespace !== view.timeNamespace
+    )
+      return "unknown";
+    return stat.start === start ? "alive" : "dead";
   } catch (error) {
-    // A hidden procfs entry alone does not establish that the PID is gone.
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
-    try {
-      process.kill(owner.pid, 0);
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code === "ESRCH";
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      try {
+        process.kill(owner.pid, 0);
+      } catch (probe) {
+        if ((probe as NodeJS.ErrnoException).code === "ESRCH") return "dead";
+      }
     }
-    return false;
+    return "unknown";
   }
+}
+
+export async function ownerIsDead(owner: Owner | undefined) {
+  return (await ownerState(owner)) === "dead";
 }
 
 async function save(path: string, value: StoredSession, publish = rename) {
@@ -297,7 +311,9 @@ export async function startSession(
     caller = unknownCaller,
     dispatcherCwd,
     dispatcherProject,
+    onFenced,
   }: Partial<DispatcherLocation> & {
+    onFenced?: () => void;
     caller?: Caller;
     targetId?: string;
     launcher?: SessionLauncher;
@@ -318,7 +334,7 @@ export async function startSession(
     (!requestId || caller.source === "unknown" || !dispatcherProject)
   )
     throw new Error("An alias requires a caller conversation and project.");
-  const owner = await currentOwner();
+  const owner = { ...(await currentOwner()), lease: true as const };
   const initialTiming = {
     firstOutputAt: null,
     permissionWaitMs: 0,
@@ -348,13 +364,31 @@ export async function startSession(
     exitCode: null,
   };
   const path = sessionRecordPath(session);
+  const lease = leasePath(id);
+  // Claim a fresh ID so failed publication can safely remove its private lock.
+  await mkdir(dirname(lease), { recursive: true, mode: 0o700 });
+  await writeFile(`${lease}.lock`, "", { mode: 0o600, flag: "wx" });
   try {
-    await save(
-      path,
-      { session, owner },
-      requestId === undefined ? rename : link,
+    await withSessionLock(
+      id,
+      async () => {
+        await writeFile(lease, "", { mode: 0o600, flag: "wx" });
+        try {
+          await save(
+            path,
+            { session, owner },
+            requestId === undefined ? rename : link,
+          );
+        } catch (error) {
+          await rm(lease, { force: true });
+          throw error;
+        }
+      },
+      undefined,
+      lease,
     );
   } catch (error) {
+    await rm(`${lease}.lock`, { force: true });
     if (
       requestId !== undefined &&
       (error as NodeJS.ErrnoException).code === "EEXIST"
@@ -367,12 +401,69 @@ export async function startSession(
     throw error;
   }
   let pending = Promise.resolve();
+  let closed = false;
+  function close() {
+    closed = true;
+    clearInterval(heartbeat);
+  }
+  function checkedWrite(operation: () => Promise<void>) {
+    const write = pending.then(async () => {
+      if (closed) return;
+      const active = await withSessionLock(
+        id,
+        async () => {
+          let current: StoredSession | undefined;
+          try {
+            current = JSON.parse(await readFile(path, "utf8"));
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          }
+          if (
+            current?.session.id !== id ||
+            current.session.status !== "running"
+          ) {
+            return false;
+          }
+          await operation();
+          return true;
+        },
+        undefined,
+        lease,
+        true,
+      );
+      if (!active) {
+        close();
+        onFenced?.();
+      }
+    });
+    pending = write.catch(() => {});
+    return write;
+  }
+  let renewing = false;
+  const heartbeat = setInterval(async () => {
+    if (renewing || session.status !== "running") return;
+    renewing = true;
+    try {
+      await checkedWrite(() => {
+        const now = new Date();
+        return utimes(lease, now, now);
+      });
+    } catch (error) {
+      console.error("taube: could not renew the session lease:", error);
+    } finally {
+      renewing = false;
+    }
+  }, 15_000).unref();
   function update(changes: Partial<SessionRecord>) {
     session = { ...session, ...changes };
     const snapshot = { owner, session };
-    const write = pending.then(() => save(path, snapshot));
-    pending = write.catch(() => {});
-    return write;
+    return checkedWrite(async () => {
+      await save(path, snapshot);
+      if (snapshot.session.status !== "running") {
+        close();
+        await rm(lease, { force: true });
+      }
+    });
   }
   function confirmedAt(
     values: SelectionValues,
@@ -515,31 +606,127 @@ function shortenError(text: string): string {
   );
 }
 
-export async function readCurrentSession(path: string): Promise<SessionRecord> {
+export async function deriveOrphan(
+  { session, owner }: StoredSession,
+  forceLegacy = false,
+): Promise<SessionRecord | undefined> {
+  if (session.status !== "running") return;
+  const state = await ownerState(owner);
+  if (state === "alive") return;
+  let mtime: number | undefined;
+  if (owner?.lease === true) {
+    try {
+      mtime = (await stat(leasePath(session.id))).mtimeMs;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (
+      state === "unknown" &&
+      mtime !== undefined &&
+      Date.now() - mtime <= 90_000
+    )
+      return;
+  } else if (state === "unknown" && !forceLegacy) return;
+  const finishedAt = new Date(
+    Math.max(Date.parse(session.startedAt), mtime ?? Date.now()),
+  ).toISOString();
+  return {
+    ...session,
+    status: "interrupted",
+    finishedAt,
+    exitCode: 130,
+    permissionPending: undefined,
+    failure: { code: "owner_lost" },
+    error: `Owner lost: no lease renewal since ${finishedAt}.`,
+  };
+}
+
+export async function persistOrphan(
+  path: string,
+  selectedId: string,
+  forceLegacy = false,
+) {
+  async function inspect(write: boolean) {
+    let record: StoredSession;
+    try {
+      const file = await open(
+        path,
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
+      try {
+        if (!(await file.stat()).isFile()) return;
+        record = JSON.parse(await file.readFile("utf8"));
+      } finally {
+        await file.close();
+      }
+    } catch (error) {
+      if (
+        ["ENOENT", "ELOOP"].includes(
+          (error as NodeJS.ErrnoException).code ?? "",
+        )
+      )
+        return;
+      throw error;
+    }
+    if (record.session.id !== selectedId) return;
+    record.session.selection ??= initialSelection();
+    const orphan = await deriveOrphan(record, forceLegacy && write);
+    if (orphan && write) await save(path, { ...record, session: orphan });
+    return orphan ?? record.session;
+  }
+  const locked = await withSessionLock(
+    selectedId,
+    async () => ({ session: await inspect(true) }),
+    5000,
+  );
+  return locked ? locked.session : inspect(false);
+}
+
+type PersistOrphans = boolean | ((session: SessionRecord) => boolean);
+
+export async function readCurrentSession(
+  path: string,
+  persist: PersistOrphans = false,
+): Promise<SessionRecord> {
   let contents = await readFile(path, "utf8");
   while (true) {
-    const { session, owner }: StoredSession = JSON.parse(contents);
-    session.selection ??= initialSelection();
-    if (session.status !== "running" || !(await ownerIsDead(owner)))
-      return session;
-    // The worker may have published its terminal record and exited during the probe.
+    const record: StoredSession = JSON.parse(contents);
+    record.session.selection ??= initialSelection();
+    const orphan = await deriveOrphan(record);
+    if (!orphan) return record.session;
+    if (typeof persist === "function" ? persist(record.session) : persist) {
+      try {
+        const current = await persistOrphan(path, record.session.id);
+        if (current) return current;
+        // A replacement session has its own lock and was not selected for persistence.
+        return readCurrentSession(path);
+      } catch (error) {
+        // A read-only watch can still report the derived state.
+        const { code, errcode } = error as NodeJS.ErrnoException & {
+          errcode?: number;
+        };
+        if (
+          code !== "ERR_ACCESS_DENIED" &&
+          code !== "EACCES" &&
+          code !== "EPERM" &&
+          code !== "EROFS" &&
+          errcode !== 8 &&
+          errcode !== 14
+        )
+          throw error;
+      }
+    }
     const latest = await readFile(path, "utf8");
-    if (latest === contents)
-      return {
-        ...session,
-        status: "interrupted",
-        permissionPending: undefined,
-      };
+    if (latest === contents) return orphan;
     contents = latest;
   }
 }
 
-export function sessionWorkerIsGone({ session, owner }: StoredSession) {
-  return session.status === "completed" ||
-    session.status === "failed" ||
-    session.status === "interrupted"
-    ? true
-    : ownerIsDead(owner);
+export async function sessionWorkerIsGone(record: StoredSession) {
+  return (
+    ["completed", "failed", "interrupted"].includes(record.session.status) ||
+    !!(await deriveOrphan(record))
+  );
 }
 
 export async function permissionWorkerIsGone(
@@ -578,7 +765,9 @@ export async function permissionWorkerIsGone(
   return false;
 }
 
-export async function listSessions(): Promise<SessionRecord[]> {
+export async function listSessions(
+  persist: PersistOrphans = false,
+): Promise<SessionRecord[]> {
   const directory = sessionsDirectory();
   let names: string[];
   try {
@@ -592,7 +781,7 @@ export async function listSessions(): Promise<SessionRecord[]> {
     if (!name.endsWith(".json")) continue;
     const path = join(directory, name);
     try {
-      sessions.push(await readCurrentSession(path));
+      sessions.push(await readCurrentSession(path, persist));
     } catch (error) {
       // A concurrent prune can remove a terminal record after readdir.
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;

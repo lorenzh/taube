@@ -13,6 +13,7 @@ type WatchOptions = {
   once?: boolean;
   signal?: AbortSignal;
   snapshots?: boolean;
+  persistOrphans?: boolean;
   status?: string;
 };
 
@@ -27,10 +28,18 @@ export async function* watchSessions({
   once,
   signal,
   snapshots,
+  persistOrphans,
   status,
 }: WatchOptions): AsyncGenerator<SessionEvent, void> {
   if (signal?.aborted) return;
   const directory = sessionsDirectory();
+
+  function inScope(session: SessionRecord) {
+    return (
+      (dispatcher === null || session.dispatcher === dispatcher) &&
+      (id === undefined || session.id === id)
+    );
+  }
 
   // Subscribe before reading. Changes during a scan or a yield request another scan.
   let dirty = true;
@@ -79,10 +88,8 @@ export async function* watchSessions({
       clearTimeout(reconcile);
       reconcile = setTimeout(wake, watcher ? 5_000 : 100);
       dirty = false;
-      const sessions = (await listSessions()).filter(
-        (session) =>
-          (dispatcher === null || session.dispatcher === dispatcher) &&
-          (id === undefined || session.id === id),
+      const sessions = (await listSessions(persistOrphans && inScope)).filter(
+        inScope,
       );
       if (signal?.aborted) return;
       if (id !== undefined && sessions.length === 0)

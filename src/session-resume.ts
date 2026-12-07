@@ -5,28 +5,8 @@ import type { DirectOptions } from "./direct-session.ts";
 import { taubeHome } from "./home.ts";
 import { canonical } from "./registry-overlay.ts";
 import { listSessions } from "./sessions.ts";
+import { sqliteDatabase } from "./sqlite.ts";
 import { sessionTargetAliases } from "./targets.ts";
-
-function resumeDatabase() {
-  // Node 22 emits this warning synchronously on the first load of node:sqlite.
-  const emitWarning = process.emitWarning;
-  process.emitWarning = (...args) => {
-    if (
-      args[0] ===
-        "SQLite is an experimental feature and might change at any time" &&
-      args[1] === "ExperimentalWarning"
-    )
-      return;
-    Reflect.apply(emitWarning, process, args);
-  };
-  try {
-    return process.getBuiltinModule(
-      "node:sqlite",
-    ) as typeof import("node:sqlite");
-  } finally {
-    process.emitWarning = emitWarning;
-  }
-}
 
 // SQLite holds the OS file lock until close or process death. Keep the file
 // in place so every contender locks the same inode, including after a crash.
@@ -46,7 +26,7 @@ export async function acquireResume(
   const key = createHash("sha256")
     .update(JSON.stringify([sourceTarget, acpSessionId]))
     .digest("hex");
-  const { DatabaseSync } = resumeDatabase();
+  const { DatabaseSync } = await sqliteDatabase();
   const lock = new DatabaseSync(join(directory, key));
   try {
     try {

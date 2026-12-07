@@ -6,6 +6,7 @@ import {
   readFile,
   realpath,
   rm,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -328,7 +329,18 @@ test.skipIf(process.platform !== "linux")(
         status: 0,
         err: "",
       });
-    const interrupted = { ...session, status: "interrupted" };
+    const finishedAt = JSON.parse(list.out).sessions[0].finishedAt;
+    expect(Date.parse(finishedAt)).toBeGreaterThanOrEqual(
+      Date.parse(session.startedAt),
+    );
+    const interrupted = {
+      ...session,
+      status: "interrupted",
+      finishedAt,
+      exitCode: 130,
+      failure: { code: "owner_lost" },
+      error: `Owner lost: no lease renewal since ${finishedAt}.`,
+    };
     expect(JSON.parse(list.out).sessions).toEqual([interrupted]);
     expect(JSON.parse(watch.out).session).toEqual(interrupted);
     expect(JSON.parse(waited.out).sessions).toEqual([
@@ -953,6 +965,35 @@ test.each(["json", "text"] as const)(
   },
   15_000,
 );
+
+test("a fenced dispatch aborts its active adapter and preserves the orphan record", async () => {
+  await configureAdapter("partial");
+  const { running, session } = await startHeldDispatch("json");
+  const queued = await runCli(
+    ["sessions", "send", session.id, "--prompt", "hold next turn"],
+    { dispatcher: owner },
+  );
+  expect(queued.status).toBe(0);
+  const path = join(state, "sessions", `${session.id}.json`);
+  const record = JSON.parse(await readFile(path, "utf8"));
+  record.owner.pidNamespace = "foreign";
+  await writeFile(path, JSON.stringify(record));
+  await utimes(join(state, "leases", session.id), new Date(0), new Date(0));
+  const stopped = await runCli(["sessions", "stop", session.id, "--all"]);
+  expect(JSON.parse(stopped.out)).toEqual({
+    sessionId: session.id,
+    status: "interrupted",
+  });
+  const orphan = await readFile(path, "utf8");
+  // Starting the queued turn writes timing; its prompt would wait indefinitely.
+  await writeFile(release, "");
+  const ended = await result(running);
+  expect(ended.status).toBe(130);
+  expect(JSON.parse(ended.out)).toMatchObject({
+    failure: { code: "owner_lost" },
+  });
+  expect(await readFile(path, "utf8")).toBe(orphan);
+}, 20_000);
 
 test("stop rejects a runner without the capability and preserves its completed result", async () => {
   const { running, session } = await startHeldDispatch("json");

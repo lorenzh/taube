@@ -142,6 +142,12 @@ export async function runDirectAcp(
 ): Promise<number> {
   const controller = new AbortController();
   const requestedStop = new Error("Interrupted by session stop request.");
+  const ownerLost: Outcome = {
+    status: "interrupted",
+    exitCode: 130,
+    error: "Interrupted because the runner lost its session record.",
+    failure: { code: "owner_lost" },
+  };
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   const onSignal = (signal: NodeJS.Signals) => controller.abort(signal);
   for (const signal of signals) process.on(signal, onSignal);
@@ -239,6 +245,7 @@ export async function runDirectAcp(
           caller: options.caller,
           dispatcherCwd: options.dispatcherCwd,
           dispatcherProject: options.dispatcherProject,
+          onFenced: () => controller.abort(ownerLost),
         },
       );
       return { adapter, handle };
@@ -301,7 +308,8 @@ export async function runDirectAcp(
     }
   }
   try {
-    if (controller.signal.reason === requestedStop)
+    if (controller.signal.reason === ownerLost) outcome = ownerLost;
+    else if (controller.signal.reason === requestedStop)
       outcome = {
         status: "interrupted",
         exitCode: 130,
@@ -334,6 +342,8 @@ export async function runDirectAcp(
         outcome = { status: "failed", exitCode: 1, error: message };
       else console.error(`taube: ${message}`);
     }
+    // The final write can itself discover that a reader closed the record.
+    if (controller.signal.reason === ownerLost) outcome = ownerLost;
     if (onRegistered && !registered)
       throw new Error(outcome.error ?? "Dispatch registration failed.");
     if (outcome.error) {

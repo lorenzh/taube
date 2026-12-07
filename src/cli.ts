@@ -69,6 +69,8 @@ const flagHelp = {
     "  --status STATUS  Filter by running, finished, completed, failed or interrupted.",
   "older-than":
     "  --older-than Nd  Select sessions finished more than N whole 24-hour days ago (N > 0).",
+  force:
+    "  --force          Close a legacy session with unknown ownership if its runner cannot be reached.",
   apply:
     "  --apply          Delete the sessions selected by prune. Omit to preview.",
   version: "  -V, --version    Print the installed Taube version.",
@@ -302,10 +304,11 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   "sessions stop": {
     usage: [
-      `  taube sessions stop (ID | --request-id NAME | --alias NAME) [--dispatcher ID | --mine | --all] [${callerPair}]`,
+      `  taube sessions stop (ID | --request-id NAME | --alias NAME) [--dispatcher ID | --mine | --all] [${callerPair}] [--force]`,
     ],
     flags: [
       "request-id",
+      "force",
       "alias",
       "dispatcher",
       "mine",

@@ -754,7 +754,7 @@ test.skipIf(process.platform !== "linux")(
         type: "permission",
         outcome: "cancelled",
         decidedBy: "runner",
-        decidedAt: null,
+        decidedAt: expect.any(String),
       },
     ]);
 

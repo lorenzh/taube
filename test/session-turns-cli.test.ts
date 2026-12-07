@@ -560,7 +560,7 @@ test("watch notices owner death with no journal or status write", async () => {
       expect.objectContaining({
         response: "visible",
         status: "interrupted",
-        finishedAt: null,
+        finishedAt: expect.any(String),
         stopReason: null,
       }),
     ]);
@@ -581,7 +581,7 @@ test("watch notices owner death with no journal or status write", async () => {
             event: expect.objectContaining({
               outcome: "cancelled",
               decidedBy: "runner",
-              decidedAt: null,
+              decidedAt: expect.any(String),
             }),
           }),
         ),

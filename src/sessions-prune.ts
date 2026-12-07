@@ -16,9 +16,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { taubeHome } from "./home.ts";
 import { permissionDescriptorName } from "./permission-channel.ts";
 import { uuidPattern } from "./session-channel.ts";
+import { withSessionLock } from "./session-lease.ts";
 import {
   currentOwner,
-  ownerIsDead,
+  deriveOrphan,
+  ownerState,
+  persistOrphan,
   type StoredSession,
   sessionRecordName,
   sessionsDirectory,
@@ -119,7 +122,7 @@ async function withPruneLock<T>(directory: Directory, work: () => Promise<T>) {
         } catch {
           // A marker with unknown ownership must never be treated as abandoned.
         }
-        if (!(await ownerIsDead(peer))) {
+        if ((await ownerState(peer)) !== "dead") {
           busy = true;
           break;
         }
@@ -178,12 +181,8 @@ function nonempty(value: unknown) {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-function select(
-  dispatcher: string | null,
-  cutoff: number,
-  permissions: boolean,
-) {
-  const candidates = new Map<string, string>();
+function select(dispatcher: string | null, permissions: boolean) {
+  const records = new Map<string, { name: string; record: StoredSession }>();
   const permissionRecords = new Map<string, StoredSession>();
   const seen = new Set<string>();
   const duplicates = new Set<string>();
@@ -227,21 +226,18 @@ function select(
       record.owner.pid < 1 ||
       !nonempty(session.target) ||
       !nonempty(session.cwd) ||
+      !Number.isFinite(storedTime(session.startedAt)) ||
       (session.dispatcher !== null && !nonempty(session.dispatcher)) ||
-      (session.requestId !== undefined && !nonempty(session.requestId)) ||
-      !["completed", "failed", "interrupted"].includes(session.status) ||
-      !Number.isSafeInteger(session.exitCode)
+      (session.requestId !== undefined && !nonempty(session.requestId))
     )
       continue;
-    const finished = storedTime(session.finishedAt);
-    if (storedTime(session.startedAt) <= finished && finished < cutoff)
-      candidates.set(id, name);
+    records.set(id, { name, record });
   }
   for (const id of duplicates) {
-    candidates.delete(id);
+    records.delete(id);
     permissionRecords.delete(id);
   }
-  return { candidates, permissionRecords };
+  return { records, permissionRecords };
 }
 
 async function removeStalePermission(
@@ -309,12 +305,31 @@ export async function pruneSessions(options: {
     failedIds: [] as string[],
   };
   async function run(directory: Directory) {
+    const leasesPath = join(taubeHome(), "leases");
+    storeDirectory(leasesPath);
     const permissions = options.apply
       ? storeDirectory(join(taubeHome(), "permissions"))
       : undefined;
-    const { candidates, permissionRecords } = inDirectory(directory, () =>
-      select(options.dispatcher, cutoff, !!permissions),
+    const { records, permissionRecords } = inDirectory(directory, () =>
+      select(options.dispatcher, !!permissions),
     );
+    const candidates = new Map<string, string>();
+    for (const [id, { name, record }] of records) {
+      let session = record.session;
+      if (session.status === "running" && (await deriveOrphan(record))) {
+        const current = await persistOrphan(join(directory.path, name), id);
+        if (!current) continue;
+        session = current;
+      }
+      const finished = storedTime(session.finishedAt);
+      if (
+        ["completed", "failed", "interrupted"].includes(session.status) &&
+        Number.isSafeInteger(session.exitCode) &&
+        storedTime(session.startedAt) <= finished &&
+        finished < cutoff
+      )
+        candidates.set(id, name);
+    }
     result.selectedIds = [...candidates.keys()].sort();
     result.selectedCount = result.selectedIds.length;
     if (options.apply) {
@@ -332,12 +347,34 @@ export async function pruneSessions(options: {
         }
       for (const [id, name] of candidates) {
         try {
-          // The record holds the request name until its journal is gone. A
-          // missing journal (legacy record or interrupted prune) is harmless.
-          const journals = storeDirectory(turns);
-          if (journals) inDirectory(journals, () => removeJournal(id));
-          inDirectory(directory, () => unlinkSync(name));
-          result.deletedCount++;
+          const deleted = await withSessionLock(id, async () => {
+            const current = inDirectory(directory, () => readRecord(name));
+            if (
+              current?.session.id !== id ||
+              !["completed", "failed", "interrupted"].includes(
+                current.session.status,
+              )
+            )
+              return false;
+            const journals = storeDirectory(turns);
+            if (journals) inDirectory(journals, () => removeJournal(id));
+            const leases = storeDirectory(leasesPath);
+            if (leases)
+              inDirectory(leases, () => {
+                try {
+                  unlinkSync(id);
+                } catch (error) {
+                  if (!missing(error)) throw error;
+                }
+              });
+            inDirectory(directory, () => unlinkSync(name));
+            return true;
+          });
+          if (deleted) {
+            const leases = storeDirectory(leasesPath);
+            if (leases) inDirectory(leases, () => unlinkSync(`${id}.lock`));
+            result.deletedCount++;
+          }
         } catch (error) {
           result.failedIds.push(id);
           console.error(

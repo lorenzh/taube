@@ -197,6 +197,8 @@ export async function openSessionChannel(
 // These failures prove that the follow-up never entered the receiver's queue.
 export class FollowUpNotAccepted extends Error {}
 
+export class SessionChannelUnreachable extends FollowUpNotAccepted {}
+
 export function sendSessionMessage(id: string, text: string) {
   return sendFollowUp(id, { type: "message", text });
 }
@@ -235,14 +237,14 @@ async function sendFollowUp(id: string, request: SessionRequest) {
       typeof endpoint.key !== "string" ||
       !/^[\da-f]{64}$/.test(endpoint.key)
     )
-      throw new FollowUpNotAccepted(closedMessage);
+      throw new SessionChannelUnreachable(closedMessage);
     port = endpoint.port;
     key = Buffer.from(endpoint.key, "hex");
     tracked = endpoint.trackedReceipts === true;
     stopRequests = endpoint.stopRequests === true && tracked;
     compactRequests = endpoint.compactRequests === true && tracked;
   } catch {
-    throw new FollowUpNotAccepted(closedMessage);
+    throw new SessionChannelUnreachable(closedMessage);
   }
   if (request.type === "compact" && !compactRequests)
     throw new Error("This session runner does not support compact requests.");
@@ -316,7 +318,7 @@ async function sendFollowUp(id: string, request: SessionRequest) {
     socket.once("error", (error: NodeJS.ErrnoException) => {
       reject(
         !connected && error.code === "ECONNREFUSED"
-          ? new FollowUpNotAccepted(closedMessage)
+          ? new SessionChannelUnreachable(closedMessage)
           : new Error(unknownDelivery),
       );
     });

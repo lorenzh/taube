@@ -22,6 +22,7 @@ import { canonical } from "./registry-overlay.ts";
 import {
   compactSession,
   FollowUpNotAccepted,
+  SessionChannelUnreachable,
   sendSessionMessage,
   stopSession,
 } from "./session-channel.ts";
@@ -32,7 +33,9 @@ import {
   listSessions,
   matchesAliasScope,
   matchesStatus,
+  persistOrphan,
   type SessionRecord,
+  sessionRecordPath,
 } from "./sessions.ts";
 import type { Target } from "./targets.ts";
 
@@ -657,6 +660,7 @@ async function controlSession(
     options: {
       ...scopeOptions,
       ...callerOptions,
+      ...(command === "stop" ? { force: { type: "boolean" as const } } : {}),
       alias: { type: "string", multiple: true },
       "request-id": { type: "string", multiple: true },
       prompt: { type: "string" },
@@ -690,7 +694,7 @@ async function controlSession(
     );
   const source = promptSource(values.prompt, values["prompt-file"]);
   if (alias === undefined) rejectCallerOptions(values);
-  const session =
+  let session =
     alias === undefined
       ? await resolveSession(
           sessionScope(values),
@@ -701,6 +705,17 @@ async function controlSession(
           command === "compact" ? command : undefined,
         )
       : (await resolveAliases(aliases, values, command !== "send"))[0];
+  if (command === "stop" && session.failure?.code === "owner_lost") {
+    const current = await persistOrphan(sessionRecordPath(session), session.id);
+    if (!current) throw new Error(`Session ${session.id} no longer exists.`);
+    session = current;
+    if (session.failure?.code === "owner_lost") {
+      console.log(
+        JSON.stringify({ sessionId: session.id, status: session.status }),
+      );
+      return 0;
+    }
+  }
   if (session.status !== "running") {
     const message = `Session ${alias ?? requestId ?? id} is ${session.status}.`;
     throw new Error(
@@ -708,7 +723,21 @@ async function controlSession(
     );
   }
   if (command === "stop") {
-    await stopSession(session.id);
+    try {
+      await stopSession(session.id);
+    } catch (error) {
+      if (!(error instanceof SessionChannelUnreachable)) throw error;
+      const current = await persistOrphan(
+        sessionRecordPath(session),
+        session.id,
+        values.force === true,
+      );
+      if (current?.failure?.code !== "owner_lost") throw error;
+      console.log(
+        JSON.stringify({ sessionId: current.id, status: current.status }),
+      );
+      return 0;
+    }
     console.log(JSON.stringify({ sessionId: session.id, status: "stopping" }));
     return 0;
   }
@@ -1109,6 +1138,7 @@ export async function showSessions(args: string[], help: string) {
     return streamEvents(
       (signal) =>
         watchSessions({
+          persistOrphans: true,
           dispatcher,
           status,
           id,
