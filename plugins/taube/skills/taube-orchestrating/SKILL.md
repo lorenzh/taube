@@ -25,7 +25,7 @@ taube sessions wait --request-id api --request-id tests --include-result
 
 Set permissions at launch. Unmatched requests follow the permission mode (default `deny`). Use `--permission-mode caller` for authorized decisions.
 A bare `--allow KIND` grants the whole kind without a path check. Use a narrow `--allow execute:GLOB` for a known command. Follow-ups inherit allowances.
-While waiting in caller mode, monitor `permissionPending` and inspect `taube sessions permissions ID --include-action`. Answer authorized requests before their `expiresAt` deadline.
+While waiting in caller mode, monitor `permissionPending` and inspect `taube sessions permissions ID --include-action`. Before `expiresAt`, answer authorized requests with `taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel`. Reuse the original Taube home, caller identity, and dispatcher. See [Answer a live permission request](https://github.com/lorenzh/taube/blob/main/plugins/taube/skills/taube-docs/references/cli.md#answer-a-live-permission-request).
 
 ## Verify and integrate
 

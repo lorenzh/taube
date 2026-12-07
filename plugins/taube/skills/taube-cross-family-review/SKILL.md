@@ -26,7 +26,7 @@ taube sessions wait --request-id review-1 --include-result
 
 Leave unmatched permission requests in default `deny` mode or use `--permission-mode caller` when the caller can decide.
 Grant only authorized operations. A bare `--allow KIND` covers the whole kind without a path check. Prefer a narrow `--allow execute:GLOB` for a verification command. Follow-ups inherit allowances.
-Monitor `permissionPending` during the wait. Read `taube sessions permissions ID --include-action` and answer authorized requests before `expiresAt`.
+Monitor `permissionPending` during the wait. Read `taube sessions permissions ID --include-action`. Before `expiresAt`, answer authorized requests with `taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel`. Reuse the original Taube home, caller identity, and dispatcher. See [Answer a live permission request](https://github.com/lorenzh/taube/blob/main/plugins/taube/skills/taube-docs/references/cli.md#answer-a-live-permission-request).
 
 Check status, exit code and the reviewer's recorded model evidence. Confirm the families differ before attributing an independent verdict.
 Wait follows the newest run from any run ID or request ID, including a failed follow-up superseded by a retry. Read the returned `id`, run-local `turnNumber` and optional `followedFrom`. Use `--exact` for the originally selected run.
