@@ -1159,36 +1159,51 @@ async function sendInterrupt(
     });
     return await printInterrupt(session, selectors, messageId, reply);
   } catch (error) {
-    const failure =
+    return printInterruptFailure(
+      sessionId,
       error instanceof InterruptFailure
         ? error
-        : new InterruptFailure("outcome_unknown", String(error));
-    console.log(
-      JSON.stringify({
-        sessionId,
-        status: "error",
-        code: failure.code,
-        message: failure.message,
-      }),
+        : new InterruptFailure("outcome_unknown", String(error)),
     );
-    console.error(`taube: ${failure.message}`);
-    return 1;
   }
 }
 
-async function controlSession(
-  command: ControlCommand,
-  args: string[],
-  help: string,
+function printInterruptFailure(
+  sessionId: string | null,
+  failure: InterruptFailure,
 ) {
-  const { values, positionals } = parseControlArgs(command, args);
-  if (values.help) {
-    console.log(help);
-    return 0;
+  console.log(
+    JSON.stringify({
+      sessionId,
+      status: "error",
+      code: failure.code,
+      message: failure.message,
+    }),
+  );
+  console.error(`taube: ${failure.message}`);
+  return 1;
+}
+
+// Argument errors of an interrupt use its JSON error line.
+function parseControl(command: ControlCommand, args: string[]) {
+  try {
+    return parseControlArgs(command, args);
+  } catch (error) {
+    if (command !== "send" || !args.includes("--interrupt")) throw error;
+    return new InterruptFailure(
+      "usage",
+      error instanceof Error ? error.message : String(error),
+    );
   }
+}
+
+function controlSelectors(
+  values: ControlValues,
+  positionals: string[],
+): ControlSelectors {
   const requestIds = values["request-id"] ?? [];
   const aliases = values.alias ?? [];
-  const selectors: ControlSelectors = {
+  return {
     id: positionals[0],
     positionals,
     requestIds,
@@ -1196,6 +1211,22 @@ async function controlSession(
     aliases,
     alias: aliases[0],
   };
+}
+
+async function controlSession(
+  command: ControlCommand,
+  args: string[],
+  help: string,
+) {
+  const parsed = parseControl(command, args);
+  if (parsed instanceof InterruptFailure)
+    return printInterruptFailure(null, parsed);
+  const { values, positionals } = parsed;
+  if (values.help) {
+    console.log(help);
+    return 0;
+  }
+  const selectors = controlSelectors(values, positionals);
   if (command === "send" && values.interrupt)
     return sendInterrupt(values, selectors);
   checkInterruptFlags(command, values);

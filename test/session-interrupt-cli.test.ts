@@ -749,3 +749,29 @@ test("a receipt lost after transmission stays outcome_unknown when the run then 
     await channel.close();
   }
 });
+
+test("argument errors of an interrupt are one JSON usage line", async () => {
+  for (const args of [
+    ["--interrupt-timeout-ms"],
+    ["--unknown-flag"],
+    ["--prompt"],
+  ]) {
+    const sent = await run([
+      "sessions",
+      "send",
+      "example",
+      "--interrupt",
+      ...args,
+    ]);
+    expect(sent.status).toBe(1);
+    expect(sent.out.trim().split("\n")).toHaveLength(1);
+    const reply = JSON.parse(sent.out);
+    expect(sent.err).toBe(`taube: ${reply.message}\n`);
+    expect(reply).toMatchObject({
+      sessionId: null,
+      status: "error",
+      code: "usage",
+      message: expect.any(String),
+    });
+  }
+});
