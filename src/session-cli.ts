@@ -1018,7 +1018,8 @@ function checkInterruptOwner(
         ? `Session ${session.id} has no owning dispatcher. Use --force to interrupt.`
         : `Session ${session.id} belongs to dispatcher ${session.dispatcher}. Use --force to interrupt.`,
     );
-  if (actor.dispatcher === null)
+  // A dispatcher or a caller identity from the environment identifies the actor.
+  if (actor.dispatcher === null && !actor.caller)
     throw new InterruptFailure(
       "not_owner",
       "Could not identify the interrupting dispatcher. Set TAUBE_DISPATCHER or run the command from a detected caller.",

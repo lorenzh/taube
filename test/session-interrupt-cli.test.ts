@@ -59,7 +59,8 @@ async function scenario(steps: TestScenario["steps"]) {
   );
 }
 
-function start(args: string[], dispatcher = "lead") {
+// A null dispatcher leaves only the detected caller to identify the actor.
+function start(args: string[], dispatcher: string | null = "lead") {
   const child = Bun.spawn(
     [node, "--disable-warning=ExperimentalWarning", cli, ...args],
     {
@@ -69,7 +70,7 @@ function start(args: string[], dispatcher = "lead") {
         ...detectedCallerEnv,
         HOME: home,
         LOSOFT_TAUBE_HOME: state,
-        TAUBE_DISPATCHER: dispatcher,
+        TAUBE_DISPATCHER: dispatcher ?? undefined,
         TAUBE_PROCESS_OWNER: undefined,
       },
       stdin: "ignore",
@@ -88,7 +89,7 @@ function start(args: string[], dispatcher = "lead") {
   return { child, done };
 }
 
-function run(args: string[], dispatcher?: string) {
+function run(args: string[], dispatcher?: string | null) {
   return start(args, dispatcher).done;
 }
 
@@ -775,3 +776,61 @@ test("argument errors of an interrupt are one JSON usage line", async () => {
     });
   }
 });
+
+test("--force admits a caller identified only by the environment on an ownerless run", async () => {
+  await scenario([
+    { prompt: "work", text: "never", delayMs: 10_000 },
+    { prompt: `${note}redirect`, text: "redirected" },
+  ]);
+  const running = start(
+    [
+      "dispatch",
+      "codex",
+      "--cwd",
+      workspace,
+      "--output",
+      "json",
+      "--prompt",
+      "work",
+    ],
+    null,
+  );
+  const id = await waitFor(async () => {
+    const id: string | undefined = (await json(["sessions", "--all"]))
+      .sessions[0]?.id;
+    if (!id) return;
+    return (await journal(id)).some((entry) => entry.type === "start")
+      ? id
+      : undefined;
+  });
+  expect((await record(id)).dispatcher).toBeNull();
+  const send = [
+    "sessions",
+    "send",
+    id,
+    "--all",
+    "--interrupt",
+    "--prompt",
+    "redirect",
+  ];
+  const refused = await run(send, null);
+  expect(JSON.parse(refused.out)).toMatchObject({
+    code: "not_owner",
+    message: `Session ${id} has no owning dispatcher. Use --force to interrupt.`,
+  });
+  const forced = await run([...send, "--force"], null);
+  expect(forced.status, forced.out).toBe(0);
+  expect(JSON.parse(forced.out)).toMatchObject({
+    status: "delivered",
+    turn: 2,
+  });
+  const finished = await running.done;
+  expect(finished.status).toBe(0);
+  expect(finished.err).toContain("taube: turn 1 interrupted by grok:fixture");
+  const end = (await journal(id)).find((entry) => entry.type === "end");
+  expect(end.interruptedBy).toMatchObject({
+    dispatcher: null,
+    caller: { host: "grok", conversationId: "fixture" },
+    outcome: "redirected",
+  });
+}, 60_000);
