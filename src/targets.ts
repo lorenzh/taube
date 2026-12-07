@@ -176,6 +176,13 @@ async function pathDetections(
   await Promise.all(
     [...manifests.keys()].filter((id) => id !== only).map(detect),
   );
+  return resolvePathClaims(candidates, detection);
+}
+
+async function resolvePathClaims(
+  candidates: Map<string, PathAdapter[]>,
+  detection: (id: string, detected?: PathAdapter) => TargetDetection,
+) {
   // Count claims by real executable so symlinked launchers cannot hide collisions.
   const commands = new Set(
     [...candidates.values()].flat().map(({ command }) => command),
@@ -326,22 +333,73 @@ function availability(
   if (source !== "unavailable") return "installed";
   const { manifest } = target;
   if (manifest && !target.argv && !target.configError) {
-    let platformSupported = false;
-    for (const kind of ["npx", "uvx", "binary"] as const) {
-      try {
-        if (kind === "binary") distribution(manifest, kind);
-        else pinnedPackage(manifest, kind);
-        platformSupported = true;
-        const runner =
-          kind === "npx" && process.platform !== "win32" ? "npm" : kind;
-        if (kind !== "binary" && executableOnPath(runner, true)) return kind;
-      } catch {
-        // This distribution is absent or unusable on the host.
-      }
-    }
-    if (!platformSupported) return "unsupported-platform";
+    return distributionAvailability(manifest);
   }
   return "install-required";
+}
+
+function distributionAvailability(manifest: RegistryEntry) {
+  let platformSupported = false;
+  for (const kind of ["npx", "uvx", "binary"] as const) {
+    try {
+      if (kind === "binary") distribution(manifest, kind);
+      else pinnedPackage(manifest, kind);
+      platformSupported = true;
+      const runner =
+        kind === "npx" && process.platform !== "win32" ? "npm" : kind;
+      if (kind !== "binary" && executableOnPath(runner, true)) return kind;
+    } catch {
+      // This distribution is absent or unusable on the host.
+    }
+  }
+  if (!platformSupported) return "unsupported-platform";
+  return "install-required";
+}
+
+function localSurfaceRecords(index: RegistryIndex, records: Registration[]) {
+  const local = new Map<string, Registration>(
+    [...index.agents.keys()]
+      .filter((id) => recordTargetId(id) !== id)
+      .map((id) => [id, { id }]),
+  );
+  for (const record of records) {
+    if (!explicitOverlayArgv(record.id, index)) local.set(record.id, record);
+  }
+  for (const id of index.errors.keys()) {
+    if (!local.has(id) && canonical(id, index.aliases) === id)
+      local.set(id, { id });
+  }
+  return local;
+}
+
+async function selectSurfaces(selected: Map<string, Target>) {
+  const { registrations } = await import("./install.ts");
+  const [index, records, configured] = await Promise.all([
+    registryIndex({ forDispatch: false }),
+    registrations(),
+    configuredTargets(),
+  ]);
+  const detect = await pathDetections(index, records, true);
+  const local = localSurfaceRecords(index, records);
+  for (const record of local.values()) {
+    const target = registryTarget(index, record, undefined, detect(record.id));
+    selected.set(target.id, target);
+  }
+  for (const target of configured) {
+    if (!explicitOverlayArgv(target.id, index)) selected.set(target.id, target);
+  }
+  for (const id of index.agents.keys()) {
+    if (local.has(id) || selected.has(id)) continue;
+    const target = registryTarget(index, { id }, undefined, detect(id));
+    if (
+      target.detected ||
+      target.detectedFrom ||
+      target.argv ||
+      index.userEntries.has(id)
+    )
+      selected.set(target.id, target);
+  }
+  return index.warning;
 }
 
 export async function surfaces({
@@ -360,52 +418,7 @@ export async function surfaces({
   let registryWarning: string | undefined;
   const selected = new Map<string, Target>();
   if (probe?.target) selected.set(probe.target.id, probe.target);
-  else {
-    const { registrations } = await import("./install.ts");
-    const [index, records, configured] = await Promise.all([
-      registryIndex({ forDispatch: false }),
-      registrations(),
-      configuredTargets(),
-    ]);
-    registryWarning = index.warning;
-    const detect = await pathDetections(index, records, true);
-    const local = new Map<string, Registration>(
-      [...index.agents.keys()]
-        .filter((id) => recordTargetId(id) !== id)
-        .map((id) => [id, { id }]),
-    );
-    for (const record of records) {
-      if (!explicitOverlayArgv(record.id, index)) local.set(record.id, record);
-    }
-    for (const id of index.errors.keys()) {
-      if (!local.has(id) && canonical(id, index.aliases) === id)
-        local.set(id, { id });
-    }
-    for (const record of local.values()) {
-      const target = registryTarget(
-        index,
-        record,
-        undefined,
-        detect(record.id),
-      );
-      selected.set(target.id, target);
-    }
-    for (const target of configured) {
-      if (!explicitOverlayArgv(target.id, index))
-        selected.set(target.id, target);
-    }
-    for (const id of index.agents.keys()) {
-      if (local.has(id) || selected.has(id)) continue;
-      const target = registryTarget(index, { id }, undefined, detect(id));
-      if (
-        target.detected ||
-        target.detectedFrom ||
-        target.argv ||
-        index.userEntries.has(id)
-      )
-        selected.set(target.id, target);
-    }
-  }
+  else registryWarning = await selectSurfaces(selected);
   const { lastCheck } = await import("./adapter-update.ts");
   const entries = await Promise.all(
     [...selected.values()].map(async (target) => {
@@ -413,31 +426,9 @@ export async function surfaces({
       const profile =
         targetTaubeFields(target)?.profiles?.[0] ?? registryId ?? id;
       const auth = await readAuth(id, registryId);
-      const { source, worktreeCommand, installedVersion, ...models } = discovery
-        ? await discovery.discoverModels(target, cwd, probe?.signal)
-        : await resolveAdapter(target, cwd, { materialize: false }).then(
-            ({ source, command, installedVersion }) => ({
-              source,
-              worktreeCommand:
-                source === "worktree-override" ? command : undefined,
-              installedVersion,
-            }),
-            () => ({
-              source: "unavailable" as const,
-              worktreeCommand: undefined,
-              installedVersion: undefined,
-            }),
-          );
-      const onPath =
-        worktreeCommand !== undefined
-          ? basename(worktreeCommand) === worktreeCommand &&
-            Boolean(executableOnPath(worktreeCommand, true))
-          : (target.detected?.onPath ??
-            Boolean(
-              !target.blockedPath &&
-                target.argv &&
-                executableOnPath(launcher, true),
-            ));
+      const { source, worktreeCommand, installedVersion, ...models } =
+        await surfaceAdapter(target);
+      const onPath = launcherOnPath(target, worktreeCommand);
       const { registryVersion } = target;
       const receiptVersion = target.installation?.version;
       const status = availability(target, source);
@@ -486,4 +477,33 @@ export async function surfaces({
     }),
   );
   return { targets: entries, ...(registryWarning && { registryWarning }) };
+  async function surfaceAdapter(target: Target) {
+    return discovery
+      ? await discovery.discoverModels(target, cwd, probe?.signal)
+      : await resolveAdapter(target, cwd, { materialize: false }).then(
+          ({ source, command, installedVersion }) => ({
+            source,
+            worktreeCommand:
+              source === "worktree-override" ? command : undefined,
+            installedVersion,
+          }),
+          () => ({
+            source: "unavailable" as const,
+            worktreeCommand: undefined,
+            installedVersion: undefined,
+          }),
+        );
+  }
+}
+
+function launcherOnPath(target: Target, worktreeCommand: string | undefined) {
+  return worktreeCommand !== undefined
+    ? basename(worktreeCommand) === worktreeCommand &&
+        Boolean(executableOnPath(worktreeCommand, true))
+    : (target.detected?.onPath ??
+        Boolean(
+          !target.blockedPath &&
+            target.argv &&
+            executableOnPath(target.launcher, true),
+        ));
 }

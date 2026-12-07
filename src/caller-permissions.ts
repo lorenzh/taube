@@ -282,6 +282,47 @@ function displayCommand(command: unknown) {
   return words.join(" ");
 }
 
+function nestedExpression(ch: string, next: string, quote: string) {
+  // A nested shell expression can contain its own quoting and word boundaries.
+  return (
+    quote !== "'" &&
+    (ch === "`" || (ch === "$" && (next === "(" || next === "{")))
+  );
+}
+
+function escapedCharacter(command: string, index: number, quote: string) {
+  const ch = command[index];
+  if (ch === "\n") return "";
+  if (quote && !['"', "\\", "$", "`"].includes(ch)) return `\\${ch}`;
+  return ch;
+}
+
+function quoteAfter(ch: string, quote: string) {
+  if (quote) return ch === quote ? "" : quote;
+  return ch === "'" || ch === '"' ? ch : "";
+}
+
+function journalWord(command: string, index: number) {
+  let quote = "";
+  let word = "";
+  while (index < command.length) {
+    const ch = command[index];
+    if (!quote && /\s/u.test(ch)) break;
+    index++;
+    if (nestedExpression(ch, command[index], quote)) return;
+    if (ch === "\\" && quote !== "'") {
+      if (index === command.length) return;
+      word += escapedCharacter(command, index++, quote);
+      continue;
+    }
+    const nextQuote = quoteAfter(ch, quote);
+    if (nextQuote === quote) word += ch;
+    quote = nextQuote;
+  }
+  if (quote) return;
+  return { word, end: index };
+}
+
 // Parse argument boundaries only. No expansion or command execution takes place.
 function journalCommand(command: unknown) {
   if (typeof command !== "string") return displayCommand(command);
@@ -300,34 +341,10 @@ function journalCommand(command: unknown) {
       continue;
     }
     const start = index;
-    let quote = "";
-    let word = "";
-    while (index < command.length) {
-      const ch = command[index];
-      if (!quote && /\s/u.test(ch)) break;
-      index++;
-      // A nested shell expression can contain its own quoting and word boundaries.
-      if (
-        quote !== "'" &&
-        (ch === "`" ||
-          (ch === "$" && (command[index] === "(" || command[index] === "{")))
-      )
-        return;
-      if (ch === "\\" && quote !== "'") {
-        if (index === command.length) return;
-        if (command[index] === "\n") {
-          index++;
-          continue;
-        }
-        // Inside double quotes a backslash before an ordinary character is literal.
-        if (quote && !['"', "\\", "$", "`", "\n"].includes(command[index]))
-          word += ch;
-        word += command[index++];
-      } else if (quote && ch === quote) quote = "";
-      else if (!quote && (ch === "'" || ch === '"')) quote = ch;
-      else word += ch;
-    }
-    if (quote) return;
+    const parsed = journalWord(command, index);
+    if (!parsed) return;
+    const { word, end } = parsed;
+    index = end;
     if (redactNext) result += "[redacted]";
     else if (word.includes("=") && sensitiveFlag(word))
       result += redactInlineFlag(word);
@@ -364,6 +381,24 @@ export function journalSubject(
   };
 }
 
+function commandSubject(
+  input: Record<string, unknown>,
+  command: string,
+  journal: boolean,
+) {
+  const directory =
+    typeof input.cwd === "string" && input.cwd.trim()
+      ? boundedText(escapeControls(input.cwd), 205)
+      : "unknown (adapter did not report it)";
+  const { cwd, description, command_description, ...extra } = input;
+  delete extra.command;
+  const extraInput = Object.keys(extra).length > 0;
+  const subject = `Command: ${boundedText(escapeControls(command), extraInput ? 250 : 550)}\nDirectory: ${directory}`;
+  return extraInput && !journal
+    ? `${subject}\nInput: ${boundedText(escapeControls(previewInput(extra)), 300)}`
+    : subject;
+}
+
 function permissionSubject(
   call: ToolCallUpdate,
   kind: ToolKind,
@@ -373,19 +408,7 @@ function permissionSubject(
   const command =
     kind === "execute" &&
     (journal ? journal.command : displayCommand(input?.command));
-  if (input && command) {
-    const directory =
-      typeof input.cwd === "string" && input.cwd.trim()
-        ? boundedText(escapeControls(input.cwd), 205)
-        : "unknown (adapter did not report it)";
-    const { cwd, description, command_description, ...extra } = input;
-    delete extra.command;
-    const extraInput = Object.keys(extra).length > 0;
-    const subject = `Command: ${boundedText(escapeControls(command), extraInput ? 250 : 550)}\nDirectory: ${directory}`;
-    return extraInput && !journal
-      ? `${subject}\nInput: ${boundedText(escapeControls(previewInput(extra)), 300)}`
-      : subject;
-  }
+  if (input && command) return commandSubject(input, command, !!journal);
   if (kind === "fetch" && typeof input?.url === "string" && input.url.trim())
     return journal ? undefined : `URL: ${escapeControls(input.url)}`;
   const fileOperation = kind === "edit" || kind === "delete" || kind === "move";
@@ -397,7 +420,14 @@ function permissionSubject(
     : undefined;
   if (fileOperation) return paths;
 
-  const raw = call.rawInput;
+  return inputSubject(call.rawInput, paths, !!journal);
+}
+
+function inputSubject(
+  raw: unknown,
+  paths: string | undefined,
+  journal: boolean,
+) {
   if (
     raw != null &&
     (typeof raw !== "string" || raw.trim()) &&
@@ -528,9 +558,12 @@ export class CallerPermissions {
     });
   }
 
-  handle(command: PermissionCommand) {
+  private expirePending() {
     for (const entry of this.pending.values())
       if (performance.now() >= entry.deadline) entry.finish("expiry");
+  }
+  handle(command: PermissionCommand) {
+    this.expirePending();
     const fields = Object.keys(command).length;
     if (command.action === "list" || command.action === "list-actions") {
       if (fields !== 1) return;

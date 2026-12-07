@@ -235,6 +235,126 @@ async function decide(
     : "Taube accepted the refusal.";
 }
 
+function requestDetails(request: Request) {
+  const action = request.action;
+  const details = [request.description];
+  if (action && "command" in action && !displayOnly(request)) {
+    const shell = `Command: ${action.command}\nDirectory: ${action.cwd}`;
+    if (!request.description.endsWith(`\n${shell}`)) details.push(shell);
+    if (action.description) details.push(`Description: ${action.description}`);
+  } else if (request.toolKind === "execute" && displayOnly(request)) {
+    details.push(
+      action && "command" in action && action.truncated
+        ? "The command was truncated. The relay requires the complete command to grant it."
+        : "The adapter did not supply a grantable shell action. The relay requires an explicit directory and declines extra shell inputs.",
+    );
+  }
+  return details;
+}
+
+async function commandContext($: EngineInterface, args: string) {
+  const [, session, dispatcher] =
+    /^(\S+)(?:[ \t]+(.+))?$/u.exec(args.trim()) ?? [];
+  if (
+    !session ||
+    !uuid.test(session) ||
+    (dispatcher && /[\p{Cc}\p{Cf}]/u.test(dispatcher))
+  )
+    return { text: "Use /taube-permissions SESSION_ID [DISPATCHER]." };
+  if (!(await $.session.surfaces()).includes("terminal"))
+    return { text: "Open this command in the calling Claude Code terminal." };
+  const caller = await $.session.id();
+  if (!uuid.test(caller)) return { text: "Missing Claude Code session ID." };
+  const scope = callerScope(caller, dispatcher);
+  return { caller, session, scope };
+}
+
+function callerScope(caller: string, dispatcher?: string) {
+  // Option and session IDs are restricted tokens. A dispatcher is free text.
+  const quotedDispatcher =
+    dispatcher && !token.test(dispatcher)
+      ? `'${dispatcher.replaceAll("'", "'\\''")}'`
+      : dispatcher;
+  return `--caller-harness claude --caller-session-id ${caller}${quotedDispatcher ? ` --dispatcher=${quotedDispatcher}` : ""}`;
+}
+
+async function pollRequests(
+  $: EngineInterface,
+  session: string,
+  scope: string,
+  signal: AbortSignal,
+) {
+  const command = `taube sessions permissions ${session} --wait --include-action`;
+  let reportFinished = true;
+  while (!signal.aborted) {
+    const response = await $.agent.call(
+      {
+        tool: "Bash",
+        input: {
+          command: `${command}${reportFinished ? " --report-finished" : ""} ${scope}`,
+          timeout: 25000,
+        },
+      },
+      { signal },
+    );
+    if (signal.aborted) return;
+    // The plugin and CLI are installed separately. Retry only the CLI's
+    // parse error, through the same Bash permission path.
+    if (
+      reportFinished &&
+      response.deny === undefined &&
+      response.isError === true &&
+      typeof response.text === "string" &&
+      unsupportedReportFinished.test(response.text.trim())
+    ) {
+      reportFinished = false;
+      continue;
+    }
+    const { requests, finished } = readOutput(response);
+    if (finished === true) return "finished" as const;
+    if (!Array.isArray(requests) || !requests.every(validRequest))
+      throw new Error();
+    const request = requests[0];
+    if (request) return request as Request;
+  }
+}
+
+async function reviewRequest(
+  $: EngineInterface,
+  review: Review,
+  signal: AbortSignal,
+  show: (review: Review) => void,
+) {
+  const { request } = review;
+  const verdict = await policy($, request).catch(() => "deny");
+  if (signal.aborted) return {};
+  const oneTime = request.options.filter(
+    (option: Option) => option.kind === "allow_once",
+  );
+  if (
+    (verdict === "deny" && !displayOnly(request)) ||
+    (verdict === "allow" && oneTime.length === 1)
+  ) {
+    return {
+      text: `${request.description}\n${await decide(
+        $,
+        review,
+        verdict === "deny" ? rejection(request) : oneTime[0],
+        true,
+      )}`,
+    };
+  }
+  show(review);
+  $.ui.invalidate("ui.render");
+  await $.ui.open({
+    id: pane,
+    title: "Taube permission",
+    focus: true,
+    closeOnEscape: true,
+  });
+  return {};
+}
+
 export const register: Register = (on) => {
   let menu: Review | undefined;
   let wait: AbortController | undefined;
@@ -285,24 +405,9 @@ export const register: Register = (on) => {
   });
 
   on("command.run", { command: "taube-permissions" }, async ($, e, next) => {
-    const [, session, dispatcher] =
-      /^(\S+)(?:[ \t]+(.+))?$/u.exec(e.args.trim()) ?? [];
-    if (
-      !session ||
-      !uuid.test(session) ||
-      (dispatcher && /[\p{Cc}\p{Cf}]/u.test(dispatcher))
-    )
-      return { text: "Use /taube-permissions SESSION_ID [DISPATCHER]." };
-    if (!(await $.session.surfaces()).includes("terminal"))
-      return { text: "Open this command in the calling Claude Code terminal." };
-    const caller = await $.session.id();
-    if (!uuid.test(caller)) return { text: "Missing Claude Code session ID." };
-    // Option and session IDs are restricted tokens. A dispatcher is free text.
-    const quotedDispatcher =
-      dispatcher && !token.test(dispatcher)
-        ? `'${dispatcher.replaceAll("'", "'\\''")}'`
-        : dispatcher;
-    const scope = `--caller-harness claude --caller-session-id ${caller}${quotedDispatcher ? ` --dispatcher=${quotedDispatcher}` : ""}`;
+    const context = await commandContext($, e.args);
+    if ("text" in context) return { text: context.text };
+    const { caller, session, scope } = context;
     wait?.abort();
     const current = new AbortController();
     wait = current;
@@ -310,68 +415,18 @@ export const register: Register = (on) => {
     menu = undefined;
     $.ui.invalidate("ui.render");
     try {
-      const command = `taube sessions permissions ${session} --wait --include-action`;
-      let reportFinished = true;
-      while (!signal.aborted) {
-        const response = await $.agent.call(
-          {
-            tool: "Bash",
-            input: {
-              command: `${command}${reportFinished ? " --report-finished" : ""} ${scope}`,
-              timeout: 25000,
-            },
-          },
-          { signal },
-        );
-        if (signal.aborted) return {};
-        // The plugin and CLI are installed separately. Retry only the CLI's
-        // parse error, through the same Bash permission path.
-        if (
-          reportFinished &&
-          response.deny === undefined &&
-          response.isError === true &&
-          typeof response.text === "string" &&
-          unsupportedReportFinished.test(response.text.trim())
-        ) {
-          reportFinished = false;
-          continue;
-        }
-        const { requests, finished } = readOutput(response);
-        if (finished === true) return { text: "The Taube job has finished." };
-        if (!Array.isArray(requests) || !requests.every(validRequest))
-          throw new Error();
-        const request = requests[0];
-        if (!request) continue;
-        const review = { session, caller, scope, request };
-        const verdict = await policy($, request).catch(() => "deny");
-        if (signal.aborted) return {};
-        const oneTime = request.options.filter(
-          (option: Option) => option.kind === "allow_once",
-        );
-        if (
-          (verdict === "deny" && !displayOnly(request)) ||
-          (verdict === "allow" && oneTime.length === 1)
-        ) {
-          return {
-            text: `${request.description}\n${await decide(
-              $,
-              review,
-              verdict === "deny" ? rejection(request) : oneTime[0],
-              true,
-            )}`,
-          };
-        }
-        menu = review;
-        $.ui.invalidate("ui.render");
-        await $.ui.open({
-          id: pane,
-          title: "Taube permission",
-          focus: true,
-          closeOnEscape: true,
-        });
-        break;
-      }
-      return {};
+      const request = await pollRequests($, session, scope, signal);
+      if (!request || signal.aborted) return {};
+      if (request === "finished")
+        return { text: "The Taube job has finished." };
+      return await reviewRequest(
+        $,
+        { session, caller, scope, request },
+        signal,
+        (review) => {
+          menu = review;
+        },
+      );
     } catch {
       if (signal.aborted) return {};
       return {
@@ -388,20 +443,7 @@ export const register: Register = (on) => {
     const shown = menu;
     if (!shown) return Text({ children: ["No pending selection."] });
     const { session, request } = shown;
-    const action = request.action;
-    const details = [request.description];
-    if (action && "command" in action && !displayOnly(request)) {
-      const shell = `Command: ${action.command}\nDirectory: ${action.cwd}`;
-      if (!request.description.endsWith(`\n${shell}`)) details.push(shell);
-      if (action.description)
-        details.push(`Description: ${action.description}`);
-    } else if (request.toolKind === "execute" && displayOnly(request)) {
-      details.push(
-        action && "command" in action && action.truncated
-          ? "The command was truncated. The relay requires the complete command to grant it."
-          : "The adapter did not supply a grantable shell action. The relay requires an explicit directory and declines extra shell inputs.",
-      );
-    }
+    const details = requestDetails(request);
     const select = async (option?: Option) => {
       if (menu !== shown) return;
       menu = undefined;
