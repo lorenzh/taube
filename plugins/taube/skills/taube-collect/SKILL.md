@@ -11,7 +11,7 @@ Use the Taube CLI to read existing jobs. Preserve the Taube home, scope and sele
 
 ## Select the jobs
 
-1. Locate the CLI with `command -v taube`. Check `taube --version` and read `taube sessions wait --help`. Look for both `--any` and `--include-result`. The 0.1.8 release added these flags. Some development links report 0.1.7 and already support both. If the CLI is missing or lacks either flag, check `npx --yes @losoft/taube@latest sessions wait --help`. Use the compatible invocation throughout. If neither works, report the CLI error or missing flags.
+1. Locate the CLI with `command -v taube`. Check `taube --version` and read `taube sessions wait --help`. Check for `--any`, `--include-result` and `--exact`. If the CLI is missing or lacks any of these flags, check `npx --yes @losoft/taube@latest sessions wait --help`. Use the compatible invocation throughout. If neither works, report the CLI error or missing flags.
 2. Use the same Taube home as the original dispatch for every call. For a custom store, set `LOSOFT_TAUBE_HOME` to its absolute path. Use `taube --print-home` to confirm the path when available. Select a scope before listing jobs.
    - For the current dispatcher, run `taube sessions --mine`. For another dispatcher, use its recorded `--dispatcher ID`. This includes `NAME:ID` when the strict caller fallback supplied the dispatcher.
    - To collect one conversation across dispatchers, use `--caller-harness NAME --caller-session-id ID` on `sessions list`, `sessions wait`, and `sessions turns`. Use dispatcher scope when waiting for a request ID to register.
@@ -22,10 +22,10 @@ Done when the selected Taube IDs and scope are known, or the CLI reports why the
 
 ## Collect one batch of results
 
-Pass **all selected IDs**, including finished jobs, to a single wait. For example, with two IDs from the list:
+Pass **all selected IDs**, including finished jobs, to a single wait. Use `--exact` to collect each selected run even if a later retry has finished. For example, with two IDs from the list:
 
 ```sh
-taube sessions wait --mine --any --include-result "$first_id" "$second_id"
+taube sessions wait --mine --exact --any --include-result "$first_id" "$second_id"
 ```
 
 For caller-scoped collection, replace `--mine` in the example with `--caller-harness NAME --caller-session-id ID`.

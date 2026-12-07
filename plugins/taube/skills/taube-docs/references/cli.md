@@ -273,6 +273,8 @@ taube sessions prune --dispatcher review --older-than 30d --apply
 
 The first command previews the finished sessions eligible for removal. The second removes the selected local session records and their recorded conversations. The default scope is the caller’s dispatcher. If Taube cannot identify it, supply `--dispatcher ID` or `--all`. Use `--all` to include other dispatchers. Age is measured from the recorded finish time. Sessions still running or without a reliable finish time are skipped. The working directories shown in Flugbuch are outside the scope of pruning.
 
+Both commands print a JSON summary. `mode` is `preview` or `applied`. `selectedIds` and `selectedCount` identify and count eligible sessions. `deletedCount` counts sessions removed and is zero in preview mode. If any removal fails, Taube lists the affected IDs in `failedIds`, prints the errors on stderr and exits 1.
+
 With `--apply`, Taube also removes permission descriptors for workers it can confirm have stopped in the selected dispatcher scope. This cleanup applies at any session age.
 
 ## Watch sessions
@@ -316,7 +318,7 @@ taube sessions turns --request-id implementation --watch
 
 By default, the command returns one JSON object. Named lookups use the current dispatcher. When a name is ambiguous under `--all`, select one dispatcher with `--dispatcher ID`. With `--watch`, Taube emits one JSON snapshot per line as the conversation changes and exits after the final snapshot. Each started turn has a number, status, timestamps, its original prompt and the visible assistant response. Follow-ups accepted by `sessions send` get their own turn when the adapter receives them. A session from before recording was introduced reports `available: false`.
 
-Each turn with timed output or activity has an `events` array in journal arrival order. Text segments split at assistant message boundaries and intervening events. A tool call keeps its original position as its status changes. It includes a structured, redacted title, kind, optional tool name, start time and finish time. A null finish time means the tool was still open at the last update. Taube retains up to 1000 distinct tools per turn and counts further tools in `omittedEvents`.
+Each turn with timed output or activity has an `events` array in journal arrival order. Text segments split at assistant message boundaries and intervening events. A tool call keeps its original position as its status changes. It includes a structured, redacted title, kind, optional tool name, start time and finish time. A null finish time means the tool was still open at the last update. Taube retains up to 1000 distinct tools per turn and counts further tools in `omittedEvents`. Even below that limit, a tool call ID longer than 256 UTF-16 code units increments `omittedEvents` without setting `firstOutputAt`.
 
 Permission events keep their request ID, redacted description, offered options and request time. An admitted caller request includes its expiry. Watch the same event for its decision time and selected option. The `outcome` values are `pending`, `selected`, `denied`, `expired` and `cancelled`. The `decidedBy` values are `caller`, `deny`, `expiry`, `allowance`, `adapter`, `runner` and null. Selection events show the previous and new model or effort. Display a selection dated before the turn start above its prompt. Display other events below the prompt in array order. A run that ends before its first prompt can have top-level `runEvents` and an empty `turns` array. Use the session status for its end line.
 
@@ -513,7 +515,7 @@ Prefer a narrow command such as `--allow 'execute:node --test test/api.test.js'`
 
 The request must report an absolute directory inside the session directory. Claude Bash can omit the directory and supply a timeout or description. In that case Taube assumes the session directory. It cannot verify the shell’s actual directory after an earlier `cd`. Background and sandbox-override inputs prevent a command match.
 
-A bare kind such as `--allow edit` grants the entire ACP tool kind without a path check. During a prompt, Taube selects the first offered `allow_once` for a match and records the matching allowance in the permission event. All other requests follow the effective permission mode. The adapter’s `--accept-edits` setting grants no Taube allowance.
+Accepted kinds are `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `switch_mode` and `other`. A bare kind such as `--allow edit` grants the entire ACP tool kind without a path check. During a prompt, Taube selects the first offered `allow_once` for a match and records the matching allowance in the permission event. All other requests follow the effective permission mode. The adapter’s `--accept-edits` setting grants no Taube allowance.
 
 A new run inherits the source record’s `allowances` list. Supplying any `--allow` options replaces that list for the new run. A queued follow-up can repeat the running session’s list in the same order.
 
@@ -614,7 +616,9 @@ Each word after the executable is passed as one literal argument, including empt
 
 The first registry add or remove copies eligible `config.json` entries from `agents[ID].argv` into `registry.json`. Existing overlay entries take precedence. Legacy IDs that collide with aliases stay readable from `config.json`. Taube keeps `config.json` and `adapters/ID/active.json` where older versions expect them. Removing a migrated overlay entry exposes the original config entry as a fallback.
 
-`taube surfaces ID --models` queries the configured adapter and returns its model IDs, mode IDs, effort selector and values, session configuration options, initialization capabilities and command names from ACP session updates. When the initial response arrives before the command list, the probe waits up to another 250 ms for that notification. An empty array records an explicitly empty catalog. A missing or null field means the value was unavailable. ACP request errors include the adapter's error code and message. A scoped resume resolves the saved target ID against the current user configuration and uses the advertised `session/load` or `session/resume` method. Keep the ID associated with the same adapter to reuse its sessions.
+`taube surfaces ID --models` queries the configured adapter and returns its model IDs, mode IDs, effort selector and values, session configuration options, initialization capabilities and command names from ACP session updates. When the initial response arrives before the command list, the probe waits up to another 250 ms for that notification. An empty array records an explicitly empty catalog. A missing or null field means the value was unavailable. ACP request errors include the adapter's error code and message.
+
+A scoped resume uses the recorded launcher, even after an adapter update. For a record without a saved launcher, Taube resolves the target using the current configuration. The adapter loads the conversation through its advertised `session/load` or `session/resume` method.
 
 ## Local launcher override
 
@@ -642,7 +646,9 @@ Taube writes its own notices and errors to stderr and buffers adapter stderr sep
 taube dispatch claude --prompt 'List the changed files.' --output json
 ```
 
-With `--output json`, stdout contains one JSON object when the dispatch ends. It includes `target`, `sessionId` (the Taube ID), `acpSessionId`, `status`, `exitCode`, `text`, `error`, `requestId`, and `selection`. Unnamed dispatches omit `requestId`. Read `text` for the assistant’s answer in its original format. A failed or interrupted dispatch can include partial text. IDs are null until assigned, and `error` is null on success. A CLI usage error, such as an unknown target or output format, is reported on stderr before a dispatch starts.
+With `--output json`, stdout contains one JSON object when the dispatch ends. For a registered run it includes `target`, `sessionId` (the Taube ID), `acpSessionId`, `status`, `exitCode`, `text`, `error`, `requestId`, and `selection`. Unnamed dispatches omit `requestId`. `text` contains the assistant’s streamed text. A completed run can also include `finalResponse`, the final assistant message. A failed or interrupted dispatch can include partial text. IDs are null until assigned, and `error` is null on success.
+
+A caller error before registration returns `sessionId: null`, `status: "failed"`, `exitCode: 1`, empty `text`, an `error` message and an `errorCode` (see [caller errors](#identify-the-calling-conversation)). A CLI usage error, such as an unknown target or output format, is reported on stderr before a dispatch starts.
 
 Some adapters put provider errors in the answer and report a complete turn.
 

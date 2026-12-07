@@ -37,7 +37,9 @@ For example, if you have OpenCode installed, run `taube surfaces opencode --mode
 
 ## Registry and installation
 
-`taube surfaces --registry` prints the stable ACP index as `version` and `agents`. The index supplies target names, descriptions, versions and distributions. Taube caches the validated index under its home. The first registry read after one hour refreshes it. Refresh requests time out after three seconds. After a failed refresh, Taube reuses any stale index and waits five minutes before trying again. Catalog refreshes leave registered versions and installed executables untouched.
+`taube surfaces --registry` prints the stable ACP index as `version` and `agents`. The index supplies target names, descriptions, versions and distributions. Taube caches the validated index under its home. Catalog lookups refresh the index when the cache is missing or at least one hour old. Refresh requests time out after three seconds. After a failed refresh, Taube reuses any stale index and waits five minutes before trying again. Catalog refreshes leave registered versions and installed executables untouched.
+
+Dispatch resolves targets from cached entries of any age and fills missing IDs from the bundled snapshot. After startup, Taube checks eligible adapters for updates in the background at most once per target per day.
 
 On refresh failure, the catalog lists a `warning`. The local listing reports it in `registryWarning`. Fetch warnings include a recognized cause code when available, such as `Fetch failed (ENOTFOUND).` If the catalog has a warning and no entries, `surfaces --registry` exits 1. Set `TAUBE_OFFLINE=1` to skip refreshes or `TAUBE_REGISTRY_FILE` to use a local index. The local target listing can use the bundled snapshot with a cold cache in offline mode. [Stable ACP Registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json)
 
