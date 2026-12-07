@@ -255,10 +255,15 @@ test("CLI reference and skill define queued sessions, queued messages and timeou
 });
 
 test("reserved sequences allow gaps and preserve order across reversed worker registration", async () => {
-  await config({ maxSessions: 1 });
+  await config({ maxSessions: 1, maxSessionsPerTarget: { agent: 2 } });
+  setSystemTime(new Date());
   const first = await reserveQueueSequences(3);
   const later = await register("agent", 3000, first + 2);
   const earlier = await register("agent", 3000, first);
+  expect((await stored(later.record.id)).session.queuedAt).toBe(
+    (await stored(earlier.record.id)).session.queuedAt,
+  );
+  setSystemTime();
   const single = await register();
   expect(
     (await readdir(join(home, "queue/local")))

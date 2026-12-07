@@ -56,8 +56,13 @@ const flagHelp = {
     "  --permission-mode MODE  Cancel ACP permission requests (deny) or wait up to 60s for the caller (caller).\n                   Follow-ups inherit the source run's recorded mode. Defaults to deny without a recorded mode.\n                   Override when starting a new run. Queued prompts use the running session's mode.",
   "accept-edits":
     "  --accept-edits  Request the agent's advertised acceptEdits mode before sending the prompt.",
+  group: "  --group NAME     Identify a group within its dispatcher.",
+  target:
+    "  --target SPEC    Add TARGET[,model=ID][,effort=LEVEL][,label=NAME]. Repeat for each participant.",
+  "shared-cwd":
+    "  --shared-cwd     Allow write-capable group members to share one directory.",
   dispatcher:
-    "  --dispatcher ID  Group dispatches and scope request IDs and session lookups.",
+    "  --dispatcher ID  Identify the dispatcher and scope request IDs and session lookups.",
   "caller-harness":
     "  --caller-harness NAME --caller-session-id ID\n                   Read-only scope for sessions list, turns and wait. Selects the recorded caller across dispatchers.\n                   Caller fallback for dispatch, resume, continue, permission commands and alias selectors.\n                   Try without these flags first. If detection fails, supply the calling harness and conversation ID.",
   mine: "  --mine           Select sessions started by the current dispatcher (default).",
@@ -160,9 +165,17 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   "sessions list": {
     usage: [
-      `  taube sessions [list] ${readScopeUsage} [--status STATUS] [--output json|text]`,
+      `  taube sessions [list] [--group NAME] ${readScopeUsage} [--status STATUS] [--output json|text]`,
     ],
-    flags: ["dispatcher", "mine", "all", "caller-harness", "status", "output"],
+    flags: [
+      "group",
+      "dispatcher",
+      "mine",
+      "all",
+      "caller-harness",
+      "status",
+      "output",
+    ],
     wording: { output: sessionOutputHelp },
     prose: [
       "sessions lists the current dispatcher's sessions and their recorded callers as JSON by default.",
@@ -205,10 +218,12 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   "sessions wait": {
     usage: [
+      "  taube sessions wait --group NAME [--dispatcher ID] [--exact] [--any] [--timeout-ms MS]",
       `  taube sessions wait (ID ... [--request-id NAME ...] | --request-id NAME ...) [--alias NAME ...] ${readScopeUsage} ${waitOptionsUsage}`,
       `  taube sessions wait --alias NAME [--alias NAME ...] [--dispatcher ID | --mine | --all] ${fallbackUsage} ${waitOptionsUsage}`,
     ],
     flags: [
+      "group",
       "alias",
       "request-id",
       "dispatcher",
@@ -260,9 +275,10 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   "sessions permissions": {
     usage: [
+      "  taube sessions permissions --group NAME [--dispatcher ID] [--wait]",
       `  taube sessions permissions ID [--wait] [--include-action] [--report-finished] [--dispatcher ID] ${fallbackUsage}`,
     ],
-    flags: ["dispatcher", "caller-harness"],
+    flags: ["group", "dispatcher", "caller-harness"],
     prose: [
       "sessions permissions --wait returns pending requests as soon as one arrives, or an empty list after 15s.",
       "Every pending request includes a description of what needs approval.",
@@ -331,9 +347,11 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   "sessions stop": {
     usage: [
+      "  taube sessions stop --group NAME [--dispatcher ID] [--force]",
       `  taube sessions stop (ID | --request-id NAME | --alias NAME) [--dispatcher ID | --mine | --all] [${callerPair}] [--force]`,
     ],
     flags: [
+      "group",
       "request-id",
       "force",
       "alias",
@@ -357,6 +375,7 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   dispatch: {
     usage: [
+      "  taube dispatch --target SPEC --target SPEC ... --detach [--group NAME] [--worktree | --shared-cwd] [--result-dir DIR]",
       `  taube dispatch --session ID [--detach] [--result-file PATH] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
       `  taube dispatch [<target>] --alias NAME [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
       `  taube dispatch <target> [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
@@ -375,6 +394,10 @@ export const commandHelp: Record<string, HelpEntry> = {
       "allow",
       "queue-timeout-ms",
       "permission-mode",
+      "target",
+      "group",
+      "shared-cwd",
+      "result-dir",
       "worktree",
       "worktree-base",
       "accept-edits",
@@ -650,6 +673,10 @@ async function main([command, targetId, ...args]: string[]) {
     tokens: true,
     options: {
       ...callerOptions,
+      target: { type: "string", multiple: true },
+      group: { type: "string" },
+      "result-dir": { type: "string" },
+      "shared-cwd": { type: "boolean" },
       worktree: { type: "string" },
       "queue-timeout-ms": { type: "string" },
       "worktree-base": { type: "string" },
@@ -718,7 +745,12 @@ async function main([command, targetId, ...args]: string[]) {
     throw new Error("Use --session with a Taube session ID and no target.");
   if (alias !== undefined && (!alias.trim() || requestId !== undefined))
     throw new Error("Use --alias with a non-empty name and no --request-id.");
-  if (!target && session === undefined && alias === undefined)
+  if (
+    !settings.target &&
+    !target &&
+    session === undefined &&
+    alias === undefined
+  )
     throw new Error(
       "Choose a registry ID or alias. Browse taube surfaces --registry for available IDs.",
     );
@@ -733,6 +765,58 @@ async function main([command, targetId, ...args]: string[]) {
   }
   const dispatcher = currentDispatcher(settings.dispatcher, caller);
   const provenance = await dispatchProvenance(caller);
+  if (settings.target) {
+    if (
+      !detach ||
+      targetArg ||
+      model ||
+      effort ||
+      session ||
+      alias ||
+      requestId
+    )
+      throw new Error(
+        "Group dispatch requires --detach and separate --target specifications without a positional target, --model, --effort, --session, --alias or --request-id.",
+      );
+    if (resultFile) throw new Error("Use --result-dir with several targets.");
+    if (settings.worktree)
+      throw new Error("Use --worktree without a name with several targets.");
+    if (
+      settings.worktree === undefined &&
+      !settings["shared-cwd"] &&
+      (acceptEdits ||
+        permissionMode === "caller" ||
+        allowances?.some(
+          (a) => !["read", "search", "think", "fetch"].includes(a),
+        ))
+    )
+      throw new Error(
+        "Write-capable group members require --worktree or --shared-cwd.",
+      );
+    const { dispatchGroup } = await import("./detach.ts");
+    return dispatchGroup(
+      import.meta.url,
+      settings.target,
+      settings.group,
+      {
+        ...source,
+        ...provenance,
+        dispatcher,
+        cwd,
+        allowances,
+        acceptEdits,
+        permissionMode,
+        queueTimeoutMs,
+        worktree: settings.worktree,
+        worktreeBase: settings["worktree-base"],
+      },
+      settings["result-dir"],
+    );
+  }
+  if (settings.group || settings["shared-cwd"] || settings["result-dir"])
+    throw new Error(
+      "--group, --shared-cwd and --result-dir require several --target specifications.",
+    );
   const known =
     alias === undefined
       ? undefined

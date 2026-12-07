@@ -40,6 +40,7 @@ import {
   isSubagentChunk,
   messageKey,
 } from "./final-response.ts";
+import { registerMember } from "./groups.ts";
 import { registration, withAdapterStateLock } from "./install.ts";
 import {
   type DispatchFailure,
@@ -212,7 +213,7 @@ export async function runDirectAcp(
         ),
       );
     const limits = await sessionLimits(target, options.queueTimeoutMs);
-    const id = randomUUID();
+    const id = options.memberId ?? randomUUID();
     try {
       channel = await openSessionChannel(id, async (request, messageId) => {
         const writer = await journalReady.promise;
@@ -242,6 +243,7 @@ export async function runDirectAcp(
             options.requestId,
             id,
             options.worktreeBase,
+            options.worktreeSnapshot,
           );
     const tree =
       plan?.tree ??
@@ -276,12 +278,9 @@ export async function runDirectAcp(
         },
       );
       controller.signal.throwIfAborted();
-      const handle = await startSession(
-        target.id,
-        cwd,
-        options.dispatcher ?? null,
-        id,
-        {
+      const publish = () =>
+        startSession(target.id, cwd, options.dispatcher ?? null, id, {
+          group: options.group,
           queued: !!limits,
           worktree: tree,
           launcher: adapter.launcher,
@@ -296,8 +295,15 @@ export async function runDirectAcp(
           dispatcherCwd: options.dispatcherCwd,
           dispatcherProject: options.dispatcherProject,
           onFenced: () => controller.abort(ownerLost),
-        },
-      );
+        });
+      const handle =
+        options.memberId && options.group
+          ? await registerMember(
+              options.group,
+              options.dispatcher ?? null,
+              publish,
+            )
+          : await publish();
       record = handle;
       if (plan) await createWorktree(plan.tree, plan.common);
       return { adapter, handle };
@@ -414,7 +420,11 @@ export async function runDirectAcp(
     if (options.resultFile && record) {
       try {
         const turn = await readLatestTurnText(record.id, true, true);
-        file = await writeResultFile(options.resultFile, turn);
+        file = await writeResultFile(
+          options.resultFile,
+          turn,
+          !!options.memberId,
+        );
       } catch (error) {
         file = resultFileFailure(options.resultFile, error);
       }

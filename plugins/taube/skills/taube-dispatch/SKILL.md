@@ -44,6 +44,16 @@ For a short brief, use `--prompt TEXT`. For an existing UTF-8 text file, use `--
 
 When a model or effort is selected, pass it explicitly. Omit an optional setting only when the target default is acceptable to the caller. If Taube rejects an unsupported effort, report the advertised values from the error when present. If the target cannot select a required setting, report the limit and ask for a supported choice.
 
+For a shared brief, register a group in one call. Repeat the quoted target specification for each member. Supply its discovered model and effort IDs.
+
+```sh
+taube dispatch --detach --group compare --prompt-file brief.md --worktree \
+  --target 'codex,model=MODEL,effort=high' --target 'claude,model=MODEL,effort=high'
+taube sessions wait --group compare --include-result
+```
+
+Read the group summary even when wait exits 0. Check each member's selection and `reportedModelSource`. Use `--result-dir DIR` for separate answer files. Use `--worktree` for isolated edits or `--shared-cwd` when shared writes are intended. The caller selects the winner. Preview disposal of a losing member with `sessions prune --remove-worktree ID --discard-commits`. Apply the authorized removal with `sessions prune --remove-worktree ID --discard-commits --apply`.
+
 To start new conversations in parallel, use `dispatch --detach` and give each dispatch a unique `--request-id NAME` under the same dispatcher. The receipt confirms registration only. Taube sends no separate completion notification for a detached dispatch.
 
 **If the detached work is part of the current task, run `sessions wait --include-result` immediately after registration, or after the last registration in the batch.** On every wait, use the original `--dispatcher ID` and the exact Taube session IDs or `--request-id` values. If the receipt has no dispatcher, use `--all` with the exact Taube session IDs.

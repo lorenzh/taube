@@ -830,3 +830,101 @@ test("queued follow-up and terminal slot holder prevent worktree removal", async
       );
   }
 });
+
+test("group worktrees share a base and only the discarded branch loses commits", async () => {
+  await adapter();
+  const { participants } = await command([
+    "dispatch",
+    "--worktree",
+    "--target",
+    "claude",
+    "--target",
+    "claude",
+    "--group",
+    "compare",
+    "--detach",
+    "--cwd",
+    sub,
+    "--prompt",
+    "test",
+  ]);
+  const base = (await git(root, "rev-parse", "HEAD")).trim();
+  const { sessions } = await command([
+    "sessions",
+    "wait",
+    "--group",
+    "compare",
+    "--timeout-ms",
+    "10000",
+  ]);
+  const follow = await command([
+    "dispatch",
+    "--session",
+    participants[0].sessionId,
+    "--prompt",
+    "again",
+    "--detach",
+  ]);
+  const latest = await command(["sessions", "wait", "--group", "compare"]);
+  expect(latest.sessions.map((s: { id: string }) => s.id)).toEqual([
+    follow.sessionId,
+    participants[1].sessionId,
+  ]);
+  expect(latest.sessions[0].group).toEqual(sessions[0].group);
+  const exact = await command([
+    "sessions",
+    "wait",
+    "--group",
+    "compare",
+    "--exact",
+  ]);
+  expect(exact.sessions[0].id).toBe(participants[0].sessionId);
+  for (const [i, p] of participants.entries()) {
+    const name = `compare.${p.label}`;
+    expect(p.worktree).toMatchObject({
+      base,
+      path: join(root, ".worktrees", name),
+      branch: `taube/${name}`,
+      changes: null,
+    });
+    expect(sessions[i].worktree.changes).toBeTruthy();
+    await git(p.worktree.path, "add", ".");
+    await commit(p.worktree.path);
+    const path = sessionRecordPath(sessions[i]);
+    const record = JSON.parse(await readFile(path, "utf8"));
+    record.session.startedAt = record.session.finishedAt =
+      "2000-01-01T00:00:00.000Z";
+    await writeFile(path, JSON.stringify(record));
+  }
+  const pruned = await command([
+    "sessions",
+    "prune",
+    "--older-than",
+    "1d",
+    "--apply",
+  ]);
+  expect(pruned.keptWorktrees.map((w: { reason: string }) => w.reason)).toEqual(
+    ["commits", "commits"],
+  );
+  const discard = [
+    "sessions",
+    "prune",
+    "--remove-worktree",
+    participants[0].sessionId,
+    "--discard-commits",
+  ];
+  await command(discard);
+  await command([...discard, "--apply"]);
+  expect(
+    await Bun.file(join(participants[0].worktree.path, ".git")).exists(),
+  ).toBe(false);
+  await expect(
+    git(root, "rev-parse", "--verify", participants[0].worktree.branch),
+  ).rejects.toThrow();
+  expect(
+    await Bun.file(join(participants[1].worktree.path, ".git")).exists(),
+  ).toBe(true);
+  expect(
+    (await git(root, "rev-parse", participants[1].worktree.branch)).trim(),
+  ).not.toBe(base);
+});

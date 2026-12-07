@@ -123,30 +123,7 @@ async function checkout(cwd: string) {
   } catch {}
   throw new Error(mainError);
 }
-export async function planWorktree(
-  cwd: string,
-  explicit: string,
-  requestId: string | undefined,
-  id: string,
-  ref?: string,
-) {
-  const name = explicit || requestId || `run-${id.slice(0, 8)}`;
-  const branch = `taube/${name}`;
-  if (
-    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,128}$/.test(name) ||
-    name.includes("..") ||
-    name.endsWith(".lock") ||
-    !(await optionalGit(cwd, 128, "check-ref-format", "--branch", branch)) ||
-    (await optionalGit(cwd, 1, "check-ref-format", `refs/heads/${branch}`)) ===
-      undefined
-  ) {
-    throw new Error(
-      !explicit && requestId
-        ? `--request-id ${requestId} is not a valid worktree name; pass --worktree NAME.`
-        : `Invalid worktree name: ${name}.`,
-    );
-  }
-  const { root, common, top } = await checkout(cwd);
+export async function worktreeSnapshot(cwd: string, ref?: string) {
   const base = (
     await git(
       cwd,
@@ -162,6 +139,47 @@ export async function planWorktree(
       await optionalGit(cwd, 1, "symbolic-ref", "-q", "--short", "HEAD")
     )?.trimEnd() ??
     null;
+  return {
+    base,
+    baseRef,
+    dirtyAtStart: !!(await git(
+      cwd,
+      "status",
+      "--porcelain",
+      "--untracked-files=normal",
+    )),
+  };
+}
+export async function validWorktreeName(cwd: string, name: string) {
+  const branch = `taube/${name}`;
+  return !(
+    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,128}$/.test(name) ||
+    name.includes("..") ||
+    name.endsWith(".lock") ||
+    !(await optionalGit(cwd, 128, "check-ref-format", "--branch", branch)) ||
+    (await optionalGit(cwd, 1, "check-ref-format", `refs/heads/${branch}`)) ===
+      undefined
+  );
+}
+export async function planWorktree(
+  cwd: string,
+  explicit: string,
+  requestId: string | undefined,
+  id: string,
+  ref?: string,
+  shared?: Pick<Worktree, "base" | "baseRef" | "dirtyAtStart">,
+) {
+  const name = explicit || requestId || `run-${id.slice(0, 8)}`;
+  const branch = `taube/${name}`;
+  if (!(await validWorktreeName(cwd, name))) {
+    throw new Error(
+      !explicit && requestId
+        ? `--request-id ${requestId} is not a valid worktree name; pass --worktree NAME.`
+        : `Invalid worktree name: ${name}.`,
+    );
+  }
+  const { root, common, top } = await checkout(cwd);
+  const snapshot = shared ?? (await worktreeSnapshot(cwd, ref));
   const path = join(root, ".worktrees", name);
   const parent = await present(dirname(path));
   if (parent && !parent.isDirectory())
@@ -182,14 +200,7 @@ export async function planWorktree(
   const tree: Worktree = {
     path,
     branch,
-    base,
-    baseRef,
-    dirtyAtStart: !!(await git(
-      cwd,
-      "status",
-      "--porcelain",
-      "--untracked-files=normal",
-    )),
+    ...snapshot,
     rootSessionId: id,
     changes: null,
     changesSeq: 0,

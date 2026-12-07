@@ -23,6 +23,7 @@ import {
   type ResolvedCaller,
   unknownCaller,
 } from "./caller.ts";
+import type { Group } from "./groups.ts";
 import { taubeHome } from "./home.ts";
 import { linuxHostId, recordedLocalBoot } from "./linux-boot.ts";
 import type { DispatchFailure, PermissionMode } from "./permission.ts";
@@ -87,6 +88,7 @@ export interface SessionRecord
   caller?: Caller | (CallerIdentity & { source?: undefined }) | null;
   id: string;
   requestId?: string;
+  group?: Group;
   worktree?: Worktree;
   adapterProcess?: null | "starting" | { pid: number; pgid: number };
   requestIdScope?: "caller-project";
@@ -351,8 +353,9 @@ export async function publishJson(
   path: string,
   value: unknown,
   publish = rename,
+  temporaryPrefix = path,
 ) {
-  const temporary = `${path}.${randomUUID()}.tmp`;
+  const temporary = `${temporaryPrefix}.${randomUUID()}.tmp`;
   try {
     await writeFile(temporary, JSON.stringify(value), {
       mode: 0o600,
@@ -381,10 +384,12 @@ export async function startSession(
     caller = unknownCaller,
     dispatcherCwd,
     dispatcherProject,
+    group,
     worktree,
     queued = false,
     onFenced,
   }: Partial<DispatcherLocation> & {
+    group?: Group;
     worktree?: Worktree;
     queued?: boolean;
     onFenced?: () => void;
@@ -417,6 +422,7 @@ export async function startSession(
   };
   const startedAt = new Date().toISOString();
   let session: SessionRecord = {
+    group,
     worktree,
     adapterProcess: null,
     resultFile: null,
