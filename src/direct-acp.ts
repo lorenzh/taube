@@ -584,6 +584,7 @@ async function closeJournal(
     if (lastTurn != null) await record?.sample(lastTurn, "running");
     return outcome;
   } catch (error) {
+    interrupts.unpersisted();
     return finishFailure(
       outcome,
       `could not finish turn journal: ${errorText(error)}`,
@@ -614,7 +615,7 @@ function modelReport({ journal }: Dispatch) {
 type ModelReport = ReturnType<typeof modelReport>;
 
 async function finishRecord(
-  { record }: Dispatch,
+  { record, interrupts }: Dispatch,
   outcome: Outcome,
   models: ModelReport,
   file: ResultFileOutcome,
@@ -632,6 +633,7 @@ async function finishRecord(
     });
     return outcome;
   } catch (error) {
+    interrupts.unpersisted();
     return finishFailure(
       outcome,
       `could not finish session record: ${errorText(error)}`,
@@ -1702,17 +1704,25 @@ async function runAdapter(
     );
   }
   // Ends the run after the grace period and records the lost messages.
+  // The receipt waits for the final records; a failed write withholds it.
   async function forcedStop(reservation: Reservation, error: Error) {
     if (journal.activeTurn !== null)
       journal.interrupt(interruptedBy(reservation, "forced_stop"));
-    await record.recordInterrupt(interruptEntry(reservation, "forced_stop"));
-    await interrupts.discard(reservation, journal, "forced_stop");
-    for (const id of reservation.dropped)
-      await journal.discard(id, "forced_stop");
     reservation.final = {
       status: "forced_stop",
       interrupted: { turn: reservation.turn, at: reservation.at },
     };
+    try {
+      await interrupts.discard(reservation, journal, "forced_stop");
+      for (const id of reservation.dropped)
+        await journal.discard(id, "forced_stop");
+      await record.recordInterrupt(interruptEntry(reservation, "forced_stop"));
+    } catch (failure) {
+      interrupts.unpersisted();
+      console.error(
+        `taube: could not record the forced stop: ${errorText(failure)}`,
+      );
+    }
     return {
       status: "interrupted",
       exitCode: 130,

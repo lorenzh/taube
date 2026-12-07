@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
+  chmod,
   mkdir,
   mkdtemp,
   readFile,
@@ -672,3 +673,34 @@ test("an adapter lost during the handoff leaves no redirected turn and keeps the
   ).toBe(false);
   expect((await record(id)).interrupted).toBeUndefined();
 }, 60_000);
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "a forced stop whose records cannot be saved returns an error instead of its receipt",
+  async () => {
+    await scenario([
+      { prompt: "work", text: "late", delayMs: 10_000, onCancel: "ignore" },
+    ]);
+    const { running, id } = await dispatch("work");
+    const sessions = join(state, "sessions");
+    await chmod(sessions, 0o500);
+    try {
+      const sent = await interrupt(
+        id,
+        "redirect",
+        "--interrupt-timeout-ms",
+        "500",
+      );
+      expect(sent.status).toBe(1);
+      expect(JSON.parse(sent.out)).toMatchObject({
+        sessionId: id,
+        status: "error",
+        code: "outcome_unknown",
+      });
+      await running.done;
+    } finally {
+      await chmod(sessions, 0o700);
+    }
+    expect((await record(id)).status).toBe("running");
+  },
+  60_000,
+);

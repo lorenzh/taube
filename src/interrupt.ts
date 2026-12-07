@@ -65,6 +65,8 @@ export function interruptEntry(
 // The live runner's interrupt state. Only one interrupt is reserved at a time.
 export class InterruptControl {
   private current?: Reservation;
+  // A final journal or record write failed. A receipt would claim more.
+  private unsaved = false;
   // Set while turns run. Returns undefined when no turn is active.
   handler?: (
     request: InterruptRequest,
@@ -173,20 +175,32 @@ export class InterruptControl {
     }
   }
 
+  unpersisted() {
+    this.unsaved = true;
+  }
+
   // After the journal and the record are final.
   release() {
     const reservation = this.current;
     if (!reservation) return;
-    this.settle(
-      reservation,
-      reservation.final ??
-        (reservation.unknown
-          ? {
-              status: "error",
-              code: "outcome_unknown",
-              message: "The delivery of the interrupt message is unknown.",
-            }
-          : notRunning()),
-    );
+    this.settle(reservation, this.finalReply(reservation));
+  }
+
+  private finalReply(reservation: Reservation): InterruptReply {
+    if (this.unsaved)
+      return {
+        status: "error",
+        code: "outcome_unknown",
+        message:
+          "The runner ended the session but could not save its final journal or session record.",
+      };
+    if (reservation.final) return reservation.final;
+    if (reservation.unknown)
+      return {
+        status: "error",
+        code: "outcome_unknown",
+        message: "The delivery of the interrupt message is unknown.",
+      };
+    return notRunning();
   }
 }
