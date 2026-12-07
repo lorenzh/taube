@@ -48,10 +48,21 @@ export type CleanupReport = {
   changes?: Awaited<ReturnType<typeof changes>>;
   commits?: string[];
 };
+type PruneOptions = { apply: boolean; explicit: boolean; discard?: boolean };
+type PruneContext = {
+  tree: Worktree;
+  options: PruneOptions;
+  report: CleanupReport;
+  root: string;
+  ref: string;
+  head: string | undefined;
+  tip: string | undefined;
+};
+
 export async function pruneWorktree(
   tree: Worktree,
   sessionId: string,
-  options: { apply: boolean; explicit: boolean; discard?: boolean },
+  options: PruneOptions,
   report: CleanupReport,
   blockers: () => Promise<StoredSession[]>,
 ) {
@@ -62,19 +73,8 @@ export async function pruneWorktree(
       report.keptWorktrees.push({ sessionId, path, branch, reason });
       return reason !== "missing";
     }
-    if (!(await ownsWorktree(tree))) {
-      if (options.explicit)
-        throw new Error(`Worktree ${path} belongs to another dispatch.`);
-      return keep("missing");
-    }
-    for (const entry of await blockers()) {
-      if (!usesPath(entry, path) || !(await active(entry))) continue;
-      if (options.explicit)
-        throw new Error(
-          `Worktree ${path} is in use by session ${entry.session.id}.`,
-        );
-      return keep("active");
-    }
+    const blocked = await blockedReason(tree, options, blockers);
+    if (blocked) return keep(blocked);
     const root = mainRoot(tree),
       ref = `refs/heads/${branch}`;
     const head = (
@@ -83,51 +83,11 @@ export async function pruneWorktree(
     const tip = (
       await optionalGit(root, 1, "rev-parse", "--verify", "--quiet", ref)
     )?.trim();
-    if (options.explicit) {
-      report.base = base;
-      report.changes = await changes(tree);
-      if (!head && !options.discard) {
-        const refs = (
-          await git(
-            path,
-            "for-each-ref",
-            "--format=%(refname)",
-            "--contains",
-            "HEAD",
-            "refs/heads",
-            "refs/tags",
-          )
-        )
-          .trim()
-          .split("\n");
-        if (!refs.some((name) => name && name !== ref))
-          throw new Error(
-            `Worktree ${path} has a detached HEAD with commits on no branch; pass --discard-commits to remove it.`,
-          );
-      }
-      if (options.discard) {
-        const logs = tip
-          ? [await git(root, "log", "--oneline", `${base}..${ref}`)]
-          : [];
-        if (!head)
-          logs.push(
-            await git(
-              path,
-              "log",
-              "--oneline",
-              "HEAD",
-              "--not",
-              "--branches",
-              "--tags",
-            ),
-          );
-        report.commits = logs.join("\n").split("\n").filter(Boolean);
-      }
-    } else {
-      if (await git(path, "status", "--porcelain", "--untracked-files=all"))
-        return keep("uncommitted");
-      if (head !== ref) return keep("detached");
-      if (tip !== base) return keep("commits");
+    const context = { tree, options, report, root, ref, head, tip };
+    if (options.explicit) await inspectExplicit(context);
+    else {
+      const reason = await uncleanReason(context);
+      if (reason) return keep(reason);
       report.selectedWorktrees ??= [];
       report.selectedWorktrees.push({ sessionId, path, branch, base });
     }
@@ -140,53 +100,142 @@ export async function pruneWorktree(
       path,
     );
     if (!tip) return false;
-    function retain(reason: "moved" | "checked-out") {
+    const retained = await removeBranch(context);
+    if (retained) {
       report.keptBranches ??= [];
-      report.keptBranches.push({ sessionId, branch, reason });
-      return false;
-    }
-    const checkedOut = async () =>
-      (await entries(root)).some((entry) => entry.includes(`branch ${ref}`));
-    if (await checkedOut()) return retain("checked-out");
-    if (options.discard) {
-      try {
-        await git(root, "branch", "-D", "--", branch);
-      } catch (error) {
-        if (await checkedOut()) return retain("checked-out");
-        throw error;
-      }
-    } else {
-      if (tip !== base) return retain("moved");
-      try {
-        await git(root, "update-ref", "-d", ref, base);
-      } catch (error) {
-        if (
-          (
-            await optionalGit(root, 1, "rev-parse", "--verify", "--quiet", ref)
-          )?.trim() !== base
-        )
-          return retain("moved");
-        throw error;
-      }
-      if (await checkedOut()) {
-        try {
-          await git(root, "update-ref", ref, base, "");
-        } catch (error) {
-          if (
-            (await optionalGit(
-              root,
-              1,
-              "show-ref",
-              "--verify",
-              "--quiet",
-              ref,
-            )) === undefined
-          )
-            throw error;
-        }
-        return retain("checked-out");
-      }
+      report.keptBranches.push({ sessionId, branch, reason: retained });
     }
     return false;
   });
+}
+
+async function blockedReason(
+  tree: Worktree,
+  options: PruneOptions,
+  blockers: () => Promise<StoredSession[]>,
+): Promise<"missing" | "active" | undefined> {
+  const { path } = tree;
+  if (!(await ownsWorktree(tree))) {
+    if (options.explicit)
+      throw new Error(`Worktree ${path} belongs to another dispatch.`);
+    return "missing";
+  }
+  for (const entry of await blockers()) {
+    if (!usesPath(entry, path) || !(await active(entry))) continue;
+    if (options.explicit)
+      throw new Error(
+        `Worktree ${path} is in use by session ${entry.session.id}.`,
+      );
+    return "active";
+  }
+}
+
+async function inspectExplicit({
+  tree,
+  options,
+  report,
+  root,
+  ref,
+  head,
+  tip,
+}: PruneContext) {
+  const { path, base } = tree;
+  report.base = base;
+  report.changes = await changes(tree);
+  if (!head && !options.discard) await checkDetachedCommits(path, ref);
+  if (!options.discard) return;
+  const logs = tip
+    ? [await git(root, "log", "--oneline", `${base}..${ref}`)]
+    : [];
+  if (!head)
+    logs.push(
+      await git(
+        path,
+        "log",
+        "--oneline",
+        "HEAD",
+        "--not",
+        "--branches",
+        "--tags",
+      ),
+    );
+  report.commits = logs.join("\n").split("\n").filter(Boolean);
+}
+
+async function checkDetachedCommits(path: string, ref: string) {
+  const refs = (
+    await git(
+      path,
+      "for-each-ref",
+      "--format=%(refname)",
+      "--contains",
+      "HEAD",
+      "refs/heads",
+      "refs/tags",
+    )
+  )
+    .trim()
+    .split("\n");
+  if (!refs.some((name) => name && name !== ref))
+    throw new Error(
+      `Worktree ${path} has a detached HEAD with commits on no branch; pass --discard-commits to remove it.`,
+    );
+}
+
+async function uncleanReason({ tree, ref, head, tip }: PruneContext) {
+  if (await git(tree.path, "status", "--porcelain", "--untracked-files=all"))
+    return "uncommitted";
+  if (head !== ref) return "detached";
+  if (tip !== tree.base) return "commits";
+}
+
+type BranchReason = "moved" | "checked-out";
+
+async function removeBranch(
+  context: PruneContext,
+): Promise<BranchReason | undefined> {
+  const { root, ref } = context;
+  const checkedOut = async () =>
+    (await entries(root)).some((entry) => entry.includes(`branch ${ref}`));
+  if (await checkedOut()) return "checked-out";
+  if (context.options.discard) {
+    try {
+      await git(root, "branch", "-D", "--", context.tree.branch);
+    } catch (error) {
+      if (await checkedOut()) return "checked-out";
+      throw error;
+    }
+    return;
+  }
+  return removeUnmovedBranch(context, checkedOut);
+}
+
+async function removeUnmovedBranch(
+  { tree, root, ref, tip }: PruneContext,
+  checkedOut: () => Promise<boolean>,
+): Promise<BranchReason | undefined> {
+  const { base } = tree;
+  if (tip !== base) return "moved";
+  try {
+    await git(root, "update-ref", "-d", ref, base);
+  } catch (error) {
+    if (
+      (
+        await optionalGit(root, 1, "rev-parse", "--verify", "--quiet", ref)
+      )?.trim() !== base
+    )
+      return "moved";
+    throw error;
+  }
+  if (!(await checkedOut())) return;
+  try {
+    await git(root, "update-ref", ref, base, "");
+  } catch (error) {
+    if (
+      (await optionalGit(root, 1, "show-ref", "--verify", "--quiet", ref)) ===
+      undefined
+    )
+      throw error;
+  }
+  return "checked-out";
 }

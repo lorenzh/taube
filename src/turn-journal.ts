@@ -43,6 +43,42 @@ type Entry =
       finalResponse?: string;
     };
 
+type JournalFile = Awaited<ReturnType<typeof open>>;
+
+async function writeBatch(file: JournalFile, batch: Entry[]) {
+  let lines = "";
+  for (const item of batch) {
+    if (item.type === "omitted") lines = await writeOmitted(file, item, lines);
+    else lines += `${JSON.stringify(item)}\n`;
+    if (lines.length >= highWaterMark) {
+      await file.appendFile(lines);
+      lines = "";
+    }
+  }
+  if (lines) await file.appendFile(lines);
+  if (batch.some((item) => item.type === "queued" || item.type === "sending"))
+    await file.sync();
+}
+
+async function writeOmitted(
+  file: JournalFile,
+  item: Extract<Entry, { type: "omitted" }>,
+  lines: string,
+) {
+  const line = `${JSON.stringify({ type: "omitted", number: item.number })}\n`;
+  if (lines.length + item.count * line.length > highWaterMark && lines) {
+    await file.appendFile(lines);
+    lines = "";
+  }
+  const batchSize = Math.floor(highWaterMark / line.length);
+  let remaining = item.count;
+  while (remaining > batchSize) {
+    await file.appendFile(line.repeat(batchSize));
+    remaining -= batchSize;
+  }
+  return lines + line.repeat(remaining);
+}
+
 export async function openTurnJournal(id: string) {
   if (
     !/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(
@@ -93,37 +129,7 @@ export async function openTurnJournal(id: string) {
         const batch = queued;
         queued = [];
         queuedChars = 0;
-        let lines = "";
-        for (const item of batch) {
-          if (item.type === "omitted") {
-            const line = `${JSON.stringify({ type: "omitted", number: item.number })}\n`;
-            if (
-              lines.length + item.count * line.length > highWaterMark &&
-              lines
-            ) {
-              await file.appendFile(lines);
-              lines = "";
-            }
-            const batchSize = Math.floor(highWaterMark / line.length);
-            let remaining = item.count;
-            while (remaining > batchSize) {
-              await file.appendFile(line.repeat(batchSize));
-              remaining -= batchSize;
-            }
-            lines += line.repeat(remaining);
-          } else lines += `${JSON.stringify(item)}\n`;
-          if (lines.length >= highWaterMark) {
-            await file.appendFile(lines);
-            lines = "";
-          }
-        }
-        if (lines) await file.appendFile(lines);
-        if (
-          batch.some(
-            (item) => item.type === "queued" || item.type === "sending",
-          )
-        )
-          await file.sync();
+        await writeBatch(file, batch);
       }
       pending = undefined;
     });

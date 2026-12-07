@@ -18,6 +18,7 @@ import {
   FollowUpNotAccepted,
   openSessionChannel,
   removeSessionEndpoint,
+  SessionChannelUnreachable,
   sendSessionMessage,
   stopSession,
 } from "../src/session-channel.ts";
@@ -217,3 +218,18 @@ test("oversized frames are rejected and a slow sender has a fixed deadline", asy
     await channel.close();
   }
 }, 12_000);
+
+test("a closed endpoint port reports the channel unreachable", async () => {
+  const channel = await openSessionChannel(id, () => true);
+  const published = await readFile(endpoint(), "utf8");
+  await channel.close();
+  // A stale endpoint file whose listener is gone refuses the connection.
+  await writeFile(endpoint(), published, { mode: 0o600 });
+  try {
+    await expect(sendSessionMessage(id, "hello")).rejects.toBeInstanceOf(
+      SessionChannelUnreachable,
+    );
+  } finally {
+    await removeSessionEndpoint(id);
+  }
+});

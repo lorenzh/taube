@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
+  type Dirent,
   fstatSync,
   lstatSync,
   openSync,
@@ -119,38 +120,40 @@ async function withPruneLock<T>(directory: Directory, work: () => Promise<T>) {
   for (let attempt = 0; attempt < 20; attempt++) {
     inDirectory(directory, () => closeSync(openSync(name, "wx", 0o600)));
     try {
-      let busy = false;
-      for (const other of inDirectory(directory, () => readdirSync("."))) {
-        const match = markerPattern.exec(other);
-        if (!match || !uuidPattern.test(match[2]) || other === name) continue;
-        let peer: StoredSession["owner"];
-        try {
-          peer = JSON.parse(
-            Buffer.from(match[1], "base64url").toString("utf8"),
-          );
-        } catch {
-          // A marker with unknown ownership must never be treated as abandoned.
-        }
-        if ((await ownerState(peer)) !== "dead") {
-          busy = true;
-          break;
-        }
-        try {
-          inDirectory(directory, () => {
-            const stat = lstatSync(other);
-            if (stat.isFile() && stat.size === 0) unlinkSync(other);
-          });
-        } catch (error) {
-          if (!missing(error)) throw error;
-        }
-      }
-      if (!busy) return await work();
+      if (!(await peerActive(directory, name))) return await work();
     } finally {
       releaseMarker(directory, name);
     }
     await delay(50 + Math.random() * 100);
   }
   throw new Error("Another session prune is active. Retry after it finishes.");
+}
+
+// Removes the markers of dead pruners and reports whether a live one remains.
+async function peerActive(directory: Directory, name: string) {
+  for (const other of inDirectory(directory, () => readdirSync("."))) {
+    const match = markerPattern.exec(other);
+    if (!match || !uuidPattern.test(match[2]) || other === name) continue;
+    if ((await ownerState(markerOwner(match[1]))) !== "dead") return true;
+    try {
+      inDirectory(directory, () => {
+        const stat = lstatSync(other);
+        if (stat.isFile() && stat.size === 0) unlinkSync(other);
+      });
+    } catch (error) {
+      if (!missing(error)) throw error;
+    }
+  }
+  return false;
+}
+
+function markerOwner(encoded: string): StoredSession["owner"] | undefined {
+  try {
+    return JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+  } catch {
+    // A marker with unknown ownership must never be treated as abandoned.
+    return undefined;
+  }
 }
 
 function storedTime(value: unknown) {
@@ -190,6 +193,61 @@ function nonempty(value: unknown) {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+type SelectedRecord = { name: string; id: string; record: StoredSession };
+
+function readEntry(
+  entry: Dirent,
+  claim: (id: string) => void,
+): SelectedRecord | undefined {
+  const { name } = entry;
+  if (!name.endsWith(".json")) return;
+  const stem = name.slice(0, -5).toLowerCase();
+  const unnamed = uuidPattern.test(stem);
+  if (unnamed) claim(stem);
+  else if (!/^request-[\da-f]{64}\.json$/.test(name)) return;
+  if (!entry.isFile()) return;
+  const record = readRecord(name);
+  if (!record) return;
+  const { session } = record;
+  if (typeof session?.id !== "string" || !uuidPattern.test(session.id)) return;
+  // Named records identify their journal by UUID. Even a record outside the
+  // selected scope can establish a conflicting claim on that transcript.
+  const id = session.id.toLowerCase();
+  if (!unnamed || id !== stem) claim(id);
+  return { name, id, record };
+}
+
+function outOfScope(
+  { name, id, record: { session } }: SelectedRecord,
+  dispatcher: string | null,
+) {
+  return (
+    session.id !== id ||
+    (dispatcher !== null && dispatcher !== session.dispatcher) ||
+    sessionRecordName(session) !== name
+  );
+}
+
+// Caller-permission dispatches predate the recorded permission mode.
+function callerPermissions({ session }: StoredSession) {
+  return (
+    session.permissionMode === "caller" || session.permissionMode === undefined
+  );
+}
+
+function incomplete({ owner, session }: StoredSession) {
+  return (
+    !owner ||
+    !Number.isSafeInteger(owner.pid) ||
+    owner.pid < 1 ||
+    !nonempty(session.target) ||
+    !nonempty(session.cwd) ||
+    !Number.isFinite(storedTime(session.startedAt)) ||
+    (session.dispatcher !== null && !nonempty(session.dispatcher)) ||
+    (session.requestId !== undefined && !nonempty(session.requestId))
+  );
+}
+
 function select(dispatcher: string | null, permissions: boolean) {
   const records = new Map<string, { name: string; record: StoredSession }>();
   const permissionRecords = new Map<string, StoredSession>();
@@ -200,47 +258,12 @@ function select(dispatcher: string | null, permissions: boolean) {
     seen.add(id);
   }
   for (const entry of readdirSync(".", { withFileTypes: true })) {
-    const { name } = entry;
-    if (!name.endsWith(".json")) continue;
-    const stem = name.slice(0, -5).toLowerCase();
-    const unnamed = uuidPattern.test(stem);
-    if (unnamed) claim(stem);
-    else if (!/^request-[\da-f]{64}\.json$/.test(name)) continue;
-    if (!entry.isFile()) continue;
-    const record = readRecord(name);
-    if (!record) continue;
-    const { session } = record;
-    if (typeof session?.id !== "string" || !uuidPattern.test(session.id))
-      continue;
-    // Named records identify their journal by UUID. Even a record outside the
-    // selected scope can establish a conflicting claim on that transcript.
-    const id = session.id.toLowerCase();
-    if (!unnamed || id !== stem) claim(id);
-    if (
-      session.id !== id ||
-      (dispatcher !== null && dispatcher !== session.dispatcher) ||
-      sessionRecordName(session) !== name
-    )
-      continue;
-    // Caller-permission dispatches predate the recorded permission mode.
-    if (
-      permissions &&
-      (session.permissionMode === "caller" ||
-        session.permissionMode === undefined)
-    )
+    const selected = readEntry(entry, claim);
+    if (!selected || outOfScope(selected, dispatcher)) continue;
+    const { name, id, record } = selected;
+    if (permissions && callerPermissions(record))
       permissionRecords.set(id, record);
-    if (
-      !record.owner ||
-      !Number.isSafeInteger(record.owner.pid) ||
-      record.owner.pid < 1 ||
-      !nonempty(session.target) ||
-      !nonempty(session.cwd) ||
-      !Number.isFinite(storedTime(session.startedAt)) ||
-      (session.dispatcher !== null && !nonempty(session.dispatcher)) ||
-      (session.requestId !== undefined && !nonempty(session.requestId))
-    )
-      continue;
-    records.set(id, { name, record });
+    if (!incomplete(record)) records.set(id, { name, record });
   }
   for (const id of duplicates) {
     records.delete(id);
@@ -292,13 +315,260 @@ function removeJournal(id: string) {
   }
 }
 
-export async function pruneSessions(options: {
+type PruneOptions = {
   olderThan?: string;
   removeWorktree?: string;
   discardCommits?: boolean;
   dispatcher: string | null;
   apply: boolean;
-}) {
+};
+
+type PruneResult = CleanupReport & {
+  mode: string;
+  selectedIds: string[];
+  selectedCount: number;
+  deletedCount: number;
+  failedIds: string[];
+};
+
+type PruneRun = {
+  directory: Directory;
+  options: PruneOptions;
+  result: PruneResult;
+  cutoff: number;
+  leasesPath: string;
+  turns: string;
+};
+
+const finishedStatuses = ["completed", "failed", "interrupted"];
+
+// A timeout returns a derived view. Removal needs the persisted fence.
+async function persistedRecord(
+  directory: Directory,
+  { name, record }: { name: string; record: StoredSession },
+) {
+  if (!isActive(record.session.status) || !(await deriveOrphan(record)))
+    return record;
+  await persistOrphan(join(directory.path, name), record.session.id);
+  return inDirectory(directory, () => readRecord(name));
+}
+
+async function allRecords(directory: Directory, path: string) {
+  const entries = inDirectory(directory, () => select(null, false).records);
+  const relevant: StoredSession[] = [];
+  for (const entry of entries.values()) {
+    if (!usesPath(entry.record, path)) continue;
+    const current = await persistedRecord(directory, entry);
+    if (current) relevant.push(current);
+  }
+  return relevant;
+}
+
+async function pruneExplicit(
+  { directory, options, result }: PruneRun,
+  records: Map<string, { name: string; record: StoredSession }>,
+) {
+  const record = records.get(options.removeWorktree ?? "")?.record;
+  if (!record?.session.worktree)
+    throw new Error("No worktree for the selected session.");
+  const tree = record.session.worktree;
+  await pruneWorktree(
+    tree,
+    record.session.id,
+    {
+      apply: options.apply,
+      explicit: true,
+      discard: options.discardCommits,
+    },
+    result,
+    () => allRecords(directory, tree.path),
+  );
+  return result;
+}
+
+function expired(session: StoredSession["session"], cutoff: number) {
+  const finished = storedTime(session.finishedAt);
+  return (
+    finishedStatuses.includes(session.status) &&
+    Number.isSafeInteger(session.exitCode) &&
+    storedTime(session.startedAt) <= finished &&
+    finished < cutoff
+  );
+}
+
+function keepSession(
+  result: PruneResult,
+  sessionId: string,
+  reason: "slot" | "worktree",
+) {
+  result.keptSessions ??= [];
+  result.keptSessions.push({ sessionId, reason });
+  return true;
+}
+
+async function ownerLostActive(
+  record: StoredSession,
+  session: StoredSession["session"],
+) {
+  return (
+    session.failure?.code === "owner_lost" &&
+    (await active({ ...record, session }))
+  );
+}
+
+async function retainsWorktree(directory: Directory, record: StoredSession) {
+  const all = inDirectory(directory, () => select(null, false).records);
+  for (const { record: peer } of all.values()) {
+    const other = peer.session.worktree;
+    if (
+      other &&
+      usesPath(record, other.path) &&
+      (await withWorktreeLock(other.path, () => ownsWorktree(other)))
+    )
+      return true;
+  }
+  return false;
+}
+
+// Returns whether an expired session stays because something still uses it.
+async function keptSession(
+  { directory, options, result }: PruneRun,
+  id: string,
+  record: StoredSession,
+  session: StoredSession["session"],
+) {
+  if (await holdsSlot(id)) return keepSession(result, id, "slot");
+  const tree = session.worktree;
+  if (
+    tree &&
+    (await pruneWorktree(
+      tree,
+      id,
+      { apply: options.apply, explicit: false },
+      result,
+      () => allRecords(directory, tree.path),
+    ))
+  ) {
+    if (await ownerLostActive(record, session))
+      keepSession(result, id, "worktree");
+    return true;
+  }
+  if (
+    (await ownerLostActive(record, session)) &&
+    (await retainsWorktree(directory, record))
+  )
+    return keepSession(result, id, "worktree");
+  return false;
+}
+
+async function selectCandidates(
+  run: PruneRun,
+  records: Map<string, { name: string; record: StoredSession }>,
+) {
+  const candidates = new Map<string, string>();
+  for (const [id, { name, record }] of records) {
+    let session = record.session;
+    if (isActive(session.status) && (await deriveOrphan(record))) {
+      const current = await persistOrphan(join(run.directory.path, name), id);
+      if (!current) continue;
+      session = current;
+    }
+    if (!expired(session, run.cutoff)) continue;
+    if (await keptSession(run, id, record, session)) continue;
+    candidates.set(id, name);
+  }
+  return candidates;
+}
+
+function errorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function removePermissions(
+  permissions: Directory,
+  permissionRecords: Map<string, StoredSession>,
+  candidates: Map<string, string>,
+  result: PruneResult,
+) {
+  for (const [id, record] of permissionRecords) {
+    try {
+      await removeStalePermission(permissions, record);
+    } catch (error) {
+      candidates.delete(id);
+      result.failedIds.push(id);
+      console.error(
+        `taube: could not prune permission channel for ${id}: ${errorText(error)}`,
+      );
+    }
+  }
+}
+
+function inStore(path: string, operation: (directory: Directory) => void) {
+  const store = storeDirectory(path);
+  if (store) inDirectory(store, () => operation(store));
+}
+
+async function deleteSession(
+  { directory, leasesPath, turns }: PruneRun,
+  id: string,
+  name: string,
+) {
+  const current = inDirectory(directory, () => readRecord(name));
+  if (
+    current?.session.id !== id ||
+    (await holdsSlot(id)) ||
+    !finishedStatuses.includes(current.session.status)
+  )
+    return false;
+  inStore(join(taubeHome(), "worktree-changes"), () => removeJournal(id));
+  inStore(turns, () => removeJournal(id));
+  inStore(leasesPath, () => {
+    try {
+      unlinkSync(id);
+    } catch (error) {
+      if (!missing(error)) throw error;
+    }
+  });
+  inDirectory(directory, () => unlinkSync(name));
+  return true;
+}
+
+async function deleteCandidate(run: PruneRun, id: string, name: string) {
+  try {
+    const deleted = await withSessionLock(id, () =>
+      deleteSession(run, id, name),
+    );
+    if (deleted) {
+      inStore(run.leasesPath, () => unlinkSync(`${id}.lock`));
+      run.result.deletedCount++;
+    }
+  } catch (error) {
+    run.result.failedIds.push(id);
+    console.error(`taube: could not prune ${id}: ${errorText(error)}`);
+  }
+}
+
+async function runPrune(run: PruneRun) {
+  const { directory, options, result } = run;
+  storeDirectory(run.leasesPath);
+  const permissions = options.apply
+    ? storeDirectory(join(taubeHome(), "permissions"))
+    : undefined;
+  const { records, permissionRecords } = inDirectory(directory, () =>
+    select(options.dispatcher, !!permissions),
+  );
+  if (options.removeWorktree !== undefined) return pruneExplicit(run, records);
+  const candidates = await selectCandidates(run, records);
+  result.selectedIds = [...candidates.keys()].sort();
+  result.selectedCount = result.selectedIds.length;
+  if (!options.apply) return result;
+  if (permissions)
+    await removePermissions(permissions, permissionRecords, candidates, result);
+  for (const [id, name] of candidates) await deleteCandidate(run, id, name);
+  return result;
+}
+
+export async function pruneSessions(options: PruneOptions) {
   const days =
     options.olderThan && /^([1-9]\d*)d$/.exec(options.olderThan)?.[1];
   const age = Number(days) * day;
@@ -314,194 +584,20 @@ export async function pruneSessions(options: {
     );
   const cutoff = Date.now() - age;
   const turns = join(taubeHome(), "turns");
-  const result: CleanupReport & {
-    mode: string;
-    selectedIds: string[];
-    selectedCount: number;
-    deletedCount: number;
-    failedIds: string[];
-  } = {
+  const result: PruneResult = {
     mode: options.apply ? "applied" : "preview",
     selectedIds: [] as string[],
     selectedCount: 0,
     deletedCount: 0,
     failedIds: [] as string[],
   };
-  async function run(directory: Directory) {
-    const leasesPath = join(taubeHome(), "leases");
-    storeDirectory(leasesPath);
-    const permissions = options.apply
-      ? storeDirectory(join(taubeHome(), "permissions"))
-      : undefined;
-    const { records, permissionRecords } = inDirectory(directory, () =>
-      select(options.dispatcher, !!permissions),
-    );
-    async function allRecords(path: string) {
-      const entries = inDirectory(directory, () => select(null, false).records);
-      const relevant: StoredSession[] = [];
-      for (const { record, name } of entries.values()) {
-        if (!usesPath(record, path)) continue;
-        if (isActive(record.session.status) && (await deriveOrphan(record))) {
-          await persistOrphan(join(directory.path, name), record.session.id);
-          // A timeout returns a derived view. Removal needs the persisted fence.
-          const current = inDirectory(directory, () => readRecord(name));
-          if (current) relevant.push(current);
-        } else relevant.push(record);
-      }
-      return relevant;
-    }
-    if (explicit) {
-      const record = records.get(options.removeWorktree ?? "")?.record;
-      if (!record?.session.worktree)
-        throw new Error("No worktree for the selected session.");
-      const tree = record.session.worktree;
-      await pruneWorktree(
-        tree,
-        record.session.id,
-        {
-          apply: options.apply,
-          explicit: true,
-          discard: options.discardCommits,
-        },
-        result,
-        () => allRecords(tree.path),
-      );
-      return result;
-    }
-    const candidates = new Map<string, string>();
-    for (const [id, { name, record }] of records) {
-      let session = record.session;
-      if (isActive(session.status) && (await deriveOrphan(record))) {
-        const current = await persistOrphan(join(directory.path, name), id);
-        if (!current) continue;
-        session = current;
-      }
-      const finished = storedTime(session.finishedAt);
-      if (
-        ["completed", "failed", "interrupted"].includes(session.status) &&
-        Number.isSafeInteger(session.exitCode) &&
-        storedTime(session.startedAt) <= finished &&
-        finished < cutoff
-      ) {
-        if (await holdsSlot(id)) {
-          result.keptSessions ??= [];
-          result.keptSessions.push({ sessionId: id, reason: "slot" });
-          continue;
-        }
-        const tree = session.worktree;
-        if (
-          tree &&
-          (await pruneWorktree(
-            tree,
-            id,
-            { apply: options.apply, explicit: false },
-            result,
-            () => allRecords(tree.path),
-          ))
-        ) {
-          if (
-            session.failure?.code === "owner_lost" &&
-            (await active({ ...record, session }))
-          ) {
-            result.keptSessions ??= [];
-            result.keptSessions.push({ sessionId: id, reason: "worktree" });
-          }
-          continue;
-        }
-        if (
-          session.failure?.code === "owner_lost" &&
-          (await active({ ...record, session }))
-        ) {
-          const all = inDirectory(directory, () => select(null, false).records);
-          let retained = false;
-          for (const { record: peer } of all.values()) {
-            const other = peer.session.worktree;
-            if (
-              other &&
-              usesPath(record, other.path) &&
-              (await withWorktreeLock(other.path, () => ownsWorktree(other)))
-            ) {
-              retained = true;
-              break;
-            }
-          }
-          if (retained) {
-            result.keptSessions ??= [];
-            result.keptSessions.push({
-              sessionId: id,
-              reason: "worktree",
-            });
-            continue;
-          }
-        }
-        candidates.set(id, name);
-      }
-    }
-    result.selectedIds = [...candidates.keys()].sort();
-    result.selectedCount = result.selectedIds.length;
-    if (options.apply) {
-      if (permissions)
-        for (const [id, record] of permissionRecords) {
-          try {
-            await removeStalePermission(permissions, record);
-          } catch (error) {
-            candidates.delete(id);
-            result.failedIds.push(id);
-            console.error(
-              `taube: could not prune permission channel for ${id}: ${error instanceof Error ? error.message : String(error)}`,
-            );
-          }
-        }
-      for (const [id, name] of candidates) {
-        try {
-          const deleted = await withSessionLock(id, async () => {
-            const current = inDirectory(directory, () => readRecord(name));
-            if (
-              current?.session.id !== id ||
-              (await holdsSlot(id)) ||
-              !["completed", "failed", "interrupted"].includes(
-                current.session.status,
-              )
-            )
-              return false;
-            const samples = storeDirectory(
-              join(taubeHome(), "worktree-changes"),
-            );
-            if (samples) inDirectory(samples, () => removeJournal(id));
-            const journals = storeDirectory(turns);
-            if (journals) inDirectory(journals, () => removeJournal(id));
-            const leases = storeDirectory(leasesPath);
-            if (leases)
-              inDirectory(leases, () => {
-                try {
-                  unlinkSync(id);
-                } catch (error) {
-                  if (!missing(error)) throw error;
-                }
-              });
-            inDirectory(directory, () => unlinkSync(name));
-            return true;
-          });
-          if (deleted) {
-            const leases = storeDirectory(leasesPath);
-            if (leases) inDirectory(leases, () => unlinkSync(`${id}.lock`));
-            result.deletedCount++;
-          }
-        } catch (error) {
-          result.failedIds.push(id);
-          console.error(
-            `taube: could not prune ${id}: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-      }
-    }
-    return result;
-  }
+  const leasesPath = join(taubeHome(), "leases");
   const directory = storeDirectory(sessionsDirectory());
   if (!directory && explicit)
     throw new Error("No worktree for the selected session.");
   if (!directory) return result;
+  const run = { directory, options, result, cutoff, leasesPath, turns };
   return options.apply
-    ? withPruneLock(directory, () => run(directory))
-    : run(directory);
+    ? withPruneLock(directory, () => runPrune(run))
+    : runPrune(run);
 }

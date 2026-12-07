@@ -80,6 +80,17 @@ function projectEvent(event: TurnEvent, finishedAt: string | null): TurnEvent {
     : event;
 }
 
+type JournalEntry = Record<string, unknown>;
+
+const turnEntryTypes = [
+  "text",
+  "tool",
+  "permission",
+  "selection",
+  "omitted",
+  "end",
+];
+
 class TurnJournal {
   deltas?: Delta[];
   private readonly turns: Turn[] = [];
@@ -108,221 +119,262 @@ class TurnJournal {
   }
 
   private apply(line: Buffer) {
-    let entry: Record<string, unknown> | null;
+    let entry: JournalEntry | null;
     try {
       entry = JSON.parse(this.decoder.decode(line));
     } catch {
       invalidRecord();
     }
-    const last = this.lastTurn;
-    if (entry?.type === "queued") {
-      const { messageId } = entry;
-      if (
-        typeof messageId !== "string" ||
-        !uuidPattern.test(messageId) ||
-        this.messages.has(messageId)
-      )
-        invalidRecord();
-      const { prompt, queuedAt } = entry;
-      if (
-        (prompt !== undefined && typeof prompt !== "string") ||
-        (queuedAt !== undefined && typeof queuedAt !== "string")
-      )
-        invalidRecord();
-      this.messageInfo.set(messageId, { prompt, queuedAt });
-      this.messages.set(messageId, null);
-      this.emitMessage(messageId);
-      return true;
-    }
-    if (entry?.type === "sending") {
-      const { messageId } = entry;
-      if (
-        typeof messageId !== "string" ||
-        this.messages.get(messageId) !== null ||
-        this.inFlight
-      )
-        invalidRecord();
-      this.inFlight = messageId;
-      return false;
-    }
-    if (entry?.type === "discarded") {
-      const { messageId } = entry;
-      if (typeof messageId !== "string" || this.inFlight !== messageId)
-        invalidRecord();
-      this.messages.set(messageId, "discarded");
-      this.emitMessage(messageId);
-      this.inFlight = undefined;
-      return true;
-    }
-    if (entry?.type === "start") {
-      if (
-        last?.status === "running" ||
-        entry.number !== (last?.number ?? 0) + 1 ||
-        typeof entry.startedAt !== "string" ||
-        typeof entry.prompt !== "string"
-      )
-        invalidRecord();
-      const { messageId } = entry;
-      if (messageId !== undefined) {
-        if (
-          typeof messageId !== "string" ||
-          this.messages.get(messageId) !== null
-        )
-          invalidRecord();
-        if (this.inFlight && this.inFlight !== messageId) invalidRecord();
-        this.inFlight = undefined;
-        this.messages.set(messageId, entry.number);
-      }
-      this.messageKey = undefined;
-      this.indices.clear();
-      this.continuingText = false;
-      this.lastTurn = {
-        firstOutputAt: null,
-        omittedEvents: 0,
-        number: entry.number,
-        ...(messageId === undefined ? {} : { messageId }),
-        startedAt: entry.startedAt,
-        finishedAt: null,
-        status: "running",
-        stopReason: null,
-        prompt: entry.prompt,
-        response: "",
-      };
-      if (this.view === "history") this.turns.push(this.lastTurn);
-      this.deltas?.push({
-        type: "turn",
-        turn: {
-          number: entry.number,
-          startedAt: entry.startedAt,
-          prompt: entry.prompt,
-          messageId,
-          status: "running",
-        },
-      });
-      if (messageId !== undefined) this.emitMessage(messageId);
-      return true;
-    }
+    if (entry?.type === "queued") return this.applyQueued(entry);
+    if (entry?.type === "sending") return this.applySending(entry);
+    if (entry?.type === "discarded") return this.applyDiscarded(entry);
+    if (entry?.type === "start") return this.applyStart(entry);
     if (!entry || typeof entry.type !== "string") invalidRecord();
-    if (
-      !["text", "tool", "permission", "selection", "omitted", "end"].includes(
-        entry.type,
-      )
-    )
-      return false;
+    if (!turnEntryTypes.includes(entry.type)) return false;
+    return this.applyTurnEntry(entry);
+  }
+
+  private applyTurnEntry(entry: JournalEntry) {
+    const last = this.lastTurn;
     const run = entry.number === 0 && !last && entry.type !== "end";
     if (!run && (last?.status !== "running" || entry.number !== last.number))
       invalidRecord();
-    const events = () => {
-      if (!last) return this.runEvents;
-      last.events ??= [];
-      return last.events;
-    };
-    const output = (at: string) => {
-      if (last && (!last.firstOutputAt || at < last.firstOutputAt)) {
-        last.firstOutputAt = at;
-        this.deltas?.push({
-          type: "turn_update",
-          turn: last.number,
-          fields: { firstOutputAt: at },
-        });
-      }
-    };
-    if (entry.type === "omitted") {
-      this.continuingText = false;
-      if (last) {
-        last.omittedEvents++;
-        this.deltas?.push({
-          type: "turn_update",
-          turn: last.number,
-          fields: { omittedEvents: last.omittedEvents },
-        });
-      }
-      return true;
-    }
+    if (entry.type === "omitted") return this.applyOmitted(last);
     if (
       entry.type === "tool" ||
       entry.type === "permission" ||
       entry.type === "selection"
-    ) {
-      if (this.view !== "history") return false;
-      const { number, at, ...rest } = entry;
-      if (typeof at !== "string") invalidRecord();
-      const event = (
-        entry.type === "tool" ? rest : { ...rest, at }
-      ) as TurnEvent;
-      this.continuingText = false;
-      let key: string | undefined;
-      if (event.type === "tool") {
-        output(event.startedAt);
-        key = `tool:${event.toolCallId}`;
-      }
-      if (event.type === "permission") key = `permission:${event.requestId}`;
-      const list = events();
-      const index = key === undefined ? undefined : this.indices.get(key);
-      if (index !== undefined) list[index] = event;
-      else {
-        if (key !== undefined) this.indices.set(key, list.length);
-        list.push(event);
-      }
+    )
+      return this.applyEvent(entry, last);
+    if (entry.type === "text" && typeof entry.text === "string")
+      return this.applyText(entry, entry.text, last);
+    return this.applyEnd(entry, last);
+  }
+
+  private applyQueued(entry: JournalEntry) {
+    const { messageId } = entry;
+    if (
+      typeof messageId !== "string" ||
+      !uuidPattern.test(messageId) ||
+      this.messages.has(messageId)
+    )
+      invalidRecord();
+    const { prompt, queuedAt } = entry;
+    if (
+      (prompt !== undefined && typeof prompt !== "string") ||
+      (queuedAt !== undefined && typeof queuedAt !== "string")
+    )
+      invalidRecord();
+    this.messageInfo.set(messageId, { prompt, queuedAt });
+    this.messages.set(messageId, null);
+    this.emitMessage(messageId);
+    return true;
+  }
+
+  private applySending(entry: JournalEntry) {
+    const { messageId } = entry;
+    if (
+      typeof messageId !== "string" ||
+      this.messages.get(messageId) !== null ||
+      this.inFlight
+    )
+      invalidRecord();
+    this.inFlight = messageId;
+    return false;
+  }
+
+  private applyDiscarded(entry: JournalEntry) {
+    const { messageId } = entry;
+    if (typeof messageId !== "string" || this.inFlight !== messageId)
+      invalidRecord();
+    this.messages.set(messageId, "discarded");
+    this.emitMessage(messageId);
+    this.inFlight = undefined;
+    return true;
+  }
+
+  private applyStart(entry: JournalEntry) {
+    const last = this.lastTurn;
+    if (
+      last?.status === "running" ||
+      entry.number !== (last?.number ?? 0) + 1 ||
+      typeof entry.startedAt !== "string" ||
+      typeof entry.prompt !== "string"
+    )
+      invalidRecord();
+    const { messageId } = entry;
+    if (messageId !== undefined) this.startMessage(messageId, entry.number);
+    this.messageKey = undefined;
+    this.indices.clear();
+    this.continuingText = false;
+    this.lastTurn = {
+      firstOutputAt: null,
+      omittedEvents: 0,
+      number: entry.number,
+      ...(messageId === undefined ? {} : { messageId }),
+      startedAt: entry.startedAt,
+      finishedAt: null,
+      status: "running",
+      stopReason: null,
+      prompt: entry.prompt,
+      response: "",
+    };
+    if (this.view === "history") this.turns.push(this.lastTurn);
+    this.deltas?.push({
+      type: "turn",
+      turn: {
+        number: entry.number,
+        startedAt: entry.startedAt,
+        prompt: entry.prompt,
+        messageId,
+        status: "running",
+      },
+    });
+    if (messageId !== undefined) this.emitMessage(messageId);
+    return true;
+  }
+
+  private startMessage(
+    messageId: unknown,
+    number: number,
+  ): asserts messageId is string {
+    if (typeof messageId !== "string" || this.messages.get(messageId) !== null)
+      invalidRecord();
+    if (this.inFlight && this.inFlight !== messageId) invalidRecord();
+    this.inFlight = undefined;
+    this.messages.set(messageId, number);
+  }
+
+  private eventList(last: Turn | undefined) {
+    if (!last) return this.runEvents;
+    last.events ??= [];
+    return last.events;
+  }
+
+  private markOutput(last: Turn | undefined, at: string) {
+    if (last && (!last.firstOutputAt || at < last.firstOutputAt)) {
+      last.firstOutputAt = at;
+      this.deltas?.push({
+        type: "turn_update",
+        turn: last.number,
+        fields: { firstOutputAt: at },
+      });
+    }
+  }
+
+  private applyOmitted(last: Turn | undefined) {
+    this.continuingText = false;
+    if (last) {
+      last.omittedEvents++;
+      this.deltas?.push({
+        type: "turn_update",
+        turn: last.number,
+        fields: { omittedEvents: last.omittedEvents },
+      });
+    }
+    return true;
+  }
+
+  private applyEvent(entry: JournalEntry, last: Turn | undefined) {
+    if (this.view !== "history") return false;
+    const { number, at, ...rest } = entry;
+    if (typeof at !== "string") invalidRecord();
+    const event = (entry.type === "tool" ? rest : { ...rest, at }) as TurnEvent;
+    this.continuingText = false;
+    let key: string | undefined;
+    if (event.type === "tool") {
+      this.markOutput(last, event.startedAt);
+      key = `tool:${event.toolCallId}`;
+    }
+    if (event.type === "permission") key = `permission:${event.requestId}`;
+    const list = this.eventList(last);
+    const index = key === undefined ? undefined : this.indices.get(key);
+    if (index !== undefined) list[index] = event;
+    else {
+      if (key !== undefined) this.indices.set(key, list.length);
+      list.push(event);
+    }
+    this.deltas?.push({
+      type: "event",
+      turn: last?.number ?? null,
+      index: index ?? list.length - 1,
+      event,
+    });
+    return true;
+  }
+
+  private applyText(entry: JournalEntry, text: string, last: Turn | undefined) {
+    const boundary = this.textBoundary(entry);
+    if (entry.at !== undefined && typeof entry.at !== "string") invalidRecord();
+    const shown =
+      this.view === "history" && typeof entry.at === "string"
+        ? this.appendTextEvent(entry.at, text, boundary, last)
+        : { index: null, at: undefined };
+    if (last && this.view !== "finalResponse")
+      this.appendResponse(last, text, boundary, shown);
+    return entry.at !== undefined || boundary || text.length > 0;
+  }
+
+  // A new message key separates two agent messages within one turn.
+  private textBoundary({ messageKey }: JournalEntry) {
+    if (messageKey !== undefined && typeof messageKey !== "string")
+      invalidRecord();
+    const boundary =
+      messageKey !== undefined &&
+      this.messageKey !== undefined &&
+      this.messageKey !== messageKey;
+    if (messageKey !== undefined) this.messageKey = messageKey;
+    return boundary;
+  }
+
+  private appendResponse(
+    last: Turn,
+    text: string,
+    boundary: boolean,
+    shown: { index: number | null; at: string | undefined },
+  ) {
+    const responseAppend = (boundary ? "\n\n" : "") + text;
+    last.response += responseAppend;
+    if (shown.index !== null || responseAppend)
+      this.deltas?.push({
+        type: "text",
+        turn: last.number,
+        index: shown.index,
+        at: shown.at,
+        append: shown.index === null ? undefined : text,
+        responseAppend,
+      });
+  }
+
+  private appendTextEvent(
+    at: string,
+    text: string,
+    boundary: boolean,
+    last: Turn | undefined,
+  ): { index: number; at: string | undefined } {
+    this.markOutput(last, at);
+    const list = this.eventList(last);
+    const previous = list.at(-1);
+    let startedAt: string | undefined;
+    if (this.continuingText && !boundary && previous?.type === "text")
+      list[list.length - 1] = { ...previous, text: previous.text + text };
+    else {
+      startedAt = at;
+      list.push({ type: "text", at, text });
+    }
+    const index = list.length - 1;
+    if (!last)
       this.deltas?.push({
         type: "event",
-        turn: last?.number ?? null,
-        index: index ?? list.length - 1,
-        event,
+        turn: null,
+        index,
+        event: list[index],
       });
-      return true;
-    }
-    if (entry.type === "text" && typeof entry.text === "string") {
-      const { messageKey } = entry;
-      if (messageKey !== undefined && typeof messageKey !== "string")
-        invalidRecord();
-      const boundary =
-        messageKey !== undefined &&
-        this.messageKey !== undefined &&
-        this.messageKey !== messageKey;
-      if (messageKey !== undefined) this.messageKey = messageKey;
-      if (entry.at !== undefined && typeof entry.at !== "string")
-        invalidRecord();
-      let index: number | null = null;
-      let at: string | undefined;
-      if (this.view === "history" && typeof entry.at === "string") {
-        output(entry.at);
-        const list = events();
-        const previous = list.at(-1);
-        if (this.continuingText && !boundary && previous?.type === "text")
-          list[list.length - 1] = {
-            ...previous,
-            text: previous.text + entry.text,
-          };
-        else {
-          at = entry.at;
-          list.push({ type: "text", at, text: entry.text });
-        }
-        index = list.length - 1;
-        if (!last)
-          this.deltas?.push({
-            type: "event",
-            turn: null,
-            index,
-            event: list[index],
-          });
-        this.continuingText = true;
-      }
-      if (last && this.view !== "finalResponse") {
-        const responseAppend = (boundary ? "\n\n" : "") + entry.text;
-        last.response += responseAppend;
-        if (index !== null || responseAppend)
-          this.deltas?.push({
-            type: "text",
-            turn: last.number,
-            index,
-            at,
-            append: index === null ? undefined : entry.text,
-            responseAppend,
-          });
-      }
-      return entry.at !== undefined || boundary || entry.text.length > 0;
-    }
+    this.continuingText = true;
+    return { index, at: startedAt };
+  }
+
+  private applyEnd(entry: JournalEntry, last: Turn | undefined) {
     if (
       !last ||
       entry.type !== "end" ||
@@ -608,13 +660,15 @@ export async function readLatestFinalResponse(
   return (await readLatestTurnText(id, false, true)).finalResponse ?? null;
 }
 
+type HistoryOptions = {
+  watch: boolean;
+  signal: AbortSignal;
+  matchesCaller?: (session: SessionRecord) => boolean;
+};
+
 async function* observeHistory(
   selected: SessionRecord,
-  options: {
-    watch: boolean;
-    signal: AbortSignal;
-    matchesCaller?: (session: SessionRecord) => boolean;
-  },
+  options: HistoryOptions,
 ) {
   const path = journalPath(selected.id);
   const journal = new TurnJournal();
@@ -626,6 +680,16 @@ async function* observeHistory(
     return;
   }
 
+  yield* watchHistory(selected, journal, path, options);
+}
+
+async function* watchHistory(
+  selected: SessionRecord,
+  journal: TurnJournal,
+  path: string,
+  options: HistoryOptions,
+) {
+  const { signal } = options;
   let pending = true;
   const metadata = sessionRecordPath(selected);
   let checkSession = true;
@@ -633,6 +697,18 @@ async function* observeHistory(
   function wake() {
     pending = true;
     resume?.();
+  }
+  async function refresh(session: SessionRecord) {
+    if (!checkSession) return session;
+    checkSession = false;
+    const current = await readCurrentSession(metadata);
+    if (
+      current.id !== selected.id ||
+      current.dispatcher !== selected.dispatcher ||
+      options.matchesCaller?.(current) === false
+    )
+      throw new Error("The selected session record changed identity.");
+    return current;
   }
   // watchFile subscribes to this exact path even before its parent exists.
   watchFile(path, { interval: 100 }, wake);
@@ -653,16 +729,7 @@ async function* observeHistory(
       if (signal.aborted) return;
       pending = false;
       const permissionPending = session.permissionPending;
-      if (checkSession) {
-        checkSession = false;
-        session = await readCurrentSession(metadata);
-        if (
-          session.id !== selected.id ||
-          session.dispatcher !== selected.dispatcher ||
-          options.matchesCaller?.(session) === false
-        )
-          throw new Error("The selected session record changed identity.");
-      }
+      session = await refresh(session);
       // The writer flushes the journal before publishing terminal metadata.
       const changed = await journal.drain(path);
       if (signal.aborted) return;
@@ -704,6 +771,18 @@ export async function* turnHistory(
   }
 }
 
+function sessionChanged(
+  available: boolean | undefined,
+  pending: boolean | undefined,
+  current: boolean,
+  session: SessionRecord,
+) {
+  return (
+    available !== undefined &&
+    (available !== current || pending !== session.permissionPending)
+  );
+}
+
 export async function* turnDeltas(
   selected: SessionRecord,
   options: WatchOptions,
@@ -721,9 +800,7 @@ export async function* turnDeltas(
     }
     if (
       terminal ||
-      (available !== undefined &&
-        (available !== journal.available ||
-          pending !== session.permissionPending))
+      sessionChanged(available, pending, journal.available, session)
     ) {
       yield {
         type: "session",

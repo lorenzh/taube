@@ -301,36 +301,47 @@ export async function adapterIsGone(
   }
 }
 
-export async function ownerState(
-  owner: Owner | undefined,
-): Promise<"alive" | "dead" | "unknown"> {
+function ownerIdentity(owner: Owner | undefined) {
   if (
     !owner?.pidNamespace ||
     typeof owner.identity !== "string" ||
     !Number.isSafeInteger(owner.pid) ||
     owner.pid <= 0
   )
-    return "unknown";
+    return;
   const identity = /^([^:]+):(\d+)$/.exec(owner.identity);
-  if (!identity) return "unknown";
+  if (!identity) return;
   const [, boot, start] = identity;
+  return { owner, boot, start };
+}
+
+export async function ownerState(
+  owner: Owner | undefined,
+): Promise<"alive" | "dead" | "unknown"> {
+  const identity = ownerIdentity(owner);
+  if (!identity) return "unknown";
+  const { boot, start } = identity;
   const view = await linuxProcessView();
   if (!view) return "unknown";
   if (boot !== view.boot) {
-    const local = owner.hostId
-      ? owner.hostId === (await linuxHostId())
+    const local = identity.owner.hostId
+      ? identity.owner.hostId === (await linuxHostId())
       : await recordedLocalBoot(boot, view.boot);
     return local ? "dead" : "unknown";
   }
-  if (owner.pidNamespace !== view.pidNamespace) return "unknown";
+  if (identity.owner.pidNamespace !== view.pidNamespace) return "unknown";
+  return localOwnerState(identity.owner, start, view.timeNamespace);
+}
+
+async function localOwnerState(
+  owner: Owner,
+  start: string,
+  timeNamespace: string | undefined,
+): Promise<"alive" | "dead" | "unknown"> {
   try {
     const stat = await linuxProcessStat(owner.pid);
     if (stat?.zombie) return "dead";
-    if (
-      !stat ||
-      !owner.timeNamespace ||
-      owner.timeNamespace !== view.timeNamespace
-    )
+    if (!stat || !owner.timeNamespace || owner.timeNamespace !== timeNamespace)
       return "unknown";
     return stat.start === start ? "alive" : "dead";
   } catch (error) {
@@ -809,33 +820,37 @@ function applyReadDefaults(session: SessionRecord) {
       : "unavailable";
 }
 
+async function readRecordFile(
+  path: string,
+): Promise<StoredSession | undefined> {
+  try {
+    const file = await open(
+      path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      if (!(await file.stat()).isFile()) return;
+      return JSON.parse(await file.readFile("utf8"));
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    if (
+      ["ENOENT", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")
+    )
+      return;
+    throw error;
+  }
+}
+
 export async function persistOrphan(
   path: string,
   selectedId: string,
   forceLegacy = false,
 ) {
   async function inspect(write: boolean) {
-    let record: StoredSession;
-    try {
-      const file = await open(
-        path,
-        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-      );
-      try {
-        if (!(await file.stat()).isFile()) return;
-        record = JSON.parse(await file.readFile("utf8"));
-      } finally {
-        await file.close();
-      }
-    } catch (error) {
-      if (
-        ["ENOENT", "ELOOP"].includes(
-          (error as NodeJS.ErrnoException).code ?? "",
-        )
-      )
-        return;
-      throw error;
-    }
+    const record = await readRecordFile(path);
+    if (!record) return;
     if (record.session.id !== selectedId) return;
     applyReadDefaults(record.session);
     const orphan = await deriveOrphan(record, forceLegacy && write);
@@ -853,6 +868,37 @@ export async function persistOrphan(
 
 type PersistOrphans = boolean | ((session: SessionRecord) => boolean);
 
+// A read-only watch can still report the derived state.
+function readOnlyStore(error: unknown) {
+  const { code, errcode } = error as NodeJS.ErrnoException & {
+    errcode?: number;
+  };
+  return (
+    code === "ERR_ACCESS_DENIED" ||
+    code === "EACCES" ||
+    code === "EPERM" ||
+    code === "EROFS" ||
+    errcode === 8 ||
+    errcode === 14
+  );
+}
+
+// Returns undefined when a read-only store keeps the orphan unpersisted.
+async function persistCurrent(
+  path: string,
+  id: string,
+): Promise<SessionRecord | undefined> {
+  try {
+    const current = await persistOrphan(path, id);
+    if (current) return current;
+    // A replacement session has its own lock and was not selected for persistence.
+    // Its errors are not read-only failures of this persist, so they propagate.
+    return readCurrentSession(path);
+  } catch (error) {
+    if (!readOnlyStore(error)) throw error;
+  }
+}
+
 export async function readCurrentSession(
   path: string,
   persist: PersistOrphans = false,
@@ -864,26 +910,8 @@ export async function readCurrentSession(
     const orphan = await deriveOrphan(record);
     if (!orphan) return record.session;
     if (typeof persist === "function" ? persist(record.session) : persist) {
-      try {
-        const current = await persistOrphan(path, record.session.id);
-        if (current) return current;
-        // A replacement session has its own lock and was not selected for persistence.
-        return readCurrentSession(path);
-      } catch (error) {
-        // A read-only watch can still report the derived state.
-        const { code, errcode } = error as NodeJS.ErrnoException & {
-          errcode?: number;
-        };
-        if (
-          code !== "ERR_ACCESS_DENIED" &&
-          code !== "EACCES" &&
-          code !== "EPERM" &&
-          code !== "EROFS" &&
-          errcode !== 8 &&
-          errcode !== 14
-        )
-          throw error;
-      }
+      const current = await persistCurrent(path, record.session.id);
+      if (current) return current;
     }
     const latest = await readFile(path, "utf8");
     if (latest === contents) return orphan;
