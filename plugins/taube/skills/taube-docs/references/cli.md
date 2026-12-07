@@ -32,7 +32,7 @@ A new dispatch opens a fresh target session. A follow-up can continue an existin
 | `npx @losoft/taube auth check <target>` | Checks a target’s login status over ACP and saves the result. |
 | `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
 | `npx @losoft/taube --print-home` | Prints the absolute Taube home path on one line. |
-| `npx @losoft/taube --help` | Shows usage. You can also use `-h`, `dispatch --help`, or `dispatch <target> --help`. |
+| `npx @losoft/taube --help` | Shows the full CLI reference, as do `taube -h` and `taube sessions --help`. Use `taube sessions <subcommand> --help` or `-h` for one command’s usage and flags, for example `taube sessions wait -h`. |
 
 Starting in 0.4.0, use `--full` if you read `targets[].registry`. The default output includes `name` and, for registry targets, `registryId`.
 
