@@ -44,107 +44,356 @@ const waitOptionsUsage =
   "[--any] [--exact] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result]";
 const permissionModeUsage =
   "[--permission-mode deny|caller] [--allow KIND[:PATTERN]]";
-const help = `Usage:
-  taube --version
-  taube --print-home
-  taube surfaces [--full] [--models [--cwd DIR]]
-  taube surfaces --registry
-  taube registry add <id> [--argv <cmd> [args...]]
-  taube registry remove <id>
-  taube adapters add <id> [--argv <cmd> [args...]]
-  taube install <target> <npx|binary>
-  taube install --update [target]
-  taube surfaces --caller
-  taube surfaces <target> --models [--cwd DIR] [--full]
-  taube auth check <target>
-  taube sessions [list] ${readScopeUsage} [--status STATUS]
-  taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]
-  taube sessions turns (ID | --request-id NAME) [--watch [--deltas]] ${readScopeUsage}
-  taube sessions turns --alias NAME [--watch [--deltas]] [--dispatcher ID | --mine | --all] ${fallbackUsage}
-  taube sessions wait (ID ... [--request-id NAME ...] | --request-id NAME ...) [--alias NAME ...] ${readScopeUsage} ${waitOptionsUsage}
-  taube sessions wait --alias NAME [--alias NAME ...] [--dispatcher ID | --mine | --all] ${fallbackUsage} ${waitOptionsUsage}
-  taube sessions watch [--id ID | --request-id NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS]
-  taube sessions watch --alias NAME [--once] [--dispatcher ID | --mine | --all] [--status STATUS] ${fallbackUsage}
-  taube sessions permissions ID [--wait] [--include-action] [--report-finished] [--dispatcher ID] ${fallbackUsage}
-  taube sessions permission ID REQUEST_ID (--option OPTION_ID | --cancel) [--dispatcher ID] ${fallbackUsage}
-  taube sessions send (ID | --request-id NAME | --alias NAME) [--prompt TEXT | --prompt-file FILE] [--dispatcher ID | --mine | --all] [${callerPair}]
-  taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}
-  taube sessions continue (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}
-  taube sessions stop (ID | --request-id NAME | --alias NAME) [--dispatcher ID | --mine | --all] [${callerPair}]
-  taube sessions compact (ID | --request-id NAME) [--dispatcher ID | --mine | --all]
-  taube dispatch --session ID [--detach] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}
-  taube dispatch [<target>] --alias NAME [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}
-  taube dispatch <target> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] ${permissionModeUsage} [--cwd DIR] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}
+const flagHelp = {
+  cwd: "  --cwd DIR       Run the adapter in DIR (default: current directory).",
+  prompt:
+    "  --prompt TEXT   Use TEXT as the instruction. With no input flag, read stdin to EOF (sessions continue skips terminal input).",
+  "prompt-file":
+    "  --prompt-file FILE  Read the instruction from a UTF-8 text file.",
+  output:
+    "  --output FORMAT Stream text (default) or emit one JSON result when dispatch ends.",
+  session:
+    "  --session ID    Send a follow-up to an existing Taube conversation.",
+  alias:
+    "  --alias NAME    Select the latest linked run in this caller conversation and project.\n                  Dispatch can start a new alias with a target. Repeat with sessions wait.",
+  detach:
+    "  --detach        Print a JSON registration receipt and run the dispatch in the background.",
+  models:
+    "  --models        Query the selected adapters for models, efforts and other ACP session options in DIR.",
+  model: "  --model ID      Select a model advertised by the adapter.",
+  effort:
+    "  --effort LEVEL  Select an advertised reasoning effort for the target.",
+  allow:
+    "  --allow KIND[:PATTERN]  Allow a tool kind or execute command pattern (repeatable).",
+  "permission-mode":
+    "  --permission-mode MODE  Cancel ACP permission requests (deny) or wait up to 60s for the caller (caller).\n                   Follow-ups inherit the source run's recorded mode. Defaults to deny without a recorded mode.\n                   Override when starting a new run. Queued prompts use the running session's mode.",
+  "accept-edits":
+    "  --accept-edits  Request the agent's advertised acceptEdits mode before sending the prompt.",
+  dispatcher:
+    "  --dispatcher ID  Group dispatches and scope request IDs and session lookups.",
+  "caller-harness":
+    "  --caller-harness NAME --caller-session-id ID\n                   Read-only scope for sessions list, turns and wait. Selects the recorded caller across dispatchers.\n                   Caller fallback for dispatch, resume, continue, permission commands and alias selectors.\n                   Try without these flags first. If detection fails, supply the calling harness and conversation ID.",
+  mine: "  --mine           Select sessions started by the current dispatcher (default).",
+  all: "  --all            Include sessions from all dispatchers.",
+  id: "  --id ID          Watch one Taube session within the selected dispatcher scope.",
+  "request-id":
+    "  --request-id NAME  Identify a dispatch by a caller-chosen name unique to its dispatcher. Repeat with sessions wait.",
+  once: "  --once           Wait for one matching status event, print it, then exit.",
+  any: "  --any            Return as soon as any selected session finishes. Include all finished selections, pendingSessionIds for running sessions and pendingRequestIds for requests awaiting registration.",
+  exact:
+    "  --exact            Wait for the resolved run without following continuations.",
+  "timeout-ms":
+    "  --timeout-ms MS    Limit the wait for session registration and completion.",
+  "include-result":
+    "  --include-result  Return the latest completed turn as result {source, text, turnNumber}, or null.",
+  "include-response":
+    "  --include-response  Add the latest recorded reply to each returned session (null if no turn was recorded).",
+  "include-final-response":
+    "  --include-final-response  Add the final assistant message as finalResponse, or null when unavailable.",
+  status:
+    "  --status STATUS  Filter by running, finished, completed, failed or interrupted.",
+  "older-than":
+    "  --older-than Nd  Select sessions finished more than N whole 24-hour days ago (N > 0).",
+  apply:
+    "  --apply          Delete the sessions selected by prune. Omit to preview.",
+  version: "  -V, --version    Print the installed Taube version.",
+  "print-home": "  --print-home     Print the absolute Taube home path.",
+  help: "  -h, --help       Show this help.",
+};
 
-surfaces lists local targets and their last known authentication status.
-Use --full if you read targets[].registry. It also works with --models.
-surfaces --registry browses the stable ACP catalog. registry add saves a pin or a local command.
-adapters add is an alias for registry add.
-install prepares one registry distribution for future dispatches.
-surfaces --caller prints the caller detected in this shell, or an unknown caller.
-auth check queries one ACP adapter and records its login status.
-sessions lists the current dispatcher's sessions and their recorded callers as JSON.
-sessions prune previews terminal sessions by recorded finish time. With --apply, it deletes their local records and transcripts. It also removes stale permission descriptors in the selected dispatcher scope.
-sessions turns prints one session's prompts and responses. With --watch, it streams snapshots until the session finishes. Add --deltas to stream incremental updates.
-sessions wait prints a single JSON result after all selected sessions finish by default.
-sessions watch --id ID streams live metadata and exits when that run finishes. Use sessions wait --include-result to collect the result.
-sessions resume loads a completed run for a follow-up prompt.
-sessions continue loads a failed or interrupted run. With no prompt or nonblank stdin, it asks the agent to check partial work and finish the task.
-sessions stop prints a stopping receipt when the runner accepts cancellation. The interrupted foreground dispatch exits 130. For a detached job, read status and exitCode from sessions wait or watch.
-sessions permissions --wait returns pending requests as soon as one arrives, or an empty list after 15s.
-Every pending request includes a description of what needs approval.
---include-action also includes a structured shell or edit payload when supported.
---report-finished returns {"finished":true} when the channel has closed and the job is known to have finished in this scope.
-sessions compact queues the adapter's advertised /compact command. Match the receipt's messageId to its turn in sessions turns output to check completion.
-dispatch starts a conversation or sends a follow-up with --session or --alias.
-Assistant text streams to stdout. Taube writes its own notices to stderr.
-Foreground adapter failures can print buffered adapter stderr. Permission denials and interruptions discard the buffer.
-Set TAUBE_DEBUG=1 to stream adapter stderr live during foreground dispatch and auth checks.
-Partial turns and unanswered permission requests exit nonzero.
+type Flag = keyof typeof flagHelp;
+interface HelpEntry {
+  usage: string[];
+  flags: Flag[];
+  prose?: string[];
+  wording?: Partial<Record<Flag, string>>;
+  footer?: string;
+}
 
-  --cwd DIR       Run the adapter in DIR (default: current directory).
-  --prompt TEXT   Use TEXT as the instruction. With no input flag, read stdin to EOF (sessions continue skips terminal input).
-  --prompt-file FILE  Read the instruction from a UTF-8 text file.
-  --output FORMAT Stream text (default) or emit one JSON result when dispatch ends.
-  --session ID    Send a follow-up to an existing Taube conversation.
-  --alias NAME    Select the latest linked run in this caller conversation and project.
-                  Dispatch can start a new alias with a target. Repeat with sessions wait.
-  --detach        Print a JSON registration receipt and run the dispatch in the background.
-  --models        Query the selected adapters for models, efforts and other ACP session options in DIR.
-  --model ID      Select a model advertised by the adapter.
-  --effort LEVEL  Select an advertised reasoning effort for the target.
-  --allow KIND[:PATTERN]  Allow a tool kind or execute command pattern (repeatable).
-  --permission-mode MODE  Cancel ACP permission requests (deny) or wait up to 60s for the caller (caller).
-                   Follow-ups inherit the source run's recorded mode. Defaults to deny without a recorded mode.
-                   Override when starting a new run. Queued prompts use the running session's mode.
-  --accept-edits  Request the agent's advertised acceptEdits mode before sending the prompt.
-  --dispatcher ID  Group dispatches and scope request IDs and session lookups.
-  --caller-harness NAME --caller-session-id ID
-                   Read-only scope for sessions list, turns and wait. Selects the recorded caller across dispatchers.
-                   Caller fallback for dispatch, resume, continue, permission commands and alias selectors.
-                   Try without these flags first. If detection fails, supply the calling harness and conversation ID.
-  --mine           Select sessions started by the current dispatcher (default).
-  --all            Include sessions from all dispatchers.
-  --id ID          Watch one Taube session within the selected dispatcher scope.
-  --request-id NAME  Identify a dispatch by a caller-chosen name unique to its dispatcher. Repeat with sessions wait.
-  --once           Wait for one matching status event, print it, then exit.
-  --any            Return as soon as any selected session finishes. Include all finished selections, pendingSessionIds for running sessions and pendingRequestIds for requests awaiting registration.
-  --exact            Wait for the resolved run without following continuations.
-  --timeout-ms MS    Limit the wait for session registration and completion.
-  --include-result  Return the latest completed turn as result {source, text, turnNumber}, or null.
-  --include-response  Add the latest recorded reply to each returned session (null if no turn was recorded).
-  --include-final-response  Add the final assistant message as finalResponse, or null when unavailable.
-  --status STATUS  Filter by running, finished, completed, failed or interrupted.
-  --older-than Nd  Select sessions finished more than N whole 24-hour days ago (N > 0).
-  --apply          Delete the sessions selected by prune. Omit to preview.
-  -V, --version    Print the installed Taube version.
-  --print-home     Print the absolute Taube home path.
-  -h, --help       Show this help.
+export const commandHelp: Record<string, HelpEntry> = {
+  "--version": {
+    usage: ["  taube --version"],
+    flags: ["version"],
+  },
+  "--print-home": {
+    usage: ["  taube --print-home"],
+    flags: ["print-home"],
+  },
+  surfaces: {
+    usage: [
+      "  taube surfaces [--full] [--models [--cwd DIR]]",
+      "  taube surfaces --registry",
+      "  taube surfaces --caller",
+      "  taube surfaces <target> --models [--cwd DIR] [--full]",
+    ],
+    flags: ["models", "cwd"],
+    prose: [
+      "surfaces lists local targets and their last known authentication status.",
+      "Use --full if you read targets[].registry. It also works with --models.",
+      "surfaces --registry browses the stable ACP catalog. registry add saves a pin or a local command.",
+      "surfaces --caller prints the caller detected in this shell, or an unknown caller.",
+    ],
+  },
+  "registry add": {
+    usage: ["  taube registry add <id> [--argv <cmd> [args...]]"],
+    flags: [],
+  },
+  "registry remove": {
+    usage: ["  taube registry remove <id>"],
+    flags: [],
+  },
+  "adapters add": {
+    usage: ["  taube adapters add <id> [--argv <cmd> [args...]]"],
+    flags: [],
+    prose: ["adapters add is an alias for registry add."],
+  },
+  install: {
+    usage: [
+      "  taube install <target> <npx|binary>",
+      "  taube install --update [target]",
+    ],
+    flags: [],
+    prose: [
+      "install prepares one registry distribution for future dispatches.",
+    ],
+  },
+  "auth check": {
+    usage: ["  taube auth check <target>"],
+    flags: [],
+    prose: ["auth check queries one ACP adapter and records its login status."],
+  },
+  "sessions list": {
+    usage: [`  taube sessions [list] ${readScopeUsage} [--status STATUS]`],
+    flags: ["dispatcher", "mine", "all", "caller-harness", "status"],
+    prose: [
+      "sessions lists the current dispatcher's sessions and their recorded callers as JSON.",
+    ],
+  },
+  "sessions prune": {
+    usage: [
+      "  taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]",
+    ],
+    flags: ["dispatcher", "mine", "all", "older-than", "apply"],
+    prose: [
+      "sessions prune previews terminal sessions by recorded finish time. With --apply, it deletes their local records and transcripts. It also removes stale permission descriptors in the selected dispatcher scope.",
+    ],
+  },
+  "sessions turns": {
+    usage: [
+      `  taube sessions turns (ID | --request-id NAME) [--watch [--deltas]] ${readScopeUsage}`,
+      `  taube sessions turns --alias NAME [--watch [--deltas]] [--dispatcher ID | --mine | --all] ${fallbackUsage}`,
+    ],
+    flags: [
+      "request-id",
+      "alias",
+      "dispatcher",
+      "mine",
+      "all",
+      "caller-harness",
+    ],
+    prose: [
+      "sessions turns prints one session's prompts and responses. With --watch, it streams snapshots until the session finishes. Add --deltas to stream incremental updates.",
+    ],
+  },
+  "sessions wait": {
+    usage: [
+      `  taube sessions wait (ID ... [--request-id NAME ...] | --request-id NAME ...) [--alias NAME ...] ${readScopeUsage} ${waitOptionsUsage}`,
+      `  taube sessions wait --alias NAME [--alias NAME ...] [--dispatcher ID | --mine | --all] ${fallbackUsage} ${waitOptionsUsage}`,
+    ],
+    flags: [
+      "alias",
+      "request-id",
+      "dispatcher",
+      "mine",
+      "all",
+      "caller-harness",
+      "any",
+      "exact",
+      "timeout-ms",
+      "include-result",
+      "include-response",
+      "include-final-response",
+    ],
+    prose: [
+      "sessions wait prints a single JSON result after all selected sessions finish by default.",
+    ],
+    wording: {
+      alias:
+        "  --alias NAME    Wait for the latest linked run in this caller conversation and project. Repeat to select more aliases.",
+      "request-id":
+        "  --request-id NAME  Wait for a caller-chosen request name in the selected scope. Repeat to select more requests.",
+      "caller-harness":
+        "  --caller-harness NAME --caller-session-id ID\n                   Select the recorded caller across dispatchers, or supply caller identity for alias lookup.",
+    },
+  },
+  "sessions watch": {
+    usage: [
+      "  taube sessions watch [--id ID | --request-id NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS]",
+      `  taube sessions watch --alias NAME [--once] [--dispatcher ID | --mine | --all] [--status STATUS] ${fallbackUsage}`,
+    ],
+    flags: [
+      "id",
+      "request-id",
+      "alias",
+      "once",
+      "dispatcher",
+      "mine",
+      "all",
+      "status",
+      "caller-harness",
+    ],
+    prose: [
+      "sessions watch --id ID streams live metadata and exits when that run finishes. Use sessions wait --include-result to collect the result.",
+    ],
+  },
+  "sessions permissions": {
+    usage: [
+      `  taube sessions permissions ID [--wait] [--include-action] [--report-finished] [--dispatcher ID] ${fallbackUsage}`,
+    ],
+    flags: ["dispatcher", "caller-harness"],
+    prose: [
+      "sessions permissions --wait returns pending requests as soon as one arrives, or an empty list after 15s.",
+      "Every pending request includes a description of what needs approval.",
+      "--include-action also includes a structured shell or edit payload when supported.",
+      '--report-finished returns {"finished":true} when the channel has closed and the job is known to have finished in this scope.',
+    ],
+  },
+  "sessions permission": {
+    usage: [
+      `  taube sessions permission ID REQUEST_ID (--option OPTION_ID | --cancel) [--dispatcher ID] ${fallbackUsage}`,
+    ],
+    flags: ["dispatcher", "caller-harness"],
+  },
+  "sessions send": {
+    usage: [
+      `  taube sessions send (ID | --request-id NAME | --alias NAME) [--prompt TEXT | --prompt-file FILE] [--dispatcher ID | --mine | --all] [${callerPair}]`,
+    ],
+    flags: [
+      "request-id",
+      "alias",
+      "prompt",
+      "prompt-file",
+      "dispatcher",
+      "mine",
+      "all",
+      "caller-harness",
+    ],
+  },
+  "sessions resume": {
+    usage: [
+      `  taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}`,
+    ],
+    flags: [
+      "request-id",
+      "prompt",
+      "prompt-file",
+      "output",
+      "permission-mode",
+      "allow",
+      "dispatcher",
+      "mine",
+      "caller-harness",
+    ],
+    prose: ["sessions resume loads a completed run for a follow-up prompt."],
+  },
+  "sessions continue": {
+    usage: [
+      `  taube sessions continue (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}`,
+    ],
+    flags: [
+      "request-id",
+      "prompt",
+      "prompt-file",
+      "output",
+      "permission-mode",
+      "allow",
+      "dispatcher",
+      "mine",
+      "caller-harness",
+    ],
+    prose: [
+      "sessions continue loads a failed or interrupted run. With no prompt or nonblank stdin, it asks the agent to check partial work and finish the task.",
+    ],
+  },
+  "sessions stop": {
+    usage: [
+      `  taube sessions stop (ID | --request-id NAME | --alias NAME) [--dispatcher ID | --mine | --all] [${callerPair}]`,
+    ],
+    flags: [
+      "request-id",
+      "alias",
+      "dispatcher",
+      "mine",
+      "all",
+      "caller-harness",
+    ],
+    prose: [
+      "sessions stop prints a stopping receipt when the runner accepts cancellation. The interrupted foreground dispatch exits 130. For a detached job, read status and exitCode from sessions wait or watch.",
+    ],
+  },
+  "sessions compact": {
+    usage: [
+      "  taube sessions compact (ID | --request-id NAME) [--dispatcher ID | --mine | --all]",
+    ],
+    flags: ["request-id", "dispatcher", "mine", "all"],
+    prose: [
+      "sessions compact queues the adapter's advertised /compact command. Match the receipt's messageId to its turn in sessions turns output to check completion.",
+    ],
+  },
+  dispatch: {
+    usage: [
+      `  taube dispatch --session ID [--detach] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
+      `  taube dispatch [<target>] --alias NAME [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
+      `  taube dispatch <target> [--detach] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] ${permissionModeUsage} [--cwd DIR] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
+    ],
+    flags: [
+      "cwd",
+      "prompt",
+      "prompt-file",
+      "output",
+      "session",
+      "alias",
+      "detach",
+      "model",
+      "effort",
+      "allow",
+      "permission-mode",
+      "accept-edits",
+      "dispatcher",
+      "caller-harness",
+      "request-id",
+    ],
+    prose: [
+      "dispatch starts a conversation or sends a follow-up with --session or --alias.",
+      "Assistant text streams to stdout. Taube writes its own notices to stderr.",
+      "Foreground adapter failures can print buffered adapter stderr. Permission denials and interruptions discard the buffer.",
+      "Set TAUBE_DEBUG=1 to stream adapter stderr live during foreground dispatch and auth checks.",
+      "Partial turns and unanswered permission requests exit nonzero.",
+    ],
+    footer: "Omit --model and --effort to use the target defaults.",
+  },
+};
 
-LOSOFT_TAUBE_HOME sets the directory for local session and authentication data
-(default: ~/.taube).
+function renderHelp(entries: HelpEntry[], global = false) {
+  const flags = new Set(entries.flatMap((entry) => entry.flags));
+  flags.add("help");
+  const wording = global ? undefined : entries[0].wording;
+  return [
+    ["Usage:", ...entries.flatMap((entry) => entry.usage)].join("\n"),
+    entries.flatMap((entry) => entry.prose ?? []).join("\n"),
+    (Object.keys(flagHelp) as Flag[])
+      .filter((flag) => flags.has(flag))
+      .map((flag) => wording?.[flag] ?? flagHelp[flag])
+      .join("\n"),
+    global &&
+      "LOSOFT_TAUBE_HOME sets the directory for local session and authentication data\n(default: ~/.taube).",
+    ...entries.map((entry) => entry.footer),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
 
-Omit --model and --effort to use the target defaults.`;
+const help = renderHelp(Object.values(commandHelp), true);
 
 async function showSurfaces(args: string[]) {
   const { values, positionals } = parseArgs({
@@ -160,7 +409,7 @@ async function showSurfaces(args: string[]) {
     },
   });
   if (values.help) {
-    console.log(help);
+    console.log(renderHelp([commandHelp.surfaces]));
     return 0;
   }
   if (values.registry) {
@@ -269,7 +518,11 @@ async function main([command, targetId, ...args]: string[]) {
     targetId === "--help" ||
     targetId === "-h"
   ) {
-    console.log(help);
+    console.log(
+      command === "surfaces" || command === "dispatch"
+        ? renderHelp([commandHelp[command]])
+        : help,
+    );
     return 0;
   }
   if (command === "registry" || command === "adapters") {
@@ -337,7 +590,9 @@ async function main([command, targetId, ...args]: string[]) {
   if (command === "sessions")
     return showSessions(
       targetId === undefined ? [] : [targetId, ...args],
-      help,
+      targetId && Object.hasOwn(commandHelp, `sessions ${targetId}`)
+        ? renderHelp([commandHelp[`sessions ${targetId}`]])
+        : help,
     );
   if (command !== "dispatch")
     throw new Error(
@@ -370,7 +625,7 @@ async function main([command, targetId, ...args]: string[]) {
     },
   });
   if (values.help) {
-    console.log(help);
+    console.log(renderHelp([commandHelp.dispatch]));
     return 0;
   }
   const {
@@ -483,12 +738,15 @@ async function main([command, targetId, ...args]: string[]) {
   return runDispatch(target, dispatch, detachedEntry);
 }
 
-try {
-  process.exitCode = await main(process.argv.slice(2));
-} catch (error) {
-  const code = error instanceof CallerError ? `${error.code}: ` : "";
-  console.error(
-    `taube: ${code}${error instanceof Error ? error.message : String(error)}`,
-  );
-  process.exitCode = 1;
+// Older supported Node releases do not expose import.meta.main.
+if (import.meta.main ?? true) {
+  try {
+    process.exitCode = await main(process.argv.slice(2));
+  } catch (error) {
+    const code = error instanceof CallerError ? `${error.code}: ` : "";
+    console.error(
+      `taube: ${code}${error instanceof Error ? error.message : String(error)}`,
+    );
+    process.exitCode = 1;
+  }
 }

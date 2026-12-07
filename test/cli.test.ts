@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import manifest from "../package.json" with { type: "json" };
+import { commandHelp } from "../src/cli.ts";
 import { detectedCallerEnv, noCaller } from "./fixtures/caller-env.ts";
 import { useCliTestTimeout } from "./fixtures/timeouts.ts";
 
@@ -103,6 +104,57 @@ test("discovery checks local launchers without executing or authenticating them"
     ["grok", true, false, null],
   ]);
 });
+
+const sessionCommands = [
+  "list",
+  "watch",
+  "turns",
+  "wait",
+  "send",
+  "compact",
+  "stop",
+  "resume",
+  "continue",
+  "prune",
+  "permission",
+  "permissions",
+];
+
+function usageLines(output: string) {
+  return output.split("\n").filter((line) => line.startsWith("  taube "));
+}
+
+test.each(sessionCommands)(
+  "sessions %s prints its own help for both flags",
+  async (command) => {
+    const [long, short] = await Promise.all(
+      ["--help", "-h"].map((flag) => runCli(["sessions", command, flag])),
+    );
+    expect(short).toEqual(long);
+    expect(long.status).toBe(0);
+    expect(long.err).toBe("");
+    const usage = usageLines(long.out);
+    expect(usage.length).toBeGreaterThan(0);
+    const name = command === "list" ? "[list]" : command;
+    expect(
+      usage.every((line) => line.startsWith(`  taube sessions ${name} `)),
+    ).toBe(true);
+    expect(usage).toEqual(commandHelp[`sessions ${command}`].usage);
+    expect(long.out).toContain("-h, --help");
+  },
+);
+
+test("global help forms agree and every usage line belongs to exactly one command entry", async () => {
+  const global = await runCli(["--help"]);
+  for (const args of [[], ["-h"], ["sessions", "--help"], ["sessions", "-h"]]) {
+    expect(await runCli(args)).toEqual(global);
+  }
+  const lines = usageLines(global.out);
+  const owned = Object.values(commandHelp).flatMap((entry) => entry.usage);
+  expect(new Set(owned).size).toBe(owned.length);
+  expect(lines.sort()).toEqual(owned.sort());
+});
+
 test("help and invalid invocations", async () => {
   const { out } = await runCli(["--help"]);
   expect(out).toContain("taube dispatch");

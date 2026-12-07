@@ -296,6 +296,9 @@ test("simultaneous waits return only the latest response for each exact scoped m
     runWait(["--help"]),
   ]);
   expect(help.code).toBe(0);
+  expect(help.out).toContain("--dispatcher");
+  expect(help.out).toContain("--exact");
+  expect(help.out).not.toMatch(/\bdispatch\b/i);
   expect(help.out).toContain("--any");
   expect(help.out).toContain("--include-response");
   expect(wrongScope).toMatchObject({ code: 1, out: "" });
