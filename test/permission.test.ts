@@ -1,4 +1,13 @@
 import { expect, test } from "bun:test";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ToolCallUpdate } from "@agentclientprotocol/sdk";
 import { PermissionTools, parseAllowances } from "../src/permission.ts";
 
@@ -7,7 +16,7 @@ const meta = (toolName: unknown) => ({ claudeCode: { toolName } });
 
 test("permission names use the request name before Claude metadata and cached names", () => {
   const tools = new PermissionTools();
-  tools.update("session", { ...call, name: "Earlier" });
+  tools.update("session", { ...call, name: "Earlier" }, true);
   expect(
     tools.denied("session", { ...call, _meta: meta("mcp.tool:read-1") }),
   ).toEqual({ toolName: "mcp.tool:read-1" });
@@ -28,25 +37,25 @@ test("invalid names stay supplied but never appear in a failure", () => {
     "Bash\n",
     42,
   ]) {
-    expect(tools.update("session", { ...call, name: valid }).toolName).toBe(
-      valid,
-    );
+    expect(
+      tools.update("session", { ...call, name: valid }, true).toolName,
+    ).toBe(valid);
     const fields =
       typeof invalid === "string"
         ? { name: invalid, _meta: meta("Fallback") }
         : { _meta: meta(invalid) };
     expect(tools.denied("session", { ...call, ...fields })).toEqual({});
-    expect(tools.update("session", call).toolName).toBeNull();
+    expect(tools.update("session", call, true).toolName).toBeNull();
     expect(tools.denied("session", call)).toEqual({});
   }
 });
 
 test("a call without a name never borrows one from a title, session or other call", () => {
   const tools = new PermissionTools();
-  tools.update("other", { ...call, name: "Edit" });
-  tools.update("session", { toolCallId: "other", name: "Write" });
+  tools.update("other", { ...call, name: "Edit" }, true);
+  tools.update("session", { toolCallId: "other", name: "Write" }, true);
   const unnamed = { ...call, title: "Bash", name: null };
-  expect(tools.update("session", unnamed).toolName).toBeUndefined();
+  expect(tools.update("session", unnamed, true).toolName).toBeUndefined();
   expect(tools.denied("session", unnamed)).toEqual({ toolTitle: "Bash" });
 });
 
@@ -65,7 +74,7 @@ test("command allowances validate command shape, cwd, content and whole glob", (
       content,
     };
     const tools = new PermissionTools(false, true);
-    tools.update("session", call);
+    tools.update("session", call, true);
     return (
       tools.matchingAllowance(
         [`execute:${glob}`],
@@ -129,4 +138,113 @@ test("allowance parser accepts ACP kinds and execute globs only", () => {
   ]);
   for (const value of ["", "Bash", "execute:", "read:file"])
     expect(() => parseAllowances([value])).toThrow("--allow");
+});
+
+const executeCall = { kind: "execute" as const, rawInput: { command: "pwd" } };
+
+function allowance(
+  tools: PermissionTools,
+  call: ToolCallUpdate,
+  specs = ["execute:*"],
+) {
+  const { toolKind } = tools.denied("session", call);
+  return tools.matchingAllowance(
+    specs,
+    "session",
+    call,
+    toolKind,
+    true,
+    process.cwd(),
+  );
+}
+
+function fillIdentities(tools: PermissionTools) {
+  for (let i = 0; i < 1000; i++)
+    tools.update("session", { toolCallId: String(i) }, true);
+}
+
+test.each(["completed", "failed"] as const)(
+  "%s retires identity and preview at capacity",
+  (status) => {
+    const tools = new PermissionTools(false, true);
+    fillIdentities(tools);
+    tools.update(
+      "session",
+      { toolCallId: "999", kind: "execute", name: "PowerShell" },
+      false,
+    );
+    tools.update("session", { toolCallId: "unknown", status }, false);
+    tools.update("session", { toolCallId: "999", status }, false);
+    expect(tools.denied("session", { toolCallId: "999" })).toEqual({});
+    expect(allowance(tools, { toolCallId: "999", ...executeCall })).toBe(
+      "execute:*",
+    );
+  },
+);
+
+test("refused PowerShell stays untracked after a slot opens", () => {
+  const tools = new PermissionTools(false, true);
+  fillIdentities(tools);
+  tools.update("session", { ...call, name: "PowerShell" }, true);
+  tools.update("session", { toolCallId: "0", status: "completed" }, false);
+  tools.clear();
+  expect(
+    allowance(tools, { ...call, ...executeCall }, ["execute:*", "execute"]),
+  ).toBe("execute");
+  expect(allowance(tools, { toolCallId: "1", ...executeCall })).toBe(
+    "execute:*",
+  );
+  tools.update("session", { toolCallId: "1", name: "PowerShell" }, false);
+  expect(allowance(tools, { toolCallId: "1", ...executeCall })).toBeUndefined();
+});
+
+test("2000 late updates leave all identity slots available", () => {
+  const tools = new PermissionTools(false, true);
+  for (let i = 0; i < 2000; i++) {
+    const toolCallId = `finished-${i}`;
+    tools.update("session", { toolCallId }, true);
+    tools.update("session", { toolCallId, status: "completed" }, false);
+    tools.update("session", { toolCallId }, false);
+  }
+  for (let i = 0; i < 1000; i++)
+    expect(allowance(tools, { toolCallId: String(i), ...executeCall })).toBe(
+      "execute:*",
+    );
+});
+
+test("command patterns check resolved session and request directories", () => {
+  const root = mkdtempSync(join(tmpdir(), "taube-allow-"));
+  try {
+    const session = join(root, "session");
+    const alias = join(root, "alias");
+    mkdirSync(join(session, "sub"), { recursive: true });
+    symlinkSync(session, alias, "dir");
+    symlinkSync(root, join(session, "escape"), "dir");
+    const tools = new PermissionTools(false, true);
+    for (const [cwd, expected] of [
+      [realpathSync(join(session, "sub")), "execute:*"],
+      [root, undefined],
+      [join(session, "escape"), undefined],
+      [join(session, "missing"), undefined],
+    ] as const) {
+      const request = {
+        ...call,
+        kind: "execute" as const,
+        rawInput: { command: "pwd", cwd },
+      };
+      const { toolKind } = tools.denied("session", request);
+      expect(
+        tools.matchingAllowance(
+          ["execute:*"],
+          "session",
+          request,
+          toolKind,
+          true,
+          alias,
+        ),
+      ).toBe(expected);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

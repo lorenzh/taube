@@ -567,7 +567,11 @@ async function runAdapter(
         update.sessionUpdate === "tool_call" ||
         update.sessionUpdate === "tool_call_update"
       ) {
-        tools.update(params.sessionId, update);
+        tools.update(
+          params.sessionId,
+          update,
+          update.sessionUpdate === "tool_call",
+        );
         if (sessionId !== undefined) {
           const { toolKind = "other", toolTitle } = summarize(update);
           const name = toolName(update) ?? undefined;
