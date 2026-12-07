@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { openSessionChannel } from "../src/session-channel.ts";
 import type { SessionRecord } from "../src/sessions.ts";
 import type { TestScenario } from "../src/test-acp.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
@@ -704,3 +705,47 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   },
   60_000,
 );
+
+test("a receipt lost after transmission stays outcome_unknown when the run then finishes", async () => {
+  const id = crypto.randomUUID();
+  const path = join(state, "sessions", `${id}.json`);
+  const session = {
+    id,
+    target: "codex",
+    cwd: workspace,
+    dispatcher: "lead",
+    status: "running",
+    acpSessionId: "acp-session",
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    exitCode: null,
+  };
+  await mkdir(join(state, "sessions"), { recursive: true, mode: 0o700 });
+  await writeFile(path, JSON.stringify({ session }));
+  const previous = process.env.LOSOFT_TAUBE_HOME;
+  process.env.LOSOFT_TAUBE_HOME = state;
+  let channel: Awaited<ReturnType<typeof openSessionChannel>>;
+  try {
+    // The runner takes the message, finishes the run and loses the reply.
+    channel = await openSessionChannel(id, async () => {
+      const finished = { ...session, status: "completed", exitCode: 0 };
+      await writeFile(path, JSON.stringify({ session: finished }));
+      throw new Error("lost reply");
+    });
+  } finally {
+    if (previous === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+    else process.env.LOSOFT_TAUBE_HOME = previous;
+  }
+  try {
+    const sent = await interrupt(id, "x");
+    expect(sent.status).toBe(1);
+    expect(JSON.parse(sent.out)).toMatchObject({
+      sessionId: id,
+      status: "error",
+      code: "outcome_unknown",
+    });
+    expect((await record(id)).status).toBe("completed");
+  } finally {
+    await channel.close();
+  }
+});

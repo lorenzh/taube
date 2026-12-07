@@ -30,7 +30,6 @@ import {
   defaultInterruptTimeoutMs,
   FollowUpNotAccepted,
   type InterruptActor,
-  InterruptOutcomeUnknown,
   type InterruptReply,
   InterruptUnsupported,
   interruptCleanupMs,
@@ -1040,27 +1039,27 @@ function checkInterruptTarget(
 }
 
 // A runner without an active channel may have finished meanwhile.
+// Only an error that proves nothing was delivered may report the run's state.
 async function unreachable(
   session: SessionRecord,
   selectors: ControlSelectors,
   error: unknown,
 ): Promise<never> {
+  const undelivered =
+    error instanceof InterruptUnsupported ||
+    error instanceof SessionChannelUnreachable;
+  if (!undelivered)
+    throw new InterruptFailure(
+      "outcome_unknown",
+      error instanceof Error ? error.message : String(error),
+    );
   const current = (await listSessions()).find((s) => s.id === session.id);
   if (current) checkInterruptTarget(current, selectors);
-  if (error instanceof InterruptUnsupported)
-    throw new InterruptFailure("unsupported", error.message);
-  if (error instanceof SessionChannelUnreachable)
-    throw new InterruptFailure(
-      "unsupported",
-      `Session ${session.id} has no interrupt channel.`,
-    );
-  if (error instanceof FollowUpNotAccepted)
-    throw new InterruptFailure("not_running", error.message);
   throw new InterruptFailure(
-    "outcome_unknown",
-    error instanceof InterruptOutcomeUnknown || error instanceof Error
+    "unsupported",
+    error instanceof InterruptUnsupported
       ? error.message
-      : String(error),
+      : `Session ${session.id} has no interrupt channel.`,
   );
 }
 
