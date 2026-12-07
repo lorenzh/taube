@@ -15,7 +15,13 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { PathInitializationError, resolveAdapter } from "../src/adapter.ts";
-import { lastCheck } from "../src/adapter-update.ts";
+import {
+  checkAdapter,
+  lastCheck,
+  receiveUpdateHint,
+  reportWorkerFailure,
+  showUpdateHint,
+} from "../src/adapter-update.ts";
 import { install, registration } from "../src/install.ts";
 import {
   catalog,
@@ -3377,6 +3383,201 @@ for (const mode of ["foreground", "detached"]) {
     scaled(60000),
   );
 }
+
+const hintId = fixture.id;
+const statePath = () => join(dir, "adapters", hintId, "update.json");
+const hintText = `taube: update ${hintId}: Missing registry entry for ${hintId}.`;
+
+for (const mode of ["parent tty", "worker tty", "worker ignored"]) {
+  test.skipIf(process.platform === "win32")(
+    `update hint delivery: ${mode}`,
+    async () => {
+      await index();
+      const module = new URL("../src/adapter-update.ts", import.meta.url).href;
+      // Keep the receiving parent alive until delivery. For the other cases,
+      // disconnect the worker's real IPC channel before its CLI handler runs.
+      const script =
+        mode === "parent tty"
+          ? `
+      import { startUpdate } from ${JSON.stringify(module)};
+      import { readFile } from "node:fs/promises";
+      process.argv[1] = ${JSON.stringify(cli)};
+      await startUpdate(${JSON.stringify(hintId)}, true);
+      for (;;) {
+        try {
+          if (JSON.parse(await readFile(${JSON.stringify(statePath())}, "utf8")).hintShown) break;
+        } catch (error) { if (error.code !== "ENOENT") throw error; }
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    `
+          : `
+      import { fork } from "node:child_process";
+      const child = fork(${JSON.stringify(cli)}, ["_adapter-update", ${JSON.stringify(hintId)}, "npx"], {
+        execArgv: ["--import", "data:text/javascript,process.disconnect()"],
+        stdio: ["ignore", "ignore", ${JSON.stringify(mode === "worker tty" ? "inherit" : "ignore")}, "ipc"],
+      });
+      child.on("exit", code => { process.exitCode = code ?? 1; });
+    `;
+      let output = "";
+      const parent = join(dir, "hint-parent.mjs");
+      await writeFile(parent, script);
+      const proc = Bun.spawn([node, parent], {
+        env: { ...process.env },
+        terminal: {
+          data(_, bytes) {
+            output += Buffer.from(bytes).toString();
+          },
+        },
+        timeout: scaled(10000),
+      });
+      try {
+        expect(await proc.exited, output).toBe(0);
+      } finally {
+        proc.terminal?.close();
+      }
+      const shown = mode !== "worker ignored";
+      expect(output.split(hintText).length - 1).toBe(shown ? 1 : 0);
+      expect((await Bun.file(statePath()).json()).hintShown).toBe(
+        shown || undefined,
+      );
+      await expectForegroundHints(shown ? [] : [hintText]);
+    },
+  );
+}
+
+async function expectForegroundHints(expected: string[]) {
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await showUpdateHint(hintId);
+    await showUpdateHint(hintId);
+    expect(log.mock.calls).toEqual(expected.map((line) => [line]));
+  } finally {
+    log.mockRestore();
+  }
+}
+
+test("queued IPC leaves a failure eligible and late delivery skips marked or superseded failures", async () => {
+  await index();
+  const failure = await checkAdapter(hintId, false, true).catch(
+    (error) => error,
+  );
+  const recorded = (await lastCheck(hintId)).lastUpdateError;
+  if (!recorded) throw new Error("Expected recorded update failure");
+  const { at } = recorded;
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const queue: Parameters<typeof receiveUpdateHint>[1][] = [];
+    await reportWorkerFailure(hintId, failure, (message) =>
+      queue.push(message),
+    );
+    expect(queue).toEqual([{ at, hint: hintText }]);
+    expect(log).not.toHaveBeenCalled();
+    await showUpdateHint(hintId);
+    await receiveUpdateHint(hintId, queue[0]);
+    await showUpdateHint(hintId);
+    expect(log.mock.calls).toEqual([[hintText]]);
+    await expect(checkAdapter(hintId, false, true)).rejects.toThrow(
+      "Missing registry entry",
+    );
+    await receiveUpdateHint(hintId, queue[0]);
+    expect(log.mock.calls).toEqual([[hintText]]);
+    await showUpdateHint(hintId);
+    await showUpdateHint(hintId);
+    expect(log.mock.calls).toEqual([[hintText], [hintText]]);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+test("install --update marks each recorded failure and preserves its fields", async () => {
+  await checkAdapter(hintId, false, true);
+  await index();
+  let prior: string | undefined;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await runCli("install", "--update", hintId);
+    expect(result.status).toBe(1);
+    expect(
+      result.err.split(/\r?\n/).filter((line) => line === hintText),
+    ).toHaveLength(1);
+    const state = await Bun.file(statePath()).json();
+    expect(state).toEqual({
+      lastUpdateCheckAt: expect.any(String),
+      latestVersion: fixture.version,
+      lastUpdateError: {
+        at: state.lastUpdateCheckAt,
+        message: `Missing registry entry for ${hintId}.`,
+      },
+      hintShown: true,
+    });
+    expect(state.lastUpdateCheckAt).not.toBe(prior);
+    prior = state.lastUpdateCheckAt;
+    await expectForegroundHints([]);
+  }
+});
+
+test("install --update leaves hint state untouched on early errors", async () => {
+  const missing = await runCli("install", "--update", hintId);
+  expect(missing.status).toBe(1);
+  expect(missing.err).toContain(
+    `taube: update ${hintId}: No installed adapter for ${hintId}.`,
+  );
+  expect(await Bun.file(statePath()).exists()).toBe(false);
+  await index();
+  await expect(checkAdapter(hintId, false, true)).rejects.toThrow(
+    "Missing registry entry",
+  );
+  const prior = await Bun.file(statePath()).text();
+  const lock = join(dir, "adapter-locks", `.update-${hintId}`);
+  await rm(lock);
+  await mkdir(lock);
+  const locked = await runCli("install", "--update", hintId);
+  expect(locked.status).toBe(1);
+  expect(locked.err).toContain(`taube: update ${hintId}: `);
+  expect(locked.err).not.toContain(hintText);
+  expect(await Bun.file(statePath()).text()).toBe(prior);
+  await expectForegroundHints([hintText]);
+});
+
+test("worker sends an early error as a string and leaves the earlier hint eligible", async () => {
+  await index();
+  await expect(checkAdapter(hintId, false, true)).rejects.toThrow(
+    "Missing registry entry",
+  );
+  const early = new Error("Lock unavailable");
+  const messages: Parameters<typeof receiveUpdateHint>[1][] = [];
+  await reportWorkerFailure(hintId, early, (message) => messages.push(message));
+  const diagnostic = `taube: update ${hintId}: Lock unavailable`;
+  expect(messages).toEqual([diagnostic]);
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await receiveUpdateHint(hintId, messages[0]);
+    await reportWorkerFailure(hintId, early);
+    expect(log.mock.calls).toEqual([[diagnostic], [diagnostic]]);
+  } finally {
+    log.mockRestore();
+  }
+  await expectForegroundHints([hintText]);
+});
+
+test("parent reports listener errors and keeps its exit status", async () => {
+  await mkdir(statePath(), { recursive: true });
+  const result = Bun.spawn(
+    [
+      node,
+      "--input-type=module",
+      "-e",
+      `
+    import { receiveUpdateHint } from ${JSON.stringify(new URL("../src/adapter-update.ts", import.meta.url).href)};
+    await receiveUpdateHint(${JSON.stringify(hintId)}, {at: "now", hint: "unused"});
+  `,
+    ],
+    { stderr: "pipe", env: { ...process.env } },
+  );
+  expect(await result.exited).toBe(0);
+  expect(await new Response(result.stderr).text()).toContain(
+    `taube: update ${hintId}: EISDIR`,
+  );
+});
 
 test("CLI reference documents lastUpdateError", async () => {
   const reference = Bun.file(

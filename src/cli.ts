@@ -227,13 +227,19 @@ async function showSurfaces(args: string[]) {
 
 async function main([command, targetId, ...args]: string[]) {
   if (command === "_adapter-update" && targetId && process.send) {
-    const { checkAdapter } = await import("./adapter-update.ts");
+    const { checkAdapter, reportWorkerFailure } = await import(
+      "./adapter-update.ts"
+    );
     try {
       await checkAdapter(targetId, true, args[0] === "npx");
     } catch (error) {
-      const hint = `taube: update ${targetId}: ${(error as Error).message}`;
-      if (process.connected) process.send(hint, () => {});
-      else console.error(hint);
+      await reportWorkerFailure(
+        targetId,
+        error,
+        process.connected
+          ? (message) => process.send?.(message, () => {})
+          : undefined,
+      );
     }
     return 0;
   }
