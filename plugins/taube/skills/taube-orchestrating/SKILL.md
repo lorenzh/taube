@@ -15,7 +15,7 @@ Write one self-contained brief per job. Name the Git ref to read, owned files, e
 ## Start the batch
 
 Use `taube surfaces --models --cwd DIR` to choose available targets, model IDs and supported efforts. Read `installedVersion` and `latestVersion` when comparing adapter versions. Missing values mean the version is unknown.
-Use one Taube home and dispatcher for the batch. Start each job with a distinct request ID and save the receipt's session ID. For example:
+Use one Taube home and dispatcher for the batch. If Grok supplied `GROK_SESSION_ID` and no dispatcher is set, run `export TAUBE_DISPATCHER="grok:$GROK_SESSION_ID"` before the first dispatch and keep it set for waits and follow-ups. Start each job with a distinct request ID and save the receipt's session ID. For example:
 
 ```sh
 taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --detach --request-id api --prompt-file api.md
