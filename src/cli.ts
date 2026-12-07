@@ -10,6 +10,13 @@ import {
   resolveCaller,
 } from "./caller.ts";
 import type { DirectOptions } from "./direct-session.ts";
+import {
+  ConfigError,
+  type Defaults,
+  effectiveDefaults,
+  readConfig,
+  resolvedOptions,
+} from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
 import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
@@ -54,6 +61,7 @@ const flagHelp = {
     "  --allow KIND[:PATTERN]  Allow a tool kind or execute command pattern (repeatable).",
   "permission-mode":
     "  --permission-mode MODE  Cancel ACP permission requests (deny) or wait up to 60s for the caller (caller).\n                   Follow-ups inherit the source run's recorded mode. Defaults to deny without a recorded mode.\n                   Override when starting a new run. Queued prompts use the running session's mode.",
+  mode: "  --mode ID       Request an advertised session mode.",
   "accept-edits":
     "  --accept-edits  Request the agent's advertised acceptEdits mode before sending the prompt.",
   group: "  --group NAME     Identify a group within its dispatcher.",
@@ -110,6 +118,14 @@ const sessionOutputHelp =
   "  --output FORMAT Print JSON (default) or human-readable text.";
 
 export const commandHelp: Record<string, HelpEntry> = {
+  config: {
+    usage: [
+      "  taube config get [KEY] | set KEY VALUE | unset KEY | add KEY VALUE | remove KEY VALUE",
+      "  taube config list [--effective [--target ID]] [--output text|json]",
+    ],
+    flags: ["output"],
+    wording: { output: "  --output FORMAT Print text (default) or JSON." },
+  },
   "--version": {
     usage: ["  taube --version"],
     flags: ["version"],
@@ -378,7 +394,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "  taube dispatch --target SPEC --target SPEC ... --detach [--group NAME] [--worktree | --shared-cwd] [--result-dir DIR]",
       `  taube dispatch --session ID [--detach] [--result-file PATH] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
       `  taube dispatch [<target>] --alias NAME [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
-      `  taube dispatch <target> [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
+      `  taube dispatch <target> [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--mode ID | --accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
     ],
     flags: [
       "cwd",
@@ -400,6 +416,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "result-dir",
       "worktree",
       "worktree-base",
+      "mode",
       "accept-edits",
       "dispatcher",
       "caller-harness",
@@ -729,6 +746,7 @@ function parseDispatchArgs(
       model: { type: "string" },
       effort: { type: "string" },
       ...permissionModeOptions,
+      mode: { type: "string" },
       "accept-edits": { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
@@ -760,6 +778,8 @@ function dispatchRequest(
     help: _help,
     ...settings
   } = values;
+  if (settings.mode !== undefined && settings["accept-edits"])
+    throw new Error("--mode cannot be combined with --accept-edits.");
   const source = modules.promptSource(prompt, file);
   if (output !== "text" && output !== "json")
     throw new Error("--output must be text or json.");
@@ -849,6 +869,7 @@ type DispatchRequestFields = {
 };
 
 type DispatchContext = {
+  defaults?: Defaults;
   request: DispatchRequest;
   dispatcher: string | null;
   provenance: Awaited<ReturnType<SessionCli["dispatchProvenance"]>>;
@@ -856,10 +877,10 @@ type DispatchContext = {
 };
 
 async function dispatchGroupCommand(
-  { request, dispatcher, provenance }: DispatchContext,
+  { request, dispatcher, provenance, defaults }: DispatchContext,
   targets: string[],
 ) {
-  const { settings, resultFile, allowances, permissionMode } = request;
+  const { settings, resultFile } = request;
   if (
     !request.detach ||
     request.targetArg ||
@@ -875,18 +896,6 @@ async function dispatchGroupCommand(
   if (resultFile) throw new Error("Use --result-dir with several targets.");
   if (settings.worktree)
     throw new Error("Use --worktree without a name with several targets.");
-  if (
-    settings.worktree === undefined &&
-    !settings["shared-cwd"] &&
-    (settings["accept-edits"] ||
-      permissionMode === "caller" ||
-      allowances?.some(
-        (a) => !["read", "search", "think", "fetch"].includes(a),
-      ))
-  )
-    throw new Error(
-      "Write-capable group members require --worktree or --shared-cwd.",
-    );
   const { dispatchGroup } = await import("./detach.ts");
   return dispatchGroup(
     import.meta.url,
@@ -897,19 +906,20 @@ async function dispatchGroupCommand(
       ...provenance,
       dispatcher,
       cwd: settings.cwd,
-      allowances,
       acceptEdits: settings["accept-edits"],
-      permissionMode,
       queueTimeoutMs: request.queueTimeoutMs,
       worktree: settings.worktree,
       worktreeBase: settings["worktree-base"],
     },
     settings["result-dir"],
+    defaults,
+    cliSettings(request),
+    settings["shared-cwd"],
   );
 }
 
 function followUpCommand(
-  { request, dispatcher, provenance, sessionCli }: DispatchContext,
+  { request, dispatcher, provenance, sessionCli, defaults }: DispatchContext,
   followUpId: string,
   known: Awaited<ReturnType<SessionCli["findDispatchAlias"]>> | undefined,
   detachedEntry: string | undefined,
@@ -921,10 +931,11 @@ function followUpCommand(
     settings.cwd !== undefined ||
     settings.model !== undefined ||
     settings.effort !== undefined ||
-    settings["accept-edits"]
+    settings["accept-edits"] ||
+    settings.mode
   )
     throw new Error(
-      "A follow-up accepts --prompt, --prompt-file, --output, --permission-mode, --dispatcher, --detach, --request-id and --allow. --cwd, --model, --effort and --accept-edits apply only to a new conversation.",
+      "A follow-up accepts --prompt, --prompt-file, --output, --permission-mode, --dispatcher, --detach, --request-id and --allow. --cwd, --model, --effort, --mode and --accept-edits apply only to a new conversation.",
     );
   if (
     known &&
@@ -934,15 +945,22 @@ function followUpCommand(
     throw new Error(
       `Alias ${request.alias} belongs to a different dispatcher.`,
     );
+  const contextOutput = defaults?.output ?? "text";
   return sessionCli.dispatchToSession(
     followUpId,
     request.source,
-    request.output,
+    request.values.output === undefined ? contextOutput : request.output,
     known ? known.dispatcher : dispatcher,
     provenance,
     {
       target: request.target,
       queueTimeoutMs: request.queueTimeoutMs,
+      outputSource:
+        request.values.output !== undefined
+          ? "cli"
+          : defaults?.output
+            ? "defaults"
+            : "builtin",
       byAlias: known !== undefined,
       allowances: request.allowances,
       permissionMode: request.permissionMode,
@@ -951,6 +969,18 @@ function followUpCommand(
       detachedEntry,
     },
   );
+}
+
+function cliSettings(request: DispatchRequest) {
+  const { settings } = request;
+  return {
+    model: settings.model,
+    effort: settings.effort,
+    mode: settings["accept-edits"] ? "acceptEdits" : settings.mode,
+    allow: request.allowances,
+    permissionMode: request.permissionMode,
+    output: request.values.output === undefined ? undefined : request.output,
+  };
 }
 
 async function routeDispatch(context: DispatchContext) {
@@ -979,15 +1009,13 @@ async function routeDispatch(context: DispatchContext) {
     worktree: settings.worktree,
     worktreeBase: settings["worktree-base"],
     cwd: settings.cwd,
-    model: settings.model,
-    effort: settings.effort,
+    ...resolvedOptions(
+      effectiveDefaults(context.defaults, request.target, cliSettings(request)),
+    ),
     acceptEdits: settings["accept-edits"],
-    allowances: request.allowances,
-    permissionMode: request.permissionMode,
     requestId: alias ?? settings["request-id"],
     requestIdScope: alias === undefined ? undefined : "caller-project",
     ...request.source,
-    output: request.output,
     dispatcher,
     ...provenance,
   };
@@ -1021,6 +1049,7 @@ async function dispatchCommand(
     queueTimeout,
     promptSource,
   });
+  const { defaults } = await readConfig();
   let caller: ReturnType<typeof resolveCaller>;
   try {
     caller = resolveCaller(process.env, parsed.values);
@@ -1034,7 +1063,13 @@ async function dispatchCommand(
     caller,
   );
   const provenance = await sessionCli.dispatchProvenance(caller);
-  return routeDispatch({ request, dispatcher, provenance, sessionCli });
+  return routeDispatch({
+    defaults,
+    request,
+    dispatcher,
+    provenance,
+    sessionCli,
+  });
 }
 
 type Command = (
@@ -1055,6 +1090,10 @@ const commands = new Map<string, Command>([
   ["auth", authCommand],
   ["sessions", sessionsCommand],
   ["dispatch", dispatchCommand],
+  [
+    "config",
+    async (...args) => (await import("./config-cli.ts")).configCommand(...args),
+  ],
 ]);
 
 async function main([command, targetId, ...args]: string[]) {
@@ -1062,7 +1101,7 @@ async function main([command, targetId, ...args]: string[]) {
   if (early !== undefined) return early;
   if (wantsHelp(command, targetId)) {
     console.log(
-      command === "surfaces" || command === "dispatch"
+      command === "surfaces" || command === "dispatch" || command === "config"
         ? renderHelp([commandHelp[command]])
         : help,
     );
@@ -1071,7 +1110,7 @@ async function main([command, targetId, ...args]: string[]) {
   const run = commands.get(command);
   if (!run)
     throw new Error(
-      "Expected registry, adapters, install, surfaces, auth, sessions or dispatch, or the flag --version or --print-home. See taube --help.",
+      "Expected registry, adapters, install, surfaces, auth, config, sessions or dispatch, or the flag --version or --print-home. See taube --help.",
     );
   return run(command, targetId, args);
 }
@@ -1081,7 +1120,10 @@ if (import.meta.main ?? true) {
   try {
     process.exitCode = await main(process.argv.slice(2));
   } catch (error) {
-    const code = error instanceof CallerError ? `${error.code}: ` : "";
+    const code =
+      error instanceof CallerError || error instanceof ConfigError
+        ? `${error.code}: `
+        : "";
     console.error(
       `taube: ${code}${error instanceof Error ? error.message : String(error)}`,
     );

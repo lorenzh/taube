@@ -64,6 +64,25 @@ test(
       expect(version.stdout.toString().trim()).toBe(manifest.version);
       expect(version.exitCode).toBe(0);
 
+      const inspected = Bun.spawnSync(
+        [
+          "node",
+          bin,
+          "config",
+          "list",
+          "--effective",
+          "--target",
+          "codex",
+          "--output",
+          "json",
+        ],
+        { env: { ...process.env, LOSOFT_TAUBE_HOME: dir } },
+      );
+      expect(inspected.exitCode, inspected.stderr.toString()).toBe(0);
+      expect(
+        JSON.parse(inspected.stdout.toString()).sources.permissionMode,
+      ).toBe("builtin");
+
       const measurement = Bun.spawnSync(
         [process.execPath, "scripts/measure-startup.ts", bin],
         { cwd: root },

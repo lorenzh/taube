@@ -209,6 +209,10 @@ test("source CLI closes its pipes while the worker owns a held turn", async () =
     });
     const receipt = JSON.parse(out);
     expect(receipt).toEqual({
+      dispatchDefaults: expect.objectContaining({
+        values: expect.objectContaining({ permissionMode: "deny" }),
+        sources: expect.objectContaining({ permissionMode: "builtin" }),
+      }),
       target: "codex",
       dispatcher: "caller",
       status: "registered",
@@ -2265,4 +2269,36 @@ test("group guides describe target selection and explicit loser disposal", async
     ])
       expect(text).toContain(term);
   }
+});
+
+test("group preflights configured write access and reports member CLI overrides", async () => {
+  await adapter(peer);
+  await writeFile(
+    join(home, "config.json"),
+    JSON.stringify({
+      defaults: {
+        permissionMode: "caller",
+        targets: { codex: { model: "alternate", effort: "high" } },
+      },
+    }),
+  );
+  const args = [
+    ...groupArgs,
+    "--target",
+    "codex,model=standard,effort=low",
+    "--target",
+    "codex",
+    "--prompt",
+    "done",
+  ];
+  const denied = await run(args);
+  expect(denied.err).toContain("Write-capable");
+  expect(await Bun.file(join(home, "groups", "compare.json")).exists()).toBe(
+    false,
+  );
+  const group = await json([...args, "--shared-cwd"]);
+  expect(group.participants[0].dispatchDefaults.sources.model).toBe("cli");
+  expect(group.participants[0].dispatchDefaults.values.effort).toBe("low");
+  expect(group.participants[1].dispatchDefaults.sources.model).toBe("target");
+  await json(groupWait);
 });

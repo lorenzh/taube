@@ -154,6 +154,11 @@ test("dispatch --output json preserves stdin and returns the raw text and both s
   expect(assistant.dispatcher).toEqual(expect.any(String));
   expect(assistant.sessionId).toEqual(expect.any(String));
   expect(envelope).toEqual({
+    dispatchDefaults: expect.objectContaining({
+      target: "codex",
+      sources: expect.objectContaining({ output: "cli" }),
+    }),
+    sessionMode: { requested: null, applied: null },
     resultFile: null,
     resultFileSource: null,
     reportedModelSource: "unavailable",
@@ -196,6 +201,8 @@ test("dispatch --output json reports runtime failures and preserves partial assi
   ]);
   expect(cancelled.status).toBe(130);
   expect(JSON.parse(cancelled.out)).toEqual({
+    dispatchDefaults: expect.any(Object),
+    sessionMode: { requested: null, applied: null },
     target: "codex",
     sessionId: expect.any(String),
     acpSessionId: expect.any(String),
@@ -219,10 +226,12 @@ test("dispatch --output json reports runtime failures and preserves partial assi
   ] as const) {
     expect(run.status).toBe(1);
     expect(JSON.parse(run.out)).toEqual({
+      dispatchDefaults: expect.any(Object),
       target: "codex",
       sessionId,
       ...(sessionId
         ? {
+            sessionMode: { requested: null, applied: null },
             startedAt: expect.any(String),
             finishedAt: expect.any(String),
             timing: expect.any(Object),

@@ -23,6 +23,7 @@ import {
   type ResolvedCaller,
   unknownCaller,
 } from "./caller.ts";
+import type { DispatchDefaults } from "./dispatch-defaults.ts";
 import type { Group } from "./groups.ts";
 import { taubeHome } from "./home.ts";
 import { linuxHostId, recordedLocalBoot } from "./linux-boot.ts";
@@ -97,6 +98,9 @@ export interface SessionRecord
   allowances?: string[];
   permissionPending?: true;
   acpSessionId: string | null;
+  dispatchDefaults?: DispatchDefaults;
+  sessionMode?: { requested: string | null; applied: string | null };
+  warnings?: string[];
   selection: Selection;
   selectionConfigIds?: SelectionConfigIds;
   restoreFailed?: true;
@@ -392,6 +396,8 @@ export async function startSession(
     permissionMode = "deny",
     allowances = [],
     selection = initialSelection(),
+    dispatchDefaults,
+    requestedMode,
     caller = unknownCaller,
     dispatcherCwd,
     dispatcherProject,
@@ -413,6 +419,8 @@ export async function startSession(
     permissionMode?: PermissionMode;
     allowances?: string[];
     selection?: Selection;
+    dispatchDefaults?: DispatchDefaults;
+    requestedMode?: string;
   } = {},
 ) {
   const directory = sessionsDirectory();
@@ -445,6 +453,8 @@ export async function startSession(
     permissionMode,
     allowances,
     acpSessionId: null,
+    dispatchDefaults,
+    sessionMode: { requested: requestedMode ?? null, applied: null },
     selection,
     target,
     targetId,
@@ -649,6 +659,30 @@ export async function startSession(
     get acpSessionId() {
       return session.acpSessionId;
     },
+    get sessionMode() {
+      return session.sessionMode;
+    },
+    get warnings() {
+      return session.warnings;
+    },
+    async resolveLatest(model: string | null) {
+      if (!model)
+        throw new Error(
+          "Cannot resolve latest: the adapter did not advertise a current model ID.",
+        );
+      await update({
+        selection: {
+          ...session.selection,
+          requested: { ...session.selection.requested, model },
+        },
+      });
+    },
+    setMode(applied: string | null, warning?: string) {
+      return update({
+        sessionMode: { requested: requestedMode ?? null, applied },
+        ...(warning && { warnings: [warning] }),
+      });
+    },
     get selection() {
       return session.selection;
     },
@@ -658,9 +692,11 @@ export async function startSession(
       selectionConfigIds?: SelectionConfigIds,
       restoring = false,
       source?: Selection,
+      appliedMode: string | null = null,
     ) =>
       update({
         acpSessionId,
+        sessionMode: { requested: requestedMode ?? null, applied: appliedMode },
         selectionConfigIds,
         selection: {
           ...session.selection,

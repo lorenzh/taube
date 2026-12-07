@@ -46,6 +46,44 @@ Review the recent changes for bugs. Return findings with file names and line num
 BRIEF
 ```
 
+## Configure dispatch defaults
+
+Taube reads `$LOSOFT_TAUBE_HOME/config.json`, which defaults to `~/.taube/config.json`. For example:
+
+```json
+{
+  "defaults": {
+    "permissionMode": "caller",
+    "allow": ["read"],
+    "output": "json",
+    "targets": {
+      "claude": {"mode": "auto", "model": "latest", "effort": "high", "allow": ["edit"]}
+    }
+  }
+}
+```
+
+A CLI flag wins over a target override, then a global default, then the built-in value. Target lookup tries the typed ID, target ID and registry ID in order. Set `permissionMode` (`deny` or `caller`), `allow` and `output` (`text` or `json`) globally or per target. The built-ins are `deny`, an empty allowance list and `text`. Allowances merge in global, target, CLI order with exact duplicates removed. Set `model`, `effort` and `mode` per target. Group member `model=` and `effort=` count as CLI flags. A group with caller permissions, write allowances or a requested mode needs `--worktree` or `--shared-cwd`.
+
+`latest` uses the adapter's current model ID in the dispatch directory. Discovery exposes it as `currentModelId`. `--mode ID` requests an advertised session mode independently of Taube's permission policy. An unavailable mode records a warning and keeps the adapter default. `--accept-edits` strictly requires the advertised and confirmed `acceptEdits` mode. Choose one mode flag. Records include `sessionMode.requested` and `sessionMode.applied`, with `null` for unknown values.
+
+Follow-ups inherit the source run's permissions, allowances, selection and requested mode. A resumed run requests the mode again. Existing explicit permission overrides still apply. Follow-up output uses the CLI flag, then global `defaults.output`, then `text`.
+
+```sh
+taube config get
+taube config get defaults.targets.claude
+taube config set defaults.allow read,search
+taube config add defaults.allow edit
+taube config remove defaults.allow search
+taube config set defaults.targets.claude '{"model":"latest","effort":"high"}'
+taube config unset defaults.targets.claude.effort
+taube config list --effective --target claude --output json
+```
+
+Each config command accepts `--output text|json`. Paths start at the file root. Bare `get` and `list` print the whole file. A missing file reads as an empty object. A missing key on `get` exits 1. Mutations validate before replacing the file under a lock, preserving unrelated keys. You can also set queue limits. The `agents` block is read-only through this command. JSON reads and mutations return `{key,value}`, with a null key for the whole file. Validation errors include `error.code`, `error.path` and `error.message`.
+
+Effective inspection reports `target`, `values` and `sources`. It keeps `latest` unresolved and starts no adapter. Dispatch JSON, detached receipts and group participants include the same structure as `dispatchDefaults`, with explicit flags marked `cli`.
+
 ## Limit concurrent sessions
 
 Set positive integers in the Taube home's `config.json`:

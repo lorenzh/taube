@@ -3,6 +3,12 @@ import { on } from "node:events";
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { DirectOptions } from "./direct-session.ts";
+import {
+  type Defaults,
+  effectiveDefaults,
+  resolvedOptions,
+  type Settings,
+} from "./dispatch-defaults.ts";
 import { membership, planGroup, registerGroup } from "./groups.ts";
 import { taubeChildEnv } from "./home.ts";
 import { readPrompt } from "./prompt.ts";
@@ -80,6 +86,7 @@ async function registerDetached(
       requestId: options.requestId ?? null,
       target: target.id,
       dispatcher: options.dispatcher ?? null,
+      dispatchDefaults: options.dispatchDefaults,
       status: "registered",
       resultFile: options.resultFile ?? null,
       resultFileSource: null,
@@ -122,12 +129,26 @@ export async function dispatchDetached(
     worker.close();
   }
 }
+function writable({
+  permissionMode,
+  mode,
+  allowances,
+}: ReturnType<typeof resolvedOptions>) {
+  return (
+    permissionMode === "caller" ||
+    !!mode ||
+    allowances.some((a) => !["read", "search", "think", "fetch"].includes(a))
+  );
+}
 export async function dispatchGroup(
   entry: string,
   specs: string[],
   name: string | undefined,
   options: DirectOptions,
   resultDir?: string,
+  defaults?: Defaults,
+  cli: Settings = {},
+  sharedCwd = false,
 ) {
   const claim = planGroup(specs, options.dispatcher ?? null, name);
   const prompt = await readPrompt(options);
@@ -137,6 +158,28 @@ export async function dispatchGroup(
       throw new Error(
         `Invalid worktree name ${member.requestId}; choose another label=NAME.`,
       );
+  const members = await Promise.all(
+    claim.members.map(async (m) => {
+      const target = await findTarget(m.target, { required: true });
+      if (!target) throw new Error(`Unknown target: ${m.target}`);
+      const resolved = resolvedOptions(
+        effectiveDefaults(defaults, target, {
+          ...cli,
+          model: m.model ?? undefined,
+          effort: m.effort ?? undefined,
+        }),
+      );
+      return { target, resolved };
+    }),
+  );
+  if (
+    options.worktree === undefined &&
+    !sharedCwd &&
+    members.some(({ resolved }) => writable(resolved))
+  )
+    throw new Error(
+      "Write-capable group members require --worktree or --shared-cwd.",
+    );
   const snapshot =
     options.worktree === undefined
       ? undefined
@@ -148,14 +191,12 @@ export async function dispatchGroup(
       await Promise.all(
         claim.members.map(async (m) => {
           try {
-            const target = await findTarget(m.target, { required: true });
-            if (!target) throw new Error(`Unknown target: ${m.target}`);
+            const { target, resolved } = members[m.index - 1];
             workers[m.index - 1] = await registerDetached(entry, target, {
               ...options,
               prompt,
               promptFile: undefined,
-              model: m.model ?? undefined,
-              effort: m.effort ?? undefined,
+              ...resolved,
               requestId: m.requestId,
               memberId: m.sessionId,
               group: membership(claim, m),

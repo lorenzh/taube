@@ -6,6 +6,7 @@ import {
   RequestError,
   type SessionConfigOption,
 } from "@agentclientprotocol/sdk";
+import type { DispatchDefaults } from "./dispatch-defaults.ts";
 import { ModeError, type PermissionMode } from "./permission.ts";
 import type {
   DispatchProvenance,
@@ -34,6 +35,8 @@ export type DirectOptions = DispatchProvenance & {
   model?: string;
   effort?: string;
   acceptEdits?: boolean;
+  mode?: string;
+  dispatchDefaults?: DispatchDefaults;
   permissionMode?: PermissionMode;
   allowances?: string[];
   dispatcher?: string | null;
@@ -182,6 +185,12 @@ export function advertisedEffort(session: NewSessionResponse) {
   return { effortIds: null };
 }
 
+export function currentModelId(session: ModelMetadata) {
+  return (
+    currentValue(modelSelector(session.configOptions ?? [])) ??
+    currentId(session.models?.currentModelId)
+  );
+}
 export function advertisedModelIds(session: ModelMetadata) {
   const selector = modelSelector(session.configOptions ?? []);
   const values = selector
@@ -198,9 +207,7 @@ export function advertisedModeIds(session: NewSessionResponse) {
   // Mode metadata is optional. A malformed mode list must not hide valid models.
   try {
     const options = session.configOptions ?? [];
-    const selector =
-      options.find((option) => option.category === "mode") ??
-      options.find((option) => option.id === "mode");
+    const selector = modeSelector(options);
     const values =
       (selector && optionValues(selector)) ??
       session.modes?.availableModes.map((mode) => mode.id);
@@ -291,7 +298,7 @@ export function sessionConfiguration(
   let fallbackIds = session.configOptions == null ? priorConfigIds : undefined;
   let configIds = fallbackIds;
   let legacyModel: string | null = null;
-  let effectiveMode: string | null = null;
+  let effectiveMode = currentId(session.modes?.currentModeId);
   let modeConfigId: string | undefined;
   function applyOptions(
     snapshot: SessionConfigOption[] | null | undefined,
@@ -380,6 +387,33 @@ export function sessionConfiguration(
     await report(confirmed);
     if (restore) verifyValue("effort", effort, confirmed.effort, restore);
   }
+  async function setMode(
+    agent: ClientContext,
+    selector: SessionConfigOption | undefined,
+    modeId: string,
+  ) {
+    try {
+      if (selector) {
+        const result = await agent.request("session/set_config_option", {
+          sessionId: session.sessionId,
+          configId: selector.id,
+          value: modeId,
+        });
+        return result?.configOptions;
+      } else {
+        await agent.request("session/set_mode", {
+          sessionId: session.sessionId,
+          modeId,
+        });
+      }
+    } catch (error) {
+      throw new ModeError(
+        "mode_unconfirmed",
+        error instanceof RequestError ? error.code : undefined,
+        modeId,
+      );
+    }
+  }
   return {
     get configIds() {
       return configIds;
@@ -392,60 +426,51 @@ export function sessionConfiguration(
     modeChanged(mode: string) {
       effectiveMode = mode;
     },
+    get effectiveMode() {
+      return effectiveMode;
+    },
     verifyAcceptEdits() {
       if (effectiveMode !== "acceptEdits")
         throw new ModeError("mode_unconfirmed");
     },
-    async configureAcceptEdits(agent: ClientContext, report: Report) {
-      const modeId = "acceptEdits";
+    async configureMode(
+      agent: ClientContext,
+      report: Report,
+      modeId: string,
+      strict: boolean,
+    ) {
       const selector = modeSelector(options);
       if (
-        !(selector
-          ? optionValues(selector)?.includes(modeId)
-          : session.modes?.availableModes?.some((mode) => mode.id === modeId))
-      )
-        throw new ModeError("mode_unavailable");
+        !advertisedModeIds({ ...session, configOptions: options })?.includes(
+          modeId,
+        )
+      ) {
+        if (strict) throw new ModeError("mode_unavailable");
+        return `The adapter does not advertise mode ${modeId}; keeping the adapter default.`;
+      }
       // Only a fresh effective value from the setter or a session update
       // can confirm this request, including when the initial value matched.
       effectiveMode = null;
       modeConfigId = selector?.id;
-      let snapshot: SessionConfigOption[] | null | undefined;
-      try {
-        if (selector) {
-          const result = await agent.request("session/set_config_option", {
-            sessionId: session.sessionId,
-            configId: selector.id,
-            value: modeId,
-          });
-          snapshot = result?.configOptions;
-        } else {
-          await agent.request("session/set_mode", {
-            sessionId: session.sessionId,
-            modeId,
-          });
-        }
-      } catch (error) {
-        throw new ModeError(
-          "mode_unconfirmed",
-          error instanceof RequestError ? error.code : undefined,
-        );
-      }
+      const snapshot = await setMode(agent, selector, modeId);
       if (snapshot) {
         const reported = currentValue(modeSelector(snapshot, modeConfigId));
         if (effectiveMode !== null && effectiveMode !== reported)
-          throw new ModeError("mode_unconfirmed");
+          throw new ModeError("mode_unconfirmed", undefined, modeId);
         await report(applyOptions(snapshot));
       }
-      this.verifyAcceptEdits();
+      if (effectiveMode !== modeId)
+        throw new ModeError("mode_unconfirmed", undefined, modeId);
     },
     async configure(
       agent: ClientContext,
       { requested: { model, effort }, confirmed: loaded }: Selection,
       report: Report,
       restore = false,
+      latest = false,
     ) {
       let confirmed = loaded;
-      if (model !== null && (!restore || confirmed.model !== model))
+      if (model !== null && (!(restore || latest) || confirmed.model !== model))
         confirmed = await configureModel(agent, model, report, restore);
       if (effort !== null && (!restore || confirmed.effort !== effort))
         await configureEffort(agent, effort, report, restore);
