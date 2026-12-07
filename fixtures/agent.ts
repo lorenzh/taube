@@ -383,22 +383,27 @@ for await (const line of createInterface({ input: process.stdin })) {
         usage({ used: 8 });
         send({ id, result: { stopReason: "end_turn", usage: turnUsage } });
       } else if (
-        instruction === "observed model" ||
-        instruction === "mixed models"
+        [
+          "observed model",
+          "mixed models",
+          "reject after usage",
+          "hold after usage",
+        ].includes(instruction)
       ) {
-        chunk("done");
-        usage({
-          used: 50,
-          size: 100,
-          _meta: { "_claude/model": "concrete-1" },
-        });
-        if (instruction === "mixed models")
-          usage({
-            used: 51,
-            size: 100,
-            _meta: { "_claude/model": "concrete-2" },
-          });
-        send({ id, result: { stopReason: "end_turn" } });
+        const ids =
+          instruction === "mixed models"
+            ? [
+                "concrete-1",
+                ...Array.from({ length: 10 }, (_, n) => `concrete-${n + 1}`),
+              ]
+            : ["concrete-1"];
+        for (const model of ids)
+          usage({ used: 50, size: 100, _meta: { "_claude/model": model } });
+        chunk("observed usage");
+        if (instruction === "reject after usage")
+          send({ id, error: { code: -32042, message: "rejected prompt" } });
+        else if (instruction !== "hold after usage")
+          send({ id, result: { stopReason: "end_turn" } });
       } else if (instruction === "turn usage only") {
         usage({ used: 8 });
         send({ id, result: { stopReason: "end_turn", usage: turnUsage } });

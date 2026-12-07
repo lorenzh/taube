@@ -155,6 +155,7 @@ test.each(["completed", "running"] as const)(
       cwd: workspace,
       dispatcher: "owner",
       status,
+      ...(status === "completed" && { reportedModelSource: "unavailable" }),
       startedAt: "2026-01-01T00:00:00.000Z",
       finishedAt: status === "completed" ? finishedAt : null,
       exitCode: status === "completed" ? 0 : null,
@@ -179,6 +180,7 @@ test.each(["completed", "running"] as const)(
       const completed = {
         ...session,
         status: "completed",
+        reportedModelSource: "unavailable",
         finishedAt,
         exitCode: 0,
       };
@@ -258,6 +260,7 @@ test("continuous watch emits metadata-only changes including the ACP session ID"
 
   const completed = {
     ...withChangedAcpId,
+    reportedModelSource: "adapter",
     status: "completed",
     finishedAt: new Date().toISOString(),
     exitCode: 0,
@@ -319,6 +322,7 @@ test("ACP context usage reaches live list and watch records and the final wait r
   const final = {
     ...session,
     contextWindow: { used: 12, size: 256 },
+    reportedModelSource: "unavailable",
     status: "completed",
     exitCode: 0,
     finishedAt: expect.any(String),
@@ -387,6 +391,7 @@ test("continuous watch emits a scoped snapshot followed by the session's status 
     session: {
       ...session,
       status: "interrupted",
+      reportedModelSource: "unavailable",
       finishedAt: expect.any(String),
       exitCode: 143,
       error: "interrupted (SIGTERM)",
@@ -493,6 +498,7 @@ const saved = {
     confirmed: { model: "alias", effort: "low" },
   },
   reportedModel: "concrete",
+  reportedModelSource: "adapter",
 };
 
 async function saveRecord(session: { id: string; [key: string]: unknown }) {
@@ -504,6 +510,18 @@ async function saveRecord(session: { id: string; [key: string]: unknown }) {
   return path;
 }
 
+test.each([
+  ["concrete", "adapter"],
+  [undefined, "unavailable"],
+])("legacy list derives source from %s", async (model, expected) => {
+  await saveRecord({
+    ...saved,
+    reportedModel: model,
+    reportedModelSource: undefined,
+  });
+  const run = await result(await startCli(["sessions", "list"], "owner"));
+  expect(JSON.parse(run.out).sessions[0].reportedModelSource).toBe(expected);
+});
 test("list and watch preserve default and explicit JSON bytes", async () => {
   await saveRecord(saved);
   for (const flags of [[], ["--output", "json"]]) {

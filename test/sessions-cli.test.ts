@@ -232,6 +232,7 @@ test("concurrent dispatchers see their own running sessions by default", async (
     expect.arrayContaining(
       running.map((session) => ({
         ...session,
+        reportedModelSource: "unavailable",
         status: "interrupted",
         finishedAt: expect.any(String),
         exitCode: 143,
@@ -390,6 +391,7 @@ test.each(["foreground", "detached"])(
       expect(failed.err).toContain(`taube: ${code}:`);
       expect(JSON.parse(failed.out)).toMatchObject({
         sessionId: null,
+        reportedModelSource: "unavailable",
         status: "failed",
         exitCode: 1,
         errorCode: code,

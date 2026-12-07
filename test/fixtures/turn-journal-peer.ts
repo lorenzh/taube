@@ -200,6 +200,18 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue;
     }
     if (prompt === "phases" || prompt === "ids" || prompt === "cancel ids") {
+      send({
+        method: "session/update",
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: "usage_update",
+            used: 1,
+            size: 2,
+            _meta: { "_claude/model": `model-${turns}` },
+          },
+        },
+      });
       const progress =
         prompt === "phases"
           ? { _meta: { codex: { phase: "commentary" } } }
