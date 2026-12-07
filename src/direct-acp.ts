@@ -1677,6 +1677,9 @@ async function runAdapter(
       // codex-acp rejects a prompt it had not inserted when it is cancelled.
       if (cancelSent && error instanceof RequestError && error.code === -32800)
         return { stopReason: "cancelled" as const };
+      // A JSON-RPC error reply answers this prompt, so the adapter took it.
+      // A closed connection rejects with a plain error instead.
+      if (error instanceof RequestError) confirmStart();
       throw error;
     }
   }

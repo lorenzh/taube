@@ -997,3 +997,26 @@ test("--exact-turn returns a complete turn when a later journal line is partial"
     result: { turnNumber: 1, text: "done" },
   });
 });
+
+test("an error reply to the replacement prompt fails the replacement turn, not the cancelled one", async () => {
+  await scenario([
+    { prompt: "work", text: "never", delayMs: 10_000 },
+    { prompt: `${note}next`, error: { code: -32603, message: "boom" } },
+  ]);
+  const { running, id } = await dispatch("work");
+  const sent = await interrupt(id, "next");
+  expect(sent.status, sent.out).toBe(0);
+  const receipt = JSON.parse(sent.out);
+  expect(receipt).toMatchObject({ status: "delivered", turn: 2 });
+  expect((await running.done).status).toBe(1);
+  const turns = (await json(["sessions", "turns", id])).turns;
+  expect(turns).toMatchObject([
+    {
+      number: 1,
+      status: "interrupted",
+      stopReason: "cancelled",
+      interruptedBy: { messageId: receipt.messageId, outcome: "redirected" },
+    },
+    { number: 2, messageId: receipt.messageId, status: "failed" },
+  ]);
+}, 60_000);
