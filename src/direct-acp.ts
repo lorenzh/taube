@@ -51,9 +51,15 @@ import {
 import { openPermissionChannel } from "./permission-channel.ts";
 import { readPrompt } from "./prompt.ts";
 import { agentInfoHasQuirk, targetTaubeFields } from "./registry-overlay.ts";
+import {
+  noResultFile,
+  resultFileFailure,
+  writeResultFile,
+} from "./result-file.ts";
 import { type FollowUp, openSessionChannel } from "./session-channel.ts";
 import { initialSelection, type Selection, startSession } from "./sessions.ts";
 import type { Target } from "./targets.ts";
+import { readLatestTurnText } from "./turn-history.ts";
 import { openTurnJournal } from "./turn-journal.ts";
 
 type SessionHandle = Awaited<ReturnType<typeof startSession>>;
@@ -325,6 +331,15 @@ export async function runDirectAcp(
         outcome = { status: "failed", exitCode: 1, error: message };
       else console.error(`taube: ${message}`);
     }
+    let file = noResultFile;
+    if (options.resultFile && record) {
+      try {
+        const turn = await readLatestTurnText(record.id, true, true);
+        file = await writeResultFile(options.resultFile, turn);
+      } catch (error) {
+        file = resultFileFailure(options.resultFile, error);
+      }
+    }
     const modelReport = journal?.usageModels.report() ?? {
       reportedModelSource: "unavailable" as const,
     };
@@ -333,6 +348,7 @@ export async function runDirectAcp(
         error: outcome.error,
         failure: outcome.failure,
         ...modelReport,
+        ...file,
         restoreFailed:
           (outcome.status !== "completed" && record.restoringSelection) ||
           undefined,
@@ -361,6 +377,8 @@ export async function runDirectAcp(
           : `taube: ${outcome.error}${context}`,
       );
     }
+    if (file.resultFileError && (onRegistered || outcome.exitCode === 0))
+      outcome = { ...outcome, exitCode: 1 };
     if (chunks)
       console.log(
         JSON.stringify({
@@ -372,6 +390,7 @@ export async function runDirectAcp(
           selection: record?.selection ?? selection,
           ...record?.times,
           ...outcome,
+          ...file,
           text: chunks.join(""),
           ...modelReport,
           finalResponse:

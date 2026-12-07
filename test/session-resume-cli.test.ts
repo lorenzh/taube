@@ -1766,6 +1766,8 @@ test.each(["--request-id", "--alias"])(
           target: "claude",
           dispatcher: "owner",
           status: "registered",
+          resultFile: null,
+          resultFileSource: null,
         });
         expect(receipt.sessionId).not.toBe(source.sessionId);
         if (!byAlias)

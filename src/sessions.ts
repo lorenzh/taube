@@ -27,6 +27,7 @@ import { linuxHostId, recordedLocalBoot } from "./linux-boot.ts";
 import type { DispatchFailure, PermissionMode } from "./permission.ts";
 
 import type { ModelReport } from "./reported-model.ts";
+import type { ResultFileOutcome } from "./result-file.ts";
 import { leasePath, withSessionLock } from "./session-lease.ts";
 
 type FinishedStatus = "completed" | "failed" | "interrupted";
@@ -65,7 +66,8 @@ export type DispatchProvenance = DispatcherLocation & {
 };
 
 export interface SessionRecord
-  extends Partial<DispatcherLocation>,
+  extends Partial<ResultFileOutcome>,
+    Partial<DispatcherLocation>,
     Partial<ModelReport> {
   caller?: Caller | (CallerIdentity & { source?: undefined }) | null;
   id: string;
@@ -343,6 +345,8 @@ export async function startSession(
     queueWaitMs: 0,
   };
   let session: SessionRecord = {
+    resultFile: null,
+    resultFileSource: null,
     id,
     requestId,
     requestIdScope,
@@ -572,7 +576,11 @@ export async function startSession(
         ...details
       }: Pick<
         SessionRecord,
-        keyof ModelReport | "failure" | "error" | "restoreFailed"
+        | keyof ResultFileOutcome
+        | keyof ModelReport
+        | "failure"
+        | "error"
+        | "restoreFailed"
       > = {},
     ) => {
       const message =

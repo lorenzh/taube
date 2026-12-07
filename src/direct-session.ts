@@ -17,6 +17,7 @@ import type { Target } from "./targets.ts";
 
 export type DirectOptions = DispatchProvenance & {
   prompt?: string;
+  resultFile?: string;
   promptFile?: string;
   output?: "text" | "json";
   cwd?: string;

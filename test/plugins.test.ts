@@ -196,6 +196,12 @@ test("README workflow bullet links the standalone installation section", () => {
   ).toMatch(/^## Install standalone skills$/m);
 });
 
+test("CLI guide recommends result files for long answers and follow-ups", () => {
+  const cli = readFileSync(join(repo, referencesPath, "cli.md"), "utf8");
+  expect(cli).toMatch(/keep long answers[^\n]*dispatch <target> --result-file/);
+  expect(cli).toMatch(/sessions send[^\n]*sessions wait ID --result-file/);
+});
+
 test("CLI guide lists the permission values and reachable decisions", () => {
   const cli = readFileSync(join(repo, referencesPath, "cli.md"), "utf8");
   expect(cli).toContain(

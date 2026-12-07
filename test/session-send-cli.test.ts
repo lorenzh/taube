@@ -571,6 +571,8 @@ test.each(["text", "json"] as const)(
     });
     if (output === "json") {
       expect(JSON.parse(reply.out)).toEqual({
+        resultFile: null,
+        resultFileSource: null,
         target: "codex",
         sessionId: session.id,
         acpSessionId: session.acpSessionId,
@@ -641,6 +643,8 @@ test("sessions send rejects inaccessible and terminal sessions and stops after a
   const reply = await result(running);
   expect(reply.status).toBe(1);
   expect(JSON.parse(reply.out)).toEqual({
+    resultFile: null,
+    resultFileSource: null,
     target: "codex",
     sessionId: session.id,
     acpSessionId: session.acpSessionId,
@@ -772,6 +776,8 @@ test("dispatch --prompt-file reads the invocation directory and validates input 
     err: "",
   });
   expect(JSON.parse(success.out)).toEqual({
+    resultFile: null,
+    resultFileSource: null,
     target: "codex",
     sessionId: expect.any(String),
     acpSessionId: expect.any(String),
@@ -799,6 +805,8 @@ test("dispatch --prompt-file reads the invocation directory and validates input 
   ] as const) {
     expect(reply.status).toBe(1);
     expect(JSON.parse(reply.out)).toEqual({
+      resultFile: null,
+      resultFileSource: null,
       target: "codex",
       sessionId: null,
       acpSessionId: null,
