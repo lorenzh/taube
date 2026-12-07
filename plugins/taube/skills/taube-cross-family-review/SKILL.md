@@ -16,6 +16,7 @@ If no suitable reviewer is available, report the missing family.
 ## Request an independent review
 
 Give the reviewer the base and head revisions, acceptance criteria, verification commands and a read-only brief. Ask for findings with a location, observed behavior and evidence, or an explicit clean verdict.
+If Grok supplied `GROK_SESSION_ID` and no dispatcher is set, run `export TAUBE_DISPATCHER="grok:$GROK_SESSION_ID"` before dispatch and keep it set for waits and follow-ups.
 In the original Taube home and dispatcher scope, launch a fresh conversation and save its ID:
 
 ```sh

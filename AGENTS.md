@@ -29,8 +29,8 @@ Run `bun run build`, `bun run check` and `bun test` before proposing a change.
 - Write TypeScript: CLI in `src/` with tests in `test/`; plugins in `plugins/taube/`.
 - `bun test` only runs `test/`; `plugins/taube/tests/` uses Claude Code's `claude-code/testing` runtime and is not covered.
 - Use each host's native plugin format.
-- Use the pinned ACP SDK for dispatch; each invocation starts an adapter and opens a fresh session.
-- Edit user guides in `plugins/taube/skills/taube-docs/references/`; the files in `docs/` are symlinks to them.
+- Use the pinned ACP SDK for dispatch; a new dispatch opens a fresh session. A follow-up to a running session queues a turn on its existing runner.
+- Edit user guides in `plugins/taube/skills/taube-docs/references/`; `docs/cli.md`, `docs/discovery-notes.md`, `docs/installation.md` and `docs/resume.md` are symlinks to those guides.
 - Do not edit versions, plugin versions or `CHANGELOG.md`; the release workflow owns them.
 - Do not push to `release/next`; the release workflow owns it.
 - PR title: `type(scope)!: description`; scope optional; `!` only for breaking changes; it becomes the squash subject.
