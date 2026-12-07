@@ -34,6 +34,7 @@ import {
   sessionConfiguration,
   verifySelection,
 } from "./direct-session.ts";
+import { EarlyBuffer } from "./early-buffer.ts";
 import {
   FinalResponseCapture,
   isSubagentChunk,
@@ -475,18 +476,14 @@ async function runAdapter(
     void write.catch(fail);
   };
   // Keep setup text and updates racing the prompt write in wire order.
-  const early: { sessionId: string; event: Observation }[] = [];
+  const early = new EarlyBuffer();
   let queuedAt: string | undefined;
   function writeEvent(event: Observation, inTurn: boolean) {
-    const write = journal.observe(event);
-    if (write) {
-      persist(write);
+    const result = journal.observe(event);
+    if (result) {
+      persist(result.write);
       const earliest = record.times.timing?.firstOutputAt;
-      if (
-        inTurn &&
-        (event.type === "text" || (event.type === "tool" && event.initial)) &&
-        (!earliest || event.at < earliest)
-      )
+      if (inTurn && result.firstOutput && (!earliest || event.at < earliest))
         persist(record.updateTiming({ firstOutputAt: event.at }));
     }
   }
@@ -494,16 +491,17 @@ async function runAdapter(
     if (sessionId !== undefined && id !== sessionId) return;
     if (capture && !pendingPrompt) writeEvent(event, true);
     else if (!firstTurnStarted || pendingPrompt || event.type === "selection")
-      early.push({ sessionId: id, event });
+      early.push(id, event);
   }
   function flush(inTurn: boolean) {
-    for (const item of early)
-      if (
-        item.sessionId === sessionId &&
-        (inTurn || item.event.type !== "selection")
-      )
-        writeEvent(item.event, inTurn);
-    early.length = 0;
+    early.flush(
+      sessionId,
+      (event) => {
+        if (inTurn || event.type !== "selection") writeEvent(event, inTurn);
+      },
+      (count) => persist(journal.omit(count)),
+      journal.rememberOmission,
+    );
   }
   let pendingSince: number | undefined;
   let firstTurnStarted = false;

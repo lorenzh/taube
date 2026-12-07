@@ -4,6 +4,7 @@ import {
   type PermissionPresentation,
   permissionPresentation,
 } from "./caller-permissions.ts";
+import { maxToolCallIdLength } from "./tool-limits.ts";
 
 export type PermissionMode = "deny" | "caller";
 
@@ -156,7 +157,7 @@ export class PermissionTools {
       typeof sessionId === "string" &&
       sessionId.length <= 256 &&
       typeof call.toolCallId === "string" &&
-      call.toolCallId.length <= 256
+      call.toolCallId.length <= maxToolCallIdLength
     )
       return JSON.stringify([sessionId, call.toolCallId]);
   }

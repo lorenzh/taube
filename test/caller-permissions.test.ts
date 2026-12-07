@@ -526,3 +526,15 @@ test("journal command redaction respects quoted and array arguments and never us
     description: "Paths: first\\u{a}file, second",
   });
 });
+
+test("permissionRequest omits missing and non-string tool-call ids", () => {
+  for (const toolCall of [undefined, {}, { toolCallId: 7 }]) {
+    const event = permissionRequest(
+      { sessionId: "s", toolCall, options: [] } as unknown as Parameters<
+        typeof permissionRequest
+      >[0],
+      {},
+    );
+    expect(event).not.toHaveProperty("toolCallId");
+  }
+});
