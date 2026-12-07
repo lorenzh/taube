@@ -158,8 +158,8 @@ function interrupt(id: string, prompt: string, ...args: string[]) {
 test("an interrupt cancels the running turn and continues the same run with the new message", async () => {
   await scenario([
     { prompt: "work", text: "never", delayMs: 10_000 },
-    { prompt: `${note}new plan`, text: "new answer", delayMs: 1_500 },
-    { prompt: "afterwards", text: "queued answer" },
+    { prompt: `${note}new plan`, text: "new answer" },
+    { prompt: "afterwards", text: "queued answer", delayMs: 1_500 },
   ]);
   const { running, id } = await dispatch("work");
   const watch = start(["sessions", "watch", "--id", id]);
@@ -304,9 +304,11 @@ test("an interrupt cancels the running turn and continues the same run with the 
 test("--exact-turn returns when the awaited turn ends although the run continues", async () => {
   await scenario([
     { prompt: "work", text: "never", delayMs: 10_000 },
-    { prompt: `${note}next`, text: "slow answer", delayMs: 3_000 },
+    { prompt: `${note}next`, text: "redirected" },
+    { prompt: "later", text: "slow answer", delayMs: 3_000 },
   ]);
   const { running, id } = await dispatch("work");
+  await json(["sessions", "send", id, "--prompt", "later"]);
   const waiting = start([
     "sessions",
     "wait",
@@ -637,4 +639,36 @@ test("interrupt usage, selection and state errors are one JSON line", async () =
     exactTurn: { number: 1, status: "completed" },
   });
   expect(exact.sessions[0].result).toBeUndefined();
+}, 60_000);
+
+test("an adapter lost during the handoff leaves no redirected turn and keeps the backlog", async () => {
+  const exiting = resolve(
+    import.meta.dir,
+    "../fixtures/interrupt-exit-agent.ts",
+  );
+  await writeFile(
+    join(workspace, ".acpxrc.json"),
+    JSON.stringify({
+      agents: { codex: { argv: [process.execPath, exiting] } },
+    }),
+  );
+  const { running, id } = await dispatch("work");
+  const backlog = await json(["sessions", "send", id, "--prompt", "queued"]);
+  const sent = await interrupt(id, "next", "--discard-queued");
+  expect(sent.status).toBe(1);
+  const reply = JSON.parse(sent.out);
+  expect(["not_running", "outcome_unknown"]).toContain(reply.code);
+  expect((await running.done).status).not.toBe(0);
+  const entries = await journal(id);
+  expect(entries.filter((entry) => entry.type === "start")).toHaveLength(1);
+  const end = entries.find((entry) => entry.type === "end");
+  expect(end).toMatchObject({ number: 1, status: expect.any(String) });
+  expect(end.interruptedBy).toBeUndefined();
+  expect(
+    entries.some(
+      (entry) =>
+        entry.type === "discarded" && entry.messageId === backlog.messageId,
+    ),
+  ).toBe(false);
+  expect((await record(id)).interrupted).toBeUndefined();
 }, 60_000);

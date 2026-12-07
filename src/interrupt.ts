@@ -28,6 +28,8 @@ export type Reservation = {
   // Queued messages that a forced stop discarded.
   dropped: string[];
   journaled: "none" | "queued" | "sending" | "started" | "discarded";
+  // The replacement prompt went to the adapter; its delivery can be unknown.
+  transmitting?: true;
   // A reply that waits until the journal and the record are final.
   final?: InterruptReply;
   unknown?: true;
@@ -120,16 +122,16 @@ export class InterruptControl {
     reservation.resolve(reply);
   }
 
-  // Journals the replacement message as queued and sent.
-  async send(reservation: Reservation, journal: TurnJournal) {
-    await journal.queue(
+  // Enqueues the replacement message as queued and sent. The caller enqueues
+  // its turn start next, so the entries share one flush.
+  handoff(reservation: Reservation, journal: TurnJournal) {
+    void journal.queue(
       reservation.messageId,
       reservation.request.text,
       reservation.at,
     );
-    reservation.journaled = "queued";
-    await journal.sending(reservation.messageId);
     reservation.journaled = "sending";
+    return journal.sending(reservation.messageId);
   }
 
   // Records a replacement that never started as discarded.
@@ -159,7 +161,7 @@ export class InterruptControl {
     )
       return;
     // A sent prompt may have reached the adapter before the run ended.
-    if (reservation.journaled === "sending") {
+    if (reservation.journaled === "sending" || reservation.transmitting) {
       reservation.unknown = true;
       return;
     }

@@ -508,7 +508,7 @@ With no input flag, `sessions send` reads stdin. It returns a JSON receipt with 
 
 ### Interrupt the running turn
 
-To redirect an agent now, add `--interrupt`. Taube sends ACP `session/cancel` for the running turn and keeps the adapter process and the ACP session alive. When the turn ends as cancelled, the message runs as the next turn of the **same run**, so the agent keeps its context.
+To redirect an agent now, add `--interrupt`. Taube sends ACP `session/cancel` for the running turn and keeps the adapter process and the ACP session alive. When the turn ends as cancelled, the message runs as the next turn of the **same run**, so the agent keeps its context. Taube records the end of the cancelled turn, the discarded backlog and the new turn together, once the adapter shows that it took the new prompt with an update, a permission request or a prompt response. If the adapter is lost before that, the cancelled turn ends as a plain `interrupted` turn without `interruptedBy`, the backlog stays queued, and the result is `not_running` or `outcome_unknown`.
 
 ```sh
 taube sessions send "$session_id" --interrupt --prompt 'Stop the refactor. Fix the failing test first.'

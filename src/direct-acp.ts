@@ -177,6 +177,13 @@ class FollowUpQueue {
   }
 }
 
+function actorLabel({ dispatcher, caller }: InterruptRequest["actor"]) {
+  if (dispatcher !== null) return dispatcher;
+  return caller
+    ? `${caller.host}:${caller.conversationId}`
+    : "an unidentified dispatcher";
+}
+
 function signalOutcome(signal: NodeJS.Signals): Outcome {
   return {
     status: "interrupted",
@@ -774,7 +781,10 @@ type Decide = (
 // Either the run ends with a stop reason or it sends the next prompt.
 type TurnStep =
   | { end: true; stopReason: StopReason | undefined }
-  | { end: false; text: string; messageId: string; onStarted?: () => void };
+  | { end: false; text: string; messageId: string; hooks?: PromptHooks };
+// Callbacks around one prompt: before and after its write, and once its
+// turn start is journaled.
+type PromptHooks = { sending?(): void; sent?(): void; started?(): void };
 
 function launchAdapter(
   adapter: Adapter,
@@ -1113,7 +1123,7 @@ async function runAdapter(
         text: string;
         messageId?: string;
         capture: FinalResponseCapture;
-        onStarted?: () => void;
+        hooks?: PromptHooks;
       }
     | undefined;
   // The interrupt that cancelled the running turn and waits for its end.
@@ -1236,6 +1246,8 @@ async function runAdapter(
   }
   function onSessionUpdate({ sessionId: id, update }: SessionNotification) {
     if (finished || (sessionId !== undefined && id !== sessionId)) return;
+    // An update after a redirect's prompt shows that the adapter took it.
+    if (id === sessionId) confirmStart();
     if (isToolUpdate(update)) return onToolUpdate(id, update);
     if (update.sessionUpdate === "available_commands_update")
       return onCommandsUpdate(id, update);
@@ -1439,6 +1451,7 @@ async function runAdapter(
     params: RequestPermissionRequest,
     requestSignal: AbortSignal,
   ): Promise<RequestPermissionResponse> {
+    if (params.sessionId === sessionId) confirmStart();
     const summary = deniedTool(params);
     const request = permissionRequest(params, summary);
     const state = { interrupted: false };
@@ -1462,6 +1475,31 @@ async function runAdapter(
     }
     return refusePermission(params, request, summary, decide);
   }
+  // A redirect journals its turn start only once the adapter took its prompt.
+  let deferredStart: (() => void) | undefined;
+  function confirmStart() {
+    const start = deferredStart;
+    deferredStart = undefined;
+    start?.();
+  }
+  function startTurn(prompt: NonNullable<typeof pendingPrompt>, at: string) {
+    const { hooks } = prompt;
+    hooks?.sent?.();
+    const started = journal.start(prompt.text, prompt.messageId, at);
+    persist(started);
+    if (hooks?.started) void started.then(hooks.started, () => {});
+    if (queuedAt)
+      persist(
+        record.updateTiming({
+          queueWaitMs:
+            (record.times.timing?.queueWaitMs ?? 0) +
+            Math.max(0, Date.parse(at) - Date.parse(queuedAt)),
+        }),
+      );
+    firstTurnStarted = true;
+    flush(true);
+    pendingPrompt = undefined;
+  }
   // Sends the prompt that the SDK writes once it was journaled as started.
   async function sendPrompt(
     message: AnyMessage,
@@ -1473,22 +1511,11 @@ async function runAdapter(
     tools.clear();
     permissionRejected = undefined;
     capture = prompt.capture;
+    prompt.hooks?.sending?.();
     await outbound.write(message);
     const startedAt = new Date().toISOString();
-    const started = journal.start(prompt.text, prompt.messageId, startedAt);
-    persist(started);
-    if (prompt.onStarted) void started.then(prompt.onStarted, () => {});
-    if (queuedAt)
-      persist(
-        record.updateTiming({
-          queueWaitMs:
-            (record.times.timing?.queueWaitMs ?? 0) +
-            Math.max(0, Date.parse(startedAt) - Date.parse(queuedAt)),
-        }),
-      );
-    firstTurnStarted = true;
-    flush(true);
-    pendingPrompt = undefined;
+    if (prompt.hooks?.sent) deferredStart = () => startTurn(prompt, startedAt);
+    else startTurn(prompt, startedAt);
   }
 
   const connection = client()
@@ -1724,19 +1751,21 @@ async function runAdapter(
     config: Configuration,
     text: string,
     messageId: string | undefined,
-    onStarted?: () => void,
+    hooks?: PromptHooks,
   ): Promise<TurnResult> {
     if (acceptEdits) config.verifyAcceptEdits();
     const turnCapture = new FinalResponseCapture();
     journal.usageModels.clear();
     cancelSent = false;
-    pendingPrompt = { text, messageId, capture: turnCapture, onStarted };
+    pendingPrompt = { text, messageId, capture: turnCapture, hooks };
     const result = await promptResult(
       agent.request("session/prompt", {
         sessionId: id,
         prompt: [{ type: "text", text }],
       }),
     );
+    // The prompt response also shows that the adapter took the prompt.
+    confirmStart();
     capture = undefined;
     // A peer can finish its turn while a permission callback is outstanding.
     // An interrupt keeps the broker for the next turn.
@@ -1763,48 +1792,62 @@ async function runAdapter(
     await rememberAuth(target, true);
     return { done: false, stopReason: result.stopReason };
   }
-  async function discardBacklog(ids: string[]) {
-    const removed = followUps.remove(ids);
-    for (const item of removed) {
-      await item.ready.catch(() => {});
-      await journal.discard(item.messageId, "interrupt");
-    }
+  // After the replacement prompt was written: ends the cancelled turn,
+  // discards the backlog and journals the message ahead of its turn start.
+  function commitRedirect(reservation: Reservation) {
+    const { turn, request } = reservation;
+    journal.interrupt(interruptedBy(reservation, "redirected"));
+    persist(journal.end("interrupted"));
+    const removed = request.discardQueued
+      ? followUps.remove(reservation.backlog)
+      : [];
+    for (const item of removed)
+      persist(journal.discard(item.messageId, "interrupt"));
+    persist(interrupts.handoff(reservation, journal));
+    if (foreground)
+      console.error(
+        `taube: turn ${turn} interrupted by ${actorLabel(request.actor)}`,
+      );
     return removed.map((item) => item.messageId);
   }
-  // Ends the cancelled turn and sends the interrupt's message next.
+  function redirected(reservation: Reservation, discarded: string[]) {
+    const { turn, at } = reservation;
+    reservation.journaled = "started";
+    interrupts.settle(reservation, {
+      status: "delivered",
+      turn: journal.activeTurn ?? turn + 1,
+      interrupted: { turn, at },
+      discarded,
+    });
+    persist(record.recordInterrupt(interruptEntry(reservation, "redirected")));
+    persist(record.sample(turn, "running"));
+  }
+  // Sends the interrupt's message next. The cancelled turn ends only once
+  // the replacement prompt reached the adapter.
   async function redirect(reservation: Reservation): Promise<TurnStep> {
     await reservation.cancelled;
     clearTimeout(reservation.timer);
     interruption = undefined;
-    const { turn, request, at } = reservation;
-    journal.interrupt(interruptedBy(reservation, "redirected"));
-    await journal.end("interrupted");
-    await record.sample(turn, "running");
-    await record.recordInterrupt(interruptEntry(reservation, "redirected"));
-    const discarded = request.discardQueued
-      ? await discardBacklog(reservation.backlog)
-      : [];
-    if (foreground)
-      console.error(
-        `taube: turn ${turn} interrupted by ${request.actor.dispatcher ?? "an unidentified dispatcher"}`,
-      );
     if (stopped()) return { end: true, stopReason: undefined };
-    await interrupts.send(reservation, journal);
-    queuedAt = at;
+    const { request } = reservation;
+    queuedAt = reservation.at;
+    let discarded: string[] = [];
     return {
       end: false,
       text: interruptNote
         ? `${interruptNoteText}\n\n${request.text}`
         : request.text,
       messageId: reservation.messageId,
-      onStarted() {
-        reservation.journaled = "started";
-        interrupts.settle(reservation, {
-          status: "delivered",
-          turn: journal.activeTurn ?? turn + 1,
-          interrupted: { turn, at },
-          discarded,
-        });
+      hooks: {
+        sending() {
+          reservation.transmitting = true;
+        },
+        sent() {
+          discarded = commitRedirect(reservation);
+        },
+        started() {
+          redirected(reservation, discarded);
+        },
       },
     };
   }
@@ -1858,16 +1901,16 @@ async function runAdapter(
       }
       let text = instruction;
       let messageId: string | undefined;
-      let onStarted: (() => void) | undefined;
+      let hooks: PromptHooks | undefined;
       interrupts.handler = startInterrupt;
       for (;;) {
-        const turn = await sendTurn(id, config, text, messageId, onStarted);
+        const turn = await sendTurn(id, config, text, messageId, hooks);
         if (turn.done) return turn.stopReason;
         const next = turn.redirect
           ? await redirect(turn.redirect)
           : await nextFollowUp(turn.stopReason);
         if (next.end) return next.stopReason;
-        ({ text, messageId, onStarted } = next);
+        ({ text, messageId, hooks } = next);
         writeText("\n");
       }
     } finally {
@@ -1895,6 +1938,7 @@ async function runAdapter(
   ): Promise<AdapterExit> {
     finished = true;
     clearTimeout(interruption?.timer);
+    deferredStart = undefined;
     sessionOpened.resolve();
     permissions?.close();
     followUps.close();
