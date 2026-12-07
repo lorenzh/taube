@@ -10,12 +10,7 @@ import {
   resolve,
 } from "node:path";
 import { taubeChildEnv } from "./home.ts";
-import {
-  materializeNpm,
-  type Registration,
-  repairManagedNpm,
-  type withAdapterStateLock,
-} from "./install.ts";
+import type { Registration, withAdapterStateLock } from "./install.ts";
 import { latestNpmBins, npmBins } from "./npm-bins.ts";
 import { packageBin } from "./path-adapter.ts";
 import { distribution, type Manifest, pinnedPackage } from "./registry.ts";
@@ -233,6 +228,7 @@ export async function resolveAdapter(
   }
   async function restoreManaged(command: string, version: string | null) {
     if (executableOnPath(command, true) || !materialize) return;
+    const { repairManagedNpm } = await import("./install.ts");
     await repairManagedNpm(installId, command, version, signal, lock);
   }
   if (recorded) {
@@ -334,8 +330,10 @@ export async function resolveAdapter(
   if (manifest?.distribution.npx) {
     if (process.platform === "win32")
       return launch(await registryNpx(manifest));
-    if (materialize)
+    if (materialize) {
+      const { materializeNpm } = await import("./install.ts");
       return installedAdapter(await materializeNpm(manifest, signal, lock));
+    }
   }
   if (manifest?.distribution.uvx) {
     const { name, version } = pinnedPackage(manifest, "uvx");

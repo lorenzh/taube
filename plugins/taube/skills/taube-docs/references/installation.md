@@ -2,6 +2,8 @@
 
 You need Node.js 22.13 or later and npm. Sign in to each target agent you plan to use.
 
+The `taube` bin loads command-specific modules from the package’s `dist/` directory. If you copy a build, keep that directory together.
+
 Run Taube from a shell or script without a global install.
 
 ```sh
