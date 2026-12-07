@@ -34,35 +34,37 @@ export class FinalResponseCapture {
   private idsOnly = true;
 
   add(chunk: ContentChunk) {
-    const { content, messageId } = chunk;
     // claude-agent-acp can forward a child assistant on the parent's session.
     if (isSubagentChunk(chunk)) return;
     const phase = codexPhase(chunk);
-    const identified = typeof messageId === "string" && messageId.length > 0;
-    if (!identified || phase != null) this.idsOnly = false;
-
-    let message: Message;
-    if (identified) {
-      message = this.messages.get(messageId) ?? {};
-      this.messages.set(messageId, message);
-      this.latest = message;
-    } else if (phase === "final_answer") {
-      message = this.anonymousFinal;
-    } else {
-      return;
-    }
-
-    if (phase != null) {
-      const final = phase === "final_answer";
-      if (message.final !== undefined && message.final !== final)
-        this.conflictingPhase = true;
-      message.final = final;
-      this.hasFinal ||= final;
-    }
+    const message = this.message(chunk.messageId, phase);
+    if (!message) return;
+    if (phase != null) this.setPhase(message, phase);
+    const { content } = chunk;
     if (content.type !== "text" || message.final === false) return;
     const last = this.parts.at(-1);
     if (last?.message === message) last.text += content.text;
     else this.parts.push({ message, text: content.text });
+  }
+
+  private message(messageId: ContentChunk["messageId"], phase: unknown) {
+    const identified = typeof messageId === "string" && messageId.length > 0;
+    if (!identified || phase != null) this.idsOnly = false;
+    if (identified) {
+      const message = this.messages.get(messageId) ?? {};
+      this.messages.set(messageId, message);
+      this.latest = message;
+      return message;
+    }
+    if (phase === "final_answer") return this.anonymousFinal;
+  }
+
+  private setPhase(message: Message, phase: unknown) {
+    const final = phase === "final_answer";
+    if (message.final !== undefined && message.final !== final)
+      this.conflictingPhase = true;
+    message.final = final;
+    this.hasFinal ||= final;
   }
 
   // Keep the text designated final, in wire order, even when some final

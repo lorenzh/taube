@@ -19,6 +19,27 @@ import type { Target } from "./targets.ts";
 
 const discoveryTimeout = 15_000;
 
+type ExitStatus = {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+} | null;
+
+// A pipe can close before the exit event. Check before cleanup sends a signal.
+async function rejectEarlyExit(exited: Promise<ExitStatus>) {
+  const status = await Promise.race([
+    exited,
+    delay(shutdownGrace, null, { ref: false }),
+  ]);
+  if (status?.signal)
+    throw new Error(
+      `The adapter was terminated by ${status.signal} before it opened an ACP session.`,
+    );
+  if (status?.code != null && status.code >= 0)
+    throw new Error(
+      `The adapter exited with status ${status.code} before it opened an ACP session.`,
+    );
+}
+
 async function probeSession(
   adapter: Adapter,
   cwd: string,
@@ -32,10 +53,7 @@ async function probeSession(
     windowsHide: true,
     stdio: ["pipe", "pipe", "ignore"],
   });
-  const exited = new Promise<{
-    code: number | null;
-    signal: NodeJS.Signals | null;
-  } | null>((done) => {
+  const exited = new Promise<ExitStatus>((done) => {
     child.once("exit", (code, signal) => done({ code, signal }));
     child.once("error", (error) => {
       failure.reject(error);
@@ -84,21 +102,8 @@ async function probeSession(
         ((connection.signal.aborted && error === connection.signal.reason) ||
           error === child.stdin.errored ||
           error === child.stdout.errored)
-      ) {
-        // A pipe can close before the exit event. Check before cleanup sends a signal.
-        const status = await Promise.race([
-          exited,
-          delay(shutdownGrace, null, { ref: false }),
-        ]);
-        if (status?.signal)
-          throw new Error(
-            `The adapter was terminated by ${status.signal} before it opened an ACP session.`,
-          );
-        if (status?.code != null && status.code >= 0)
-          throw new Error(
-            `The adapter exited with status ${status.code} before it opened an ACP session.`,
-          );
-      }
+      )
+        await rejectEarlyExit(exited);
       if (adapter.source === "path" && !acp.initialized)
         throw new PathInitializationError(adapter, target, error);
       throw error;
@@ -126,6 +131,18 @@ function sessionSurfaces({
     commandNames,
     ...advertisedEffort(session),
   };
+}
+
+function discoveryError(error: unknown, timeoutError: Error, target: Target) {
+  if (error instanceof PathInitializationError) return error.message;
+  if (error === timeoutError) return timeoutError.message;
+  if (error instanceof RequestError && error.code === -32000)
+    return `ACP error ${error.code}: Authentication required. Sign in to ${target.id}.`;
+  if (error instanceof RequestError)
+    return `ACP error ${error.code}: ${error.message}`;
+  if ((error as NodeJS.ErrnoException)?.code === "ENOENT")
+    return "Could not start the adapter. Check the launcher and working directory.";
+  if (error instanceof Error) return error.message;
 }
 
 export async function discoverModels(
@@ -170,18 +187,9 @@ export async function discoverModels(
         }
       : { source, worktreeCommand, installedVersion, ...details, modelIds };
   } catch (error) {
-    if (signal?.aborted) modelError = "Model discovery was interrupted.";
-    else if (error instanceof PathInitializationError)
-      modelError = error.message;
-    else if (error === timeoutError) modelError = timeoutError.message;
-    else if (error instanceof RequestError && error.code === -32000)
-      modelError = `ACP error ${error.code}: Authentication required. Sign in to ${target.id}.`;
-    else if (error instanceof RequestError)
-      modelError = `ACP error ${error.code}: ${error.message}`;
-    else if ((error as NodeJS.ErrnoException)?.code === "ENOENT")
-      modelError =
-        "Could not start the adapter. Check the launcher and working directory.";
-    else if (error instanceof Error) modelError = error.message;
+    modelError = signal?.aborted
+      ? "Model discovery was interrupted."
+      : (discoveryError(error, timeoutError, target) ?? modelError);
     return {
       source,
       worktreeCommand,

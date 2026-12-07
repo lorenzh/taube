@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 import {
   type AgentApp,
+  type AgentContext,
   agent,
   PROTOCOL_VERSION,
   RequestError,
@@ -35,6 +36,78 @@ function rejectUnknownKeys(
   }
 }
 
+function readDelay(delayMs: unknown, label: string) {
+  if (
+    typeof delayMs !== "number" ||
+    !Number.isInteger(delayMs) ||
+    delayMs < 0 ||
+    delayMs > maxDelayMs
+  ) {
+    throw new Error(
+      `${label} needs an integer delayMs from 0 to ${maxDelayMs}.`,
+    );
+  }
+  return delayMs;
+}
+
+function isReplyError(
+  error: unknown,
+): error is { code: number; message: string } {
+  return (
+    isObject(error) &&
+    typeof error.code === "number" &&
+    Number.isSafeInteger(error.code) &&
+    typeof error.message === "string"
+  );
+}
+
+function readReply(
+  { text, chunks, error }: Record<string, unknown>,
+  label: string,
+) {
+  if (typeof text === "string" && chunks === undefined && error === undefined) {
+    return { chunks: [text] };
+  }
+  const output = Array.isArray(chunks)
+    ? Array.from<unknown>(chunks)
+    : undefined;
+  if (
+    text === undefined &&
+    error === undefined &&
+    output?.every((chunk) => typeof chunk === "string")
+  ) {
+    return { chunks: output };
+  }
+  if (text === undefined && chunks === undefined && isReplyError(error)) {
+    return { error: { code: error.code, message: error.message } };
+  }
+  throw new Error(`${label} needs exactly one of text, chunks, or error.`);
+}
+
+function readStep(step: unknown, index: number) {
+  const label = `Scenario step ${index + 1}`;
+  if (!isObject(step)) {
+    throw new Error(`${label} needs a prompt string.`);
+  }
+  rejectUnknownKeys(
+    step,
+    ["prompt", "text", "chunks", "error", "delayMs"],
+    label,
+  );
+  const { prompt, error, delayMs = 0 } = step;
+  if (typeof prompt !== "string") {
+    throw new Error(`${label} needs a prompt string.`);
+  }
+  if (isObject(error)) {
+    rejectUnknownKeys(error, ["code", "message"], `${label} error`);
+  }
+  return {
+    prompt,
+    delayMs: readDelay(delayMs, label),
+    ...readReply(step, label),
+  };
+}
+
 function readSteps(scenario: unknown) {
   if (!isObject(scenario)) {
     throw new Error("A scenario must contain a steps array.");
@@ -43,75 +116,67 @@ function readSteps(scenario: unknown) {
   if (!Array.isArray(scenario.steps)) {
     throw new Error("A scenario must contain a steps array.");
   }
-  return Array.from(scenario.steps, (step: unknown, index) => {
-    const label = `Scenario step ${index + 1}`;
-    if (!isObject(step)) {
-      throw new Error(`${label} needs a prompt string.`);
-    }
-    rejectUnknownKeys(
-      step,
-      ["prompt", "text", "chunks", "error", "delayMs"],
-      label,
+  return Array.from(scenario.steps, readStep);
+}
+
+type Step = ReturnType<typeof readStep>;
+type TestSession = { next: number; active?: AbortController };
+
+function nextStep(steps: readonly Step[], session: TestSession, text: string) {
+  const step = steps[session.next];
+  if (!step) {
+    throw RequestError.invalidParams(
+      undefined,
+      "The scenario has no more steps.",
     );
-    const { prompt, text, chunks, error, delayMs = 0 } = step;
-    if (typeof prompt !== "string") {
-      throw new Error(`${label} needs a prompt string.`);
-    }
-    if (isObject(error)) {
-      rejectUnknownKeys(error, ["code", "message"], `${label} error`);
-    }
-    if (
-      typeof delayMs !== "number" ||
-      !Number.isInteger(delayMs) ||
-      delayMs < 0 ||
-      delayMs > maxDelayMs
-    ) {
-      throw new Error(
-        `${label} needs an integer delayMs from 0 to ${maxDelayMs}.`,
-      );
-    }
-    if (
-      typeof text === "string" &&
-      chunks === undefined &&
-      error === undefined
-    ) {
-      return { prompt, delayMs, chunks: [text] };
-    }
-    const output = Array.isArray(chunks)
-      ? Array.from<unknown>(chunks)
-      : undefined;
-    if (
-      text === undefined &&
-      error === undefined &&
-      output?.every((chunk) => typeof chunk === "string")
-    ) {
-      return { prompt, delayMs, chunks: output };
-    }
-    if (
-      text === undefined &&
-      chunks === undefined &&
-      isObject(error) &&
-      typeof error.code === "number" &&
-      Number.isSafeInteger(error.code) &&
-      typeof error.message === "string"
-    ) {
-      return {
-        prompt,
-        delayMs,
-        error: { code: error.code, message: error.message },
-      };
-    }
-    throw new Error(`${label} needs exactly one of text, chunks, or error.`);
-  });
+  }
+  if (step.prompt !== text) {
+    throw RequestError.invalidParams(
+      undefined,
+      `Prompt does not match scenario step ${session.next + 1}.`,
+    );
+  }
+  session.next += 1;
+  return step;
+}
+
+async function playStep(
+  client: AgentContext,
+  sessionId: string,
+  step: Step | undefined,
+  text: string,
+  turnSignal: AbortSignal,
+) {
+  if (step?.delayMs) {
+    await setTimeout(step.delayMs, undefined, { signal: turnSignal });
+  }
+  turnSignal.throwIfAborted();
+  if (step?.error) {
+    throw new RequestError(step.error.code, step.error.message);
+  }
+  const messageId = randomUUID();
+  for (const chunk of step?.chunks ?? [`test-acp: ${text}`]) {
+    turnSignal.throwIfAborted();
+    await client.notify("session/update", {
+      sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        messageId,
+        content: { type: "text", text: chunk },
+      },
+    });
+  }
+  return {
+    stopReason: turnSignal.aborted
+      ? ("cancelled" as const)
+      : ("end_turn" as const),
+  };
 }
 
 /** Create a local ACP agent for one connection. Call connect() to start it. */
 export function createTestAgent(scenario?: TestScenario): AgentApp {
   const steps = scenario === undefined ? undefined : readSteps(scenario);
-  const sessions = new Map<
-    string,
-    { next: number; active?: AbortController }
-  >();
+  const sessions = new Map<string, TestSession>();
 
   return agent({ name: "test-acp" })
     .onRequest("initialize", () => ({
@@ -146,47 +211,12 @@ export function createTestAgent(scenario?: TestScenario): AgentApp {
           .filter((block) => block.type === "text")
           .map((block) => block.text)
           .join("\n");
-        const step = steps?.[session.next];
-        if (steps !== undefined) {
-          if (!step) {
-            throw RequestError.invalidParams(
-              undefined,
-              "The scenario has no more steps.",
-            );
-          }
-          if (step.prompt !== text) {
-            throw RequestError.invalidParams(
-              undefined,
-              `Prompt does not match scenario step ${session.next + 1}.`,
-            );
-          }
-          session.next += 1;
-        }
-
+        const step = steps && nextStep(steps, session, text);
         const active = new AbortController();
         session.active = active;
         const turnSignal = AbortSignal.any([signal, active.signal]);
         try {
-          if (step?.delayMs) {
-            await setTimeout(step.delayMs, undefined, { signal: turnSignal });
-          }
-          turnSignal.throwIfAborted();
-          if (step?.error) {
-            throw new RequestError(step.error.code, step.error.message);
-          }
-          const messageId = randomUUID();
-          for (const chunk of step?.chunks ?? [`test-acp: ${text}`]) {
-            turnSignal.throwIfAborted();
-            await client.notify("session/update", {
-              sessionId,
-              update: {
-                sessionUpdate: "agent_message_chunk",
-                messageId,
-                content: { type: "text", text: chunk },
-              },
-            });
-          }
-          return { stopReason: turnSignal.aborted ? "cancelled" : "end_turn" };
+          return await playStep(client, sessionId, step, text, turnSignal);
         } catch (error) {
           if (turnSignal.aborted) return { stopReason: "cancelled" };
           throw error;

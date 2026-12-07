@@ -81,3 +81,16 @@ test("journal keys prefer the ACP message ID over phase metadata", () => {
   expect(messageKey(text("", "", "commentary"))).toBe("phase:commentary");
   expect(messageKey(text("", ""))).toBeUndefined();
 });
+
+test("subagent chunks do not change the parent's answer", () => {
+  const child = (value: string, messageId?: string): ContentChunk => ({
+    ...text(value, messageId, "final_answer"),
+    _meta: {
+      claudeCode: { parentToolUseId: "tool" },
+      codex: { phase: "final_answer" },
+    },
+  });
+  expect(response(text("answer", "a"), child("child", "c"))).toBe("answer");
+  expect(response(child("child", "c"))).toBeNull();
+  expect(response(text("answer", "a"), child("child"))).toBe("answer");
+});

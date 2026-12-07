@@ -3,11 +3,16 @@ import { constants } from "node:os";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  type AnyMessage,
   client,
   ndJsonStream,
   RequestError,
+  type RequestPermissionRequest,
+  type RequestPermissionResponse,
   type SessionConfigOption,
+  type SessionNotification,
   type StopReason,
+  type ToolCallUpdate,
 } from "@agentclientprotocol/sdk";
 import {
   adapterOutput,
@@ -54,6 +59,7 @@ import { readPrompt } from "./prompt.ts";
 import { agentInfoHasQuirk, targetTaubeFields } from "./registry-overlay.ts";
 import {
   noResultFile,
+  type ResultFileOutcome,
   resultFileFailure,
   writeResultFile,
 } from "./result-file.ts";
@@ -89,6 +95,7 @@ type Outcome = {
 
 import {
   type Observation,
+  type PermissionEvent,
   permissionDecision,
   permissionRequest,
 } from "./turn-events.ts";
@@ -157,343 +164,748 @@ async function rememberAuth(target: Target, authenticated: boolean) {
   }
 }
 
+type OnRegistered = (
+  sessionId: string,
+  worktree?: Worktree,
+  queue?: QueuePosition,
+) => Promise<void>;
+type Queue = Awaited<ReturnType<typeof enterQueue>>;
+type Limits = Awaited<ReturnType<typeof sessionLimits>>;
+type WorktreePlan = Awaited<ReturnType<typeof planWorktree>>;
+
+// State of one dispatch that its steps and the follow-up channel share.
+type Dispatch = {
+  target: Target;
+  options: DirectOptions;
+  onRegistered?: OnRegistered;
+  controller: AbortController;
+  requestedStop: Error;
+  ownerLost: Outcome;
+  followUps: FollowUpQueue;
+  journalReady: PromiseWithResolvers<TurnJournal | undefined>;
+  selection: Selection;
+  permissions?: CallerPermissions;
+  chunks?: string[];
+  channel?: Awaited<ReturnType<typeof openSessionChannel>>;
+  permissionChannel?: Awaited<ReturnType<typeof openPermissionChannel>>;
+  record?: SessionHandle;
+  journal?: TurnJournal;
+  resumeLock?: { close(): void };
+  queue?: Queue;
+  admitted: boolean;
+  registered: boolean;
+};
+
+// Where and how the dispatch registers its session.
+type Placement = {
+  id: string;
+  cwd: string;
+  originalCwd: string;
+  plan?: WorktreePlan;
+  tree?: Worktree;
+  limits: Limits;
+};
+
+function errorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function failureOutcome(error: unknown): Outcome {
+  return {
+    status: "failed",
+    exitCode: 1,
+    failure:
+      error instanceof QueueTimeout
+        ? { code: "queue_timeout" }
+        : error instanceof ModeError
+          ? error.failure
+          : undefined,
+    error: errorText(error) || "Dispatch failed.",
+  };
+}
+
+type SessionRequest = Parameters<Parameters<typeof openSessionChannel>[1]>[0];
+
+async function acceptFollowUp(
+  run: Dispatch,
+  request: SessionRequest,
+  messageId: string,
+) {
+  const writer = await run.journalReady.promise;
+  if (!writer || run.controller.signal.aborted || run.followUps.closed)
+    return false;
+  if (request.type === "stop") {
+    run.followUps.close();
+    run.controller.abort(run.requestedStop);
+    return true;
+  }
+  if (run.queue && !run.admitted) return false;
+  return run.followUps.accept(request, messageId, writer);
+}
+
+async function openFollowUps(run: Dispatch, id: string) {
+  try {
+    run.channel = await openSessionChannel(id, (request, messageId) =>
+      acceptFollowUp(run, request, messageId),
+    );
+  } catch {
+    // The ACP connection can still serve the initial prompt without local IPC.
+    console.error(
+      "taube: local IPC unavailable. This dispatch cannot accept follow-up messages.",
+    );
+  }
+}
+
+async function lockResume(run: Dispatch, { cwd, tree }: Placement) {
+  const { target, options } = run;
+  const { resume } = options;
+  if (!resume) return;
+  if (tree && !(await ownsWorktree(tree, true)))
+    throw new Error(
+      `Worktree ${tree.path} of session ${resume.sourceId} no longer exists.`,
+    );
+  const { acquireResume } = await import("./session-resume.ts");
+  run.resumeLock = await acquireResume(
+    target.registryId ?? target.id,
+    cwd,
+    options.dispatcher ?? null,
+    resume,
+  );
+}
+
+async function dispatchAdapter(
+  { target, options, controller }: Dispatch,
+  { originalCwd }: Placement,
+) {
+  const current =
+    target.registryId && !options.resume
+      ? await registration(target.registryId)
+      : undefined;
+  return resolveAdapter(
+    current ? { ...target, installation: current.installation } : target,
+    originalCwd,
+    {
+      signal: controller.signal,
+      recorded: options.resume?.launcher,
+      // Registry dispatch already owns the adapter state lock here.
+      lock: target.registryId ? (_id, operation) => operation() : undefined,
+    },
+  );
+}
+
+function publishSession(
+  { target, options, controller, ownerLost, selection }: Dispatch,
+  { id, cwd, tree, limits }: Placement,
+  adapter: Adapter,
+) {
+  return startSession(target.id, cwd, options.dispatcher ?? null, id, {
+    group: options.group,
+    queued: !!limits,
+    worktree: tree,
+    launcher: adapter.launcher,
+    targetId: target.registryId,
+    requestId: options.requestId,
+    requestIdScope: options.requestIdScope,
+    resumedFromSessionId: options.resume?.sourceId,
+    permissionMode: options.permissionMode,
+    allowances: options.allowances,
+    selection,
+    caller: options.caller,
+    dispatcherCwd: options.dispatcherCwd,
+    dispatcherProject: options.dispatcherProject,
+    onFenced: () => controller.abort(ownerLost),
+  });
+}
+
+async function prepare(run: Dispatch, placement: Placement) {
+  const { options, controller } = run;
+  await lockResume(run, placement);
+  const adapter = await dispatchAdapter(run, placement);
+  controller.signal.throwIfAborted();
+  const publish = () => publishSession(run, placement, adapter);
+  const handle =
+    options.memberId && options.group
+      ? await registerMember(options.group, options.dispatcher ?? null, publish)
+      : await publish();
+  run.record = handle;
+  const { plan } = placement;
+  if (plan) await createWorktree(plan.tree, plan.common);
+  return { adapter, handle };
+}
+
+async function register(run: Dispatch, placement: Placement) {
+  const { tree } = placement;
+  const prepared = () =>
+    tree
+      ? withWorktreeLock(tree.path, () => prepare(run, placement))
+      : prepare(run, placement);
+  return run.target.registryId
+    ? await withAdapterStateLock(
+        run.target.registryId,
+        prepared,
+        run.controller.signal,
+      )
+    : await prepared();
+}
+
+async function waitInQueue(
+  { onRegistered, controller }: Dispatch,
+  id: string,
+  queue: Queue,
+  handle: SessionHandle,
+) {
+  const { position } = queue.position;
+  await queue.wait(
+    controller.signal,
+    onRegistered
+      ? undefined
+      : () =>
+          console.error(
+            `taube: queued session ${id}, position ${position} in pool local.`,
+          ),
+  );
+  controller.signal.throwIfAborted();
+  await handle.admitted();
+  controller.signal.throwIfAborted();
+}
+
+async function admit(
+  run: Dispatch,
+  id: string,
+  handle: SessionHandle,
+  limits: Limits,
+) {
+  const { options, onRegistered, controller } = run;
+  if (limits)
+    run.queue = await enterQueue(
+      id,
+      handle.owner,
+      limits,
+      options.reservedQueueSeq,
+    );
+  const journal = await openTurnJournal(id);
+  run.journal = journal;
+  run.journalReady.resolve(journal);
+  if (onRegistered) {
+    controller.signal.throwIfAborted();
+    await onRegistered(id, handle.worktree, run.queue?.position);
+    run.registered = true;
+  }
+  if (run.queue) await waitInQueue(run, id, run.queue, handle);
+  run.admitted = true;
+  return journal;
+}
+
+async function dispatch(run: Dispatch): Promise<Outcome> {
+  const { target, options, onRegistered, controller } = run;
+  const originalCwd = resolve(options.cwd ?? ".");
+  const instruction = await readPrompt(
+    options,
+    controller.signal,
+    options.resume && options.resume.sourceStatus !== "completed"
+      ? "Check the previous attempt for partial work and verify what is already complete. Continue the original task from the current state without repeating completed actions."
+      : undefined,
+  );
+  controller.signal.throwIfAborted();
+  if (target.registryId && !onRegistered)
+    await showUpdateHint(target.registryId).catch((error) =>
+      console.error(
+        `taube: update ${target.registryId}: ${(error as Error).message}`,
+      ),
+    );
+  const limits = await sessionLimits(target, options.queueTimeoutMs);
+  const id = options.memberId ?? randomUUID();
+  await openFollowUps(run, id);
+  controller.signal.throwIfAborted();
+  const plan =
+    options.worktree === undefined
+      ? undefined
+      : await planWorktree(
+          originalCwd,
+          options.worktree,
+          options.requestId,
+          id,
+          options.worktreeBase,
+          options.worktreeSnapshot,
+        );
+  const tree =
+    plan?.tree ??
+    (options.resume?.worktree && freshWorktree(options.resume.worktree));
+  const cwd = plan ? plan.cwd : originalCwd;
+  const { adapter, handle } = await register(run, {
+    id,
+    cwd,
+    originalCwd,
+    plan,
+    tree,
+    limits,
+  });
+  run.record = handle;
+  const journal = await admit(run, id, handle, limits);
+  if (run.permissions)
+    run.permissionChannel = await openPermissionChannel(
+      id,
+      options.caller,
+      options.dispatcher ?? null,
+      run.permissions,
+    );
+  return runAdapter(
+    target,
+    adapter,
+    instruction,
+    cwd,
+    handle,
+    controller.signal,
+    run.chunks,
+    run.followUps,
+    journal,
+    options,
+    !onRegistered,
+    run.queue,
+    run.permissions,
+  );
+}
+
+async function closeChannels({ permissionChannel, channel }: Dispatch) {
+  try {
+    await Promise.all([permissionChannel?.close(), channel?.close()]);
+  } catch (error) {
+    console.error(
+      "taube: could not close the session channel:",
+      errorText(error),
+    );
+  }
+}
+
+function abortOutcome(
+  { controller: { signal }, ownerLost, requestedStop }: Dispatch,
+  outcome: Outcome,
+): Outcome {
+  if (signal.reason === ownerLost) return ownerLost;
+  if (signal.reason === requestedStop)
+    return {
+      status: "interrupted",
+      exitCode: 130,
+      error: requestedStop.message,
+    };
+  if (signal.aborted) return signalOutcome(signal.reason);
+  return outcome;
+}
+
+// A successful dispatch fails when its records cannot be finished.
+function finishFailure(outcome: Outcome, message: string): Outcome {
+  if (outcome.exitCode === 0)
+    return { status: "failed", exitCode: 1, error: message };
+  console.error(`taube: ${message}`);
+  return outcome;
+}
+
+async function closeJournal({ journal, record }: Dispatch, outcome: Outcome) {
+  try {
+    const lastTurn = journal?.activeTurn;
+    await journal?.close(outcome.status);
+    if (lastTurn != null) await record?.sample(lastTurn, "running");
+    return outcome;
+  } catch (error) {
+    return finishFailure(
+      outcome,
+      `could not finish turn journal: ${errorText(error)}`,
+    );
+  }
+}
+
+async function writeResult({
+  options,
+  record,
+}: Dispatch): Promise<ResultFileOutcome> {
+  if (!options.resultFile || !record) return noResultFile;
+  try {
+    const turn = await readLatestTurnText(record.id, true, true);
+    return await writeResultFile(options.resultFile, turn, !!options.memberId);
+  } catch (error) {
+    return resultFileFailure(options.resultFile, error);
+  }
+}
+
+function modelReport({ journal }: Dispatch) {
+  return (
+    journal?.usageModels.report() ?? {
+      reportedModelSource: "unavailable" as const,
+    }
+  );
+}
+type ModelReport = ReturnType<typeof modelReport>;
+
+async function finishRecord(
+  { record }: Dispatch,
+  outcome: Outcome,
+  models: ModelReport,
+  file: ResultFileOutcome,
+) {
+  try {
+    await record?.sample(null, outcome.status);
+    await record?.finish(outcome.status, outcome.exitCode, {
+      error: outcome.error,
+      failure: outcome.failure,
+      ...models,
+      ...file,
+      restoreFailed:
+        (outcome.status !== "completed" && record.restoringSelection) ||
+        undefined,
+    });
+    return outcome;
+  } catch (error) {
+    return finishFailure(
+      outcome,
+      `could not finish session record: ${errorText(error)}`,
+    );
+  }
+}
+
+function reportError({ target, options }: Dispatch, outcome: Outcome) {
+  const request =
+    options.requestId === undefined
+      ? ""
+      : ` requestId=${JSON.stringify(options.requestId)}`;
+  const context = outcome.failure
+    ? ` [${outcome.failure.code} target=${target.id}${request}]`
+    : "";
+  console.error(
+    outcome.failure?.code === "permission_required"
+      ? `taube:${context} ${outcome.error}`
+      : `taube: ${outcome.error}${context}`,
+  );
+}
+
+function printJson(
+  { target, options, record, selection, journal }: Dispatch,
+  chunks: string[],
+  outcome: Outcome,
+  file: ResultFileOutcome,
+  models: ModelReport,
+) {
+  console.log(
+    JSON.stringify({
+      target: target.id,
+      sessionId: record?.id ?? null,
+      requestId: options.requestId,
+      resumedFromSessionId: options.resume?.sourceId,
+      acpSessionId: record?.acpSessionId ?? null,
+      selection: record?.selection ?? selection,
+      worktree: record?.worktree,
+      ...record?.times,
+      ...outcome,
+      ...file,
+      text: chunks.join(""),
+      ...models,
+      finalResponse:
+        outcome.status === "completed" ? journal?.finalResponse : undefined,
+    }),
+  );
+}
+
+async function finish(run: Dispatch, result: Outcome) {
+  let outcome = await closeJournal(run, abortOutcome(run, result));
+  const file = await writeResult(run);
+  const models = modelReport(run);
+  outcome = await finishRecord(run, outcome, models, file);
+  // The final write can itself discover that a reader closed the record.
+  if (run.controller.signal.reason === run.ownerLost) outcome = run.ownerLost;
+  if (run.onRegistered && !run.registered)
+    throw new Error(outcome.error ?? "Dispatch registration failed.");
+  if (outcome.error) reportError(run, outcome);
+  if (file.resultFileError && (run.onRegistered || outcome.exitCode === 0))
+    outcome = { ...outcome, exitCode: 1 };
+  if (run.chunks) printJson(run, run.chunks, outcome, file, models);
+  return outcome;
+}
+
 export async function runDirectAcp(
   target: Target,
   options: DirectOptions,
-  onRegistered?: (
-    sessionId: string,
-    worktree?: Worktree,
-    queue?: QueuePosition,
-  ) => Promise<void>,
+  onRegistered?: OnRegistered,
 ): Promise<number> {
   const controller = new AbortController();
-  const requestedStop = new Error("Interrupted by session stop request.");
-  const ownerLost: Outcome = {
-    status: "interrupted",
-    exitCode: 130,
-    error: "Interrupted because the runner lost its session record.",
-    failure: { code: "owner_lost" },
-  };
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   const onSignal = (signal: NodeJS.Signals) => controller.abort(signal);
   for (const signal of signals) process.on(signal, onSignal);
-  const followUps = new FollowUpQueue();
-  const journalReady = Promise.withResolvers<TurnJournal | undefined>();
-  const selection = initialSelection(options);
-  let channel: Awaited<ReturnType<typeof openSessionChannel>> | undefined;
-  const permissions =
-    options.permissionMode === "caller" ? new CallerPermissions() : undefined;
-  let permissionChannel:
-    | Awaited<ReturnType<typeof openPermissionChannel>>
-    | undefined;
-  let record: SessionHandle | undefined;
-  let journal: TurnJournal | undefined;
-  let resumeLock: { close(): void } | undefined;
-  let queue: Awaited<ReturnType<typeof enterQueue>> | undefined;
-  let admitted = false;
-  let registered = false;
-  const chunks: string[] | undefined =
-    options.output === "json" ? [] : undefined;
+  const run: Dispatch = {
+    target,
+    options,
+    onRegistered,
+    controller,
+    requestedStop: new Error("Interrupted by session stop request."),
+    ownerLost: {
+      status: "interrupted",
+      exitCode: 130,
+      error: "Interrupted because the runner lost its session record.",
+      failure: { code: "owner_lost" },
+    },
+    followUps: new FollowUpQueue(),
+    journalReady: Promise.withResolvers<TurnJournal | undefined>(),
+    selection: initialSelection(options),
+    permissions:
+      options.permissionMode === "caller" ? new CallerPermissions() : undefined,
+    chunks: options.output === "json" ? [] : undefined,
+    admitted: false,
+    registered: false,
+  };
   let outcome: Outcome;
   try {
-    const originalCwd = resolve(options.cwd ?? ".");
-    let cwd = originalCwd;
-    const instruction = await readPrompt(
-      options,
-      controller.signal,
-      options.resume && options.resume.sourceStatus !== "completed"
-        ? "Check the previous attempt for partial work and verify what is already complete. Continue the original task from the current state without repeating completed actions."
-        : undefined,
-    );
-    controller.signal.throwIfAborted();
-    if (target.registryId && !onRegistered)
-      await showUpdateHint(target.registryId).catch((error) =>
-        console.error(
-          `taube: update ${target.registryId}: ${(error as Error).message}`,
-        ),
-      );
-    const limits = await sessionLimits(target, options.queueTimeoutMs);
-    const id = options.memberId ?? randomUUID();
-    try {
-      channel = await openSessionChannel(id, async (request, messageId) => {
-        const writer = await journalReady.promise;
-        if (!writer || controller.signal.aborted || followUps.closed)
-          return false;
-        if (request.type === "stop") {
-          followUps.close();
-          controller.abort(requestedStop);
-          return true;
-        }
-        if (queue && !admitted) return false;
-        return followUps.accept(request, messageId, writer);
-      });
-    } catch {
-      // The ACP connection can still serve the initial prompt without local IPC.
-      console.error(
-        "taube: local IPC unavailable. This dispatch cannot accept follow-up messages.",
-      );
-    }
-    controller.signal.throwIfAborted();
-    const plan =
-      options.worktree === undefined
-        ? undefined
-        : await planWorktree(
-            cwd,
-            options.worktree,
-            options.requestId,
-            id,
-            options.worktreeBase,
-            options.worktreeSnapshot,
-          );
-    const tree =
-      plan?.tree ??
-      (options.resume?.worktree && freshWorktree(options.resume.worktree));
-    if (plan) cwd = plan.cwd;
-    const prepare = async () => {
-      if (options.resume && tree && !(await ownsWorktree(tree, true)))
-        throw new Error(
-          `Worktree ${tree.path} of session ${options.resume.sourceId} no longer exists.`,
-        );
-      if (options.resume) {
-        const { acquireResume } = await import("./session-resume.ts");
-        resumeLock = await acquireResume(
-          target.registryId ?? target.id,
-          cwd,
-          options.dispatcher ?? null,
-          options.resume,
-        );
-      }
-      const current =
-        target.registryId && !options.resume
-          ? await registration(target.registryId)
-          : undefined;
-      const adapter = await resolveAdapter(
-        current ? { ...target, installation: current.installation } : target,
-        originalCwd,
-        {
-          signal: controller.signal,
-          recorded: options.resume?.launcher,
-          // Registry dispatch already owns the adapter state lock here.
-          lock: target.registryId ? (_id, operation) => operation() : undefined,
-        },
-      );
-      controller.signal.throwIfAborted();
-      const publish = () =>
-        startSession(target.id, cwd, options.dispatcher ?? null, id, {
-          group: options.group,
-          queued: !!limits,
-          worktree: tree,
-          launcher: adapter.launcher,
-          targetId: target.registryId,
-          requestId: options.requestId,
-          requestIdScope: options.requestIdScope,
-          resumedFromSessionId: options.resume?.sourceId,
-          permissionMode: options.permissionMode,
-          allowances: options.allowances,
-          selection,
-          caller: options.caller,
-          dispatcherCwd: options.dispatcherCwd,
-          dispatcherProject: options.dispatcherProject,
-          onFenced: () => controller.abort(ownerLost),
-        });
-      const handle =
-        options.memberId && options.group
-          ? await registerMember(
-              options.group,
-              options.dispatcher ?? null,
-              publish,
-            )
-          : await publish();
-      record = handle;
-      if (plan) await createWorktree(plan.tree, plan.common);
-      return { adapter, handle };
-    };
-    const register = () =>
-      tree ? withWorktreeLock(tree.path, prepare) : prepare();
-    const { adapter, handle } = target.registryId
-      ? await withAdapterStateLock(
-          target.registryId,
-          register,
-          controller.signal,
-        )
-      : await register();
-    record = handle;
-    if (limits)
-      queue = await enterQueue(
-        id,
-        handle.owner,
-        limits,
-        options.reservedQueueSeq,
-      );
-    journal = await openTurnJournal(id);
-    journalReady.resolve(journal);
-    if (onRegistered) {
-      controller.signal.throwIfAborted();
-      await onRegistered(id, record.worktree, queue?.position);
-      registered = true;
-    }
-    if (queue) {
-      const { position } = queue.position;
-      await queue.wait(
-        controller.signal,
-        onRegistered
-          ? undefined
-          : () =>
-              console.error(
-                `taube: queued session ${id}, position ${position} in pool local.`,
-              ),
-      );
-      controller.signal.throwIfAborted();
-      await handle.admitted();
-      controller.signal.throwIfAborted();
-    }
-    admitted = true;
-    if (permissions)
-      permissionChannel = await openPermissionChannel(
-        id,
-        options.caller,
-        options.dispatcher ?? null,
-        permissions,
-      );
-    outcome = await runAdapter(
-      target,
-      adapter,
-      instruction,
-      cwd,
-      record,
-      controller.signal,
-      chunks,
-      followUps,
-      journal,
-      options,
-      !onRegistered,
-      queue,
-      permissions,
-    );
+    outcome = await dispatch(run);
   } catch (error) {
-    outcome = {
-      status: "failed",
-      exitCode: 1,
-      failure:
-        error instanceof QueueTimeout
-          ? { code: "queue_timeout" }
-          : error instanceof ModeError
-            ? error.failure
-            : undefined,
-      error:
-        (error instanceof Error ? error.message : String(error)) ||
-        "Dispatch failed.",
-    };
+    outcome = failureOutcome(error);
   } finally {
-    followUps.close();
-    journalReady.resolve(undefined);
-    try {
-      await Promise.all([permissionChannel?.close(), channel?.close()]);
-    } catch (error) {
-      console.error(
-        "taube: could not close the session channel:",
-        error instanceof Error ? error.message : String(error),
-      );
-    }
+    run.followUps.close();
+    run.journalReady.resolve(undefined);
+    await closeChannels(run);
   }
   try {
-    if (controller.signal.reason === ownerLost) outcome = ownerLost;
-    else if (controller.signal.reason === requestedStop)
-      outcome = {
-        status: "interrupted",
-        exitCode: 130,
-        error: requestedStop.message,
-      };
-    else if (controller.signal.aborted)
-      outcome = signalOutcome(controller.signal.reason);
-    try {
-      const lastTurn = journal?.activeTurn;
-      await journal?.close(outcome.status);
-      if (lastTurn != null) await record?.sample(lastTurn, "running");
-    } catch (error) {
-      const message = `could not finish turn journal: ${error instanceof Error ? error.message : String(error)}`;
-      if (outcome.exitCode === 0)
-        outcome = { status: "failed", exitCode: 1, error: message };
-      else console.error(`taube: ${message}`);
-    }
-    let file = noResultFile;
-    if (options.resultFile && record) {
-      try {
-        const turn = await readLatestTurnText(record.id, true, true);
-        file = await writeResultFile(
-          options.resultFile,
-          turn,
-          !!options.memberId,
-        );
-      } catch (error) {
-        file = resultFileFailure(options.resultFile, error);
-      }
-    }
-    const modelReport = journal?.usageModels.report() ?? {
-      reportedModelSource: "unavailable" as const,
-    };
-    try {
-      await record?.sample(null, outcome.status);
-      await record?.finish(outcome.status, outcome.exitCode, {
-        error: outcome.error,
-        failure: outcome.failure,
-        ...modelReport,
-        ...file,
-        restoreFailed:
-          (outcome.status !== "completed" && record.restoringSelection) ||
-          undefined,
-      });
-    } catch (error) {
-      const message = `could not finish session record: ${error instanceof Error ? error.message : String(error)}`;
-      if (outcome.exitCode === 0)
-        outcome = { status: "failed", exitCode: 1, error: message };
-      else console.error(`taube: ${message}`);
-    }
-    // The final write can itself discover that a reader closed the record.
-    if (controller.signal.reason === ownerLost) outcome = ownerLost;
-    if (onRegistered && !registered)
-      throw new Error(outcome.error ?? "Dispatch registration failed.");
-    if (outcome.error) {
-      const request =
-        options.requestId === undefined
-          ? ""
-          : ` requestId=${JSON.stringify(options.requestId)}`;
-      const context = outcome.failure
-        ? ` [${outcome.failure.code} target=${target.id}${request}]`
-        : "";
-      console.error(
-        outcome.failure?.code === "permission_required"
-          ? `taube:${context} ${outcome.error}`
-          : `taube: ${outcome.error}${context}`,
-      );
-    }
-    if (file.resultFileError && (onRegistered || outcome.exitCode === 0))
-      outcome = { ...outcome, exitCode: 1 };
-    if (chunks)
-      console.log(
-        JSON.stringify({
-          target: target.id,
-          sessionId: record?.id ?? null,
-          requestId: options.requestId,
-          resumedFromSessionId: options.resume?.sourceId,
-          acpSessionId: record?.acpSessionId ?? null,
-          selection: record?.selection ?? selection,
-          worktree: record?.worktree,
-          ...record?.times,
-          ...outcome,
-          ...file,
-          text: chunks.join(""),
-          ...modelReport,
-          finalResponse:
-            outcome.status === "completed" ? journal?.finalResponse : undefined,
-        }),
-      );
+    outcome = await finish(run, outcome);
   } finally {
-    resumeLock?.close();
-    await queue?.close();
+    run.resumeLock?.close();
+    await run.queue?.close();
     for (const signal of signals) process.off(signal, onSignal);
   }
   return outcome.exitCode;
+}
+
+type SessionUpdate = SessionNotification["update"];
+type UpdateOf<K extends SessionUpdate["sessionUpdate"]> = Extract<
+  SessionUpdate,
+  { sessionUpdate: K }
+>;
+type ToolSummary = ReturnType<PermissionTools["denied"]>;
+type QueuedFollowUp = NonNullable<ReturnType<FollowUpQueue["next"]>>;
+type Configuration = ReturnType<typeof sessionConfiguration>;
+type OpenedSession = Awaited<ReturnType<GenericAcpClient["openSession"]>>;
+type AdapterExit = {
+  exitSignal: NodeJS.Signals | null;
+  status: number | null;
+};
+// A turn either ends the run or lets it continue with queued follow-ups.
+type TurnResult =
+  | { done: true; stopReason: StopReason | undefined }
+  | { done: false; stopReason: StopReason };
+type Decide = (
+  by: Parameters<typeof permissionDecision>[1],
+  option?: string,
+) => void;
+// Either the run ends with a stop reason or it sends the next prompt.
+type TurnStep =
+  | { end: true; stopReason: StopReason | undefined }
+  | { end: false; text: string; messageId: string };
+
+function launchAdapter(
+  adapter: Adapter,
+  cwd: string,
+  record: SessionHandle,
+  fail: (error: unknown) => void,
+) {
+  const spawned = spawnAdapter(adapter, cwd, {
+    ...adapter.env,
+    TAUBE_DISPATCHER: record.id,
+    ...(process.platform === "linux" && { TAUBE_PROCESS_OWNER: record.id }),
+    TAUBE_INHERITED_CALLER_SIGNALS: adapterCallerBaseline(adapter.env),
+  });
+  const { child } = spawned;
+  const exited = new Promise<void>((done) => {
+    child.once("exit", () => done());
+    child.once("error", (error) => {
+      fail(error);
+      done();
+    });
+  });
+  return { ...spawned, exited };
+}
+
+async function startAdapter(
+  adapter: Adapter,
+  cwd: string,
+  record: SessionHandle,
+  signal: AbortSignal,
+  queue: Queue | undefined,
+  fail: (error: unknown) => void,
+) {
+  let spawned: ReturnType<typeof launchAdapter> | undefined;
+  try {
+    await record.checkedWrite(async () => {
+      await queue?.mark("starting");
+      signal.throwIfAborted();
+      spawned = launchAdapter(adapter, cwd, record, fail);
+      const pid = spawned.child.pid;
+      await queue?.mark(pid ? { pid, pgid: pid } : null);
+    });
+  } catch (error) {
+    if (spawned) await stopAdapter(spawned.child, spawned.exited, record.id);
+    throw error;
+  }
+  if (!spawned) {
+    signal.throwIfAborted();
+    throw new Error("Session fenced before adapter startup.");
+  }
+  return spawned;
+}
+
+function updateInBackground(target: Target, adapter: Adapter) {
+  if (
+    !target.registryId ||
+    !["managed", "registry-install", "npx"].includes(adapter.source)
+  )
+    return;
+  void startUpdate(target.registryId, adapter.source === "npx").catch(
+    (error) => {
+      console.error(
+        `taube: update ${target.registryId}: ${(error as Error).message}`,
+      );
+    },
+  );
+}
+
+function selectionChange(
+  from: Selection["confirmed"],
+  confirmed: Selection["confirmed"],
+) {
+  const model =
+    from.model !== confirmed.model
+      ? { from: from.model, to: confirmed.model }
+      : undefined;
+  const effort =
+    from.effort !== confirmed.effort
+      ? { from: from.effort, to: confirmed.effort }
+      : undefined;
+  return { model, effort };
+}
+
+function isToolUpdate(
+  update: SessionUpdate,
+): update is UpdateOf<"tool_call" | "tool_call_update"> {
+  return (
+    update.sessionUpdate === "tool_call" ||
+    update.sessionUpdate === "tool_call_update"
+  );
+}
+
+function offersCompact(update: UpdateOf<"available_commands_update">) {
+  return (
+    Array.isArray(update.availableCommands) &&
+    update.availableCommands.some((command) => command?.name === "compact")
+  );
+}
+
+function isSessionOpen(message: AnyMessage) {
+  return (
+    "method" in message &&
+    "id" in message &&
+    (message.method === "session/new" ||
+      message.method === "session/load" ||
+      message.method === "session/resume")
+  );
+}
+
+function restoreError(error: unknown, restore: boolean) {
+  if (!restore || (error instanceof RequestError && error.code === -32000))
+    return error;
+  return new Error(
+    `Could not restore the source selection: ${errorText(error)}`,
+    { cause: error },
+  );
+}
+
+function followUpText(request: QueuedFollowUp["request"]) {
+  return request.type === "message" ? request.text : "/compact";
+}
+
+function permissionOutcome(
+  summary: ToolSummary,
+  rejected: boolean,
+  permissionError: string,
+  failure: unknown,
+): Outcome {
+  const tool = [summary.toolKind, summary.toolTitle]
+    .filter(Boolean)
+    .join(" / ");
+  const reason = rejected
+    ? "The caller rejected the ACP permission request."
+    : permissionError;
+  return {
+    status: "failed",
+    exitCode: 1,
+    error: `${reason}${tool ? ` Tool: ${tool}.` : ""}${rejected ? "" : " Use --allow KIND[:PATTERN] or --permission-mode caller."}`,
+    failure: {
+      code: rejected ? "permission_rejected" : "permission_required",
+      ...summary,
+      acpErrorCode:
+        failure instanceof RequestError && Number.isSafeInteger(failure.code)
+          ? failure.code
+          : undefined,
+    },
+  };
+}
+
+function exitFailure(
+  failure: unknown,
+  failedExitCode: number,
+  disconnected: (cause: unknown) => boolean,
+): Outcome {
+  // Restore errors wrap the original cause. The SDK's EOF error is also
+  // stored on its signal, so an RPC reply with the same text still counts.
+  const cause = failure instanceof Error ? (failure.cause ?? failure) : failure;
+  const message =
+    failure instanceof Error ? failure.message : String(failure ?? "");
+  return {
+    status: "failed",
+    exitCode: failedExitCode,
+    error:
+      (!disconnected(cause) && message) ||
+      `adapter exited with status ${failedExitCode}`,
+    failure: failure instanceof ModeError ? failure.failure : undefined,
+  };
+}
+
+function stopOutcome(stopReason: StopReason | undefined): Outcome {
+  if (!stopReason)
+    throw new Error("The adapter returned an incomplete prompt response.");
+  if (stopReason === "end_turn")
+    return { status: "completed", exitCode: 0, error: null };
+  const cancelled = stopReason === "cancelled";
+  return {
+    status: cancelled ? "interrupted" : "failed",
+    exitCode: cancelled ? 130 : 1,
+    error: `target stopped with ${stopReason}`,
+  };
+}
+
+async function turnOutcome(
+  target: Target,
+  stopReason: StopReason | undefined,
+  failure: unknown,
+  { exitSignal, status }: AdapterExit,
+  disconnected: (cause: unknown) => boolean,
+): Promise<Outcome> {
+  // Node also uses negative errno values when the child could not start.
+  const failedExitCode = status !== null && status > 0 ? status : undefined;
+  if (failure instanceof RequestError && failure.code === -32000) {
+    await rememberAuth(target, false);
+    return {
+      status: "failed",
+      exitCode: failedExitCode ?? 1,
+      error: `Authentication required. Sign in to ${target.id} before dispatching.`,
+    };
+  }
+  // The prompt response is the result of the turn. An adapter that fails its
+  // own shutdown afterwards must not turn a finished answer into a failure.
+  const completed = stopReason === "end_turn" && !failure;
+  if (completed && failedExitCode !== undefined)
+    console.error(
+      `taube: warning: adapter exited with status ${failedExitCode} after the turn completed`,
+    );
+  if (failedExitCode !== undefined && !completed)
+    return exitFailure(failure, failedExitCode, disconnected);
+  if (failure instanceof ModeError) throw failure;
+  if (exitSignal) return signalOutcome(exitSignal);
+  if (failure) throw failure;
+  return stopOutcome(stopReason);
 }
 
 async function runAdapter(
@@ -512,7 +924,7 @@ async function runAdapter(
     allowances = [],
   }: Pick<DirectOptions, "acceptEdits" | "resume" | "allowances">,
   foreground: boolean,
-  queue: Awaited<ReturnType<typeof enterQueue>> | undefined,
+  queue: Queue | undefined,
   permissions?: CallerPermissions,
 ): Promise<Outcome> {
   signal.throwIfAborted();
@@ -520,53 +932,15 @@ async function runAdapter(
   signal.throwIfAborted();
   const { promise: failed, reject: fail } = Promise.withResolvers<never>();
   void failed.catch(() => {});
-  function launch() {
-    const spawned = spawnAdapter(adapter, cwd, {
-      ...adapter.env,
-      TAUBE_DISPATCHER: record.id,
-      ...(process.platform === "linux" && { TAUBE_PROCESS_OWNER: record.id }),
-      TAUBE_INHERITED_CALLER_SIGNALS: adapterCallerBaseline(adapter.env),
-    });
-    const { child } = spawned;
-    const exited = new Promise<void>((done) => {
-      child.once("exit", () => done());
-      child.once("error", (error) => {
-        fail(error);
-        done();
-      });
-    });
-    return { ...spawned, exited };
-  }
-  let spawned: ReturnType<typeof launch> | undefined;
-  try {
-    await record.checkedWrite(async () => {
-      await queue?.mark("starting");
-      signal.throwIfAborted();
-      spawned = launch();
-      const pid = spawned.child.pid;
-      await queue?.mark(pid ? { pid, pgid: pid } : null);
-    });
-  } catch (error) {
-    if (spawned) await stopAdapter(spawned.child, spawned.exited, record.id);
-    throw error;
-  }
-  if (!spawned) {
-    signal.throwIfAborted();
-    throw new Error("Session fenced before adapter startup.");
-  }
-  const { child, finishStderr, exited } = spawned;
-  if (
-    target.registryId &&
-    ["managed", "registry-install", "npx"].includes(adapter.source)
-  ) {
-    void startUpdate(target.registryId, adapter.source === "npx").catch(
-      (error) => {
-        console.error(
-          `taube: update ${target.registryId}: ${(error as Error).message}`,
-        );
-      },
-    );
-  }
+  const { child, finishStderr, exited } = await startAdapter(
+    adapter,
+    cwd,
+    record,
+    signal,
+    queue,
+    fail,
+  );
+  updateInBackground(target, adapter);
   const adapterTransportErrors = new WeakSet<Error>();
   const failTransport = (error: Error) => {
     adapterTransportErrors.add(error);
@@ -577,26 +951,20 @@ async function runAdapter(
   const earlyCompact = new Set<string>();
   let loadedOptions: SessionConfigOption[] | undefined;
   let capture: FinalResponseCapture | undefined;
-  let configuration: ReturnType<typeof sessionConfiguration> | undefined;
+  let configuration: Configuration | undefined;
   let finished = false;
   let saving: Promise<void> | undefined;
   const report = async (confirmed: Selection["confirmed"]) => {
-    if (!finished) {
-      const at = new Date().toISOString();
-      const from = record.selection.confirmed;
-      const model =
-        from.model !== confirmed.model
-          ? { from: from.model, to: confirmed.model }
-          : undefined;
-      const effort =
-        from.effort !== confirmed.effort
-          ? { from: from.effort, to: confirmed.effort }
-          : undefined;
-      if (firstTurnStarted && sessionId && (model || effort))
-        observe(sessionId, { type: "selection", at, model, effort });
-      saving = record.confirm(confirmed, configuration?.configIds, at);
-      await saving;
-    }
+    if (finished) return;
+    const at = new Date().toISOString();
+    const { model, effort } = selectionChange(
+      record.selection.confirmed,
+      confirmed,
+    );
+    if (firstTurnStarted && sessionId && (model || effort))
+      observe(sessionId, { type: "selection", at, model, effort });
+    saving = record.confirm(confirmed, configuration?.configIds, at);
+    await saving;
   };
   const hasCommandAllowances = allowances.some((spec) =>
     spec.startsWith("execute:"),
@@ -605,8 +973,8 @@ async function runAdapter(
   const shellInputQuirk = "claude-shell-input";
   let claudeShellInput =
     targetTaubeFields(target)?.quirks?.includes(shellInputQuirk) ?? false;
-  let permissionDenied: ReturnType<PermissionTools["denied"]> | undefined;
-  let permissionRejected: ReturnType<PermissionTools["denied"]> | undefined;
+  let permissionDenied: ToolSummary | undefined;
+  let permissionRejected: ToolSummary | undefined;
   const permissionError = permissions
     ? "The ACP permission request was cancelled."
     : "The adapter requested permission during a non-interactive dispatch.";
@@ -614,6 +982,7 @@ async function runAdapter(
   const failAfterGrace = (reason: Error) => {
     graceTimer ??= setTimeout(() => fail(reason), shutdownGrace);
   };
+  const stopped = () => finished || signal.aborted || !!permissionDenied;
 
   let flushed = Promise.resolve();
   let persisted = Promise.resolve();
@@ -702,220 +1071,306 @@ async function runAdapter(
   // Let openSession install the session ID before dispatching the next envelope.
   let openRequestId: string | number | null | undefined;
   const sessionOpened = Promise.withResolvers<void>();
-  const connection = client()
-    .onNotification("session/update", ({ params }) => {
-      const { update } = params;
-      if (
-        finished ||
-        (sessionId !== undefined && params.sessionId !== sessionId)
-      )
-        return;
-      if (
-        update.sessionUpdate === "tool_call" ||
-        update.sessionUpdate === "tool_call_update"
-      ) {
-        tools.update(
-          params.sessionId,
-          update,
-          update.sessionUpdate === "tool_call",
-        );
-        if (sessionId !== undefined) {
-          const { toolKind = "other", toolTitle } = summarize(update);
-          const name = toolName(update) ?? undefined;
-          observe(sessionId, {
-            type: "tool",
-            at: new Date().toISOString(),
-            initial: update.sessionUpdate === "tool_call",
-            toolCallId: update.toolCallId,
-            kind: toolKind,
-            status: update.status,
-            title: journalSubject(
-              update,
-              toolKind,
-              name ?? toolTitle ?? toolKind,
-            ).title,
-            toolName: name,
-          });
-        }
-        return;
-      }
-      if (update.sessionUpdate === "available_commands_update") {
-        const available =
-          Array.isArray(update.availableCommands) &&
-          update.availableCommands.some(
-            (command) => command?.name === "compact",
-          );
-        if (sessionId !== undefined) followUps.compactAvailable = available;
-        else if (available) earlyCompact.add(params.sessionId);
-        else earlyCompact.delete(params.sessionId);
-        return;
-      }
-      if (
-        sessionId === undefined &&
-        params.sessionId === resume?.acpSessionId &&
-        update.sessionUpdate === "config_option_update"
-      ) {
-        loadedOptions = update.configOptions;
-      }
-      if (sessionId === undefined) return;
-      if (update.sessionUpdate === "current_mode_update") {
+
+  function onToolUpdate(
+    id: string,
+    update: UpdateOf<"tool_call" | "tool_call_update">,
+  ) {
+    const initial = update.sessionUpdate === "tool_call";
+    tools.update(id, update, initial);
+    if (sessionId === undefined) return;
+    const { toolKind = "other", toolTitle } = summarize(update);
+    const name = toolName(update) ?? undefined;
+    observe(sessionId, {
+      type: "tool",
+      at: new Date().toISOString(),
+      initial,
+      toolCallId: update.toolCallId,
+      kind: toolKind,
+      status: update.status,
+      title: journalSubject(update, toolKind, name ?? toolTitle ?? toolKind)
+        .title,
+      toolName: name,
+    });
+  }
+  function onCommandsUpdate(
+    id: string,
+    update: UpdateOf<"available_commands_update">,
+  ) {
+    const available = offersCompact(update);
+    if (sessionId !== undefined) followUps.compactAvailable = available;
+    else if (available) earlyCompact.add(id);
+    else earlyCompact.delete(id);
+  }
+  function onUsageUpdate(update: UpdateOf<"usage_update">) {
+    if (capture) journal.usageModels.observe(update._meta);
+    const write = record.reportContextWindow(update);
+    if (write) {
+      saving = write;
+      void write.catch(fail);
+    }
+  }
+  function onMessageChunk(id: string, update: UpdateOf<"agent_message_chunk">) {
+    capture?.add(update);
+    if (update.content.type !== "text") return;
+    const { text } = update.content;
+    if (capture) writeText(text);
+    if (isSubagentChunk(update)) return;
+    const key = messageKey(update);
+    observe(id, {
+      type: "text",
+      text,
+      messageKey: key,
+      at: new Date().toISOString(),
+    });
+  }
+  // Updates of the session this run opened.
+  function onOpenSessionUpdate(id: string, update: SessionUpdate) {
+    switch (update.sessionUpdate) {
+      case "current_mode_update":
         configuration?.modeChanged(update.currentModeId);
         return;
-      }
-      if (update.sessionUpdate === "usage_update") {
-        if (capture) journal.usageModels.observe(update._meta);
-        const write = record.reportContextWindow(update);
-        if (write) {
-          saving = write;
-          void write.catch(fail);
-        }
+      case "usage_update":
+        return onUsageUpdate(update);
+      case "config_option_update":
+        if (configuration)
+          void report(configuration.applyOptions(update.configOptions)).catch(
+            fail,
+          );
         return;
-      }
-      if (configuration && update.sessionUpdate === "config_option_update") {
-        void report(configuration.applyOptions(update.configOptions)).catch(
-          fail,
+      case "agent_message_chunk":
+        return onMessageChunk(id, update);
+    }
+  }
+  function onSessionUpdate({ sessionId: id, update }: SessionNotification) {
+    if (finished || (sessionId !== undefined && id !== sessionId)) return;
+    if (isToolUpdate(update)) return onToolUpdate(id, update);
+    if (update.sessionUpdate === "available_commands_update")
+      return onCommandsUpdate(id, update);
+    if (sessionId !== undefined) return onOpenSessionUpdate(id, update);
+    if (
+      id === resume?.acpSessionId &&
+      update.sessionUpdate === "config_option_update"
+    )
+      loadedOptions = update.configOptions;
+  }
+
+  function decidePermission(
+    id: string,
+    request: PermissionEvent,
+    by: Parameters<typeof permissionDecision>[1],
+    option?: string,
+  ) {
+    const event = permissionDecision(
+      request,
+      by === "adapter" && connection.signal.aborted ? "runner" : by,
+      option,
+    );
+    if (request.expiresAt && !pendingPrompt && firstTurnStarted)
+      writeEvent(event, true);
+    else observe(id, event);
+    if (
+      request.expiresAt &&
+      !permissions?.hasPending &&
+      pendingSince !== undefined
+    ) {
+      persist(
+        record.updateTiming({
+          permissionWaitMs:
+            (record.times.timing?.permissionWaitMs ?? 0) +
+            Math.max(0, Date.parse(event.decidedAt) - pendingSince),
+        }),
+      );
+      pendingSince = undefined;
+    }
+  }
+  // Only a request for a tool of the running turn can be allowed.
+  function mayAllow(
+    params: RequestPermissionRequest,
+    requestSignal: AbortSignal,
+  ) {
+    return (
+      !!capture &&
+      !requestSignal.aborted &&
+      !connection.signal.aborted &&
+      params.sessionId === sessionId &&
+      !stopped()
+    );
+  }
+  function allowanceResponse(
+    params: RequestPermissionRequest,
+    toolCall: ToolCallUpdate,
+    request: PermissionEvent,
+    summary: ToolSummary,
+    decide: Decide,
+  ) {
+    const option = request.options.find(
+      (option) => option.kind === "allow_once",
+    );
+    const allowance =
+      option &&
+      request.options.filter((o) => o.optionId === option.optionId).length ===
+        1 &&
+      tools.matchingAllowance(
+        allowances,
+        params.sessionId,
+        toolCall,
+        summary.toolKind,
+        claudeShellInput,
+        cwd,
+      );
+    if (!allowance || !option) return;
+    request.allowance = allowance;
+    decide("allowance", option.optionId);
+    return {
+      outcome: { outcome: "selected" as const, optionId: option.optionId },
+    };
+  }
+  function deniedTool(params: RequestPermissionRequest): ToolSummary {
+    return params.toolCall
+      ? tools.denied(params.sessionId, params.toolCall)
+      : {};
+  }
+  function askCaller(
+    params: RequestPermissionRequest,
+    toolCall: ToolCallUpdate,
+    request: PermissionEvent,
+    summary: ToolSummary,
+    decide: Decide,
+    requestSignal: AbortSignal,
+  ) {
+    const decision = permissions?.request(
+      tools.describe(params.sessionId, toolCall, summary.toolKind ?? "other"),
+      params.options,
+      requestSignal,
+      permissionAction(
+        { ...toolCall, kind: summary.toolKind },
+        claudeShellInput,
+      ),
+      request.requestId,
+      {
+        admitted(expiresAt) {
+          request.expiresAt = expiresAt;
+          pendingSince ??= Date.parse(request.at);
+          observe(params.sessionId, request);
+        },
+        decided: decide,
+      },
+    );
+    if (!decision) return;
+    if (foreground)
+      console.error(
+        `taube: permission pending. Run: taube sessions permissions ${record.id}`,
+      );
+    const pending = record.setPermissionPending(true);
+    if (pending) persist(pending);
+    return decision;
+  }
+  function callerResponse(
+    params: RequestPermissionRequest,
+    summary: ToolSummary,
+    optionId: string | undefined,
+    requestSignal: AbortSignal,
+  ) {
+    // A decision exists only with caller permissions.
+    const settled = record.setPermissionPending(!!permissions?.hasPending);
+    if (settled) persist(settled);
+    if (optionId === undefined || stopped() || requestSignal.aborted) return;
+    const kind = params.options.find(
+      (option) => option.optionId === optionId,
+    )?.kind;
+    if (kind === "reject_once" || kind === "reject_always")
+      permissionRejected = summary;
+    return { outcome: { outcome: "selected" as const, optionId } };
+  }
+  function refusePermission(
+    params: RequestPermissionRequest,
+    request: PermissionEvent,
+    summary: ToolSummary,
+    decide: Decide,
+  ) {
+    if (!request.expiresAt) {
+      observe(params.sessionId, request);
+      decide(permissions ? "runner" : "deny");
+    }
+    permissionDenied ??= summary;
+    permissions?.close();
+    followUps.close();
+    failAfterGrace(new Error(permissionError));
+    return { outcome: { outcome: "cancelled" as const } };
+  }
+  async function onPermissionRequest(
+    params: RequestPermissionRequest,
+    requestSignal: AbortSignal,
+  ): Promise<RequestPermissionResponse> {
+    const summary = deniedTool(params);
+    const request = permissionRequest(params, summary);
+    const decide: Decide = (by, option) =>
+      decidePermission(params.sessionId, request, by, option);
+    const { toolCall } = params;
+    if (toolCall && mayAllow(params, requestSignal)) {
+      const allowed = allowanceResponse(
+        params,
+        toolCall,
+        request,
+        summary,
+        decide,
+      );
+      if (allowed) return allowed;
+      const decision = askCaller(
+        params,
+        toolCall,
+        request,
+        summary,
+        decide,
+        requestSignal,
+      );
+      if (decision) {
+        const optionId = await decision;
+        const selected = callerResponse(
+          params,
+          summary,
+          optionId,
+          requestSignal,
         );
-        return;
+        if (selected) return selected;
       }
-      if (update.sessionUpdate === "agent_message_chunk") {
-        capture?.add(update);
-        if (update.content.type !== "text") return;
-        const { text } = update.content;
-        if (capture) writeText(text);
-        if (isSubagentChunk(update)) return;
-        const key = messageKey(update);
-        observe(params.sessionId, {
-          type: "text",
-          text,
-          messageKey: key,
-          at: new Date().toISOString(),
-        });
-      }
-    })
+    }
+    return refusePermission(params, request, summary, decide);
+  }
+  // Sends the prompt that the SDK writes once it was journaled as started.
+  async function sendPrompt(
+    message: AnyMessage,
+    prompt: NonNullable<typeof pendingPrompt>,
+  ) {
+    if (finished || permissionDenied || signal.aborted)
+      throw new Error("Dispatch stopped before issuing the prompt.");
+    if (acceptEdits) configuration?.verifyAcceptEdits();
+    tools.clear();
+    permissionRejected = undefined;
+    capture = prompt.capture;
+    await outbound.write(message);
+    const startedAt = new Date().toISOString();
+    persist(journal.start(prompt.text, prompt.messageId, startedAt));
+    if (queuedAt)
+      persist(
+        record.updateTiming({
+          queueWaitMs:
+            (record.times.timing?.queueWaitMs ?? 0) +
+            Math.max(0, Date.parse(startedAt) - Date.parse(queuedAt)),
+        }),
+      );
+    firstTurnStarted = true;
+    flush(true);
+    pendingPrompt = undefined;
+  }
+
+  const connection = client()
+    .onNotification("session/update", ({ params }) => onSessionUpdate(params))
     .onRequest(
       "session/request_permission",
-      async ({ params, signal: requestSignal }) => {
-        const summary = params.toolCall
-          ? tools.denied(params.sessionId, params.toolCall)
-          : {};
-        const request = permissionRequest(params, summary);
-        const decide = (
-          by: Parameters<typeof permissionDecision>[1],
-          option?: string,
-        ) => {
-          const event = permissionDecision(
-            request,
-            by === "adapter" && connection.signal.aborted ? "runner" : by,
-            option,
-          );
-          if (request.expiresAt && !pendingPrompt && firstTurnStarted)
-            writeEvent(event, true);
-          else observe(params.sessionId, event);
-          if (
-            request.expiresAt &&
-            !permissions?.hasPending &&
-            pendingSince !== undefined
-          ) {
-            persist(
-              record.updateTiming({
-                permissionWaitMs:
-                  (record.times.timing?.permissionWaitMs ?? 0) +
-                  Math.max(0, Date.parse(event.decidedAt) - pendingSince),
-              }),
-            );
-            pendingSince = undefined;
-          }
-        };
-        if (
-          capture &&
-          !requestSignal.aborted &&
-          !connection.signal.aborted &&
-          params.toolCall &&
-          params.sessionId === sessionId &&
-          !finished &&
-          !signal.aborted &&
-          !permissionDenied
-        ) {
-          const option = request.options.find(
-            (option) => option.kind === "allow_once",
-          );
-          const allowance =
-            option &&
-            request.options.filter((o) => o.optionId === option.optionId)
-              .length === 1 &&
-            tools.matchingAllowance(
-              allowances,
-              params.sessionId,
-              params.toolCall,
-              summary.toolKind,
-              claudeShellInput,
-              cwd,
-            );
-          if (allowance && option) {
-            request.allowance = allowance;
-            decide("allowance", option.optionId);
-            return {
-              outcome: { outcome: "selected", optionId: option.optionId },
-            };
-          }
-          const decision = permissions?.request(
-            tools.describe(
-              params.sessionId,
-              params.toolCall,
-              summary.toolKind ?? "other",
-            ),
-            params.options,
-            requestSignal,
-            permissionAction(
-              { ...params.toolCall, kind: summary.toolKind },
-              claudeShellInput,
-            ),
-            request.requestId,
-            {
-              admitted(expiresAt) {
-                request.expiresAt = expiresAt;
-                pendingSince ??= Date.parse(request.at);
-                observe(params.sessionId, request);
-              },
-              decided: decide,
-            },
-          );
-          if (decision && permissions) {
-            if (foreground)
-              console.error(
-                `taube: permission pending. Run: taube sessions permissions ${record.id}`,
-              );
-            const pending = record.setPermissionPending(true);
-            if (pending) persist(pending);
-            const optionId = await decision;
-            const settled = record.setPermissionPending(permissions.hasPending);
-            if (settled) persist(settled);
-            if (
-              optionId !== undefined &&
-              !finished &&
-              !signal.aborted &&
-              !requestSignal.aborted &&
-              !permissionDenied
-            ) {
-              const kind = params.options.find(
-                (option) => option.optionId === optionId,
-              )?.kind;
-              if (kind === "reject_once" || kind === "reject_always")
-                permissionRejected = summary;
-              return { outcome: { outcome: "selected", optionId } };
-            }
-          }
-        }
-        if (!request.expiresAt) {
-          observe(params.sessionId, request);
-          decide(permissions ? "runner" : "deny");
-        }
-        permissionDenied ??= summary;
-        permissions?.close();
-        followUps.close();
-        failAfterGrace(new Error(permissionError));
-        return { outcome: { outcome: "cancelled" } };
-      },
+      ({ params, signal: requestSignal }) =>
+        onPermissionRequest(params, requestSignal),
     )
     .connect({
       readable: transport.readable.pipeThrough(
@@ -931,41 +1386,14 @@ async function runAdapter(
       ),
       writable: new WritableStream({
         async write(message) {
-          if (
-            "method" in message &&
-            "id" in message &&
-            (message.method === "session/new" ||
-              message.method === "session/load" ||
-              message.method === "session/resume")
-          )
+          if (isSessionOpen(message) && "id" in message)
             openRequestId = message.id;
           const prompt =
             "method" in message && message.method === "session/prompt"
               ? pendingPrompt
               : undefined;
           if (!prompt) return outbound.write(message);
-          promptWrite = (async () => {
-            if (finished || permissionDenied || signal.aborted)
-              throw new Error("Dispatch stopped before issuing the prompt.");
-            if (acceptEdits) configuration?.verifyAcceptEdits();
-            tools.clear();
-            permissionRejected = undefined;
-            capture = prompt.capture;
-            await outbound.write(message);
-            const startedAt = new Date().toISOString();
-            persist(journal.start(prompt.text, prompt.messageId, startedAt));
-            if (queuedAt)
-              persist(
-                record.updateTiming({
-                  queueWaitMs:
-                    (record.times.timing?.queueWaitMs ?? 0) +
-                    Math.max(0, Date.parse(startedAt) - Date.parse(queuedAt)),
-                }),
-              );
-            firstTurnStarted = true;
-            flush(true);
-            pendingPrompt = undefined;
-          })();
+          promptWrite = sendPrompt(message, prompt);
           await promptWrite;
         },
       }),
@@ -1009,27 +1437,24 @@ async function runAdapter(
   else child.once("exit", onExit);
 
   const acp = new GenericAcpClient(agent);
-  const run = async () => {
-    const session = await acp.openSession(cwd, resume?.acpSessionId);
-    if (finished) return;
-    sessionId = session.sessionId;
+  async function attachSession(session: OpenedSession, id: string) {
     sessionOpened.resolve();
-    followUps.compactAvailable = earlyCompact.has(sessionId);
+    followUps.compactAvailable = earlyCompact.has(id);
     earlyCompact.clear();
-    configuration = sessionConfiguration(
+    const config = sessionConfiguration(
       { ...session, configOptions: session.configOptions ?? loadedOptions },
       target,
       resume?.selectionConfigIds,
     );
-    const restore = resume !== undefined;
+    configuration = config;
     const restoringSelection =
-      restore &&
+      resume !== undefined &&
       (record.selection.requested.model !== null ||
         record.selection.requested.effort !== null);
     saving = record.attach(
-      sessionId,
-      configuration.initial,
-      configuration.configIds,
+      id,
+      config.initial,
+      config.configIds,
       restoringSelection,
       resume?.sourceSelection,
     );
@@ -1041,27 +1466,94 @@ async function runAdapter(
       typeof agentName === "string"
     )
       claudeShellInput = await agentInfoHasQuirk(agentName, shellInputQuirk);
-    if (finished || signal.aborted || permissionDenied) return;
+    return { config, restoringSelection };
+  }
+  async function configureSession(
+    config: Configuration,
+    restoringSelection: boolean,
+  ) {
+    const restore = resume !== undefined;
     record.restoringSelection = restoringSelection;
     try {
-      await configuration.configure(agent, record.selection, report, restore);
+      await config.configure(agent, record.selection, report, restore);
     } catch (error) {
-      if (!restore || (error instanceof RequestError && error.code === -32000))
-        throw error;
-      throw new Error(
-        `Could not restore the source selection: ${error instanceof Error ? error.message : String(error)}`,
-        { cause: error },
-      );
+      throw restoreError(error, restore);
     }
     record.restoringSelection = false;
-    if (acceptEdits && !finished && !signal.aborted && !permissionDenied)
-      await configuration.configureAcceptEdits(agent, report);
-    if (finished || signal.aborted || permissionDenied) return;
-    let prompt = instruction;
-    let messageId: string | undefined;
+    if (acceptEdits && !stopped())
+      await config.configureAcceptEdits(agent, report);
+  }
+  async function sendTurn(
+    id: string,
+    config: Configuration,
+    text: string,
+    messageId: string | undefined,
+  ): Promise<TurnResult> {
+    if (acceptEdits) config.verifyAcceptEdits();
+    const turnCapture = new FinalResponseCapture();
+    journal.usageModels.clear();
+    pendingPrompt = { text, messageId, capture: turnCapture };
+    const result = await agent.request("session/prompt", {
+      sessionId: id,
+      prompt: [{ type: "text", text }],
+    });
+    capture = undefined;
+    // A peer can finish its turn while a permission callback is outstanding.
+    if (permissions?.hasPending) permissions.close();
+    await promptWrite;
+    if (finished) return { done: true, stopReason: undefined };
+    if (pendingPrompt)
+      throw new Error("Prompt response preceded transmission.");
+    journal.setStopReason(
+      typeof result?.stopReason === "string" ? result.stopReason : null,
+      result?.stopReason === "end_turn" ? turnCapture.response() : null,
+    );
+    if (result?.stopReason !== "end_turn" || signal.aborted || permissionDenied)
+      return { done: true, stopReason: result?.stopReason };
+    await rememberAuth(target, true);
+    return { done: false, stopReason: result.stopReason };
+  }
+  // Skips queued commands that the adapter no longer offers.
+  async function sendable(
+    queued: QueuedFollowUp | undefined,
+    stopReason: StopReason,
+  ): Promise<TurnStep> {
+    let next = queued;
+    while (next !== undefined) {
+      await next.ready;
+      if (stopped()) return { end: true, stopReason: undefined };
+      await journal.sending(next.messageId);
+      if (stopped()) return { end: true, stopReason: undefined };
+      if (next.request.type === "message" || followUps.compactAvailable) {
+        queuedAt = next.queuedAt;
+        return {
+          end: false,
+          text: followUpText(next.request),
+          messageId: next.messageId,
+        };
+      }
+      // A command can disappear while this item waits behind another turn.
+      await journal.discard(next.messageId);
+      next = followUps.next();
+    }
+    return { end: true, stopReason };
+  }
+  async function nextFollowUp(stopReason: StopReason): Promise<TurnStep> {
+    const next = followUps.next();
+    if (next === undefined) return { end: true, stopReason };
+    const turn = journal.activeTurn;
+    await journal.end("completed");
+    if (turn !== null) await record.sample(turn, "running");
+    return sendable(next, stopReason);
+  }
+  async function promptTurns(
+    id: string,
+    config: Configuration,
+    restoringSelection: boolean,
+  ) {
     try {
       record.restoringSelection = restoringSelection;
-      verifySelection(record.selection, restore);
+      verifySelection(record.selection, resume !== undefined);
       record.restoringSelection = false;
       if (restoringSelection) {
         // Later selections of this run are confirmed ones, so the prompt
@@ -1069,59 +1561,14 @@ async function runAdapter(
         saving = record.restored(resume?.sourceSelection);
         await saving;
       }
+      let text = instruction;
+      let messageId: string | undefined;
       for (;;) {
-        if (acceptEdits) configuration.verifyAcceptEdits();
-        const turnCapture = new FinalResponseCapture();
-        journal.usageModels.clear();
-        pendingPrompt = {
-          text: prompt,
-          messageId,
-          capture: turnCapture,
-        };
-        const result = await agent.request("session/prompt", {
-          sessionId,
-          prompt: [{ type: "text", text: prompt }],
-        });
-        capture = undefined;
-        // A peer can finish its turn while a permission callback is outstanding.
-        if (permissions?.hasPending) permissions.close();
-        await promptWrite;
-        if (finished) return;
-        if (pendingPrompt)
-          throw new Error("Prompt response preceded transmission.");
-        journal.setStopReason(
-          typeof result?.stopReason === "string" ? result.stopReason : null,
-          result?.stopReason === "end_turn" ? turnCapture.response() : null,
-        );
-        if (
-          result?.stopReason !== "end_turn" ||
-          signal.aborted ||
-          permissionDenied
-        )
-          return result?.stopReason;
-        await rememberAuth(target, true);
-        let next = followUps.next();
-        if (next === undefined) return result.stopReason;
-        const turn = journal.activeTurn;
-        await journal.end("completed");
-        if (turn !== null) await record.sample(turn, "running");
-        for (;;) {
-          await next.ready;
-          if (finished || signal.aborted || permissionDenied) return;
-          await journal.sending(next.messageId);
-          if (finished || signal.aborted || permissionDenied) return;
-          if (next.request.type === "message" || followUps.compactAvailable) {
-            prompt =
-              next.request.type === "message" ? next.request.text : "/compact";
-            messageId = next.messageId;
-            queuedAt = next.queuedAt;
-            break;
-          }
-          // A command can disappear while this item waits behind another turn.
-          await journal.discard(next.messageId);
-          next = followUps.next();
-          if (next === undefined) return result.stopReason;
-        }
+        const turn = await sendTurn(id, config, text, messageId);
+        if (turn.done) return turn.stopReason;
+        const next = await nextFollowUp(turn.stopReason);
+        if (next.end) return next.stopReason;
+        ({ text, messageId } = next);
         writeText("\n");
       }
     } finally {
@@ -1130,23 +1577,22 @@ async function runAdapter(
       capture = undefined;
       await flushed;
     }
+  }
+  const run = async () => {
+    const session = await acp.openSession(cwd, resume?.acpSessionId);
+    if (finished) return;
+    const id = session.sessionId;
+    sessionId = id;
+    const { config, restoringSelection } = await attachSession(session, id);
+    if (stopped()) return;
+    await configureSession(config, restoringSelection);
+    if (stopped()) return;
+    return promptTurns(id, config, restoringSelection);
   };
-
-  let stopReason: StopReason | undefined;
-  let failure: unknown;
-  let exitSignal: NodeJS.Signals | null = null;
-  let status: number | null = null;
-  try {
-    const start = async () => {
-      if (child.pid)
-        await record.adapterProcess({ pid: child.pid, pgid: child.pid });
-      signal.throwIfAborted();
-      return run();
-    };
-    stopReason = await Promise.race([start(), failed]);
-  } catch (error) {
-    failure = error;
-  } finally {
+  async function closeAdapter(
+    failure: unknown,
+    stopReason: StopReason | undefined,
+  ): Promise<AdapterExit> {
     finished = true;
     sessionOpened.resolve();
     permissions?.close();
@@ -1162,8 +1608,7 @@ async function runAdapter(
         delay(shutdownGrace, undefined, { ref: false }),
       ]);
     }
-    exitSignal = child.signalCode;
-    status = child.exitCode;
+    const exit = { exitSignal: child.signalCode, status: child.exitCode };
     try {
       await stopAdapter(child, exited, record.id);
     } finally {
@@ -1172,7 +1617,7 @@ async function runAdapter(
       await finishStderr(
         !signal.aborted &&
           !permissionDenied &&
-          (!!failure || !!exitSignal || !!status || !stopReason),
+          (!!failure || !!exit.exitSignal || !!exit.status || !stopReason),
       );
       clearTimeout(graceTimer);
       if (!chunks && signal.aborted && process.stdout.writableLength)
@@ -1184,84 +1629,42 @@ async function runAdapter(
       await promptWrite.catch(() => {});
       await saving;
     }
+    return exit;
+  }
+
+  let stopReason: StopReason | undefined;
+  let failure: unknown;
+  let exit: AdapterExit = { exitSignal: null, status: null };
+  try {
+    const start = async () => {
+      if (child.pid)
+        await record.adapterProcess({ pid: child.pid, pgid: child.pid });
+      signal.throwIfAborted();
+      return run();
+    };
+    stopReason = await Promise.race([start(), failed]);
+  } catch (error) {
+    failure = error;
+  } finally {
+    exit = await closeAdapter(failure, stopReason);
   }
 
   signal.throwIfAborted();
   const rejection = stopReason === "cancelled" ? permissionRejected : undefined;
   const permissionFailure = rejection ?? permissionDenied;
-  if (permissionFailure) {
-    const tool = [permissionFailure.toolKind, permissionFailure.toolTitle]
-      .filter(Boolean)
-      .join(" / ");
-    const reason = rejection
-      ? "The caller rejected the ACP permission request."
-      : permissionError;
-    return {
-      status: "failed",
-      exitCode: 1,
-      error: `${reason}${tool ? ` Tool: ${tool}.` : ""}${rejection ? "" : " Use --allow KIND[:PATTERN] or --permission-mode caller."}`,
-      failure: {
-        code: rejection ? "permission_rejected" : "permission_required",
-        ...permissionFailure,
-        acpErrorCode:
-          failure instanceof RequestError && Number.isSafeInteger(failure.code)
-            ? failure.code
-            : undefined,
-      },
-    };
-  }
+  if (permissionFailure)
+    return permissionOutcome(
+      permissionFailure,
+      !!rejection,
+      permissionError,
+      failure,
+    );
   if (failure && adapter.source === "path" && !acp.initialized)
     throw new PathInitializationError(adapter, target, failure);
-  // Node also uses negative errno values when the child could not start.
-  const failedExitCode = status !== null && status > 0 ? status : undefined;
-  if (failure instanceof RequestError && failure.code === -32000) {
-    await rememberAuth(target, false);
-    return {
-      status: "failed",
-      exitCode: failedExitCode ?? 1,
-      error: `Authentication required. Sign in to ${target.id} before dispatching.`,
-    };
-  }
-  // The prompt response is the result of the turn. An adapter that fails its
-  // own shutdown afterwards must not turn a finished answer into a failure.
-  const completed = stopReason === "end_turn" && !failure;
-  if (completed && failedExitCode !== undefined)
-    console.error(
-      `taube: warning: adapter exited with status ${failedExitCode} after the turn completed`,
-    );
-  if (failedExitCode !== undefined && !completed) {
-    // Restore errors wrap the original cause. The SDK's EOF error is also
-    // stored on its signal, so an RPC reply with the same text still counts.
-    const cause =
-      failure instanceof Error ? (failure.cause ?? failure) : failure;
-    const disconnected =
-      cause instanceof Error &&
-      (adapterTransportErrors.has(cause) ||
-        (cause === connection.signal.reason &&
-          cause.message === "ACP connection closed"));
-    const message =
-      failure instanceof Error ? failure.message : String(failure ?? "");
-    return {
-      status: "failed",
-      exitCode: failedExitCode,
-      error:
-        (!disconnected && message) ||
-        `adapter exited with status ${failedExitCode}`,
-      failure: failure instanceof ModeError ? failure.failure : undefined,
-    };
-  }
-  if (failure instanceof ModeError) throw failure;
-  if (exitSignal) return signalOutcome(exitSignal);
-  if (failure) throw failure;
-  if (!stopReason)
-    throw new Error("The adapter returned an incomplete prompt response.");
-  if (stopReason !== "end_turn") {
-    const cancelled = stopReason === "cancelled";
-    return {
-      status: cancelled ? "interrupted" : "failed",
-      exitCode: cancelled ? 130 : 1,
-      error: `target stopped with ${stopReason}`,
-    };
-  }
-  return { status: "completed", exitCode: 0, error: null };
+  const disconnected = (cause: unknown) =>
+    cause instanceof Error &&
+    (adapterTransportErrors.has(cause) ||
+      (cause === connection.signal.reason &&
+        cause.message === "ACP connection closed"));
+  return turnOutcome(target, stopReason, failure, exit, disconnected);
 }

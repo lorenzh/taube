@@ -26,47 +26,54 @@ export function conversationSnapshot(
     target(parent) === target(child) &&
     (child.acpSessionId === null || child.acpSessionId === parent.acpSessionId);
 
+  // Each walk fails when it meets a run twice instead of looping forever.
+  function cycleGuard() {
+    const seen = new Set<string>();
+    return (id: string) => {
+      if (seen.has(id))
+        throw new Error("Cannot identify the latest run of this conversation.");
+      seen.add(id);
+    };
+  }
+
+  // Walk back to the oldest linked run, or to the first run whose parent is missing.
+  function earliest(source: SessionRecord) {
+    const visit = cycleGuard();
+    let current = source;
+    while (current.resumedFromSessionId) {
+      visit(current.id);
+      const parent = byId.get(current.resumedFromSessionId);
+      if (!parent) return { current, missing: current.resumedFromSessionId };
+      if (!linked(parent, current)) break;
+      current = parent;
+    }
+    return { current, missing: undefined };
+  }
+
+  function successor(current: SessionRecord, missing: string | undefined) {
+    const siblings = children.get(missing ?? current.id) ?? [];
+    if (missing && siblings.some((child) => target(child) !== target(current)))
+      throw new Error("The conversation history is incomplete. Use --exact.");
+    const candidates = missing
+      ? siblings.slice()
+      : siblings.filter((child) => linked(current, child));
+    return candidates.sort(
+      (a, b) =>
+        priority(a) - priority(b) ||
+        b.startedAt.localeCompare(a.startedAt) ||
+        b.id.localeCompare(a.id),
+    )[0];
+  }
+
   function latest(
     source: SessionRecord,
     inScope: (s: SessionRecord) => boolean,
   ) {
-    let current = source;
-    let missing: string | undefined;
-    const seen = new Set<string>();
-    function visit(id: string) {
-      if (seen.has(id))
-        throw new Error("Cannot identify the latest run of this conversation.");
-      seen.add(id);
-    }
-    while (current.resumedFromSessionId) {
-      visit(current.id);
-      const parent = byId.get(current.resumedFromSessionId);
-      if (!parent) {
-        missing = current.resumedFromSessionId;
-        break;
-      }
-      if (!linked(parent, current)) break;
-      current = parent;
-    }
-    seen.clear();
+    let { current, missing } = earliest(source);
+    const visit = cycleGuard();
     while (true) {
-      const parentId = missing ?? current.id;
-      visit(parentId);
-      const siblings = children.get(parentId) ?? [];
-      if (
-        missing &&
-        siblings.some((child) => target(child) !== target(current))
-      )
-        throw new Error("The conversation history is incomplete. Use --exact.");
-      const candidates = missing
-        ? siblings.slice()
-        : siblings.filter((child) => linked(current, child));
-      const next = candidates.sort(
-        (a, b) =>
-          priority(a) - priority(b) ||
-          b.startedAt.localeCompare(a.startedAt) ||
-          b.id.localeCompare(a.id),
-      )[0];
+      visit(missing ?? current.id);
+      const next = successor(current, missing);
       if (!next) return current;
       if (!inScope(next))
         throw new Error(

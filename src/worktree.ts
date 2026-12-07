@@ -299,12 +299,7 @@ export async function ownsWorktree(tree: Worktree, requireBranch = false) {
 function records(value: string) {
   return value.split("\0").filter(Boolean);
 }
-export async function changes(tree: Worktree): Promise<Changes> {
-  const root = mainRoot(tree),
-    ref = `refs/heads/${tree.branch}`;
-  const exists =
-    !!(await present(tree.path)) &&
-    (await entries(root)).some((entry) => entry[0] === `worktree ${tree.path}`);
+async function branchHistory(tree: Worktree, root: string, ref: string) {
   const branchExists =
     (await optionalGit(root, 1, "show-ref", "--verify", "--quiet", ref)) !==
     undefined;
@@ -323,16 +318,22 @@ export async function changes(tree: Worktree): Promise<Changes> {
           ref,
           tree.baseRef,
         )) !== undefined;
-  if (!exists)
-    return {
-      exists,
-      commits,
-      merged,
-      files: null,
-      added: null,
-      removed: null,
-      uncommitted: null,
-    };
+  return { commits, merged };
+}
+async function untrackedLines(path: string) {
+  const stat = await lstat(path);
+  const data = stat.isSymbolicLink()
+    ? Buffer.from(await readlink(path))
+    : stat.isFile()
+      ? await readFile(path)
+      : undefined;
+  if (!data?.length || data.subarray(0, 8000).includes(0)) return 0;
+  let lines = 0;
+  for (const byte of data) if (byte === 10) lines++;
+  if (data.at(-1) !== 10) lines++;
+  return lines;
+}
+async function uncommittedChanges(tree: Worktree) {
   const status = records(
     await git(
       tree.path,
@@ -344,29 +345,24 @@ export async function changes(tree: Worktree): Promise<Changes> {
   );
   let uncommitted = 0,
     files = 0,
-    added = 0,
-    removed = 0;
+    added = 0;
   for (let i = 0; i < status.length; i++) {
     const line = status[i];
     uncommitted++;
     if (/[RC]/.test(line.slice(0, 2))) i++;
     if (!line.startsWith("?? ")) continue;
     files++;
-    const path = join(tree.path, line.slice(3));
-    const stat = await lstat(path);
-    const data = stat.isSymbolicLink()
-      ? Buffer.from(await readlink(path))
-      : stat.isFile()
-        ? await readFile(path)
-        : undefined;
-    if (data?.length && !data.subarray(0, 8000).includes(0)) {
-      for (const byte of data) if (byte === 10) added++;
-      if (data.at(-1) !== 10) added++;
-    }
+    added += await untrackedLines(join(tree.path, line.slice(3)));
   }
+  return { uncommitted, files, added };
+}
+async function diffChanges(tree: Worktree) {
   const stats = records(
     await git(tree.path, "diff", "--numstat", "-z", tree.base, "--"),
   );
+  let files = 0,
+    added = 0,
+    removed = 0;
   for (let i = 0; i < stats.length; i++) {
     const line = stats[i],
       first = line.indexOf("\t"),
@@ -376,5 +372,34 @@ export async function changes(tree: Worktree): Promise<Changes> {
     removed += Number(line.slice(first + 1, second)) || 0;
     if (second === line.length - 1) i += 2; // Rename paths follow the empty field.
   }
-  return { exists, files, added, removed, commits, uncommitted, merged };
+  return { files, added, removed };
+}
+export async function changes(tree: Worktree): Promise<Changes> {
+  const root = mainRoot(tree),
+    ref = `refs/heads/${tree.branch}`;
+  const exists =
+    !!(await present(tree.path)) &&
+    (await entries(root)).some((entry) => entry[0] === `worktree ${tree.path}`);
+  const { commits, merged } = await branchHistory(tree, root, ref);
+  if (!exists)
+    return {
+      exists,
+      commits,
+      merged,
+      files: null,
+      added: null,
+      removed: null,
+      uncommitted: null,
+    };
+  const local = await uncommittedChanges(tree);
+  const diff = await diffChanges(tree);
+  return {
+    exists,
+    files: local.files + diff.files,
+    added: local.added + diff.added,
+    removed: diff.removed,
+    commits,
+    uncommitted: local.uncommitted,
+    merged,
+  };
 }

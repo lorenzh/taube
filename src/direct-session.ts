@@ -240,6 +240,46 @@ export function verifySelection(
   verifyValue("effort", requested.effort, confirmed.effort, restore);
 }
 
+function selectorConfigIds(options: SessionConfigOption[]) {
+  const modelOption = modelSelector(options);
+  const effortOption = effortSelector(options);
+  const model = modelOption?.type === "select" ? modelOption.id : undefined;
+  const effort = effortOption?.type === "select" ? effortOption.id : undefined;
+  return model || effort ? { model, effort } : undefined;
+}
+
+function unadvertisedModel(
+  model: string,
+  ids: string[] | null,
+  target: Target,
+) {
+  const hint = ids?.length
+    ? `Advertised models: ${ids.map((id) => JSON.stringify(id)).join(", ")}.`
+    : `Run taube surfaces ${target.id} --models in the dispatch working directory.`;
+  return new Error(
+    `The adapter does not advertise --model ${JSON.stringify(model)}. ${hint}`,
+  );
+}
+
+function unadvertisedEffort(
+  effort: string,
+  selector: SessionConfigOption | undefined,
+  ids: string[] | null,
+  target: Target,
+) {
+  let hint = "The effort option advertises no values.";
+  if (!selector) {
+    hint = `The adapter advertises no effort option. Run taube surfaces ${target.id} --models in the dispatch working directory.`;
+  } else if (ids?.length) {
+    hint = `Advertised efforts: ${ids.map((id) => JSON.stringify(id)).join(", ")}.`;
+  }
+  return new Error(
+    `The adapter does not advertise --effort ${JSON.stringify(effort)}. ${hint}`,
+  );
+}
+
+type Report = (confirmed: Selection["confirmed"]) => Promise<void>;
+
 export function sessionConfiguration(
   session: NewSessionResponse & LegacyModels,
   target: Target,
@@ -259,12 +299,7 @@ export function sessionConfiguration(
   ) {
     options = snapshot ?? [];
     if (snapshot) {
-      const modelOption = modelSelector(options);
-      const effortOption = effortSelector(options);
-      const model = modelOption?.type === "select" ? modelOption.id : undefined;
-      const effort =
-        effortOption?.type === "select" ? effortOption.id : undefined;
-      configIds = model || effort ? { model, effort } : undefined;
+      configIds = selectorConfigIds(options);
       fallbackIds = undefined;
     }
     const mode = modeSelector(options, modeConfigId);
@@ -309,6 +344,42 @@ export function sessionConfiguration(
     // defaults cannot confirm the state of the newly selected model.
     return { model: legacyModel, effort: null };
   }
+  async function configureModel(
+    agent: ClientContext,
+    model: string,
+    report: Report,
+    restore: boolean,
+  ) {
+    const ids = advertisedModelIds({
+      configOptions: options,
+      models: session.models,
+    });
+    const remembered = ids == null ? fallbackIds?.model : undefined;
+    if (!ids?.includes(model) && !remembered)
+      throw unadvertisedModel(model, ids, target);
+    const configId = modelSelector(options)?.id ?? remembered;
+    const confirmed = configId
+      ? await selectOption(agent, configId, model)
+      : await selectLegacyModel(agent, model);
+    await report(confirmed);
+    verifyValue("model", model, confirmed.model, restore);
+    return confirmed;
+  }
+  async function configureEffort(
+    agent: ClientContext,
+    effort: string,
+    report: Report,
+    restore: boolean,
+  ) {
+    const selector = effortSelector(options);
+    const configId = selector?.id ?? fallbackIds?.effort;
+    const ids = selector ? optionValues(selector) : null;
+    if (!configId || (selector && !ids?.includes(effort)))
+      throw unadvertisedEffort(effort, selector, ids, target);
+    const confirmed = await selectOption(agent, configId, effort);
+    await report(confirmed);
+    if (restore) verifyValue("effort", effort, confirmed.effort, restore);
+  }
   return {
     get configIds() {
       return configIds;
@@ -325,10 +396,7 @@ export function sessionConfiguration(
       if (effectiveMode !== "acceptEdits")
         throw new ModeError("mode_unconfirmed");
     },
-    async configureAcceptEdits(
-      agent: ClientContext,
-      report: (confirmed: Selection["confirmed"]) => Promise<void>,
-    ) {
+    async configureAcceptEdits(agent: ClientContext, report: Report) {
       const modeId = "acceptEdits";
       const selector = modeSelector(options);
       if (
@@ -373,50 +441,14 @@ export function sessionConfiguration(
     async configure(
       agent: ClientContext,
       { requested: { model, effort }, confirmed: loaded }: Selection,
-      report: (confirmed: Selection["confirmed"]) => Promise<void>,
+      report: Report,
       restore = false,
     ) {
       let confirmed = loaded;
-      if (model !== null && (!restore || confirmed.model !== model)) {
-        const ids = advertisedModelIds({
-          configOptions: options,
-          models: session.models,
-        });
-        const remembered = ids == null ? fallbackIds?.model : undefined;
-        if (!ids?.includes(model) && !remembered) {
-          const hint = ids?.length
-            ? `Advertised models: ${ids.map((id) => JSON.stringify(id)).join(", ")}.`
-            : `Run taube surfaces ${target.id} --models in the dispatch working directory.`;
-          throw new Error(
-            `The adapter does not advertise --model ${JSON.stringify(model)}. ${hint}`,
-          );
-        }
-        const configId = modelSelector(options)?.id ?? remembered;
-        confirmed = configId
-          ? await selectOption(agent, configId, model)
-          : await selectLegacyModel(agent, model);
-        await report(confirmed);
-        verifyValue("model", model, confirmed.model, restore);
-      }
-      if (effort !== null && (!restore || confirmed.effort !== effort)) {
-        const selector = effortSelector(options);
-        const configId = selector?.id ?? fallbackIds?.effort;
-        const ids = selector ? optionValues(selector) : null;
-        if (!configId || (selector && !ids?.includes(effort))) {
-          let hint = "The effort option advertises no values.";
-          if (!selector) {
-            hint = `The adapter advertises no effort option. Run taube surfaces ${target.id} --models in the dispatch working directory.`;
-          } else if (ids?.length) {
-            hint = `Advertised efforts: ${ids.map((id) => JSON.stringify(id)).join(", ")}.`;
-          }
-          throw new Error(
-            `The adapter does not advertise --effort ${JSON.stringify(effort)}. ${hint}`,
-          );
-        }
-        const confirmed = await selectOption(agent, configId, effort);
-        await report(confirmed);
-        if (restore) verifyValue("effort", effort, confirmed.effort, restore);
-      }
+      if (model !== null && (!restore || confirmed.model !== model))
+        confirmed = await configureModel(agent, model, report, restore);
+      if (effort !== null && (!restore || confirmed.effort !== effort))
+        await configureEffort(agent, effort, report, restore);
     },
   };
 }
