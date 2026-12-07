@@ -987,11 +987,12 @@ function checkInterruptFlags(command: ControlCommand, values: ControlValues) {
     );
 }
 
-// The actor comes from the environment. --dispatcher only selects the scope.
-function interruptActor(values: ControlValues): InterruptActor {
+// The actor comes from the environment. --dispatcher and caller options
+// only select the session.
+function interruptActor(): InterruptActor {
   let caller: ResolvedCaller | undefined;
   try {
-    caller = resolveCaller(process.env, values);
+    caller = resolveCaller(process.env);
   } catch {
     caller = undefined;
   }
@@ -1149,7 +1150,7 @@ async function sendInterrupt(
     const session = await interruptTarget(values, selectors);
     sessionId = session.id;
     checkInterruptTarget(session, selectors);
-    const actor = interruptActor(values);
+    const actor = interruptActor();
     checkInterruptOwner(session, actor, !!values.force);
     const text = await step("usage", () => readPrompt(source));
     const { messageId, reply } = await interruptRequest(session, selectors, {

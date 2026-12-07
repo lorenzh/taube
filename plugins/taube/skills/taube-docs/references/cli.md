@@ -518,10 +518,10 @@ taube sessions send --request-id implementation --interrupt --discard-queued --p
 | Option | Effect |
 | --- | --- |
 | `--discard-queued` | Discard the messages that were queued when the interrupt arrived. They report `status: "discarded"` with `reason: "interrupt"`. Messages sent later stay queued. Without it, queued messages keep their order behind the new message. |
-| `--force` | Interrupt a session that another dispatcher owns, or a session without an owner. Without it, only the owning dispatcher can interrupt. A forced interrupt needs an identified actor: a dispatcher, or a caller conversation that Taube detects or that you supply. |
+| `--force` | Interrupt a session that another dispatcher owns, or a session without an owner. Without it, only the owning dispatcher can interrupt. A forced interrupt needs an actor that Taube identifies from the environment: `TAUBE_DISPATCHER`, or a caller conversation that Taube detects. |
 | `--interrupt-timeout-ms MS` | Wait up to `MS` (default 10000) for the cancelled turn to end. |
 
-Taube identifies the interrupting dispatcher from the environment, not from `--dispatcher`, which only selects the session. It records the actor in `interruptedBy` and in the session record's `interrupted` list. With `--interrupt`, every result is one JSON line on stdout:
+Taube identifies the interrupting dispatcher from the environment, not from `--dispatcher`, which only selects the session. Caller options such as `--caller-harness` only select the session. It records the actor in `interruptedBy` and in the session record's `interrupted` list. With `--interrupt`, every result is one JSON line on stdout:
 
 | Result | Exit | Meaning |
 | --- | --- | --- |

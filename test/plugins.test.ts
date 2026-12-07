@@ -392,3 +392,15 @@ nativeTest(
   },
   30_000,
 );
+
+test("CLI guide takes the interrupting actor from the environment only", () => {
+  const cli = readFileSync(join(repo, referencesPath, "cli.md"), "utf8");
+  const force = cli
+    .split("\n")
+    .find((line) => line.startsWith("| `--force` |"));
+  expect(force).toContain("from the environment");
+  expect(force).not.toContain("that you supply");
+  expect(cli).toContain(
+    "Caller options such as `--caller-harness` only select the session.",
+  );
+});
