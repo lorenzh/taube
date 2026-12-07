@@ -192,6 +192,138 @@ export async function reserveQueueSequences(count: number) {
   return first;
 }
 type Limits = NonNullable<Awaited<ReturnType<typeof sessionLimits>>>;
+type Admission = { limits: Limits; all: Records; legacy: SessionRecord[] };
+type Applicant = {
+  id: string;
+  seq: number;
+  limits: Limits;
+  slot: Slot;
+  held: string[];
+};
+
+// Older runners and sessions started before configuration have no slot.
+async function legacySessions(all: Records) {
+  const occupied = new Set(
+    Array.from((await slots()).values(), (s) => s.sessionId),
+  );
+  const legacy: SessionRecord[] = [];
+  for (const { record } of all.values()) {
+    if (record.session.status !== "running" || occupied.has(record.session.id))
+      continue;
+    if (
+      (record.owner?.lease || (await ownerState(record.owner)) === "alive") &&
+      !(await deriveOrphan(record))
+    )
+      legacy.push(record.session);
+  }
+  return legacy;
+}
+async function freeSlot(path: string, all: Records) {
+  return (
+    !(await json<Slot>(path)) ||
+    !!(await withFileLock(`${path}.lock`, () => reclaim(path, all)))
+  );
+}
+// Returns true without a limit, the first free slot path, or false when full.
+async function capacity({ limits, all, legacy }: Admission, key?: string) {
+  const max = key === undefined ? limits.global : limits.targets.get(key);
+  if (max === undefined) return true;
+  const count =
+    key === undefined
+      ? legacy.length
+      : legacy.filter((s) => s.target === key || s.targetId === key).length;
+  if (count >= max) return false;
+  const dir = join(pool(), key === undefined ? "global" : `target-${key}`);
+  let first: string | undefined;
+  let free = 0;
+  for (let i = 0; i < max; i++) {
+    const path = join(dir, String(i));
+    if (!(await freeSlot(path, all))) continue;
+    first ??= path;
+    free++;
+    if (free > count) return first;
+  }
+  return false;
+}
+async function earlierTicketFits(admission: Admission, seq: number) {
+  for (const t of await tickets(admission.all)) {
+    if (t.seq >= seq) break;
+    if (await capacity(admission, t.target)) return true;
+  }
+  return false;
+}
+async function claimSlot(
+  path: string,
+  recordPath: string,
+  { id, slot }: Applicant,
+  signal: AbortSignal,
+) {
+  const acquired = await withFileLock(`${path}.lock`, () =>
+    withSessionLock(
+      id,
+      async () => {
+        const current = await json<StoredSession>(recordPath);
+        if (current?.session.id !== id || current.session.status !== "queued")
+          return false;
+        signal.throwIfAborted();
+        await publishJson(path, slot, link);
+        return true;
+      },
+      undefined,
+      undefined,
+      true,
+    ),
+  );
+  if (!acquired) throw new Error("Session fenced before slot acquisition.");
+}
+async function admit(applicant: Applicant, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const { id, seq, limits, held } = applicant;
+  const all = await records();
+  const self = all.get(id);
+  if (self?.record.session.status !== "queued")
+    throw new Error("Session fenced before slot acquisition.");
+  const admission = { limits, all, legacy: await legacySessions(all) };
+  if (await earlierTicketFits(admission, seq)) return false;
+  // Admission is serialized. Check both pools before publishing either
+  // claim so waiters do not wake each other when global capacity is full.
+  const target = await capacity(admission, limits.key);
+  if (!target) return false;
+  const global = await capacity(admission);
+  if (!global) return false;
+  for (const path of [target, global] as const) {
+    if (path === true) continue;
+    await claimSlot(path, self.path, applicant, signal);
+    held.push(path);
+  }
+  return true;
+}
+// Wake on a slot change, after at most one second, at the deadline or on abort.
+function poolChange(signal: AbortSignal, deadline: number) {
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      watcher?.close();
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(
+      done,
+      Math.min(1000, Math.max(0, deadline - Date.now())),
+    );
+    let watcher: ReturnType<typeof watch> | undefined;
+    try {
+      watcher = watch(pool(), { recursive: true }, (_event, name) => {
+        if (!name || /(?:^|[\\/])\d+$/.test(name)) done();
+      });
+      watcher.on("error", done);
+    } catch {
+      /* Poll on unsupported file systems. */
+    }
+    signal.addEventListener("abort", done, { once: true });
+    if (signal.aborted) done();
+  });
+}
 export async function enterQueue(
   id: string,
   owner: Slot["owner"],
@@ -216,102 +348,14 @@ export async function enterQueue(
   const { seq } = registration;
   const held: string[] = [];
   const slot: Slot = { sessionId: id, owner, adapter: null };
+  const applicant: Applicant = { id, seq, limits, slot, held };
   async function releaseHeld() {
     for (const path of held.splice(0)) await release(path, id);
   }
   async function attempt(signal: AbortSignal) {
     return withFileLock(
       join(pool(), "admission.lock"),
-      async () => {
-        signal.throwIfAborted();
-        const all = await records();
-        const self = all.get(id);
-        if (self?.record.session.status !== "queued")
-          throw new Error("Session fenced before slot acquisition.");
-        const occupied = new Set(
-          Array.from((await slots()).values(), (s) => s.sessionId),
-        );
-        const legacy: SessionRecord[] = [];
-        for (const { record } of all.values()) {
-          if (
-            record.session.status !== "running" ||
-            occupied.has(record.session.id)
-          )
-            continue;
-          if (
-            (record.owner?.lease ||
-              (await ownerState(record.owner)) === "alive") &&
-            !(await deriveOrphan(record))
-          )
-            legacy.push(record.session);
-        }
-        // Older runners and sessions started before configuration have no slot.
-        const capacity = async (key?: string) => {
-          const max =
-            key === undefined ? limits.global : limits.targets.get(key);
-          if (max === undefined) return true;
-          const count =
-            key === undefined
-              ? legacy.length
-              : legacy.filter((s) => s.target === key || s.targetId === key)
-                  .length;
-          if (count >= max) return false;
-          const dir = join(
-            pool(),
-            key === undefined ? "global" : `target-${key}`,
-          );
-          let first: string | undefined;
-          let free = 0;
-          for (let i = 0; i < max; i++) {
-            const path = join(dir, String(i));
-            if (
-              (await json<Slot>(path)) &&
-              !(await withFileLock(`${path}.lock`, () => reclaim(path, all)))
-            )
-              continue;
-            first ??= path;
-            free++;
-            if (free > count) return first;
-          }
-          return false;
-        };
-        for (const t of await tickets(all)) {
-          if (t.seq >= seq) break;
-          if (await capacity(t.target)) return false;
-        }
-        // Admission is serialized. Check both pools before publishing either
-        // claim so waiters do not wake each other when global capacity is full.
-        const target = await capacity(limits.key);
-        if (!target) return false;
-        const global = await capacity();
-        if (!global) return false;
-        for (const path of [target, global] as const) {
-          if (path === true) continue;
-          const acquired = await withFileLock(`${path}.lock`, () =>
-            withSessionLock(
-              id,
-              async () => {
-                const current = await json<StoredSession>(self.path);
-                if (
-                  current?.session.id !== id ||
-                  current.session.status !== "queued"
-                )
-                  return false;
-                signal.throwIfAborted();
-                await publishJson(path, slot, link);
-                return true;
-              },
-              undefined,
-              undefined,
-              true,
-            ),
-          );
-          if (!acquired)
-            throw new Error("Session fenced before slot acquisition.");
-          held.push(path);
-        }
-        return true;
-      },
+      () => admit(applicant, signal),
       100,
     );
   }
@@ -326,40 +370,20 @@ export async function enterQueue(
     async wait(signal: AbortSignal, notice?: () => void) {
       const deadline = Date.now() + (limits.timeout ?? Infinity);
       let waiting = false;
-      for (;;) {
-        signal.throwIfAborted();
+      const checkDeadline = () => {
         if (waiting && Date.now() >= deadline)
           throw new QueueTimeout(`Queue timeout after ${limits.timeout} ms.`);
+      };
+      for (;;) {
+        signal.throwIfAborted();
+        checkDeadline();
         if (await attempt(signal)) {
-          if (waiting && Date.now() >= deadline)
-            throw new QueueTimeout(`Queue timeout after ${limits.timeout} ms.`);
+          checkDeadline();
           break;
         }
         if (!waiting) notice?.();
         waiting = true;
-        await new Promise<void>((resolve) => {
-          const done = () => {
-            clearTimeout(timer);
-            watcher?.close();
-            signal.removeEventListener("abort", done);
-            resolve();
-          };
-          const timer = setTimeout(
-            done,
-            Math.min(1000, Math.max(0, deadline - Date.now())),
-          );
-          let watcher: ReturnType<typeof watch> | undefined;
-          try {
-            watcher = watch(pool(), { recursive: true }, (_event, name) => {
-              if (!name || /(?:^|[\\/])\d+$/.test(name)) done();
-            });
-            watcher.on("error", done);
-          } catch {
-            /* Poll on unsupported file systems. */
-          }
-          signal.addEventListener("abort", done, { once: true });
-          if (signal.aborted) done();
-        });
+        await poolChange(signal, deadline);
       }
       await rm(registration.path, { force: true });
     },

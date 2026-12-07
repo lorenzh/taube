@@ -7,6 +7,7 @@ import {
   readFile,
   realpath,
   rm,
+  symlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
@@ -396,6 +397,27 @@ test("dirty and committed work survives age prune; explicit discard previews the
     ).exists(),
   ).toBe(true);
   await command(["sessions", "prune", "--discard-commits", "--all"], false);
+});
+test("change counts follow renames, untracked text and links, and merges", async () => {
+  const tree = await managed("counts", "HEAD");
+  await git(tree.path, "mv", "sub/tracked", "sub/moved");
+  await writeFile(join(tree.path, "lines"), "one\ntwo\n");
+  await writeFile(join(tree.path, "open"), "one\ntwo");
+  await writeFile(join(tree.path, "empty"), "");
+  await symlink("link-target", join(tree.path, "link"));
+  expect(await changes(tree)).toEqual({
+    exists: true,
+    files: 5,
+    added: 5,
+    removed: 0,
+    commits: 0,
+    uncommitted: 5,
+    merged: false,
+  });
+  await git(tree.path, "add", ".");
+  await git(tree.path, "commit", "-m", "counts");
+  await git(root, "merge", "--ff-only", tree.branch);
+  expect(await changes(tree)).toMatchObject({ commits: 1, merged: true });
 });
 test("unmerged base and detached HEAD retention", async () => {
   await git(root, "switch", "-c", "other");

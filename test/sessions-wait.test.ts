@@ -862,6 +862,16 @@ test("conversation steps validate links and rank children by attachment, time an
   ).toBe(parent.id);
 });
 
+test("conversation steps reject a resume cycle", async () => {
+  await completedRequest("cycle", "mine");
+  const [record] = await listSessions();
+  const first = { ...record, id: "first", resumedFromSessionId: "second" };
+  const second = { ...record, id: "second", resumedFromSessionId: "first" };
+  expect(() =>
+    conversationSnapshot([first, second], new Map()).latest(first, () => true),
+  ).toThrow("Cannot identify the latest run of this conversation.");
+});
+
 test("wait assigns safe distinct result paths to returned sessions with --any", async () => {
   const unsafe = await completedRequest("../escape", "mine");
   const collision = await completedRequest(unsafe.toUpperCase(), "mine");

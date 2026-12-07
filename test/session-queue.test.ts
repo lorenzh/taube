@@ -109,6 +109,16 @@ test("slotless live legacy runner counts; unknown legacy and queued records do n
   await second.close();
   await legacy.finish("completed", 0);
 });
+test("a queued session that is no longer queued is fenced before it takes a slot", async () => {
+  await config({ maxSessions: 1 });
+  const fenced = await register();
+  await fenced.record.finish("interrupted", 130);
+  await expect(fenced.wait()).rejects.toThrow(
+    "Session fenced before slot acquisition.",
+  );
+  await fenced.queue.close();
+  expect(await Bun.file(slot).exists()).toBe(false);
+});
 test("renewed lease prevents reclamation; stale queued owner is persisted before reuse", async () => {
   await config({ maxSessions: 1 });
   const old = await register(),
