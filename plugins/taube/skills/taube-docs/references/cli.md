@@ -28,7 +28,7 @@ A new dispatch opens a fresh target session. A follow-up can continue an existin
 | `npx @losoft/taube sessions stop (ID \| --request-id NAME \| --alias NAME) [options]` | Requests graceful cancellation of a running dispatch. |
 | `npx @losoft/taube sessions wait [IDs...] [options]` | Returns terminal session records. By default it waits for all selected dispatches. Use `--any` to return as soon as one finishes. |
 | `npx @losoft/taube sessions turns [ID] [--watch [--deltas]] [options]` | Reads the ordered conversation by session ID, `--request-id NAME`, or `--alias NAME`. |
-| `npx @losoft/taube sessions watch [options]` | Streams session changes as newline-delimited JSON. |
+| `npx @losoft/taube sessions watch [options]` | Streams session changes as newline-delimited JSON by default. |
 | `npx @losoft/taube auth check <target>` | Checks a target’s login status over ACP and saves the result. |
 | `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
 | `npx @losoft/taube --print-home` | Prints the absolute Taube home path on one line. |
@@ -118,6 +118,10 @@ npx @losoft/taube sessions --all
 A session is `running` until the dispatch ends. The `finished` filter matches `completed`, `failed`, and `interrupted`. You can filter by each of those outcomes separately. Each record includes a Taube `id`, the target and dispatcher, working directory, timestamps, exit code, and the adapter's `acpSessionId` once available. After a hard process kill, the exit code and finish time can be unknown.
 
 ### Read sessions by caller
+
+Use `taube sessions [list] --output text` or `taube sessions watch --output text` for a terminal view. List prints a header and one line per session. Watch prints one line per session in a snapshot, one per status update, and `(no sessions)` after the timestamp for an empty snapshot. The timestamp is the recorded start time for list and the UTC emission time for watch.
+
+Each row shows the time, first eight characters of the session ID, request ID, target, status, model/effort and context usage (used/size). A dash marks a missing value. The model comes from `reportedModel` when available, then the confirmed adapter option (which can be an alias), then the requested model. Effort uses the confirmed value when available and otherwise the requested value. Text formatting is unstable. Programs should use JSON, the default for both commands.
 
 Use the caller pair with `sessions list`, `sessions turns`, and `sessions wait`. The pair selects work for one conversation across dispatchers in the selected Taube home. Taube Monitor uses this scope for its list and transcript reads.
 
@@ -281,7 +285,7 @@ With `--apply`, Taube also removes permission descriptors for workers it can con
 
 Use `taube sessions wait ID --include-result` to collect the result. Use continuous `taube sessions watch --id ID` for live metadata. It exits when that run finishes.
 
-`taube sessions watch` watches your own dispatches by default. It first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. A continuous watch emits updates for changes to status, `acpSessionId`, `permissionPending`, context window, confirmed model, confirmed effort, or reported model. After records are pruned, the watch sends a replacement snapshot. Listing, watching and waiting need only read access. When the observer cannot verify a worker’s process identity, it preserves the recorded state.
+`taube sessions watch` watches your own dispatches by default. In JSON mode it first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. A continuous watch emits updates for changes to status, `acpSessionId`, `permissionPending`, context window, confirmed model, confirmed effort, or reported model. After records are pruned, the watch sends a replacement snapshot. Listing, watching and waiting need only read access. When the observer cannot verify a worker’s process identity, it preserves the recorded state.
 
 With Claude ACP 0.114.0, `/effort` changes the effort inside the running Claude session, but the adapter does not report that change over ACP. The watch and session record keep the last effort the adapter confirmed.
 

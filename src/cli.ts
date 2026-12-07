@@ -26,7 +26,7 @@ const flagHelp = {
   "prompt-file":
     "  --prompt-file FILE  Read the instruction from a UTF-8 text file.",
   output:
-    "  --output FORMAT Stream text (default) or emit one JSON result when dispatch ends.",
+    "  --output FORMAT Dispatch streams text (default) or emits one JSON result. Sessions list and watch default to JSON.",
   session:
     "  --session ID    Send a follow-up to an existing Taube conversation.",
   alias:
@@ -85,6 +85,9 @@ interface HelpEntry {
   footer?: string;
 }
 
+const sessionOutputHelp =
+  "  --output FORMAT Print JSON (default) or human-readable text.";
+
 export const commandHelp: Record<string, HelpEntry> = {
   "--version": {
     usage: ["  taube --version"],
@@ -140,10 +143,13 @@ export const commandHelp: Record<string, HelpEntry> = {
     prose: ["auth check queries one ACP adapter and records its login status."],
   },
   "sessions list": {
-    usage: [`  taube sessions [list] ${readScopeUsage} [--status STATUS]`],
-    flags: ["dispatcher", "mine", "all", "caller-harness", "status"],
+    usage: [
+      `  taube sessions [list] ${readScopeUsage} [--status STATUS] [--output json|text]`,
+    ],
+    flags: ["dispatcher", "mine", "all", "caller-harness", "status", "output"],
+    wording: { output: sessionOutputHelp },
     prose: [
-      "sessions lists the current dispatcher's sessions and their recorded callers as JSON.",
+      "sessions lists the current dispatcher's sessions and their recorded callers as JSON by default.",
     ],
   },
   "sessions prune": {
@@ -205,8 +211,8 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   "sessions watch": {
     usage: [
-      "  taube sessions watch [--id ID | --request-id NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS]",
-      `  taube sessions watch --alias NAME [--once] [--dispatcher ID | --mine | --all] [--status STATUS] ${fallbackUsage}`,
+      "  taube sessions watch [--id ID | --request-id NAME] [--once] [--dispatcher ID | --mine | --all] [--status STATUS] [--output json|text]",
+      `  taube sessions watch --alias NAME [--once] [--dispatcher ID | --mine | --all] [--status STATUS] [--output json|text] ${fallbackUsage}`,
     ],
     flags: [
       "id",
@@ -217,8 +223,10 @@ export const commandHelp: Record<string, HelpEntry> = {
       "mine",
       "all",
       "status",
+      "output",
       "caller-harness",
     ],
+    wording: { output: sessionOutputHelp },
     prose: [
       "sessions watch --id ID streams live metadata and exits when that run finishes. Use sessions wait --include-result to collect the result.",
     ],

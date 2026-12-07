@@ -479,3 +479,130 @@ test("watch emits one running status for a repeated mid-turn effort update", asy
     { type: "selection", at: changed, effort: { from: "low", to: "high" } },
   ]);
 }, 25_000);
+
+const saved = {
+  id: "12345678-fixture",
+  requestId: "review",
+  target: "codex",
+  dispatcher: "owner",
+  status: "completed",
+  startedAt: "2020-01-01T10:00:00.000Z",
+  contextWindow: { used: 0, size: 128 },
+  selection: {
+    requested: { model: "requested", effort: "high" },
+    confirmed: { model: "alias", effort: "low" },
+  },
+  reportedModel: "concrete",
+};
+
+async function saveRecord(session: { id: string; [key: string]: unknown }) {
+  const dir = join(home, "state", "sessions");
+  const path = join(dir, `${session.id}.json`);
+  await mkdir(dir, { recursive: true });
+  await writeFile(`${path}.tmp`, JSON.stringify({ session }));
+  await rename(`${path}.tmp`, path);
+  return path;
+}
+
+test("list and watch preserve default and explicit JSON bytes", async () => {
+  await saveRecord(saved);
+  for (const flags of [[], ["--output", "json"]]) {
+    const commands = [
+      {
+        args: ["sessions"],
+        expected: JSON.stringify({ sessions: [saved] }, null, 2),
+      },
+      {
+        args: [...watch, "--id", saved.id],
+        expected: JSON.stringify({ type: "snapshot", sessions: [saved] }),
+      },
+      {
+        args: [...watch, "--id", saved.id, "--once"],
+        expected: JSON.stringify({ type: "status", session: saved }),
+      },
+    ];
+    for (const { args, expected } of commands) {
+      expect(
+        await result(await startCli([...args, ...flags], "owner")),
+      ).toEqual({
+        status: 0,
+        err: "",
+        out: `${expected}\n`,
+      });
+    }
+  }
+});
+
+test("text list shows filtered rows, legacy records and model fallback order", async () => {
+  const { reportedModel, selection, contextWindow, requestId, ...legacy } =
+    saved;
+  for (const record of [
+    saved,
+    { ...legacy, id: "2", selection },
+    { ...legacy, id: "3", selection: { requested: selection.requested } },
+    { ...legacy, id: "4", status: "future-status" },
+    { ...legacy, id: "5", dispatcher: "other" },
+  ])
+    await saveRecord(record);
+  const header = "TIME ID REQUEST TARGET STATUS MODEL/EFFORT CTX USED/SIZE";
+  const rows = [
+    "12345678 review codex completed concrete/low ctx 0/128",
+    "2 - codex completed alias/low ctx -",
+    "3 - codex completed requested/high ctx -",
+    "4 - codex future-status -/- ctx -",
+  ].map((row) => `${saved.startedAt} ${row}`);
+  for (const [command, selected] of [
+    [["sessions"], rows],
+    [["sessions", "list", "--status", "completed"], rows.slice(0, 3)],
+  ] as const) {
+    expect(
+      await result(await startCli([...command, "--output", "text"], "owner")),
+    ).toEqual({
+      status: 0,
+      err: "",
+      out: [header, ...selected, ""].join("\n"),
+    });
+  }
+});
+
+test("text watch renders snapshot rows, status, empty replacement and once", async () => {
+  const path = await saveRecord(saved);
+  const second = await saveRecord({ ...saved, id: "b" });
+  const start = Date.now();
+  function bodies(out: string) {
+    return lines(out).map((line) => {
+      const [utc, ...rest] = line.split(" ");
+      const time = Date.parse(utc);
+      expect(new Date(time).toISOString()).toBe(utc);
+      expect(time).toBeGreaterThanOrEqual(start);
+      expect(time).toBeLessThanOrEqual(Date.now());
+      return rest.join(" ");
+    });
+  }
+  const args = [...watch, "--output", "text", "--status", "completed"];
+  const row = "12345678 review codex completed concrete/low ctx 0/128";
+  const watching = await startCli(args, "owner");
+  const initial = await waitForOutput(
+    watching,
+    (out) => out.split("\n").length >= 3,
+  );
+  expect(bodies(initial)).toEqual([row, row.replace("12345678", "b")]);
+  await saveRecord({ ...saved, reportedModel: "updated" });
+  const changed = await waitForOutput(watching, (out) =>
+    out.includes("updated"),
+  );
+  expect(bodies(changed).slice(2)).toEqual([
+    row.replace("concrete", "updated"),
+  ]);
+  const once = await result(
+    await startCli([...args, "--once", "--id", saved.id], "owner"),
+  );
+  expect(once.status).toBe(0);
+  expect(bodies(once.out)).toEqual([row.replace("concrete", "updated")]);
+  await rm(path);
+  await rm(second);
+  const empty = await waitForOutput(watching, (out) =>
+    out.includes("(no sessions)"),
+  );
+  expect(bodies(empty).at(-1)).toBe("(no sessions)");
+});

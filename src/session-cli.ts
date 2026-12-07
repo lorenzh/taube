@@ -25,7 +25,7 @@ import {
   sendSessionMessage,
   stopSession,
 } from "./session-channel.ts";
-import { watchSessions } from "./session-watch.ts";
+import { type SessionEvent, watchSessions } from "./session-watch.ts";
 import {
   type DispatchProvenance,
   findSessionByRequestId,
@@ -696,8 +696,9 @@ async function controlSession(
   return 0;
 }
 
-async function streamJson(
-  events: (signal: AbortSignal) => AsyncIterable<unknown>,
+async function streamEvents<T>(
+  events: (signal: AbortSignal) => AsyncIterable<T>,
+  format: (event: T) => string = JSON.stringify,
 ) {
   const controller = new AbortController();
   const close = () => controller.abort();
@@ -707,7 +708,7 @@ async function streamJson(
   try {
     for await (const event of events(controller.signal)) {
       await new Promise<void>((resolve, reject) => {
-        process.stdout.write(`${JSON.stringify(event)}\n`, (error) =>
+        process.stdout.write(`${format(event)}\n`, (error) =>
           error ? reject(error) : resolve(),
         );
       });
@@ -775,7 +776,7 @@ async function showTurns(args: string[], help: string) {
         values,
       );
   const { turnHistory, turnDeltas } = await import("./turn-history.ts");
-  return streamJson((signal) =>
+  return streamEvents<unknown>((signal) =>
     (values.deltas ? turnDeltas : turnHistory)(session, {
       watch: !!values.watch,
       signal,
@@ -969,6 +970,37 @@ async function sessionPermission(list: boolean, args: string[], help: string) {
   return 0;
 }
 
+function sessionLine(session: SessionRecord, time: string) {
+  const { selection, contextWindow } = session;
+  const model =
+    session.reportedModel ??
+    selection?.confirmed?.model ??
+    selection?.requested?.model;
+  const effort = selection?.confirmed?.effort ?? selection?.requested?.effort;
+  const context = contextWindow
+    ? `${contextWindow.used ?? "-"}/${contextWindow.size ?? "-"}`
+    : "-";
+  return [
+    time,
+    session.id?.slice(0, 8),
+    session.requestId,
+    session.target,
+    session.status,
+    `${model ?? "-"}/${effort ?? "-"}`,
+    "ctx",
+    context,
+  ]
+    .map((value) => value?.replace(/[\r\n\u2028\u2029]+/gu, " ") ?? "-")
+    .join(" ");
+}
+
+function watchText(event: SessionEvent) {
+  const time = new Date().toISOString();
+  if (event.type === "status") return sessionLine(event.session, time);
+  if (!event.sessions.length) return `${time} (no sessions)`;
+  return event.sessions.map((session) => sessionLine(session, time)).join("\n");
+}
+
 export async function showSessions(args: string[], help: string) {
   if (args[0] === "permissions" || args[0] === "permission")
     return sessionPermission(args[0] === "permissions", args.slice(1), help);
@@ -986,6 +1018,7 @@ export async function showSessions(args: string[], help: string) {
     ...callerOptions,
     alias: { type: "string", multiple: true },
     status: { type: "string" },
+    output: { type: "string" },
     id: { type: "string" },
     "request-id": { type: "string" },
     once: { type: "boolean" },
@@ -997,6 +1030,9 @@ export async function showSessions(args: string[], help: string) {
     return 0;
   }
   const aliases = values.alias ?? [];
+  const output = values.output ?? "json";
+  if (output !== "json" && output !== "text")
+    throw new Error("--output must be text or json.");
   if (aliases.length && !watching)
     throw new Error(
       "Use --alias with sessions turns, wait, stop, send or watch.",
@@ -1044,15 +1080,17 @@ export async function showSessions(args: string[], help: string) {
               values,
             )
           ).id;
-    return streamJson((signal) =>
-      watchSessions({
-        dispatcher,
-        status,
-        id,
-        once: values.once,
-        signal,
-        exitOnFinish: values.id !== undefined,
-      }),
+    return streamEvents(
+      (signal) =>
+        watchSessions({
+          dispatcher,
+          status,
+          id,
+          once: values.once,
+          signal,
+          exitOnFinish: values.id !== undefined,
+        }),
+      output === "text" ? watchText : undefined,
     );
   }
   if (requestId !== undefined)
@@ -1067,6 +1105,10 @@ export async function showSessions(args: string[], help: string) {
       (!matchesCaller || matchesCaller(session)) &&
       matchesStatus(session, status),
   );
-  console.log(JSON.stringify({ sessions }, null, 2));
+  if (output === "text") {
+    console.log("TIME ID REQUEST TARGET STATUS MODEL/EFFORT CTX USED/SIZE");
+    for (const session of sessions)
+      console.log(sessionLine(session, session.startedAt));
+  } else console.log(JSON.stringify({ sessions }, null, 2));
   return 0;
 }
