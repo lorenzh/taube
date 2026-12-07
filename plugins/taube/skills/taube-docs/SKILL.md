@@ -15,6 +15,7 @@ Use the paths relative to this file. The guides work without a checkout or an in
 | What commands, flags, scopes, output fields, and exit codes does Taube support? | [CLI reference](references/cli.md) |
 | How do I find launchers, models, and authentication status? | [Surface discovery](references/discovery-notes.md) |
 | How do I resume a completed run or continue a failed or interrupted one? | [Native session follow-ups](references/resume.md) |
+| How do I redirect a running agent without losing its context? | [Interrupt the running turn](references/cli.md#interrupt-the-running-turn) |
 
 ## Which ID goes where?
 

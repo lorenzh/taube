@@ -24,7 +24,7 @@ A new dispatch opens a fresh target session. A follow-up can continue an existin
 | `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible local session records and transcripts. Add `--apply` to remove them. |
 | `npx @losoft/taube sessions resume ID --prompt TEXT` | Starts a new Taube run in the completed run’s native ACP conversation. See [Resume a native session](resume.md). |
 | `npx @losoft/taube sessions continue ID` | Continues a failed or interrupted run in its native ACP conversation. Accepts a Taube ID or `--request-id NAME`. See [Continue a failed or interrupted run](resume.md#continue-a-failed-or-interrupted-run). |
-| `npx @losoft/taube sessions send [ID] [options]` | Queues a follow-up for a running dispatch selected by session ID, `--request-id NAME`, or `--alias NAME`. |
+| `npx @losoft/taube sessions send [ID] [options]` | Queues a follow-up for a running dispatch selected by session ID, `--request-id NAME`, or `--alias NAME`. With `--interrupt`, it cancels the running turn and runs the message next in the same run. |
 | `npx @losoft/taube sessions stop (ID \| --request-id NAME \| --alias NAME) [options]` | Requests graceful cancellation of a running dispatch. |
 | `npx @losoft/taube sessions wait [IDs...] [options]` | Returns terminal session records. By default it waits for all selected dispatches. Use `--any` to return as soon as one finishes. |
 | `npx @losoft/taube sessions turns [ID] [--watch [--deltas]] [options]` | Reads the ordered conversation by session ID, `--request-id NAME`, or `--alias NAME`. |
@@ -67,7 +67,9 @@ A CLI flag wins over a target override, then a global default, then the built-in
 
 `latest` uses the adapter's current model ID in the dispatch directory. Discovery exposes it as `currentModelId`. `--mode ID` requests an advertised session mode independently of Taube's permission policy. An unavailable mode records a warning and keeps the adapter default. `--accept-edits` strictly requires the advertised and confirmed `acceptEdits` mode. Choose one mode flag. Records include `sessionMode.requested` and `sessionMode.applied`, with `null` for unknown values.
 
-Follow-ups inherit the source run's permissions, allowances, selection and requested mode. A resumed run requests the mode again. Existing explicit permission overrides still apply. Follow-up output uses the CLI flag, then global `defaults.output`, then `text`.
+Set `interruptNote` (`true` or `false`) globally or per target. With the built-in `true`, the message of a successful [interrupt](#interrupt-the-running-turn) starts with `The previous step was interrupted. Check the current state before continuing.` and a blank line. A new dispatch resolves the value and stores it on its run. Config edits do not change a running dispatch.
+
+Follow-ups inherit the source run's permissions, allowances, selection, requested mode and `interruptNote`. A resumed run requests the mode again. Existing explicit permission overrides still apply. Follow-up output uses the CLI flag, then global `defaults.output`, then `text`.
 
 ```sh
 taube config get
@@ -77,6 +79,7 @@ taube config add defaults.allow edit
 taube config remove defaults.allow search
 taube config set defaults.targets.claude '{"model":"latest","effort":"high"}'
 taube config unset defaults.targets.claude.effort
+taube config set defaults.interruptNote false
 taube config list --effective --target claude --output json
 ```
 
@@ -346,6 +349,8 @@ Use `--include-final-response` with either wait mode to receive `finalResponse` 
 
 Use `taube sessions stop ID` or `taube sessions stop --request-id NAME` with the same dispatcher scope as `sessions send`. On acceptance, stop exits zero and prints `{"sessionId":"…","status":"stopping"}`. The foreground dispatch exits 130 and retains partial output. Its JSON result reports `status: "interrupted"` and `exitCode: 130`. For a detached dispatch, the launcher exits at registration. Read the worker’s terminal record with `taube sessions wait ID` or `taube sessions watch --id ID --status finished --once`. A successful wait exits zero even when a selected job was interrupted. For a lost owner, stop closes the record and prints `{"sessionId":"…","status":"interrupted"}` with exit code zero, including on repeated stops. Stop exits nonzero for other finished sessions, missing sessions, older runners without stop support, or an unconfirmed receipt. If acceptance is uncertain, check the session record.
 
+To redirect the agent instead of ending the run, use [`sessions send --interrupt`](#interrupt-the-running-turn).
+
 Sessions created by 0.5.x lack leases. Taube can still detect a dead owner from its process identity or boot history. If the owner’s state is unknown and the stop channel is unreachable, use `taube sessions stop ID --force` to mark the session interrupted. A live 0.5.x runner in another namespace can continue working after a forced stop.
 
 On Linux, Taube terminates background processes that keep its run marker when a dispatch finishes or stops. This includes shells in a separate process group. Taube needs to be able to read process environments in `/proc`.
@@ -443,7 +448,7 @@ Each turn with timed output or activity has an `events` array in journal arrival
 
 Tool events always carry `toolCallId`. Permission events omit `toolCallId` when it is longer than 256 UTF-16 code units. Each turn, and the events buffered before a prompt starts, admit up to 1000 distinct tool IDs. `omittedEvents` counts omitted initial tool observations; repeated invalid IDs, and overflow IDs beyond the deduplication limit, can count more than once. A run that ends before its first prompt keeps at most 1000 tools in `runEvents`; run-level omissions have no counter. An oversized ID does not set `firstOutputAt`.
 
-Permission events keep their request ID, redacted description, offered options and request time. An admitted caller request includes its expiry. Watch the same event for its decision time and selected option. The `outcome` values are `pending`, `selected`, `denied`, `expired` and `cancelled`. The `decidedBy` values are `caller`, `deny`, `expiry`, `allowance`, `adapter`, `runner` and null. Consumers treat unknown values as opaque strings. Correlate permission events by `requestId`. A valid `toolCallId` stays on the permission event even when the tool cap excludes the tool.
+Permission events keep their request ID, redacted description, offered options and request time. An admitted caller request includes its expiry. Watch the same event for its decision time and selected option. The `outcome` values are `pending`, `selected`, `denied`, `expired` and `cancelled`. The `decidedBy` values are `caller`, `deny`, `expiry`, `allowance`, `adapter`, `runner`, `interrupt` and null. Consumers treat unknown values as opaque strings. Correlate permission events by `requestId`. A valid `toolCallId` stays on the permission event even when the tool cap excludes the tool.
 
 | outcome | decidedBy | optionId / optionKind | Cause |
 | --- | --- | --- | --- |
@@ -455,10 +460,13 @@ Permission events keep their request ID, redacted description, offered options a
 | `cancelled` | `caller` | null | The caller answered with `--cancel`. |
 | `cancelled` | `adapter` | null | The adapter withdrew the request. Taube records `runner` if the connection was already aborted. |
 | `cancelled` | `runner` | null | The run or connection ended, caller mode did not admit the request, or the end of a turn or run projected a pending request as cancelled. For a projected decision, `decidedAt` equals `finishedAt` and can be null. |
+| `cancelled` | `interrupt` | null | An interrupt cancelled the turn. Each pending request of that turn is recorded once. A later answer to it returns `{"error":"stale"}`. |
 
 Selection events show the previous and new model or effort. Display a selection dated before the turn start above its prompt. Display other events below the prompt in array order. A run that ends before its first prompt can have top-level `runEvents` and an empty `turns` array. Use the session status for its end line.
 
-Old journals and empty turns can omit `events`. Display the prompt, the response at the turn start, and the end line in that case. Queued messages include `messages[].prompt` and `messages[].queuedAt` when recorded. Use the message ID and status for older entries. Read journals with a CLI at least as recent as their writer.
+Old journals and empty turns can omit `events`. Display the prompt, the response at the turn start, and the end line in that case. Queued messages include `messages[].prompt` and `messages[].queuedAt` when recorded. A discarded message can carry `reason`: `interrupt` (dropped by `--discard-queued` or the replacement of an interrupt that did not run) or `forced_stop` (dropped by a forced stop after an interrupt).
+
+A turn that an interrupt ended has `status: "interrupted"` and an `interruptedBy` object with `messageId`, `dispatcher`, optional `caller`, `at` and `outcome`. With `outcome: "redirected"`, the turn's `stopReason` is `cancelled`, and the next turn of the same run carries `messageId` equal to `interruptedBy.messageId`. With `outcome: "forced_stop"`, the `stopReason` is null, the run ended and no turn carries the message. An `interrupted` turn without `interruptedBy` ended for another reason, such as a stop request or a lost owner. Use the message ID and status for older entries. Read journals with a CLI at least as recent as their writer.
 
 Session records and foreground dispatch and wait results include UTC `startedAt`, `finishedAt` and `timing`. Each turn's `firstOutputAt` is the earliest recorded assistant text or tool start, or null. Run timing includes the earliest turn output, elapsed milliseconds with any caller permission pending (`permissionWaitMs`), and the sum of queue delays for delivered follow-ups (`queueWaitMs`). The initial prompt contributes zero queue delay.
 
@@ -475,8 +483,8 @@ Use `taube sessions turns ID --watch --deltas` for incremental NDJSON. Each line
 | `turn_update` | Merge `fields` into the turn numbered by `turn`. Updates can set `firstOutputAt` and `omittedEvents`. |
 | `event` | Set the turn's event at `index` to `event`, replacing any previous value. A null `turn` addresses top-level `runEvents`. Create the array on first use. |
 | `text` | Append `responseAppend` to the numbered turn's response. Append `append` to the text event at `index`. On creation the line supplies its `at` timestamp. For untimed text from a 0.4.x writer, `index` is null and only the response changes. Leave `events` absent until a timed text or activity event arrives. |
-| `turn_end` | Set the numbered turn's `status`, `finishedAt` and `stopReason`. Copy `finalResponse` and `reportedModel` when present. |
-| `message` | Insert or replace `message` in queue order by `messageId`. It includes delivery `status`, nullable `turnNumber` and, when recorded, `prompt` and `queuedAt`. |
+| `turn_end` | Set the numbered turn's `status`, `finishedAt` and `stopReason`. Copy `finalResponse`, `reportedModel` and `interruptedBy` when present. |
+| `message` | Insert or replace `message` in queue order by `messageId`. It includes delivery `status`, nullable `turnNumber` and, when recorded, `prompt`, `queuedAt` and a discard `reason`. |
 | `session` | Replace session metadata. Copy `available`, set `permissionPending` when present and delete it when omitted. Use `status` only for the stream lifecycle. A terminal status ends the stream. |
 
 When a turn or run ends, project any pending permission in its events as `outcome: "cancelled"`, `decidedBy: "runner"`, with `decidedAt` equal to its `finishedAt` (possibly null). The stream sends the same indexed event replacement. On owner death, it also sends the interrupted turn and any changed message delivery states before the terminal session line.
@@ -498,7 +506,45 @@ If the selected run has finished, `sessions send` prints a next step. Use the pr
 
 With no input flag, `sessions send` reads stdin. It returns a JSON receipt with `sessionId`, `messageId`, and `status: "queued"` after a current runner accepts the message. Use `sessions turns --request-id NAME --watch` for a named request or `sessions turns --alias NAME --watch` for an alias to follow that ID in `messages`. A queued message has delivery status `queued` before transmission, `delivered` with its `turnNumber` once sent to the adapter, or `discarded` if the runner ends first. If the worker dies during transmission and cannot record the outcome, the message reports `unknown`. A delivered turn carries the same `messageId`. Older running Taube receivers can accept a follow-up but omit `messageId` from the receipt. Read the turn's own status to check whether the adapter completed it. The target receives it on the **same ACP session** when the current turn finishes. Follow-ups run in the order Taube accepts them. A foreground `dispatch` streams the replies in order, separated by a newline. In JSON mode, its `text` field contains the combined replies.
 
-The queue lives in the dispatch process and accepts up to 16 waiting messages of up to 1 MiB of UTF-8 text each. Local senders connect to the dispatch over loopback using a temporary private endpoint file in the Taube home. Taube keeps message text out of that file. Environments that block local connections can still run one-shot dispatches. A failed or interrupted turn ends the dispatch and discards any waiting messages. Use `sessions watch --once --id` with the Taube ID to check the final outcome. A finished dispatch is closed to further messages.
+### Interrupt the running turn
+
+To redirect an agent now, add `--interrupt`. Taube sends ACP `session/cancel` for the running turn and keeps the adapter process and the ACP session alive. When the turn ends as cancelled, the message runs as the next turn of the **same run**, so the agent keeps its context.
+
+```sh
+taube sessions send "$session_id" --interrupt --prompt 'Stop the refactor. Fix the failing test first.'
+taube sessions send --request-id implementation --interrupt --discard-queued --prompt-file ./new-plan.txt
+```
+
+| Option | Effect |
+| --- | --- |
+| `--discard-queued` | Discard the messages that were queued when the interrupt arrived. They report `status: "discarded"` with `reason: "interrupt"`. Messages sent later stay queued. Without it, queued messages keep their order behind the new message. |
+| `--force` | Interrupt a session that another dispatcher owns, or a session without an owner. Without it, only the owning dispatcher can interrupt. |
+| `--interrupt-timeout-ms MS` | Wait up to `MS` (default 10000) for the cancelled turn to end. |
+
+Taube identifies the interrupting dispatcher from the environment, not from `--dispatcher`, which only selects the session. It records the actor in `interruptedBy` and in the session record's `interrupted` list. With `--interrupt`, every result is one JSON line on stdout:
+
+| Result | Exit | Meaning |
+| --- | --- | --- |
+| `{"sessionId","messageId","status":"delivered","turn":4,"interrupted":{"turn":3,"at":"…"},"discarded":["…"]}` | 0 | Turn 3 was cancelled and turn 4 started with the message. |
+| `{"sessionId","messageId","status":"queued","interrupted":null}` | 0 | No turn was running, or the turn finished before the cancel took effect. The message is an ordinary follow-up without the interrupt note. |
+| `{"sessionId","messageId","status":"forced_stop","interrupted":{"turn":3,"at":"…"},"next":"taube sessions continue ID"}` | 2 | The turn ignored the cancel for the whole grace period. The runner stopped its adapter. The run ended `interrupted` with `failure.code: "interrupt_timeout"`. The message and the remaining queue are discarded with `reason: "forced_stop"`. |
+| `{"sessionId","status":"error","code":"…","message":"…"}` | 1 | The interrupt failed. The same message goes to stderr. |
+
+Error codes are `usage`, `not_found`, `not_running`, `not_owner`, `interrupt_pending`, `unsupported` and `outcome_unknown`. A second interrupt while one is pending fails at once with `interrupt_pending`; Taube sends only one cancel. When the run ends for another reason before the redirect, Taube keeps that outcome, records the message as discarded and returns `not_running`. A runner from an older Taube version returns `unsupported`, and nothing is sent to it.
+
+The cancel answers each pending permission request of the turn as `cancelled` with `decidedBy: "interrupt"`. A later `sessions permission ID REQUEST_ID --option …` for such a request prints `{"error":"stale"}` and exits 1, also after the run has finished.
+
+A foreground `dispatch` stays attached. It writes `taube: turn 3 interrupted by DISPATCHER` to stderr and exits with the final code of the run. Its JSON result, `sessions watch` and `sessions wait --include-result` include `interrupted: [{turn, messageId, dispatcher, at, outcome}]` in turn order. A wait follows the run to its final result. To wait for one turn of a run, also when an interrupt ended it, use `sessions wait ID --exact-turn N`:
+
+```sh
+taube sessions wait "$session_id" --exact-turn 3 --include-result
+```
+
+The entry has `exactTurn: {number, status, stopReason, finishedAt, interruptedBy?}` and `turnNumber: N`. With `--include-result`, `result` is the turn's answer when it completed, or `null` when it was interrupted or failed. The wait exits 1 on timeout or when the run ended without turn N.
+
+A cancelled turn can leave partial edits in the working tree. Taube does not roll them back. The interrupt note asks the agent to check the current state first. Set `defaults.interruptNote` to `false` to send the message unchanged.
+
+The queue lives in the dispatch process and accepts up to 16 waiting messages of up to 1 MiB of UTF-8 text each. Local senders connect to the dispatch over loopback using a temporary private endpoint file in the Taube home. Taube keeps message text out of that file. Environments that block local connections can still run one-shot dispatches. A failed turn, or a turn ended by a stop request, ends the dispatch and discards any waiting messages. A turn cancelled by `--interrupt` does not end the dispatch. Use `sessions watch --once --id` with the Taube ID to check the final outcome. A finished dispatch is closed to further messages.
 
 ## Targets and launchers
 
@@ -624,6 +670,8 @@ taube dispatch local-script --prompt 'Hello'
 ```
 
 Each ACP session starts at the first step. Each step matches the full prompt text. A mismatch or an extra prompt returns an ACP invalid-parameters error and leaves the step index unchanged. Each step uses one of `text`, `chunks`, or `error`. Text and chunks end the turn normally. The optional integer `delayMs` waits 0 to 10,000 milliseconds before the reply or error. Cancellation ends an active turn and consumes its matched step.
+
+Two optional step fields help to test interrupts. With `"permission": true`, the step first asks the client for permission to fetch a URL. An `allow` answer continues the step; any other answer ends the turn as cancelled. `onCancel` sets how the step reacts to `session/cancel`: `cancelled` (the default) ends the turn as cancelled, `ignore` keeps the step running until its reply, and `error` fails the prompt with JSON-RPC error `-32800`.
 
 Unknown properties in the scenario, a step, or a step's `error` object are rejected.
 

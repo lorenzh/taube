@@ -475,17 +475,25 @@ export type PermissionCommand =
   | { action: "select"; requestId: string; optionId: string }
   | { action: "cancel"; requestId: string };
 
-export type BrokerDecision = "adapter" | "runner" | "expiry" | "caller";
+export type BrokerDecision =
+  | "adapter"
+  | "runner"
+  | "expiry"
+  | "caller"
+  | "interrupt";
+// Bound the memory of requests that an interrupt cancelled.
+const maxStale = 64;
+type Entry = {
+  view: Pending;
+  action?: PermissionAction;
+  deadline: number;
+  // An interrupt owns a reserved entry until it answers it as cancelled.
+  reserved?: true;
+  finish: (by: BrokerDecision, option?: string) => void;
+};
 export class CallerPermissions {
-  private pending = new Map<
-    string,
-    {
-      view: Pending;
-      action?: PermissionAction;
-      deadline: number;
-      finish: (by: BrokerDecision, option?: string) => void;
-    }
-  >();
+  private pending = new Map<string, Entry>();
+  private stale = new Set<string>();
   private closed = false;
   private readonly timeoutMs: number;
   constructor(timeoutMs = 60_000) {
@@ -538,24 +546,53 @@ export class CallerPermissions {
       options: options.map(({ kind, optionId }) => ({ kind, optionId })),
     };
     return new Promise((resolve) => {
-      const finish = (by: BrokerDecision, option?: string) => {
-        this.pending.delete(requestId);
-        clearTimeout(timer);
-        signal.removeEventListener("abort", cancel);
-        observer?.decided(by, option);
-        resolve(option);
-      };
-      const cancel = () => finish("adapter");
-      const timer = setTimeout(() => finish("expiry"), this.timeoutMs);
-      this.pending.set(requestId, {
+      const entry: Entry = {
         view,
         action,
         deadline: performance.now() + this.timeoutMs,
-        finish,
-      });
+        finish: (by, option) => {
+          if (entry.reserved && by !== "interrupt") return;
+          this.pending.delete(requestId);
+          clearTimeout(timer);
+          signal.removeEventListener("abort", cancel);
+          if (by === "interrupt") this.markStale(requestId);
+          observer?.decided(by, option);
+          resolve(option);
+        },
+      };
+      const cancel = () => entry.finish("adapter");
+      const timer = setTimeout(() => entry.finish("expiry"), this.timeoutMs);
+      this.pending.set(requestId, entry);
       observer?.admitted(view.expiresAt);
       signal.addEventListener("abort", cancel, { once: true });
     });
+  }
+
+  private markStale(requestId: string) {
+    this.stale.add(requestId);
+    for (const id of this.stale) {
+      if (this.stale.size <= maxStale) break;
+      this.stale.delete(id);
+    }
+  }
+
+  // Reserves every pending request for an interrupt before its cancel.
+  reserve() {
+    const ids: string[] = [];
+    for (const [id, entry] of this.pending) {
+      entry.reserved = true;
+      ids.push(id);
+    }
+    return ids;
+  }
+
+  // Answers reserved requests as cancelled once the interrupt sent its cancel.
+  cancelReserved(ids: string[]) {
+    for (const id of ids) this.pending.get(id)?.finish("interrupt");
+  }
+
+  isStale(requestId: string) {
+    return this.stale.has(requestId);
   }
 
   private expirePending() {
@@ -568,11 +605,13 @@ export class CallerPermissions {
     if (command.action === "list" || command.action === "list-actions") {
       if (fields !== 1) return;
       return {
-        requests: Array.from(this.pending.values(), (entry) =>
-          command.action === "list-actions" && entry.action
-            ? { ...entry.view, action: entry.action }
-            : entry.view,
-        ),
+        requests: Array.from(this.pending.values())
+          .filter((entry) => !entry.reserved)
+          .map((entry) =>
+            command.action === "list-actions" && entry.action
+              ? { ...entry.view, action: entry.action }
+              : entry.view,
+          ),
       };
     }
     if (
@@ -583,6 +622,8 @@ export class CallerPermissions {
     )
       return;
     const entry = this.pending.get(command.requestId);
+    if (entry?.reserved || this.stale.has(command.requestId))
+      return { error: "stale" } as const;
     if (!entry) return { error: "unknown_request" } as const;
     if (command.action === "cancel") entry.finish("caller");
     else {

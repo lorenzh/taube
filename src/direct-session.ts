@@ -37,6 +37,7 @@ export type DirectOptions = DispatchProvenance & {
   acceptEdits?: boolean;
   mode?: string;
   dispatchDefaults?: DispatchDefaults;
+  interruptNote?: boolean;
   permissionMode?: PermissionMode;
   allowances?: string[];
   dispatcher?: string | null;

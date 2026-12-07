@@ -14,11 +14,25 @@ type Reply =
   | { text?: never; chunks: readonly string[]; error?: never }
   | { text?: never; chunks?: never; error: { code: number; message: string } };
 
+// How a step reacts to session/cancel: end the turn as cancelled (default),
+// keep running until its reply, or fail the prompt with JSON-RPC -32800.
+export type CancelBehavior = "cancelled" | "ignore" | "error";
+
 export type TestScenario = {
-  steps: readonly (Reply & { prompt: string; delayMs?: number })[];
+  steps: readonly (Reply & {
+    prompt: string;
+    delayMs?: number;
+    permission?: boolean;
+    onCancel?: CancelBehavior;
+  })[];
 };
 
 const maxDelayMs = 10_000;
+const cancelBehaviors: readonly CancelBehavior[] = [
+  "cancelled",
+  "ignore",
+  "error",
+];
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -91,19 +105,26 @@ function readStep(step: unknown, index: number) {
   }
   rejectUnknownKeys(
     step,
-    ["prompt", "text", "chunks", "error", "delayMs"],
+    ["prompt", "text", "chunks", "error", "delayMs", "permission", "onCancel"],
     label,
   );
-  const { prompt, error, delayMs = 0 } = step;
+  const { prompt, error, delayMs = 0, permission = false } = step;
+  const { onCancel = "cancelled" } = step;
   if (typeof prompt !== "string") {
     throw new Error(`${label} needs a prompt string.`);
   }
   if (isObject(error)) {
     rejectUnknownKeys(error, ["code", "message"], `${label} error`);
   }
+  if (typeof permission !== "boolean")
+    throw new Error(`${label} needs a boolean permission.`);
+  if (!cancelBehaviors.includes(onCancel as CancelBehavior))
+    throw new Error(`${label} needs onCancel cancelled, ignore or error.`);
   return {
     prompt,
     delayMs: readDelay(delayMs, label),
+    permission,
+    onCancel: onCancel as CancelBehavior,
     ...readReply(step, label),
   };
 }
@@ -120,7 +141,7 @@ function readSteps(scenario: unknown) {
 }
 
 type Step = ReturnType<typeof readStep>;
-type TestSession = { next: number; active?: AbortController };
+type TestSession = { next: number; active?: AbortController; step?: Step };
 
 function nextStep(steps: readonly Step[], session: TestSession, text: string) {
   const step = steps[session.next];
@@ -140,6 +161,25 @@ function nextStep(steps: readonly Step[], session: TestSession, text: string) {
   return step;
 }
 
+// Asks the client for permission to fetch a URL, as an agent tool would.
+async function requestPermission(client: AgentContext, sessionId: string) {
+  const response = await client.request("session/request_permission", {
+    sessionId,
+    toolCall: {
+      toolCallId: randomUUID(),
+      title: "Fetch test page",
+      kind: "fetch",
+      status: "pending",
+      rawInput: { url: "https://example.invalid/test-acp" },
+    },
+    options: [
+      { optionId: "allow", name: "Allow", kind: "allow_once" },
+      { optionId: "reject", name: "Reject", kind: "reject_once" },
+    ],
+  });
+  return response.outcome;
+}
+
 async function playStep(
   client: AgentContext,
   sessionId: string,
@@ -147,6 +187,12 @@ async function playStep(
   text: string,
   turnSignal: AbortSignal,
 ) {
+  if (step?.permission) {
+    const outcome = await requestPermission(client, sessionId);
+    turnSignal.throwIfAborted();
+    if (outcome.outcome !== "selected" || outcome.optionId !== "allow")
+      return { stopReason: "cancelled" as const };
+  }
   if (step?.delayMs) {
     await setTimeout(step.delayMs, undefined, { signal: turnSignal });
   }
@@ -189,7 +235,8 @@ export function createTestAgent(scenario?: TestScenario): AgentApp {
       return { sessionId };
     })
     .onNotification("session/cancel", ({ params: { sessionId } }) => {
-      sessions.get(sessionId)?.active?.abort();
+      const session = sessions.get(sessionId);
+      if (session?.step?.onCancel !== "ignore") session?.active?.abort();
     })
     .onRequest(
       "session/prompt",
@@ -214,14 +261,18 @@ export function createTestAgent(scenario?: TestScenario): AgentApp {
         const step = steps && nextStep(steps, session, text);
         const active = new AbortController();
         session.active = active;
+        session.step = step;
         const turnSignal = AbortSignal.any([signal, active.signal]);
         try {
           return await playStep(client, sessionId, step, text, turnSignal);
         } catch (error) {
-          if (turnSignal.aborted) return { stopReason: "cancelled" };
-          throw error;
+          if (!turnSignal.aborted) throw error;
+          if (step?.onCancel === "error")
+            throw new RequestError(-32800, "Request cancelled");
+          return { stopReason: "cancelled" };
         } finally {
           session.active = undefined;
+          session.step = undefined;
         }
       },
     );

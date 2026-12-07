@@ -31,6 +31,33 @@ export function permissionDescriptorName(
 
 export class PermissionChannelUnavailable extends Error {}
 
+// An interrupt cancelled the request. A later answer cannot reach the turn.
+export class PermissionStale extends Error {
+  constructor(requestId: string) {
+    super(
+      `Permission request ${requestId} was cancelled by an interrupt (stale).`,
+    );
+  }
+}
+
+export class PermissionRequestUnknown extends Error {}
+
+export class PermissionWorkerGone extends Error {}
+
+function replyError(error: unknown, command: PermissionCommand) {
+  if (error === "stale" && "requestId" in command)
+    return new PermissionStale(command.requestId);
+  if (error === "unknown_request")
+    return new PermissionRequestUnknown(
+      "Permission request is unknown or has expired.",
+    );
+  if (error === "option_not_offered")
+    return new Error(
+      "That option was not offered for this permission request.",
+    );
+  return new Error("Permission decision was not accepted.");
+}
+
 function requireSessionId(id: string) {
   if (!uuidPattern.test(id)) throw new Error("Expected a Taube session ID.");
 }
@@ -167,7 +194,7 @@ export async function permissionCommand(
     );
   }
   if (await permissionWorkerIsGone(id, caller, dispatcher))
-    throw new Error("The session worker is no longer running.");
+    throw new PermissionWorkerGone("The session worker is no longer running.");
   const socket = createSocket("udp4");
   const receipt = randomUUID();
   try {
@@ -184,15 +211,7 @@ export async function permissionCommand(
           const reply = unseal(key, `response-${scope}`, packet);
           if (reply.receipt !== receipt) return;
           if (reply.result) resolve(reply.result);
-          else if (reply.error === "unknown_request")
-            reject(new Error("Permission request is unknown or has expired."));
-          else if (reply.error === "option_not_offered")
-            reject(
-              new Error(
-                "That option was not offered for this permission request.",
-              ),
-            );
-          else reject(new Error("Permission decision was not accepted."));
+          else reject(replyError(reply.error, command));
         } catch {
           /* Ignore unauthenticated replies. */
         }

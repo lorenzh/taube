@@ -8,6 +8,14 @@ import { rememberOmission, toolChange } from "./tool-scope.ts";
 import type { Observation, ToolEvent, TurnEvent } from "./turn-events.ts";
 
 type Status = "completed" | "failed" | "interrupted";
+export type DiscardReason = "interrupt" | "forced_stop";
+export type InterruptedBy = {
+  messageId: string;
+  dispatcher: string | null;
+  caller?: { host: string; conversationId: string };
+  at: string;
+  outcome: "redirected" | "forced_stop";
+};
 const textFlushMs = 20;
 const highWaterMark = 64 * 1024;
 type Entry =
@@ -18,6 +26,7 @@ type Entry =
       messageId: string;
       prompt?: string;
       queuedAt?: string;
+      reason?: DiscardReason;
     }
   | {
       type: "start";
@@ -41,6 +50,7 @@ type Entry =
       stopReason: string | null;
       reportedModel?: string;
       finalResponse?: string;
+      interruptedBy?: InterruptedBy;
     };
 
 type JournalFile = Awaited<ReturnType<typeof open>>;
@@ -105,6 +115,7 @@ export async function openTurnJournal(id: string) {
   let closed = false;
   let stopReason: string | null = null;
   let finalResponse: string | undefined;
+  let interruptedBy: InterruptedBy | undefined;
   const usageModels = new UsageModels();
   let queued: Entry[] = [];
   let queuedChars = 0;
@@ -152,6 +163,8 @@ export async function openTurnJournal(id: string) {
     if (status !== "completed" || stopReason !== "end_turn")
       finalResponse = undefined;
 
+    const interruption = interruptedBy;
+    interruptedBy = undefined;
     return enqueue({
       type: "end",
       number,
@@ -160,6 +173,7 @@ export async function openTurnJournal(id: string) {
       stopReason,
       finalResponse,
       reportedModel: usageModels.report().reportedModel,
+      interruptedBy: interruption,
     });
   }
   return {
@@ -185,9 +199,14 @@ export async function openTurnJournal(id: string) {
       if (closed) throw new Error("Turn journal is already closed.");
       return enqueue({ type: "sending", messageId });
     },
-    discard(messageId: string) {
+    discard(messageId: string, reason?: DiscardReason) {
       if (closed) throw new Error("Turn journal is already closed.");
-      return enqueue({ type: "discarded", messageId });
+      return enqueue({ type: "discarded", messageId, reason });
+    },
+    // Marks the active turn as ended by an interrupt.
+    interrupt(by: InterruptedBy) {
+      checkActive();
+      interruptedBy = by;
     },
     start(
       prompt: string,
@@ -201,6 +220,7 @@ export async function openTurnJournal(id: string) {
       omitted.clear();
       stopReason = null;
       finalResponse = undefined;
+      interruptedBy = undefined;
       return enqueue({
         type: "start",
         number,

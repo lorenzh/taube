@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
+  mkdir,
   mkdtemp,
   open,
   readdir,
@@ -16,6 +17,8 @@ import { join } from "node:path";
 import {
   compactSession,
   FollowUpNotAccepted,
+  InterruptUnsupported,
+  interruptSession,
   openSessionChannel,
   removeSessionEndpoint,
   SessionChannelUnreachable,
@@ -232,4 +235,100 @@ test("a closed endpoint port reports the channel unreachable", async () => {
   } finally {
     await removeSessionEndpoint(id);
   }
+});
+
+const actor = { dispatcher: "lead" };
+
+test("an interrupt waits for the runner's typed receipt past the send deadline", async () => {
+  const received: unknown[] = [];
+  const channel = await openSessionChannel(id, async (request, messageId) => {
+    received.push(request);
+    await new Promise((resolve) => setTimeout(resolve, 5_500));
+    return {
+      status: "delivered",
+      turn: 2,
+      interrupted: { turn: 1, at: messageId },
+      discarded: [],
+    };
+  });
+  try {
+    expect(JSON.parse(await readFile(endpoint(), "utf8"))).toMatchObject({
+      interruptRequests: true,
+    });
+    const text = "next\u0000 step é";
+    const result = await interruptSession(id, {
+      text,
+      discardQueued: true,
+      timeoutMs: 1_000,
+      actor: { dispatcher: null, caller: { host: "h", conversationId: "c" } },
+    });
+    expect(result.reply).toEqual({
+      status: "delivered",
+      turn: 2,
+      interrupted: { turn: 1, at: result.messageId },
+      discarded: [],
+    });
+    expect(received).toEqual([
+      {
+        type: "interrupt",
+        text,
+        discardQueued: true,
+        timeoutMs: 1_000,
+        actor: { dispatcher: null, caller: { host: "h", conversationId: "c" } },
+      },
+    ]);
+  } finally {
+    await channel.close();
+  }
+}, 15_000);
+
+test("an interrupt to a runner without the endpoint flag is unsupported and sends nothing", async () => {
+  let connections = 0;
+  const server = createServer((socket) => {
+    connections++;
+    socket.destroy();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = server.address() as AddressInfo;
+    await mkdir(join(home, "channels"), { mode: 0o700 });
+    await writeFile(
+      endpoint(),
+      JSON.stringify({
+        port,
+        key: "0".repeat(64),
+        trackedReceipts: true,
+        compactRequests: true,
+        stopRequests: true,
+      }),
+      { mode: 0o600 },
+    );
+    await expect(
+      interruptSession(id, {
+        text: "x",
+        discardQueued: false,
+        timeoutMs: 1_000,
+        actor,
+      }),
+    ).rejects.toBeInstanceOf(InterruptUnsupported);
+    expect(connections).toBe(0);
+  } finally {
+    server.close();
+  }
+});
+
+test("a declined interrupt and a closed channel are distinguishable", async () => {
+  const channel = await openSessionChannel(id, () => false);
+  const request = { text: "x", discardQueued: false, timeoutMs: 1_000, actor };
+  try {
+    expect(await interruptSession(id, request)).toEqual({
+      messageId: expect.any(String),
+      reply: undefined,
+    });
+  } finally {
+    await channel.close();
+  }
+  await expect(interruptSession(id, request)).rejects.toBeInstanceOf(
+    SessionChannelUnreachable,
+  );
 });

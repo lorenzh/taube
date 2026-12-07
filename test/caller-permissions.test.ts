@@ -538,3 +538,86 @@ test("permissionRequest omits missing and non-string tool-call ids", () => {
     expect(event).not.toHaveProperty("toolCallId");
   }
 });
+
+test("an interrupt owns reserved requests until it answers them as cancelled", async () => {
+  let now = 0;
+  const broker = new CallerPermissions(50);
+  const controller = new AbortController();
+  const decided: string[] = [];
+  const observer = {
+    admitted() {},
+    decided(by: string) {
+      decided.push(by);
+      now++;
+    },
+  };
+  const pending = broker.request(
+    presentation,
+    [option],
+    controller.signal,
+    undefined,
+    "reserved",
+    observer,
+  );
+  expect(broker.reserve()).toEqual(["reserved"]);
+  // Abort, expiry, caller answers and shutdown leave a reserved entry alone.
+  controller.abort();
+  await Bun.sleep(80);
+  expect(
+    broker.handle({ action: "select", requestId: "reserved", optionId: "yes" }),
+  ).toEqual({ error: "stale" });
+  broker.close();
+  expect(broker.handle({ action: "list" })).toEqual({ requests: [] });
+  expect(decided).toEqual([]);
+  broker.cancelReserved(["reserved"]);
+  broker.cancelReserved(["reserved"]);
+  expect(await pending).toBeUndefined();
+  expect(decided).toEqual(["interrupt"]);
+  expect(now).toBe(1);
+  expect(broker.isStale("reserved")).toBe(true);
+  expect(broker.handle({ action: "cancel", requestId: "reserved" })).toEqual({
+    error: "stale",
+  });
+  expect(broker.handle({ action: "cancel", requestId: "other" })).toEqual({
+    error: "unknown_request",
+  });
+  expect(
+    permissionDecision(
+      permissionRequest(
+        { sessionId: "s", toolCall: { toolCallId: "tool" }, options: [option] },
+        {},
+      ),
+      "interrupt",
+    ),
+  ).toMatchObject({
+    outcome: "cancelled",
+    decidedBy: "interrupt",
+  });
+});
+
+test("the broker stays open for the next turn after an interrupt", async () => {
+  const broker = new CallerPermissions();
+  const first = broker.request(
+    presentation,
+    [option],
+    new AbortController().signal,
+    undefined,
+    "first",
+  );
+  broker.cancelReserved(broker.reserve());
+  expect(await first).toBeUndefined();
+  const second = broker.request(
+    presentation,
+    [option],
+    new AbortController().signal,
+    undefined,
+    "second",
+  );
+  expect(broker.handle({ action: "list" })?.requests).toMatchObject([
+    { requestId: "second" },
+  ]);
+  expect(
+    broker.handle({ action: "select", requestId: "second", optionId: "yes" }),
+  ).toEqual({ accepted: true });
+  expect(await second).toBe("yes");
+});

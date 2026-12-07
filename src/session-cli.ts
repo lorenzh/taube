@@ -27,7 +27,14 @@ import { promptSource, readPrompt } from "./prompt.ts";
 import { canonical } from "./registry-overlay.ts";
 import {
   compactSession,
+  defaultInterruptTimeoutMs,
   FollowUpNotAccepted,
+  type InterruptActor,
+  InterruptOutcomeUnknown,
+  type InterruptReply,
+  InterruptUnsupported,
+  interruptCleanupMs,
+  interruptSession,
   SessionChannelUnreachable,
   sendSessionMessage,
   stopSession,
@@ -271,7 +278,10 @@ function inheritedDefaults(
     allow: allowances ?? source.allowances ?? [],
     permissionMode: permissionMode ?? source.permissionMode ?? "deny",
     output,
+    // Follow-ups keep the source run's note setting, not the current config.
+    interruptNote: source.interruptNote ?? true,
   });
+  dispatchDefaults.sources.interruptNote ??= "builtin";
   dispatchDefaults.sources.output = outputSource ?? "builtin";
   if (permissionMode) dispatchDefaults.sources.permissionMode = "cli";
   if (allowances) dispatchDefaults.sources.allow = ["cli"];
@@ -323,6 +333,7 @@ async function runResumedSession(
       effort: dispatchDefaults.values.effort ?? undefined,
       permissionMode: permissionMode ?? source.permissionMode,
       allowances: allowances ?? source.allowances,
+      interruptNote: source.interruptNote ?? true,
       ...provenance,
       resume: {
         worktree: source.worktree,
@@ -793,6 +804,14 @@ function parseControlArgs(command: ControlCommand, args: string[]) {
             force: { type: "boolean" as const },
           }
         : {}),
+      ...(command === "send"
+        ? {
+            interrupt: { type: "boolean" as const },
+            "discard-queued": { type: "boolean" as const },
+            force: { type: "boolean" as const },
+            "interrupt-timeout-ms": { type: "string" as const },
+          }
+        : {}),
       alias: { type: "string", multiple: true },
       "request-id": { type: "string", multiple: true },
       prompt: { type: "string" },
@@ -911,6 +930,253 @@ function terminalError(
   );
 }
 
+const interruptUsage =
+  "Usage: taube sessions send (ID | --request-id NAME | --alias NAME) --interrupt [--prompt TEXT | --prompt-file FILE] [--discard-queued] [--force] [--interrupt-timeout-ms MS]";
+// The socket deadlines add setup and cleanup to the grace period.
+const maxInterruptTimeoutMs = 2_147_483_647 - interruptCleanupMs - 10_000;
+
+type InterruptCode =
+  | "usage"
+  | "not_found"
+  | "not_running"
+  | "not_owner"
+  | "interrupt_pending"
+  | "unsupported"
+  | "outcome_unknown";
+
+class InterruptFailure extends Error {
+  readonly code: InterruptCode;
+  constructor(code: InterruptCode, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+// Runs a step and reports its failure with one interrupt error code.
+async function step<T>(code: InterruptCode, operation: () => T | Promise<T>) {
+  try {
+    return await operation();
+  } catch (error) {
+    if (error instanceof InterruptFailure) throw error;
+    throw new InterruptFailure(
+      code,
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+}
+
+function interruptTimeout(value?: string) {
+  const timeout =
+    queueTimeout(value, "--interrupt-timeout-ms") ?? defaultInterruptTimeoutMs;
+  if (timeout > maxInterruptTimeoutMs)
+    throw new Error(
+      `--interrupt-timeout-ms must be at most ${maxInterruptTimeoutMs}.`,
+    );
+  return timeout;
+}
+
+function checkInterruptFlags(command: ControlCommand, values: ControlValues) {
+  if (
+    command === "send" &&
+    !values.interrupt &&
+    (values["discard-queued"] ||
+      values.force ||
+      values["interrupt-timeout-ms"] !== undefined)
+  )
+    throw new Error(
+      "--discard-queued, --force and --interrupt-timeout-ms require --interrupt.",
+    );
+}
+
+// The actor comes from the environment. --dispatcher only selects the scope.
+function interruptActor(values: ControlValues): InterruptActor {
+  let caller: ResolvedCaller | undefined;
+  try {
+    caller = resolveCaller(process.env, values);
+  } catch {
+    caller = undefined;
+  }
+  const dispatcher = currentDispatcher(undefined, caller);
+  return {
+    dispatcher,
+    ...(caller && {
+      caller: { host: caller.host, conversationId: caller.conversationId },
+    }),
+  };
+}
+
+function checkInterruptOwner(
+  session: SessionRecord,
+  actor: InterruptActor,
+  force: boolean,
+) {
+  if (session.dispatcher !== null && session.dispatcher === actor.dispatcher)
+    return;
+  if (!force)
+    throw new InterruptFailure(
+      "not_owner",
+      session.dispatcher === null
+        ? `Session ${session.id} has no owning dispatcher. Use --force to interrupt.`
+        : `Session ${session.id} belongs to dispatcher ${session.dispatcher}. Use --force to interrupt.`,
+    );
+  if (actor.dispatcher === null)
+    throw new InterruptFailure(
+      "not_owner",
+      "Could not identify the interrupting dispatcher. Set TAUBE_DISPATCHER or run the command from a detected caller.",
+    );
+}
+
+function checkInterruptTarget(
+  session: SessionRecord,
+  selectors: ControlSelectors,
+) {
+  if (session.status === "queued")
+    throw new InterruptFailure("not_running", queuedHint(session).message);
+  if (isTerminal(session.status))
+    throw new InterruptFailure(
+      "not_running",
+      terminalError(session, "send", selectors).message,
+    );
+}
+
+// A runner without an active channel may have finished meanwhile.
+async function unreachable(
+  session: SessionRecord,
+  selectors: ControlSelectors,
+  error: unknown,
+): Promise<never> {
+  const current = (await listSessions()).find((s) => s.id === session.id);
+  if (current) checkInterruptTarget(current, selectors);
+  if (error instanceof InterruptUnsupported)
+    throw new InterruptFailure("unsupported", error.message);
+  if (error instanceof SessionChannelUnreachable)
+    throw new InterruptFailure(
+      "unsupported",
+      `Session ${session.id} has no interrupt channel.`,
+    );
+  if (error instanceof FollowUpNotAccepted)
+    throw new InterruptFailure("not_running", error.message);
+  throw new InterruptFailure(
+    "outcome_unknown",
+    error instanceof InterruptOutcomeUnknown || error instanceof Error
+      ? error.message
+      : String(error),
+  );
+}
+
+async function interruptRequest(
+  session: SessionRecord,
+  selectors: ControlSelectors,
+  request: Parameters<typeof interruptSession>[1],
+) {
+  try {
+    return await interruptSession(session.id, request);
+  } catch (error) {
+    return unreachable(session, selectors, error);
+  }
+}
+
+async function runnerFailure(
+  session: SessionRecord,
+  selectors: ControlSelectors,
+  reply: Extract<InterruptReply, { status: "error" }> | undefined,
+): Promise<never> {
+  const code = reply?.code ?? "not_running";
+  if (code === "not_running") {
+    const current = (await listSessions()).find((s) => s.id === session.id);
+    if (current) checkInterruptTarget(current, selectors);
+  }
+  throw new InterruptFailure(
+    code,
+    reply?.message ?? `Session ${session.id} is not accepting interrupts.`,
+  );
+}
+
+async function printInterrupt(
+  session: SessionRecord,
+  selectors: ControlSelectors,
+  messageId: string,
+  reply: InterruptReply | undefined,
+) {
+  if (!reply || reply.status === "error")
+    return runnerFailure(session, selectors, reply);
+  const receipt = { sessionId: session.id, messageId, ...reply };
+  if (reply.status !== "forced_stop") {
+    console.log(JSON.stringify(receipt));
+    return 0;
+  }
+  console.log(
+    JSON.stringify({
+      ...receipt,
+      next: `taube sessions continue ${session.id}`,
+    }),
+  );
+  return 2;
+}
+
+async function interruptTarget(
+  values: ControlValues,
+  selectors: ControlSelectors,
+) {
+  await step("usage", () => {
+    const { id, positionals, aliases, requestId } = selectors;
+    if (
+      positionals.length + aliases.length + Number(requestId !== undefined) !==
+        1 ||
+      id?.trim() === ""
+    )
+      throw new Error(interruptUsage);
+    if (selectors.alias === undefined) {
+      rejectCallerOptions(values);
+      sessionScope(values);
+    }
+  });
+  return step("not_found", () => controlTarget("send", values, selectors));
+}
+
+async function sendInterrupt(
+  values: ControlValues,
+  selectors: ControlSelectors,
+) {
+  let sessionId: string | null = null;
+  try {
+    const { source, timeoutMs } = await step("usage", () => ({
+      source: promptSource(values.prompt, values["prompt-file"]),
+      timeoutMs: interruptTimeout(
+        values["interrupt-timeout-ms"] as string | undefined,
+      ),
+    }));
+    const session = await interruptTarget(values, selectors);
+    sessionId = session.id;
+    checkInterruptTarget(session, selectors);
+    const actor = interruptActor(values);
+    checkInterruptOwner(session, actor, !!values.force);
+    const text = await step("usage", () => readPrompt(source));
+    const { messageId, reply } = await interruptRequest(session, selectors, {
+      text,
+      discardQueued: !!values["discard-queued"],
+      timeoutMs,
+      actor,
+    });
+    return await printInterrupt(session, selectors, messageId, reply);
+  } catch (error) {
+    const failure =
+      error instanceof InterruptFailure
+        ? error
+        : new InterruptFailure("outcome_unknown", String(error));
+    console.log(
+      JSON.stringify({
+        sessionId,
+        status: "error",
+        code: failure.code,
+        message: failure.message,
+      }),
+    );
+    console.error(`taube: ${failure.message}`);
+    return 1;
+  }
+}
+
 async function controlSession(
   command: ControlCommand,
   args: string[],
@@ -931,6 +1197,9 @@ async function controlSession(
     aliases,
     alias: aliases[0],
   };
+  if (command === "send" && values.interrupt)
+    return sendInterrupt(values, selectors);
+  checkInterruptFlags(command, values);
   checkNoPrompt(command, values);
   if (typeof values.group === "string")
     return stopGroup(values.group, values, selectors);
@@ -1080,6 +1349,7 @@ function parseWaitArgs(args: string[]) {
       group: { type: "string" },
       any: { type: "boolean" },
       exact: { type: "boolean" },
+      "exact-turn": { type: "string" },
       "result-file": { type: "string" },
       "result-dir": { type: "string" },
       "include-result": { type: "boolean" },
@@ -1130,12 +1400,60 @@ async function aliasIds(
   return (await resolveAliases(aliases, values)).map(({ id }) => id);
 }
 
+function exactTurnNumber(values: WaitValues, positionals: string[]) {
+  const value = values["exact-turn"] ?? "";
+  if (
+    positionals.length !== 1 ||
+    !positionals[0].trim() ||
+    values.alias?.length ||
+    values["request-id"]?.length ||
+    values.group !== undefined ||
+    values.any ||
+    values["result-file"] !== undefined ||
+    values["result-dir"] !== undefined ||
+    values["include-response"] ||
+    values["include-final-response"]
+  )
+    throw new Error(
+      "Usage: taube sessions wait ID --exact-turn N [--include-result] [--timeout-ms MS]",
+    );
+  const number = /^\d+$/.test(value) ? Number(value) : Number.NaN;
+  if (!Number.isSafeInteger(number) || number < 1)
+    throw new Error("--exact-turn must be a positive integer.");
+  return number;
+}
+
+async function waitExactTurn(values: WaitValues, positionals: string[]) {
+  const number = exactTurnNumber(values, positionals);
+  const { dispatcher, matchesCaller } = readScope(values);
+  const session = await resolveSession(
+    dispatcher,
+    positionals[0],
+    undefined,
+    matchesCaller,
+    values,
+  );
+  const { waitForExactTurn } = await import("./sessions-wait.ts");
+  const result = await waitForExactTurn(session, number, {
+    timeout: values["timeout-ms"],
+    includeResult: values["include-result"],
+  });
+  console.log(JSON.stringify(result));
+  return 0;
+}
+
 async function waitSessions(args: string[], help: string) {
   const { values, positionals } = parseWaitArgs(args);
   if (values.help) {
     console.log(help);
     return 0;
   }
+  if (values["exact-turn"] !== undefined)
+    return waitExactTurn(values, positionals);
+  return waitSelected(values, positionals);
+}
+
+async function waitSelected(values: WaitValues, positionals: string[]) {
   checkResultFlags(values);
   const { waitForSessions, waitForGroup } = await import("./sessions-wait.ts");
   const aliases = values.alias ?? [];
@@ -1397,16 +1715,52 @@ async function sessionPermission(list: boolean, args: string[], help: string) {
   if (typeof values.group === "string")
     return listGroupPermissions(values.group, scope);
   if (list) return listPermissions(id, scope);
-  const result = await channel.permissionCommand(
-    id,
-    caller,
-    dispatcher,
-    values.option
-      ? { action: "select", requestId, optionId: values.option[0] }
-      : { action: "cancel", requestId },
+  try {
+    const result = await channel.permissionCommand(
+      id,
+      caller,
+      dispatcher,
+      values.option
+        ? { action: "select", requestId, optionId: values.option[0] }
+        : { action: "cancel", requestId },
+    );
+    console.log(JSON.stringify(result));
+    return 0;
+  } catch (error) {
+    if (!(await staleAnswer(error, id, requestId, scope))) throw error;
+    console.log(JSON.stringify({ error: "stale" }));
+    console.error(`taube: ${new channel.PermissionStale(requestId).message}`);
+    return 1;
+  }
+}
+
+// A request that an interrupt cancelled stays stale after its broker closed.
+async function staleAnswer(
+  error: unknown,
+  id: string,
+  requestId: string,
+  { caller, dispatcher, channel }: PermissionScope,
+) {
+  if (error instanceof channel.PermissionStale) return true;
+  if (
+    !(
+      error instanceof channel.PermissionChannelUnavailable ||
+      error instanceof channel.PermissionWorkerGone ||
+      error instanceof channel.PermissionRequestUnknown
+    )
+  )
+    return false;
+  const session = (await listSessions().catch(() => [])).find(
+    (entry) =>
+      entry.id === id &&
+      entry.dispatcher === dispatcher &&
+      entry.caller?.host === caller.host &&
+      entry.caller.conversationId === caller.conversationId,
   );
-  console.log(JSON.stringify(result));
-  return 0;
+  if (!session) return false;
+  const { readPermission } = await import("./turn-history.ts");
+  const event = await readPermission(session, requestId).catch(() => undefined);
+  return event?.decidedBy === "interrupt";
 }
 
 function sessionLine(session: SessionRecord, time: string) {

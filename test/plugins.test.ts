@@ -208,7 +208,7 @@ test("CLI guide lists the permission values and reachable decisions", () => {
     "The `outcome` values are `pending`, `selected`, `denied`, `expired` and `cancelled`.",
   );
   expect(cli).toContain(
-    "The `decidedBy` values are `caller`, `deny`, `expiry`, `allowance`, `adapter`, `runner` and null.",
+    "The `decidedBy` values are `caller`, `deny`, `expiry`, `allowance`, `adapter`, `runner`, `interrupt` and null.",
   );
   expect(cli).toContain("unknown values as opaque strings");
   const table = cli
@@ -233,6 +233,7 @@ test("CLI guide lists the permission values and reachable decisions", () => {
     "cancelled caller null",
     "cancelled adapter null",
     "cancelled runner null",
+    "cancelled interrupt null",
   ]);
 });
 

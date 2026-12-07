@@ -63,6 +63,15 @@ export type Selection = {
 
 type ContextWindow = { used: number; size: number };
 
+export type InterruptOutcome = "redirected" | "forced_stop";
+export type InterruptEntry = {
+  turn: number;
+  messageId: string;
+  dispatcher: string | null;
+  at: string;
+  outcome: InterruptOutcome;
+};
+
 export function initialSelection({
   model = null,
   effort = null,
@@ -99,6 +108,8 @@ export interface SessionRecord
   permissionPending?: true;
   acpSessionId: string | null;
   dispatchDefaults?: DispatchDefaults;
+  interruptNote?: boolean;
+  interrupted?: InterruptEntry[];
   sessionMode?: { requested: string | null; applied: string | null };
   warnings?: string[];
   selection: Selection;
@@ -397,6 +408,7 @@ export async function startSession(
     allowances = [],
     selection = initialSelection(),
     dispatchDefaults,
+    interruptNote = true,
     requestedMode,
     caller = unknownCaller,
     dispatcherCwd,
@@ -420,6 +432,7 @@ export async function startSession(
     allowances?: string[];
     selection?: Selection;
     dispatchDefaults?: DispatchDefaults;
+    interruptNote?: boolean;
     requestedMode?: string;
   } = {},
 ) {
@@ -454,6 +467,7 @@ export async function startSession(
     allowances,
     acpSessionId: null,
     dispatchDefaults,
+    interruptNote,
     sessionMode: { requested: requestedMode ?? null, applied: null },
     selection,
     target,
@@ -664,6 +678,15 @@ export async function startSession(
     },
     get warnings() {
       return session.warnings;
+    },
+    get interrupted() {
+      return session.interrupted;
+    },
+    recordInterrupt(entry: InterruptEntry) {
+      const interrupted = [...(session.interrupted ?? []), entry].sort(
+        (a, b) => a.turn - b.turn,
+      );
+      return update({ interrupted });
     },
     async resolveLatest(model: string | null) {
       if (!model)

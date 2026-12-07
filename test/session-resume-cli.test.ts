@@ -1735,6 +1735,47 @@ test("configured adapter advertising only session/resume handles a scoped follow
   ]);
 }, 15000);
 
+test("a follow-up keeps the source run's interruptNote, not the current config", async () => {
+  await mkdir(state);
+  const configure = (interruptNote: boolean) =>
+    writeFile(
+      join(state, "config.json"),
+      JSON.stringify({
+        agents: { lab: { argv: [process.execPath, peer, "resume-only"] } },
+        defaults: { interruptNote },
+      }),
+    );
+  const stored = async (id: string) =>
+    JSON.parse(await readFile(join(state, "sessions", `${id}.json`), "utf8"))
+      .session;
+  await configure(false);
+  const source = await json([
+    "dispatch",
+    "lab",
+    "--prompt",
+    "first",
+    "--output",
+    "json",
+  ]);
+  expect(source.dispatchDefaults).toMatchObject({
+    values: { interruptNote: false },
+    sources: { interruptNote: "defaults" },
+  });
+  expect((await stored(source.sessionId)).interruptNote).toBe(false);
+  await configure(true);
+  const next = await json([
+    "dispatch",
+    "--session",
+    source.sessionId,
+    "--prompt",
+    "follow-up",
+    "--output",
+    "json",
+  ]);
+  expect(next.dispatchDefaults.values.interruptNote).toBe(false);
+  expect((await stored(next.sessionId)).interruptNote).toBe(false);
+}, 15000);
+
 test.each(["--request-id", "--alias"])(
   "one wait collects two detached follow-ups by %s",
   async (selector) => {

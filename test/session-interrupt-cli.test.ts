@@ -1,0 +1,640 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import type { SessionRecord } from "../src/sessions.ts";
+import type { TestScenario } from "../src/test-acp.ts";
+import { detectedCallerEnv } from "./fixtures/caller-env.ts";
+import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
+
+const cli = resolve(import.meta.dir, "../src/cli.ts");
+const testAcp = resolve(import.meta.dir, "../src/taube-test-acp.ts");
+const node = Bun.which("node") ?? "node";
+const note =
+  "The previous step was interrupted. Check the current state before continuing.\n\n";
+const uuid = expect.stringMatching(
+  /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i,
+);
+const children: ReturnType<typeof Bun.spawn>[] = [];
+let home: string;
+let workspace: string;
+let state: string;
+
+beforeEach(async () => {
+  home = await realpath(await mkdtemp(join(tmpdir(), "taube-interrupt-")));
+  workspace = join(home, "workspace");
+  state = join(home, "state");
+  await mkdir(workspace);
+});
+
+afterEach(async () => {
+  for (const child of children)
+    if (child.exitCode === null && child.signalCode === null)
+      child.kill("SIGTERM");
+  await Promise.all(children.splice(0).map((child) => child.exited));
+  await rm(home, { recursive: true, force: true });
+});
+
+async function scenario(steps: TestScenario["steps"]) {
+  const path = join(home, "scenario.json");
+  await writeFile(path, JSON.stringify({ steps }));
+  await writeFile(
+    join(workspace, ".acpxrc.json"),
+    JSON.stringify({
+      agents: {
+        codex: { argv: [process.execPath, testAcp, "--scenario", path] },
+      },
+    }),
+  );
+}
+
+function start(args: string[], dispatcher = "lead") {
+  const child = Bun.spawn(
+    [node, "--disable-warning=ExperimentalWarning", cli, ...args],
+    {
+      cwd: workspace,
+      env: {
+        ...process.env,
+        ...detectedCallerEnv,
+        HOME: home,
+        LOSOFT_TAUBE_HOME: state,
+        TAUBE_DISPATCHER: dispatcher,
+        TAUBE_PROCESS_OWNER: undefined,
+      },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 60_000,
+      killSignal: "SIGKILL",
+    },
+  );
+  children.push(child);
+  const done = Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]).then(([status, out, err]) => ({ status, out, err }));
+  return { child, done };
+}
+
+function run(args: string[], dispatcher?: string) {
+  return start(args, dispatcher).done;
+}
+
+async function json(args: string[], dispatcher?: string) {
+  const result = await run(args, dispatcher);
+  expect(result.status, result.err).toBe(0);
+  return JSON.parse(result.out);
+}
+
+async function waitFor<T>(probe: () => Promise<T | undefined>, ms = 10_000) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = await probe().catch(() => undefined);
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new Error("Condition not reached.");
+    await Bun.sleep(25);
+  }
+}
+
+async function journal(id: string) {
+  const text = await readFile(join(state, "turns", `${id}.ndjson`), "utf8");
+  return text
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+}
+
+async function record(id: string): Promise<SessionRecord> {
+  return JSON.parse(
+    await readFile(join(state, "sessions", `${id}.json`), "utf8"),
+  ).session;
+}
+
+// Starts a foreground dispatch and returns once its first turn runs.
+async function dispatch(prompt: string, ...args: string[]) {
+  const running = start([
+    "dispatch",
+    "codex",
+    "--cwd",
+    workspace,
+    "--output",
+    "json",
+    "--prompt",
+    prompt,
+    ...args,
+  ]);
+  const id = await waitFor(async () => {
+    const sessions = await json(["sessions", "--all"]);
+    const id: string | undefined = sessions.sessions[0]?.id;
+    if (!id) return;
+    const entries = await journal(id);
+    return entries.some((entry) => entry.type === "start") ? id : undefined;
+  });
+  return { running, id };
+}
+
+function interrupt(id: string, prompt: string, ...args: string[]) {
+  return run([
+    "sessions",
+    "send",
+    id,
+    "--interrupt",
+    "--prompt",
+    prompt,
+    ...args,
+  ]);
+}
+
+test("an interrupt cancels the running turn and continues the same run with the new message", async () => {
+  await scenario([
+    { prompt: "work", text: "never", delayMs: 10_000 },
+    { prompt: `${note}new plan`, text: "new answer", delayMs: 1_500 },
+    { prompt: "afterwards", text: "queued answer" },
+  ]);
+  const { running, id } = await dispatch("work");
+  const watch = start(["sessions", "watch", "--id", id]);
+  const deltas = start(["sessions", "turns", id, "--watch", "--deltas"]);
+  const queued = await json(["sessions", "send", id, "--prompt", "afterwards"]);
+  const sent = await interrupt(id, "new plan");
+  expect(sent.status, sent.err).toBe(0);
+  const receipt = JSON.parse(sent.out);
+  expect(sent.out.trim().split("\n")).toHaveLength(1);
+  expect(receipt).toEqual({
+    sessionId: id,
+    messageId: uuid,
+    status: "delivered",
+    turn: 2,
+    interrupted: { turn: 1, at: expect.any(String) },
+    discarded: [],
+  });
+
+  // Foreground dispatch stays attached and reports the final run.
+  const finished = await running.done;
+  expect(finished.status).toBe(0);
+  expect(finished.err).toContain("taube: turn 1 interrupted by lead");
+  const result = JSON.parse(finished.out);
+  expect(result).toMatchObject({
+    sessionId: id,
+    status: "completed",
+    exitCode: 0,
+    finalResponse: "queued answer",
+    interrupted: [
+      {
+        turn: 1,
+        messageId: receipt.messageId,
+        dispatcher: "lead",
+        at: receipt.interrupted.at,
+        outcome: "redirected",
+      },
+    ],
+  });
+
+  const entries = await journal(id);
+  const ends = entries.filter((entry) => entry.type === "end");
+  expect(ends[0]).toMatchObject({
+    number: 1,
+    status: "interrupted",
+    stopReason: "cancelled",
+    interruptedBy: {
+      messageId: receipt.messageId,
+      dispatcher: "lead",
+      caller: { host: "grok", conversationId: "fixture" },
+      at: receipt.interrupted.at,
+      outcome: "redirected",
+    },
+  });
+  const starts = entries.filter((entry) => entry.type === "start");
+  expect(starts.map((entry) => [entry.number, entry.messageId])).toEqual([
+    [1, undefined],
+    [2, receipt.messageId],
+    [3, queued.messageId],
+  ]);
+  expect(starts[1].prompt).toBe(`${note}new plan`);
+
+  const turns = await json(["sessions", "turns", id]);
+  expect(turns.turns).toMatchObject([
+    {
+      number: 1,
+      status: "interrupted",
+      interruptedBy: { outcome: "redirected" },
+    },
+    { number: 2, messageId: receipt.messageId, status: "completed" },
+    { number: 3, messageId: queued.messageId, status: "completed" },
+  ]);
+
+  const stream = (await deltas.done).out
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const end = stream.findIndex(
+    (delta) => delta.type === "turn_end" && delta.turn === 1,
+  );
+  expect(stream[end].interruptedBy).toMatchObject({
+    messageId: receipt.messageId,
+    outcome: "redirected",
+  });
+  expect(stream.slice(end + 1).find((d) => d.type === "turn")).toMatchObject({
+    turn: { number: 2, messageId: receipt.messageId },
+  });
+
+  const statuses = (await watch.done).out
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(
+    statuses.some(
+      (event) =>
+        event.type === "status" &&
+        event.session.status === "running" &&
+        event.session.interrupted?.[0]?.outcome === "redirected",
+    ),
+  ).toBe(true);
+
+  const waited = await json(["sessions", "wait", id, "--include-result"]);
+  expect(waited.sessions[0]).toMatchObject({
+    interrupted: [{ turn: 1, outcome: "redirected" }],
+    result: { turnNumber: 3, text: "queued answer" },
+  });
+  const first = await json([
+    "sessions",
+    "wait",
+    id,
+    "--exact-turn",
+    "1",
+    "--include-result",
+  ]);
+  expect(first.sessions[0]).toMatchObject({
+    id,
+    turnNumber: 1,
+    exactTurn: {
+      number: 1,
+      status: "interrupted",
+      stopReason: "cancelled",
+      interruptedBy: { messageId: receipt.messageId },
+    },
+    result: null,
+  });
+  const second = await json([
+    "sessions",
+    "wait",
+    id,
+    "--exact-turn",
+    "2",
+    "--include-result",
+  ]);
+  expect(second.sessions[0]).toMatchObject({
+    exactTurn: { number: 2, status: "completed", stopReason: "end_turn" },
+    result: { turnNumber: 2, text: "new answer" },
+  });
+  const impossible = await run(["sessions", "wait", id, "--exact-turn", "4"]);
+  expect(impossible.status).toBe(1);
+  expect(impossible.err).toContain(`Session ${id} has no turn 4.`);
+}, 60_000);
+
+test("--exact-turn returns when the awaited turn ends although the run continues", async () => {
+  await scenario([
+    { prompt: "work", text: "never", delayMs: 10_000 },
+    { prompt: `${note}next`, text: "slow answer", delayMs: 3_000 },
+  ]);
+  const { running, id } = await dispatch("work");
+  const waiting = start([
+    "sessions",
+    "wait",
+    id,
+    "--exact-turn",
+    "1",
+    "--include-result",
+  ]);
+  expect((await interrupt(id, "next")).status).toBe(0);
+  const waited = await waiting.done;
+  expect(waited.status, waited.err).toBe(0);
+  const [entry] = JSON.parse(waited.out).sessions;
+  expect(entry).toMatchObject({
+    status: "running",
+    exactTurn: { number: 1, status: "interrupted" },
+    result: null,
+  });
+  expect((await running.done).status).toBe(0);
+}, 60_000);
+
+test("--discard-queued drops the backlog, --force admits another dispatcher and the configured note is off", async () => {
+  await scenario([
+    { prompt: "work", text: "never", delayMs: 10_000, onCancel: "error" },
+    { prompt: "redirect", text: "redirected" },
+  ]);
+  const set = await run(["config", "set", "defaults.interruptNote", "false"]);
+  expect(set.status, set.err).toBe(0);
+  const { running, id } = await dispatch("work");
+  expect((await record(id)).interruptNote).toBe(false);
+  const backlog = await json(["sessions", "send", id, "--prompt", "old"]);
+
+  const foreign = await run(
+    [
+      "sessions",
+      "send",
+      id,
+      "--dispatcher",
+      "lead",
+      "--interrupt",
+      "--prompt",
+      "redirect",
+    ],
+    "other",
+  );
+  expect(foreign.status).toBe(1);
+  expect(JSON.parse(foreign.out)).toEqual({
+    sessionId: id,
+    status: "error",
+    code: "not_owner",
+    message: `Session ${id} belongs to dispatcher lead. Use --force to interrupt.`,
+  });
+  expect(foreign.err).toBe(
+    `taube: Session ${id} belongs to dispatcher lead. Use --force to interrupt.\n`,
+  );
+
+  // The -32800 reply to Taube's own cancel counts as a cancelled turn.
+  const forced = await run(
+    [
+      "sessions",
+      "send",
+      id,
+      "--dispatcher",
+      "lead",
+      "--interrupt",
+      "--force",
+      "--discard-queued",
+      "--prompt",
+      "redirect",
+    ],
+    "other",
+  );
+  expect(forced.status, forced.err).toBe(0);
+  const receipt = JSON.parse(forced.out);
+  expect(receipt).toMatchObject({
+    status: "delivered",
+    turn: 2,
+    discarded: [backlog.messageId],
+  });
+  const finished = await running.done;
+  expect(finished.status).toBe(0);
+  expect(finished.err).toContain("taube: turn 1 interrupted by other");
+  const turns = await json(["sessions", "turns", id]);
+  expect(turns.turns[0].interruptedBy).toMatchObject({
+    dispatcher: "other",
+    outcome: "redirected",
+  });
+  expect(turns.turns[1].prompt).toBe("redirect");
+  expect(turns.messages).toEqual([
+    expect.objectContaining({
+      messageId: backlog.messageId,
+      status: "discarded",
+      reason: "interrupt",
+      turnNumber: null,
+    }),
+    expect.objectContaining({
+      messageId: receipt.messageId,
+      status: "delivered",
+      turnNumber: 2,
+    }),
+  ]);
+}, 60_000);
+
+test("an interrupt cancels pending permissions once without failing the run, and late answers are stale", async () => {
+  await scenario([
+    { prompt: "work", text: "never", permission: true },
+    { prompt: `${note}go on`, text: "allowed", permission: true },
+  ]);
+  const { running, id } = await dispatch("work", "--permission-mode", "caller");
+  const pending = async () => {
+    const listed = await json(["sessions", "permissions", id]);
+    return listed.requests[0]?.requestId as string | undefined;
+  };
+  const first = await waitFor(pending);
+  const sent = await interrupt(id, "go on");
+  expect(JSON.parse(sent.out)).toMatchObject({ status: "delivered", turn: 2 });
+
+  const answer = (requestId: string) =>
+    run(["sessions", "permission", id, requestId, "--option", "allow"]);
+  const live = await answer(first);
+  expect(live.status).toBe(1);
+  expect(JSON.parse(live.out)).toEqual({ error: "stale" });
+  expect(live.err).toBe(
+    `taube: Permission request ${first} was cancelled by an interrupt (stale).\n`,
+  );
+
+  // The broker still serves the replacement turn.
+  const second = await waitFor(async () => {
+    const id = await pending();
+    return id === first ? undefined : id;
+  });
+  expect((await answer(second)).status).toBe(0);
+  const finished = await running.done;
+  expect(finished.status, finished.err).toBe(0);
+  expect(JSON.parse(finished.out)).toMatchObject({
+    status: "completed",
+    finalResponse: "allowed",
+  });
+
+  const decisions = (await journal(id)).filter(
+    (entry) => entry.type === "permission" && entry.requestId === first,
+  );
+  expect(decisions.filter((entry) => entry.decidedBy === "interrupt")).toEqual([
+    expect.objectContaining({ outcome: "cancelled", decidedBy: "interrupt" }),
+  ]);
+  const closed = await answer(first);
+  expect(closed.status).toBe(1);
+  expect(JSON.parse(closed.out)).toEqual({ error: "stale" });
+}, 60_000);
+
+test("a turn that ignores its cancel is stopped after the grace period", async () => {
+  await scenario([
+    { prompt: "work", text: "late", delayMs: 10_000, onCancel: "ignore" },
+  ]);
+  const { running, id } = await dispatch("work");
+  const queued = await json(["sessions", "send", id, "--prompt", "later"]);
+  const first = start([
+    "sessions",
+    "send",
+    id,
+    "--interrupt",
+    "--interrupt-timeout-ms",
+    "1500",
+    "--prompt",
+    "redirect",
+  ]);
+  await Bun.sleep(400);
+  const second = await interrupt(id, "again");
+  expect(second.status).toBe(1);
+  expect(JSON.parse(second.out)).toMatchObject({
+    sessionId: id,
+    status: "error",
+    code: "interrupt_pending",
+  });
+
+  const forced = await first.done;
+  expect(forced.status, forced.err).toBe(2);
+  const receipt = JSON.parse(forced.out);
+  expect(receipt).toEqual({
+    sessionId: id,
+    messageId: uuid,
+    status: "forced_stop",
+    interrupted: { turn: 1, at: expect.any(String) },
+    next: `taube sessions continue ${id}`,
+  });
+  // The journal and the terminal record are final before the receipt.
+  expect(await record(id)).toMatchObject({
+    status: "interrupted",
+    failure: { code: "interrupt_timeout" },
+    interrupted: [{ turn: 1, outcome: "forced_stop" }],
+  });
+  const entries = await journal(id);
+  expect(entries.find((entry) => entry.type === "end")).toMatchObject({
+    number: 1,
+    status: "interrupted",
+    stopReason: null,
+    interruptedBy: { messageId: receipt.messageId, outcome: "forced_stop" },
+  });
+  const discarded = entries.filter((entry) => entry.type === "discarded");
+  expect(discarded).toEqual(
+    expect.arrayContaining([
+      {
+        type: "discarded",
+        messageId: receipt.messageId,
+        reason: "forced_stop",
+      },
+      { type: "discarded", messageId: queued.messageId, reason: "forced_stop" },
+    ]),
+  );
+  expect((await running.done).status).toBe(130);
+}, 60_000);
+
+test("end_turn winning the race queues the message as an ordinary follow-up", async () => {
+  await scenario([
+    { prompt: "work", text: "finished", delayMs: 1_500, onCancel: "ignore" },
+    { prompt: "late", text: "follow-up" },
+  ]);
+  const { running, id } = await dispatch("work");
+  const sent = await interrupt(id, "late");
+  expect(sent.status, sent.err).toBe(0);
+  expect(JSON.parse(sent.out)).toEqual({
+    sessionId: id,
+    messageId: uuid,
+    status: "queued",
+    interrupted: null,
+  });
+  expect((await running.done).status).toBe(0);
+  const turns = await json(["sessions", "turns", id]);
+  expect(turns.turns).toMatchObject([
+    { number: 1, status: "completed" },
+    { number: 2, prompt: "late", messageId: JSON.parse(sent.out).messageId },
+  ]);
+  expect(turns.turns[0].interruptedBy).toBeUndefined();
+}, 60_000);
+
+test("another terminal outcome wins and the replacement is discarded", async () => {
+  await scenario([
+    {
+      prompt: "work",
+      error: { code: -32603, message: "boom" },
+      delayMs: 1_500,
+      onCancel: "ignore",
+    },
+  ]);
+  const { running, id } = await dispatch("work");
+  const sent = await interrupt(id, "redirect");
+  expect(sent.status).toBe(1);
+  const reply = JSON.parse(sent.out);
+  expect(reply).toMatchObject({
+    sessionId: id,
+    status: "error",
+    code: "not_running",
+  });
+  expect(reply.message).toContain(`Session ${id} is failed.`);
+  expect((await running.done).status).toBe(1);
+  expect((await record(id)).status).toBe("failed");
+  const discarded = (await journal(id)).filter(
+    (entry) => entry.type === "discarded",
+  );
+  expect(discarded).toEqual([
+    { type: "discarded", messageId: uuid, reason: "interrupt" },
+  ]);
+}, 60_000);
+
+test("interrupt usage, selection and state errors are one JSON line", async () => {
+  await scenario([{ prompt: "work", text: "done" }]);
+  const plain = await run(["sessions", "send", "x", "--discard-queued"]);
+  expect(plain).toMatchObject({ status: 1, out: "" });
+  expect(plain.err).toContain(
+    "--discard-queued, --force and --interrupt-timeout-ms require --interrupt.",
+  );
+  const timeout = await run([
+    "sessions",
+    "send",
+    "x",
+    "--interrupt",
+    "--interrupt-timeout-ms",
+    "0",
+  ]);
+  expect(timeout.status).toBe(1);
+  expect(JSON.parse(timeout.out)).toEqual({
+    sessionId: null,
+    status: "error",
+    code: "usage",
+    message: "--interrupt-timeout-ms must be a positive integer.",
+  });
+  const missing = await interrupt("missing", "x");
+  expect(JSON.parse(missing.out)).toMatchObject({
+    sessionId: null,
+    code: "not_found",
+  });
+
+  const done = await run([
+    "dispatch",
+    "codex",
+    "--cwd",
+    workspace,
+    "--output",
+    "json",
+    "--prompt",
+    "work",
+  ]);
+  const { sessionId } = JSON.parse(done.out);
+  const ended = await interrupt(sessionId, "x");
+  expect(ended.status).toBe(1);
+  const reply = JSON.parse(ended.out);
+  expect(reply).toMatchObject({ sessionId, code: "not_running" });
+  expect(reply.message).toContain(`Session ${sessionId} is completed.`);
+  expect(reply.message).toContain("Next: taube sessions resume");
+
+  const usage = await run([
+    "sessions",
+    "wait",
+    sessionId,
+    "x",
+    "--exact-turn",
+    "1",
+  ]);
+  expect(usage.status).toBe(1);
+  expect(usage.err).toContain("Usage: taube sessions wait ID --exact-turn N");
+  const exact = await json([
+    "sessions",
+    "wait",
+    sessionId,
+    "--exact-turn",
+    "1",
+  ]);
+  expect(exact.sessions[0]).toMatchObject({
+    exactTurn: { number: 1, status: "completed" },
+  });
+  expect(exact.sessions[0].result).toBeUndefined();
+}, 60_000);

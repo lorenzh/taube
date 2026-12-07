@@ -83,6 +83,14 @@ const flagHelp = {
   any: "  --any            Return as soon as any selected session finishes. Include all finished selections, pendingSessionIds for running and queued sessions and pendingRequestIds for requests awaiting registration.",
   exact:
     "  --exact            Wait for the resolved run without following continuations.",
+  "exact-turn":
+    "  --exact-turn N     Return when turn N of this run ends, also when an interrupt ended it. Implies --exact.",
+  interrupt:
+    "  --interrupt      Cancel the running turn and run this message next in the same run.",
+  "discard-queued":
+    "  --discard-queued  With --interrupt, discard the messages already queued.",
+  "interrupt-timeout-ms":
+    "  --interrupt-timeout-ms MS  Wait MS (default 10000) for the cancelled turn to end before a forced stop.",
   "queue-timeout-ms":
     "  --queue-timeout-ms MS  Limit the time a queued session waits for a slot.",
   "timeout-ms":
@@ -236,6 +244,7 @@ export const commandHelp: Record<string, HelpEntry> = {
   "sessions wait": {
     usage: [
       "  taube sessions wait --group NAME [--dispatcher ID] [--exact] [--any] [--timeout-ms MS]",
+      `  taube sessions wait ID --exact-turn N [--include-result] [--timeout-ms MS] ${readScopeUsage}`,
       `  taube sessions wait (ID ... [--request-id NAME ...] | --request-id NAME ...) [--alias NAME ...] ${readScopeUsage} ${waitOptionsUsage}`,
       `  taube sessions wait --alias NAME [--alias NAME ...] [--dispatcher ID | --mine | --all] ${fallbackUsage} ${waitOptionsUsage}`,
     ],
@@ -249,6 +258,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "caller-harness",
       "any",
       "exact",
+      "exact-turn",
       "timeout-ms",
       "include-result",
       "include-response",
@@ -258,6 +268,7 @@ export const commandHelp: Record<string, HelpEntry> = {
     ],
     prose: [
       "sessions wait prints a single JSON result after all selected sessions finish by default.",
+      "With --exact-turn N, the entry has exactTurn and result is null for an interrupted or failed turn.",
     ],
     wording: {
       alias:
@@ -312,16 +323,28 @@ export const commandHelp: Record<string, HelpEntry> = {
   "sessions send": {
     usage: [
       `  taube sessions send (ID | --request-id NAME | --alias NAME) [--prompt TEXT | --prompt-file FILE] [--dispatcher ID | --mine | --all] [${callerPair}]`,
+      `  taube sessions send (ID | --request-id NAME | --alias NAME) --interrupt [--prompt TEXT | --prompt-file FILE] [--discard-queued] [--force] [--interrupt-timeout-ms MS] [--dispatcher ID | --mine | --all] [${callerPair}]`,
     ],
     flags: [
       "request-id",
       "alias",
       "prompt",
       "prompt-file",
+      "interrupt",
+      "discard-queued",
+      "force",
+      "interrupt-timeout-ms",
       "dispatcher",
       "mine",
       "all",
       "caller-harness",
+    ],
+    wording: {
+      force:
+        "  --force          With --interrupt, interrupt a session that another dispatcher owns.",
+    },
+    prose: [
+      "sessions send queues the message behind the running turn. With --interrupt, it cancels the running turn and starts the message as the next turn of the same run. Every --interrupt result is one JSON line. A forced stop after the grace period exits 2.",
     ],
   },
   "sessions resume": {

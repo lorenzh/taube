@@ -11,6 +11,7 @@ export type Settings = {
   model?: string;
   effort?: string;
   mode?: string;
+  interruptNote?: boolean;
 };
 export type Defaults = Settings & { targets?: Record<string, Settings> };
 export type Config = Record<string, unknown> & { defaults?: Defaults };
@@ -36,12 +37,14 @@ type Kind =
   | "output"
   | "string"
   | "limits"
-  | "integer";
+  | "integer"
+  | "boolean";
 function childKind(parent: Kind, key: string): Kind | undefined {
   if (parent === "limits") return "integer";
   if (parent === "targets") return "overrides";
   if (parent !== "settings" && parent !== "overrides") return;
   if (["permissionMode", "allow", "output"].includes(key)) return key as Kind;
+  if (key === "interruptNote") return "boolean";
   if (parent === "settings" && key === "targets") return "targets";
   if (parent === "overrides" && ["model", "effort", "mode"].includes(key))
     return "string";
@@ -76,30 +79,19 @@ function validAllow(value: unknown) {
   }
   return true;
 }
+const scalars: Partial<Record<Kind, (value: unknown) => boolean>> = {
+  allow: validAllow,
+  integer: (value) =>
+    typeof value === "number" && Number.isSafeInteger(value) && value > 0,
+  string: (value) => typeof value === "string" && !!value.trim(),
+  output: (value) => value === "text" || value === "json",
+  permissionMode: (value) => value === "deny" || value === "caller",
+  boolean: (value) => typeof value === "boolean",
+};
 export function validateValue(kind: Kind, value: unknown, path: string) {
-  switch (kind) {
-    case "settings":
-    case "targets":
-    case "overrides":
-    case "limits":
-      return validateObject(kind, value, path);
-    case "allow":
-      if (validAllow(value)) return;
-      break;
-    case "integer":
-      if (typeof value === "number" && Number.isSafeInteger(value) && value > 0)
-        return;
-      break;
-    case "string":
-      if (typeof value === "string" && value.trim()) return;
-      break;
-    case "output":
-      if (value === "text" || value === "json") return;
-      break;
-    case "permissionMode":
-      if (value === "deny" || value === "caller") return;
-      break;
-  }
+  if (["settings", "targets", "overrides", "limits"].includes(kind))
+    return validateObject(kind, value, path);
+  if (scalars[kind]?.(value)) return;
   throw new ConfigError(path, `invalid ${kind} value`);
 }
 export const configPath = () => join(taubeHome(), "config.json");
@@ -146,6 +138,7 @@ export function effectiveDefaults(
     model: null as string | null,
     effort: null as string | null,
     mode: null as string | null,
+    interruptNote: true,
   };
   const sources: Record<Exclude<keyof Settings, "allow">, Source> & {
     allow: Source[];
@@ -155,6 +148,7 @@ export function effectiveDefaults(
     model: "builtin",
     effort: "builtin",
     mode: "builtin",
+    interruptNote: "builtin",
     allow: [],
   };
   for (const [source, settings] of layers) {
@@ -164,6 +158,7 @@ export function effectiveDefaults(
       "model",
       "effort",
       "mode",
+      "interruptNote",
     ] as const) {
       if (settings[key] === undefined) continue;
       Object.assign(values, { [key]: settings[key] });
@@ -180,7 +175,7 @@ export function effectiveDefaults(
 }
 export type DispatchDefaults = ReturnType<typeof effectiveDefaults>;
 export function resolvedOptions(dispatchDefaults: DispatchDefaults) {
-  const { model, effort, mode, allow, output, permissionMode } =
+  const { model, effort, mode, allow, output, permissionMode, interruptNote } =
     dispatchDefaults.values;
   return {
     dispatchDefaults,
@@ -190,5 +185,6 @@ export function resolvedOptions(dispatchDefaults: DispatchDefaults) {
     allowances: allow,
     output,
     permissionMode,
+    interruptNote,
   };
 }
