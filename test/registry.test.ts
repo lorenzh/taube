@@ -39,6 +39,7 @@ import {
 } from "../src/sessions.ts";
 import { findTarget, surfaces } from "../src/targets.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
+import { unpackCli } from "./fixtures/packed-cli.ts";
 import {
   loopbackListenDenied,
   scaled,
@@ -113,6 +114,41 @@ afterEach(async () => {
   }
   await rm(dir, { recursive: true, force: true });
 });
+
+test("packed Node bin lists bundled surfaces offline", async () => {
+  delete process.env.TAUBE_REGISTRY_FILE;
+  const bin = await unpackCli(dir);
+  const result = Bun.spawnSync([node, bin, "surfaces"], {
+    cwd: dir,
+    env: { ...process.env },
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(JSON.parse(result.stdout.toString()).targets).toContainEqual(
+    expect.objectContaining({ id: "codex", registryId: "codex-acp" }),
+  );
+});
+
+test.skipIf(process.platform === "win32")(
+  "packed Node bin installs an npm distribution by its bundled alias offline",
+  async () => {
+    delete process.env.TAUBE_REGISTRY_FILE;
+    const bin = await unpackCli(dir);
+    const calls = await stubNpm();
+    const result = Bun.spawnSync([node, bin, "install", "codex", "npx"], {
+      cwd: dir,
+      env: { ...process.env },
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    const codex = snapshot.agents.find((entry) => entry.id === "codex-acp");
+    if (!codex) throw new Error("Missing Codex snapshot");
+    expect(JSON.parse(result.stdout.toString())).toEqual({
+      id: codex.id,
+      version: codex.version,
+      distribution: "npx",
+    });
+    expect(await calls()).toEqual([pinnedPackage(codex, "npx").spec]);
+  },
+);
 
 test("missing and malformed registry preserve manual resolution; stale offline cache remains available", async () => {
   for (const text of [
