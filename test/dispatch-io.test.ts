@@ -154,6 +154,7 @@ test("dispatch --output json preserves stdin and returns the raw text and both s
   expect(assistant.dispatcher).toEqual(expect.any(String));
   expect(assistant.sessionId).toEqual(expect.any(String));
   expect(envelope).toEqual({
+    reportedModelSource: "unavailable",
     target: "codex",
     sessionId: assistant.dispatcher,
     acpSessionId: assistant.sessionId,
@@ -201,6 +202,7 @@ test("dispatch --output json reports runtime failures and preserves partial assi
     finishedAt: expect.any(String),
     timing: expect.any(Object),
     status: "interrupted",
+    reportedModelSource: "unavailable",
     exitCode: 130,
     text: "partial",
     error: expect.stringMatching(/cancel/i),
@@ -228,6 +230,7 @@ test("dispatch --output json reports runtime failures and preserves partial assi
         confirmed: { model: null, effort: null },
       },
       status: "failed",
+      reportedModelSource: "unavailable",
       exitCode: 1,
       text: "",
       error: expect.stringMatching(message),
@@ -721,45 +724,55 @@ test.each([
   15000,
 );
 
-test("namespaced usage identifies the concrete model from any target", async () => {
-  await writeFile(
-    join(workspace, ".acpxrc.json"),
-    JSON.stringify({
-      agents: {
-        claude: { argv: [process.execPath, peer, "claude"] },
-        codex: { argv: [process.execPath, peer, "codex"] },
-      },
-    }),
-  );
-  for (const [target, prompt, expected] of [
-    ["claude", "observed model", "concrete-1"],
-    ["claude", "mixed models", undefined],
-    ["codex", "observed model", "concrete-1"],
-  ] as const) {
+test.each([
+  ["observed model", "adapter", 0],
+  ["mixed models", "ambiguous", 0],
+  ["turn usage only", "unavailable", 0],
+  ["reject after usage", "adapter", 1],
+] as const)(
+  "dispatch, list and wait retain evidence for %s",
+  async (prompt, source, status) => {
     const run = await result(
       await startCli([
-        "dispatch",
-        target,
-        "--output",
-        "json",
+        ...jsonDispatch,
+        "--model",
+        "standard",
         "--prompt",
         prompt,
       ]),
     );
-    expect(run.status).toBe(0);
+    expect(run.status).toBe(status);
     const reply = JSON.parse(run.out);
-    expect(reply.selection.confirmed.model).toBe("standard");
-    expect(reply.reportedModel).toBe(expected);
-    const history = await result(
-      await startCli(["sessions", "turns", reply.sessionId, "--all"]),
-    );
-    expect(JSON.parse(history.out).turns[0].reportedModel).toBe(expected);
+    const listed = await result(await startCli(["sessions", "list", "--all"]));
     const waited = await result(
       await startCli(["sessions", "wait", reply.sessionId, "--all"]),
     );
-    expect(JSON.parse(waited.out).sessions[0].reportedModel).toBe(expected);
-  }
-}, 30_000);
+    const concrete = source === "adapter" ? "concrete-1" : undefined;
+    const stored = await Bun.file(
+      join(home, "state", "sessions", `${reply.sessionId}.json`),
+    ).json();
+    for (const record of [
+      stored.session,
+      reply,
+      JSON.parse(listed.out).sessions[0],
+      JSON.parse(waited.out).sessions[0],
+    ]) {
+      expect(record.selection.requested.model).toBe("standard");
+      expect(record.selection.confirmed.model).toBe("standard");
+      expect(record.reportedModelSource).toBe(source);
+      expect(record.reportedModel).toBe(concrete);
+      expect(record.reportedModels).toEqual(
+        source === "ambiguous"
+          ? Array.from({ length: 8 }, (_, n) => `concrete-${n + 1}`)
+          : undefined,
+      );
+    }
+    const history = await result(
+      await startCli(["sessions", "turns", reply.sessionId, "--all"]),
+    );
+    expect(JSON.parse(history.out).turns[0].reportedModel).toBe(concrete);
+  },
+);
 const modes = (value: string, offered = "acceptEdits") => ({
   configOptions: [
     {

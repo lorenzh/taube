@@ -1,0 +1,3 @@
+These JSON-RPC messages came from one local ACP prompt per adapter, “Reply with OK. Do not use any tools.” The filenames give the adapter and version. Each fixture contains the session/new response and usage_update notifications from session/prompt. The captures use a placeholder session ID and working directory. The Claude fixture omits the local agent catalog and retains the first usage update. Two later updates named the same model and included account or billing metadata.
+
+Grok finished the prompt without a usage_update. Its session/new result describes the selected model. Codex sent a usage_update without model metadata.

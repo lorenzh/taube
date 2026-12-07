@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { taubeHome } from "./home.ts";
 
+import { UsageModels } from "./reported-model.ts";
 import { rememberOmission, toolChange } from "./tool-scope.ts";
 import type { Observation, ToolEvent, TurnEvent } from "./turn-events.ts";
 
@@ -68,7 +69,7 @@ export async function openTurnJournal(id: string) {
   let closed = false;
   let stopReason: string | null = null;
   let finalResponse: string | undefined;
-  let reportedModel: string | undefined;
+  const usageModels = new UsageModels();
   let queued: Entry[] = [];
   let queuedChars = 0;
   let pending: Promise<void> | undefined;
@@ -142,10 +143,9 @@ export async function openTurnJournal(id: string) {
   function end(status: Status) {
     checkActive();
     active = false;
-    if (status !== "completed" || stopReason !== "end_turn") {
+    if (status !== "completed" || stopReason !== "end_turn")
       finalResponse = undefined;
-      reportedModel = undefined;
-    }
+
     return enqueue({
       type: "end",
       number,
@@ -153,13 +153,11 @@ export async function openTurnJournal(id: string) {
       status,
       stopReason,
       finalResponse,
-      reportedModel,
+      reportedModel: usageModels.report().reportedModel,
     });
   }
   return {
-    get reportedModel() {
-      return active ? undefined : reportedModel;
-    },
+    usageModels,
     get finalResponse() {
       return active ? undefined : finalResponse;
     },
@@ -193,7 +191,6 @@ export async function openTurnJournal(id: string) {
       calls.clear();
       omitted.clear();
       stopReason = null;
-      reportedModel = undefined;
       finalResponse = undefined;
       return enqueue({
         type: "start",
@@ -245,14 +242,9 @@ export async function openTurnJournal(id: string) {
       };
     },
     // Permission denial or a process failure can override a normal ACP stop.
-    setStopReason(
-      reason: string | null,
-      response: string | null = null,
-      model?: string,
-    ) {
+    setStopReason(reason: string | null, response: string | null = null) {
       checkActive();
       stopReason = reason;
-      reportedModel = model;
       finalResponse = response ?? undefined;
     },
     end,

@@ -90,6 +90,7 @@ export function printPreflightFailure(error: unknown) {
   console.log(
     JSON.stringify({
       sessionId: null,
+      reportedModelSource: "unavailable",
       status: "failed",
       exitCode: 1,
       error: error instanceof Error ? error.message : String(error),

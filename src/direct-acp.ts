@@ -325,13 +325,14 @@ export async function runDirectAcp(
         outcome = { status: "failed", exitCode: 1, error: message };
       else console.error(`taube: ${message}`);
     }
-    const reportedModel =
-      outcome.status === "completed" ? journal?.reportedModel : undefined;
+    const modelReport = journal?.usageModels.report() ?? {
+      reportedModelSource: "unavailable" as const,
+    };
     try {
       await record?.finish(outcome.status, outcome.exitCode, {
         error: outcome.error,
         failure: outcome.failure,
-        reportedModel,
+        ...modelReport,
         restoreFailed:
           (outcome.status !== "completed" && record.restoringSelection) ||
           undefined,
@@ -372,7 +373,7 @@ export async function runDirectAcp(
           ...record?.times,
           ...outcome,
           text: chunks.join(""),
-          reportedModel,
+          ...modelReport,
           finalResponse:
             outcome.status === "completed" ? journal?.finalResponse : undefined,
         }),
@@ -439,7 +440,6 @@ async function runAdapter(
   const earlyCompact = new Set<string>();
   let loadedOptions: SessionConfigOption[] | undefined;
   let capture: FinalResponseCapture | undefined;
-  const usageModels = new Set<string>();
   let configuration: ReturnType<typeof sessionConfiguration> | undefined;
   let finished = false;
   let saving: Promise<void> | undefined;
@@ -626,15 +626,7 @@ async function runAdapter(
         return;
       }
       if (update.sessionUpdate === "usage_update") {
-        // Claude reports the model that produced the usage separately from its selection alias.
-        const model = update._meta?.["_claude/model"];
-        if (
-          capture &&
-          typeof model === "string" &&
-          /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}$/u.test(model) &&
-          usageModels.size < 2
-        )
-          usageModels.add(model);
+        if (capture) journal.usageModels.observe(update._meta);
         const write = record.reportContextWindow(update);
         if (write) {
           saving = write;
@@ -942,7 +934,7 @@ async function runAdapter(
       for (;;) {
         if (acceptEdits) configuration.verifyAcceptEdits();
         const turnCapture = new FinalResponseCapture();
-        usageModels.clear();
+        journal.usageModels.clear();
         pendingPrompt = {
           text: prompt,
           messageId,
@@ -962,9 +954,6 @@ async function runAdapter(
         journal.setStopReason(
           typeof result?.stopReason === "string" ? result.stopReason : null,
           result?.stopReason === "end_turn" ? turnCapture.response() : null,
-          usageModels.size === 1
-            ? usageModels.values().next().value
-            : undefined,
         );
         if (
           result?.stopReason !== "end_turn" ||

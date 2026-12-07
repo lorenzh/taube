@@ -134,6 +134,23 @@ function entries(content: string) {
     .map((line) => JSON.parse(line));
 }
 
+test("interrupt after usage retains the active turn model", async () => {
+  const run = dispatch("hold after usage");
+  await waitForText("observed usage");
+  expect((await listSessions())[0]).not.toHaveProperty("reportedModelSource");
+  child?.kill("SIGINT");
+  const [code, out] = await run;
+  expect(code).toBe(130);
+  const report = {
+    reportedModelSource: "adapter",
+    reportedModel: "concrete-1",
+    status: "interrupted",
+  };
+  expect(JSON.parse(out)).toMatchObject(report);
+  expect((await listSessions())[0]).toMatchObject(report);
+  expect((await snapshot()).turns[0].reportedModel).toBe("concrete-1");
+});
+
 test.each(["ids", "cancel ids", "chunk ids"])(
   "history separates messages and preserves final selection (%s)",
   async (followUp) => {
@@ -162,7 +179,14 @@ test.each(["ids", "cancel ids", "chunk ids"])(
     const turns = (await snapshot()).turns;
     const first = "  α🌿1\n";
     const second = "  α🌿2\n";
+    expect(JSON.parse(out).reportedModelSource).toBe(
+      followUp === "chunk ids" ? "unavailable" : "adapter",
+    );
+    expect(JSON.parse(out).reportedModel).toBe(
+      followUp === "chunk ids" ? undefined : "model-2",
+    );
     expect(turns[0]).toMatchObject({
+      reportedModel: "model-1",
       response: `progress\n\n${first}\n\ntrailing commentary`,
       finalResponse: first,
     });

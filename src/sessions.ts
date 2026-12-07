@@ -26,6 +26,7 @@ import { taubeHome } from "./home.ts";
 import { linuxHostId, recordedLocalBoot } from "./linux-boot.ts";
 import type { DispatchFailure, PermissionMode } from "./permission.ts";
 
+import type { ModelReport } from "./reported-model.ts";
 import { leasePath, withSessionLock } from "./session-lease.ts";
 
 type FinishedStatus = "completed" | "failed" | "interrupted";
@@ -63,7 +64,9 @@ export type DispatchProvenance = DispatcherLocation & {
   caller: ResolvedCaller;
 };
 
-export interface SessionRecord extends Partial<DispatcherLocation> {
+export interface SessionRecord
+  extends Partial<DispatcherLocation>,
+    Partial<ModelReport> {
   caller?: Caller | (CallerIdentity & { source?: undefined }) | null;
   id: string;
   requestId?: string;
@@ -77,7 +80,6 @@ export interface SessionRecord extends Partial<DispatcherLocation> {
   selectionConfigIds?: SelectionConfigIds;
   restoreFailed?: true;
   contextWindow?: ContextWindow;
-  reportedModel?: string;
   target: string;
   targetId?: string;
   launcher?: SessionLauncher;
@@ -570,7 +572,7 @@ export async function startSession(
         ...details
       }: Pick<
         SessionRecord,
-        "reportedModel" | "failure" | "error" | "restoreFailed"
+        keyof ModelReport | "failure" | "error" | "restoreFailed"
       > = {},
     ) => {
       const message =
@@ -584,6 +586,7 @@ export async function startSession(
       return update({
         status,
         exitCode,
+        reportedModelSource: details.reportedModel ? "adapter" : "unavailable",
         ...details,
         error: message,
         permissionPending: undefined,
@@ -633,12 +636,21 @@ export async function deriveOrphan(
   return {
     ...session,
     status: "interrupted",
+    reportedModelSource: "unavailable",
     finishedAt,
     exitCode: 130,
     permissionPending: undefined,
     failure: { code: "owner_lost" },
     error: `Owner lost: no lease renewal since ${finishedAt}.`,
   };
+}
+
+function applyReadDefaults(session: SessionRecord) {
+  session.selection ??= initialSelection();
+  if (["completed", "failed", "interrupted"].includes(session.status))
+    session.reportedModelSource ??= session.reportedModel
+      ? "adapter"
+      : "unavailable";
 }
 
 export async function persistOrphan(
@@ -669,7 +681,7 @@ export async function persistOrphan(
       throw error;
     }
     if (record.session.id !== selectedId) return;
-    record.session.selection ??= initialSelection();
+    applyReadDefaults(record.session);
     const orphan = await deriveOrphan(record, forceLegacy && write);
     if (orphan && write) await save(path, { ...record, session: orphan });
     return orphan ?? record.session;
@@ -691,7 +703,7 @@ export async function readCurrentSession(
   let contents = await readFile(path, "utf8");
   while (true) {
     const record: StoredSession = JSON.parse(contents);
-    record.session.selection ??= initialSelection();
+    applyReadDefaults(record.session);
     const orphan = await deriveOrphan(record);
     if (!orphan) return record.session;
     if (typeof persist === "function" ? persist(record.session) : persist) {
