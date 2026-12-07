@@ -129,7 +129,7 @@ A step is identified by one key: `prompt` (agent step), `transform`, `repeat` or
 
 | Kind | Fields | Value |
 |---|---|---|
-| Agent | `prompt`, `agent`, `schema`, `continue`, `spread`, `minOk`, `model`, `effort`, `readOnly`, `timeout`. `agent` is required unless `continue` names another step. | The reply text, or the parsed JSON value when `schema` is set. With `spread`: see [Spread and join](#spread-and-join). |
+| Agent | `prompt`, `agent`, `schema`, `continue`, `spread`, `minOk`, `worktree`, `model`, `effort`, `readOnly`, `timeout`. `agent` is required unless `continue` names another step. | The reply text, or the parsed JSON value when `schema` is set. With `spread`: see [Spread and join](#spread-and-join). |
 | Transform | `transform` | The value of the expression. |
 | Loop | `repeat: { max, until, state }`, `steps` | `{ count, done, last, state }`. |
 | Sub-workflow | `workflow` | The sub-workflow's `output`. |
@@ -322,6 +322,24 @@ A step can only narrow: `"readOnly": true` runs that step in deny mode without a
 
 The engine passes the permission mode and the accept-edits setting of the step explicitly on every dispatch, also on a follow-up. A read-only step that continues an editing conversation therefore runs without edit rights, and an editing step that continues a read-only conversation gets them.
 
+### Working directories
+
+Steps that run one after another can share a directory: `impl` writes, `review` reads, `fix` writes on. Agents that write at the same time cannot: they overwrite each other's files, see half-written changes and run tests against a mix. In a run that is the elements of a spread, and outside it two runs in the same directory. Worktrees come from Taube's dispatch in its own git worktree (#152).
+
+| Setting | Effect |
+|---|---|
+| Default | Every step runs in `--cwd`. |
+| `workflow run --worktree` | The run gets its own worktree, `.worktrees/RUN` on the branch `taube/RUN`, from the `HEAD` of `--cwd`. Every step runs there; the caller's checkout stays untouched. The worktree stays after the run, and the result names its path and branch. Outside a git repository the run fails before the first step. |
+| `"worktree": true` on a spread step | Each element runs in its own worktree, `.worktrees/RUN.STEP.INDEX` on `taube/RUN.STEP.INDEX`. Needs `--worktree` on the run. |
+| `"worktree": "shared"` on a spread step | The elements share the run's directory. The author accepts parallel writes explicitly. |
+
+- **A spread that can write needs a decision.** When the run is given `--accept-edits` or caller mode and a spread step is not `readOnly`, `validate` and `run` reject it unless the step sets `worktree`. A read-only spread needs nothing. This is the rule of group dispatch (#158), where `--accept-edits` with several targets needs `--worktree` or `--shared-cwd`.
+- **Base of an element worktree.** A worktree starts from a commit, and the edits of earlier steps are not committed. Before a spread with `"worktree": true`, the engine therefore commits the state of the run worktree on the run branch (`taube: state before STEP`) and starts every element from that commit. This is why element worktrees need the run itself in a worktree: the engine never commits in the caller's checkout.
+- **Values.** Every element of `ok` and `errors` has `worktree: { path, branch }`. The engine does not merge. A later step does, for example an agent step in the run worktree that is told to merge `${$map(extract.ok, function($e) { $e.worktree.branch })}`, or the caller after the run.
+- **Conversations.** A step with `continue` runs in the directory of the conversation it continues, also inside an element worktree.
+- **Sub-workflows** run in the directory of their `workflow` step.
+- **Cleanup.** Worktrees are kept after the run, as in #152. `taube sessions prune` removes the worktrees of pruned runs that have no changes left; branches with commits stay.
+
 ### Failure
 
 | Event | Effect |
@@ -423,7 +441,7 @@ Every command is a subcommand of `taube workflow`. The names follow `taube sessi
 | Command | Purpose | Phase |
 |---|---|---|
 | `taube workflow validate (FILE \| NAME \| -) [--input NAME=VALUE ...] [--cwd DIR]` | Check a workflow and its inputs. Print the steps, targets, limits and the dispatch bound, or the problems. | 1 |
-| `taube workflow run (FILE \| NAME \| -) [--input NAME=VALUE ...] [--cwd DIR] [--accept-edits]` | Run a workflow. | 1 |
+| `taube workflow run (FILE \| NAME \| -) [--input NAME=VALUE ...] [--cwd DIR] [--accept-edits] [--worktree]` | Run a workflow. With `--worktree` in its own git worktree, see [Working directories](#working-directories). | 1 |
 | `taube workflow run ... --stub [FILE]` | Run without dispatches. | 1 |
 | `taube workflow status [RUN] [--values]` | Show one run from its journal, or list runs. | 1 |
 | `taube workflow stop RUN` | Stop a run and its dispatches. | 1 |
@@ -474,7 +492,7 @@ A run is a dispatcher, and its steps are its sessions. `taube sessions --dispatc
 
 ## Changes that Taube needs first
 
-The engine depends on four things that `taube dispatch` cannot do today.
+The engine depends on five things that `taube dispatch` cannot do today.
 
 | Change | Why |
 |---|---|
@@ -482,6 +500,7 @@ The engine depends on four things that `taube dispatch` cannot do today.
 | `promptDelivered: true \| false \| null` in the dispatch result | A fresh attempt is only safe when the agent never saw the prompt. |
 | A follow-up can switch accept-edits on or off | A follow-up cannot pass `--accept-edits` today. A fix round would lose the edit mode, and a read-only step that continues an editing conversation could not drop it. |
 | A way to dispatch to installed targets only | `dispatch` starts registry entries through npx or uvx. In the blind test, a step with an unknown agent name installed and started a real adapter. |
+| A dispatch in its own git worktree (#152) | Spread elements that write at the same time need separate directories. See [Working directories](#working-directories). |
 
 Until the codes exist, the engine treats every failure as permanent.
 
@@ -506,8 +525,8 @@ Most guards are stated where they apply: no host access from expressions, engine
 
 | Phase | Content | Done when |
 |---|---|---|
-| 0. Taube | The four changes in [Changes that Taube needs first](#changes-that-taube-needs-first) | Each has a test in the dispatch suite. |
-| 1. Safe core | Format schema, JSONata with variables and the reference check, worker evaluation, empty-value rules, agent steps with `schema`, `continue`, `readOnly`, `spread` with the new value, `transform`, `when`, loops without `state`, `define`, `$json`, `$chunk`, expression arrays, limits and fixed bounds, classified failures, lifecycle and signals, journal, result, `validate`, `run` with `--accept-edits` and `--stub`, `status`, `stop` | Every defect of the blind review and test has a test that fails on the prototype. A second blind test finds no defect of the same classes. |
+| 0. Taube | The five changes in [Changes that Taube needs first](#changes-that-taube-needs-first) | Each has a test in the dispatch suite. |
+| 1. Safe core | Format schema, JSONata with variables and the reference check, worker evaluation, empty-value rules, agent steps with `schema`, `continue`, `readOnly`, `spread` with the new value, `transform`, `when`, loops without `state`, `define`, `$json`, `$chunk`, expression arrays, limits and fixed bounds, classified failures, lifecycle and signals, journal, result, `validate`, `run` with `--accept-edits`, `--worktree` and `--stub`, worktrees per spread element and the rule for spreads that can write, `status`, `stop` | Every defect of the blind review and test has a test that fails on the prototype. A second blind test finds no defect of the same classes. |
 | 2. Authoring | Loop `state`, sub-workflows, named workflows, `workflow continue` of a failed run, `--detach`, `wait`, `permissions`, reference page, `taube-workflow` skill | An agent with only the reference solves the audit task and one task with loop state, each within two runs. The same measurement on Codex. |
 | 3. Operations | `workflow continue` of an interrupted run and of a killed engine, the `workflow` field in session records, monitor grouping, journal pruning | A killed run resumes without repeating a finished dispatch. |
 | Later | Spread over a block of steps, parallel scheduling of independent steps, a guarded shell step | Decided by measurements from phases 1 to 3. |
@@ -519,6 +538,7 @@ Phase 1 replaces the prototype's `src/workflow.ts`. The prototype is a throwaway
 | Decision | Alternative | Why not |
 |---|---|---|
 | Declarative JSON graph | A script, as in Claude's Workflow tool | A script cannot be checked or bounded before it runs, and its author here is an agent that may have read hostile text. |
+| A spread that can write needs `worktree`; the engine never merges | Shared directory by default, or an automatic merge | Parallel writers in one checkout break each other's files and tests. A merge can conflict, and resolving a conflict is the work of an agent or a person, so a later step or the caller does it. |
 | JSONata only | JavaScript in `node:vm` | Escaped in the review. A real isolate is a heavy dependency. |
 | JSONata only | Both languages | Two semantics for truthiness, absence and strings. The reference doubles. |
 | Step values as `$variables` | Step values as fields of the context, as in the prototype | A bare name inside a predicate or mapping resolves against the element. The example in draft 1 computed a wrong state and ended the loop after one round. References could not be checked. |
