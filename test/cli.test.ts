@@ -537,6 +537,125 @@ test("permission commands distinguish invalid sessions from missing channels", a
   }
 }, 15_000);
 
+async function findRunningSession(requestId: string) {
+  const { out } = await runCli(["sessions", "list", "--status", "running"]);
+  return JSON.parse(out).sessions.find(
+    (s: { requestId?: string }) => s.requestId === requestId,
+  )?.id as string | undefined;
+}
+
+async function pendingPermission(sessionId: string) {
+  const list = await runCli(["sessions", "permissions", sessionId]);
+  if (list.status !== 0) return undefined;
+  const [pending] = JSON.parse(list.out).requests;
+  return pending as { requestId: string } | undefined;
+}
+
+async function waitForPendingPermission(requestId: string) {
+  let sessionId: string | undefined;
+  let pending: { requestId: string } | undefined;
+  const deadline = Date.now() + 15_000;
+  while (!pending && Date.now() < deadline) {
+    sessionId ??= await findRunningSession(requestId);
+    if (sessionId) pending = await pendingPermission(sessionId);
+    if (!pending) await Bun.sleep(20);
+  }
+  if (!pending || !sessionId) throw new Error("Missing pending permission");
+  return { sessionId, pending };
+}
+
+async function expectRejectedPermissionAnswers(
+  sessionId: string,
+  decision: string[],
+) {
+  const [unknown, unoffered] = await Promise.all([
+    runCli([
+      "sessions",
+      "permission",
+      sessionId,
+      "40000000-0000-4000-8000-000000000002",
+      "--cancel",
+    ]),
+    runCli([...decision.slice(0, -1), "not-offered"]),
+  ]);
+  expect(unknown).toEqual({
+    status: 1,
+    out: "",
+    err: "taube: Permission request is unknown or has expired.\n",
+  });
+  expect(unoffered).toEqual({
+    status: 1,
+    out: "",
+    err: "taube: That option was not offered for this permission request.\n",
+  });
+}
+
+interface ForegroundJob {
+  child: ReturnType<typeof startCli>;
+  output: Promise<string>;
+  errors: Promise<string>;
+  sessionId: string;
+  decision: string[];
+}
+
+async function expectStoppedForeground(
+  { child, output, errors, sessionId, decision }: ForegroundJob,
+  result: Awaited<ReturnType<typeof runCli>>,
+) {
+  expect(JSON.parse(result.out)).toEqual({
+    sessionId,
+    status: "stopping",
+  });
+  expect(await child.exited, await errors).toBe(130);
+  const interrupted = { status: "interrupted", exitCode: 130 };
+  expect(JSON.parse(await output)).toMatchObject({
+    sessionId,
+    ...interrupted,
+    text: JSON.stringify({ outcome: "cancelled" }),
+  });
+  const waited = await runCli([
+    "sessions",
+    "wait",
+    sessionId,
+    "--timeout-ms",
+    "5000",
+  ]);
+  expect(waited.status, waited.err).toBe(0);
+  expect(JSON.parse(waited.out).sessions).toMatchObject([
+    { id: sessionId, ...interrupted },
+  ]);
+  expect((await runCli(decision)).status).toBe(1);
+}
+
+async function expectAllowedForeground({
+  child,
+  output,
+  errors,
+  sessionId,
+}: ForegroundJob) {
+  expect(await child.exited, await errors).toBe(0);
+  expect(JSON.parse(await output)).toMatchObject({
+    sessionId,
+    status: "completed",
+    text: JSON.stringify({ outcome: "selected", optionId: "allow_once" }),
+  });
+  const probe = ["sessions", "permissions", sessionId, "--report-finished"];
+  expect(await runCli(probe)).toEqual({
+    status: 0,
+    out: '{"finished":true}\n',
+    err: "",
+  });
+  for (const wrongScope of [
+    { TAUBE_DISPATCHER: "different-dispatcher" },
+    { GROK_SESSION_ID: "different-caller" },
+  ]) {
+    const result = await runCli(probe, "", wrongScope);
+    expect(result.status).toBe(1);
+    expect(result.out).toBe("");
+    expect(result.err).toContain("No live permission channel");
+  }
+}
+
 test.each(["allow", "stop"])(
   "foreground caller permission preserves the single JSON envelope on %s",
   async (action) => {
@@ -556,28 +675,7 @@ test.each(["allow", "stop"])(
     const output = new Response(child.stdout).text();
     const errors = new Response(child.stderr).text();
     try {
-      let sessionId: string | undefined;
-      let pending: { requestId: string } | undefined;
-      const deadline = Date.now() + 15_000;
-      while (!pending && Date.now() < deadline) {
-        if (!sessionId) {
-          const { out } = await runCli([
-            "sessions",
-            "list",
-            "--status",
-            "running",
-          ]);
-          sessionId = JSON.parse(out).sessions.find(
-            (s: { requestId?: string }) => s.requestId === requestId,
-          )?.id;
-        }
-        if (sessionId) {
-          const list = await runCli(["sessions", "permissions", sessionId]);
-          if (list.status === 0) [pending] = JSON.parse(list.out).requests;
-        }
-        if (!pending) await Bun.sleep(20);
-      }
-      if (!pending || !sessionId) throw new Error("Missing pending permission");
+      const { sessionId, pending } = await waitForPendingPermission(requestId);
       const turns = await runCli(["sessions", "turns", sessionId]);
       expect(turns.status, turns.err).toBe(0);
       expect(JSON.parse(turns.out).permissionPending).toBe(true);
@@ -589,84 +687,15 @@ test.each(["allow", "stop"])(
         "--option",
         "allow_once",
       ];
-      if (action === "allow") {
-        const [unknown, unoffered] = await Promise.all([
-          runCli([
-            "sessions",
-            "permission",
-            sessionId,
-            "40000000-0000-4000-8000-000000000002",
-            "--cancel",
-          ]),
-          runCli([...decision.slice(0, -1), "not-offered"]),
-        ]);
-        expect(unknown).toEqual({
-          status: 1,
-          out: "",
-          err: "taube: Permission request is unknown or has expired.\n",
-        });
-        expect(unoffered).toEqual({
-          status: 1,
-          out: "",
-          err: "taube: That option was not offered for this permission request.\n",
-        });
-      }
+      if (action === "allow")
+        await expectRejectedPermissionAnswers(sessionId, decision);
       const result = await runCli(
         action === "stop" ? ["sessions", "stop", sessionId] : decision,
       );
       expect(result.status, result.err).toBe(0);
-      if (action === "stop") {
-        expect(JSON.parse(result.out)).toEqual({
-          sessionId,
-          status: "stopping",
-        });
-        expect(await child.exited, await errors).toBe(130);
-        const interrupted = { status: "interrupted", exitCode: 130 };
-        expect(JSON.parse(await output)).toMatchObject({
-          sessionId,
-          ...interrupted,
-          text: JSON.stringify({ outcome: "cancelled" }),
-        });
-        const waited = await runCli([
-          "sessions",
-          "wait",
-          sessionId,
-          "--timeout-ms",
-          "5000",
-        ]);
-        expect(waited.status, waited.err).toBe(0);
-        expect(JSON.parse(waited.out).sessions).toMatchObject([
-          { id: sessionId, ...interrupted },
-        ]);
-        expect((await runCli(decision)).status).toBe(1);
-      } else {
-        expect(await child.exited, await errors).toBe(0);
-        expect(JSON.parse(await output)).toMatchObject({
-          sessionId,
-          status: "completed",
-          text: JSON.stringify({ outcome: "selected", optionId: "allow_once" }),
-        });
-        const probe = [
-          "sessions",
-          "permissions",
-          sessionId,
-          "--report-finished",
-        ];
-        expect(await runCli(probe)).toEqual({
-          status: 0,
-          out: '{"finished":true}\n',
-          err: "",
-        });
-        for (const wrongScope of [
-          { TAUBE_DISPATCHER: "different-dispatcher" },
-          { GROK_SESSION_ID: "different-caller" },
-        ]) {
-          const result = await runCli(probe, "", wrongScope);
-          expect(result.status).toBe(1);
-          expect(result.out).toBe("");
-          expect(result.err).toContain("No live permission channel");
-        }
-      }
+      const job = { child, output, errors, sessionId, decision };
+      if (action === "stop") await expectStoppedForeground(job, result);
+      else await expectAllowedForeground(job);
       expect(
         (await errors)
           .split("\n")

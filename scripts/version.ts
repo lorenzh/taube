@@ -67,10 +67,30 @@ function versionFiles(): string[] {
   return ["package.json", ...manifests];
 }
 
+type VersionLocation = { text: string; start: number; end: number };
+
+// Reads the value after a top-level "version" key. Returns undefined when the
+// string is not followed by a colon, so it is not a key.
+function versionValue(
+  source: string,
+  keyEnd: number,
+  found: VersionLocation | undefined,
+): VersionLocation | undefined {
+  const value = /^(\s*:\s*)("(?:[^"\\]|\\.)*")?/.exec(source.slice(keyEnd));
+  if (!value) {
+    return undefined;
+  }
+  if (found || !value[2]) {
+    throw new Error("Expected exactly one top-level version string");
+  }
+  const start = keyEnd + value[1].length;
+  return { text: JSON.parse(value[2]), start, end: start + value[2].length };
+}
+
 function locateVersion(source: string) {
   JSON.parse(source);
   let depth = 0;
-  let version: { text: string; start: number; end: number } | undefined;
+  let version: VersionLocation | undefined;
 
   // Scan JSON strings and delimiters so nested properties and string contents
   // are skipped while the original formatting stays intact.
@@ -80,20 +100,8 @@ function locateVersion(source: string) {
     } else if (token[0] === "}" || token[0] === "]") {
       depth--;
     } else if (depth === 1 && JSON.parse(token[0]) === "version") {
-      const keyEnd = token.index + token[0].length;
-      const value = /^(\s*:\s*)("(?:[^"\\]|\\.)*")?/.exec(source.slice(keyEnd));
-      if (!value) {
-        continue;
-      }
-      if (version || !value[2]) {
-        throw new Error("Expected exactly one top-level version string");
-      }
-      const start = keyEnd + value[1].length;
-      version = {
-        text: JSON.parse(value[2]),
-        start,
-        end: start + value[2].length,
-      };
+      version =
+        versionValue(source, token.index + token[0].length, version) ?? version;
     }
   }
 

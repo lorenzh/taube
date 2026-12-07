@@ -744,6 +744,85 @@ test("CLI reference documents destructive prune and interrupted ref repair", asy
     expect(text).toContain(term);
 });
 
+type WatchEvent = ReturnType<typeof JSON.parse>;
+
+function reportsQueuedSession(observed: WatchEvent) {
+  return (
+    observed.session?.status === "queued" ||
+    observed.sessions?.some((s: { status: string }) => s.status === "queued")
+  );
+}
+
+// Makes the blocking session look owned by a dead foreign process.
+async function loseBlockerOwner(blockerId: string) {
+  const blockerPath = sessionRecordPath({
+    id: blockerId,
+    dispatcher: "fixture",
+  });
+  const dead = JSON.parse(await readFile(blockerPath, "utf8"));
+  dead.owner.pidNamespace = "foreign";
+  await utimes(join(home, "leases", blockerId), new Date(0), new Date(0));
+  await writeFile(blockerPath, JSON.stringify(dead));
+}
+
+async function waitForTraceWhileRunning(
+  trace: string,
+  text: string,
+  runner: { exitCode: number | null },
+  diagnostic: Promise<string>,
+) {
+  while (
+    !(
+      await Bun.file(trace)
+        .text()
+        .catch(() => "")
+    ).includes(text)
+  ) {
+    if (runner.exitCode !== null) throw new Error(await diagnostic);
+    await Bun.sleep(20);
+  }
+}
+
+// Reads the watch stream up to the session's completion and returns the
+// status, changesSeq and added count of every worktree sample.
+async function worktreeSamples(
+  next: () => Promise<WatchEvent>,
+  id: string,
+  response: Promise<string>,
+) {
+  const samples = [];
+  for (;;) {
+    const event = await next(),
+      record = event.session;
+    if (record?.worktree?.changesSeq)
+      samples.push([
+        record.status,
+        record.worktree.changesSeq,
+        record.worktree.changes.added,
+      ]);
+    if (record?.status === "completed" && record.id === id) {
+      expect(record.worktree).toEqual(JSON.parse(await response).worktree);
+      return samples;
+    }
+  }
+}
+
+// Set TAUBE_MONITOR_SOURCE to a Monitor source archive to verify its actual
+// stream decoder.
+async function expectMonitorDecodes(stream: string[]) {
+  if (!process.env.TAUBE_MONITOR_SOURCE) return;
+  const { readEvents } = await import(
+    resolve(process.env.TAUBE_MONITOR_SOURCE, "src/events.ts")
+  );
+  const decoded = [];
+  for await (const event of readEvents(
+    Readable.from([Buffer.from(`${stream.join("\n")}\n`)]),
+    (_session: unknown, value: unknown) => value,
+  ))
+    decoded.push(event);
+  expect(decoded).toEqual(stream.map((line) => JSON.parse(line)));
+}
+
 test("built watch stream reports both live turns and the terminal sample", async () => {
   const trace = join(tmp, "calls"),
     release = join(tmp, "release");
@@ -810,31 +889,16 @@ test("built watch stream reports both live turns and the terminal sample", async
   try {
     let observed = await next();
     expect(observed.type).toBe("snapshot");
-    while (
-      observed.session?.status !== "queued" &&
-      !observed.sessions?.some((s: { status: string }) => s.status === "queued")
-    )
-      observed = await next();
-    const blockerPath = sessionRecordPath({
-      id: blocker.id,
-      dispatcher: "fixture",
-    });
-    const dead = JSON.parse(await readFile(blockerPath, "utf8"));
-    dead.owner.pidNamespace = "foreign";
-    await utimes(join(home, "leases", blocker.id), new Date(0), new Date(0));
-    await writeFile(blockerPath, JSON.stringify(dead));
+    while (!reportsQueuedSession(observed)) observed = await next();
+    await loseBlockerOwner(blocker.id);
     while ((await next()).session?.failure?.code !== "owner_lost") {}
     await blocker.finish("interrupted", 130);
-    while (
-      !(
-        await Bun.file(trace)
-          .text()
-          .catch(() => "")
-      ).includes("hold initial turn")
-    ) {
-      if (runner.exitCode !== null) throw new Error(await diagnostic);
-      await Bun.sleep(20);
-    }
+    await waitForTraceWhileRunning(
+      trace,
+      "hold initial turn",
+      runner,
+      diagnostic,
+    );
     const records = await readdir(join(home, "sessions"));
     const id = records
       .find((name) => name.endsWith(".json") && name !== `${blocker.id}.json`)
@@ -848,39 +912,12 @@ test("built watch stream reports both live turns and the terminal sample", async
     await rm(join(root, ".worktrees/turns/local"));
     await writeFile(`${release}-next`, "");
     expect(await runner.exited, await diagnostic).toBe(0);
-    const samples = [];
-    for (;;) {
-      const event = await next(),
-        record = event.session;
-      if (record?.worktree?.changesSeq)
-        samples.push([
-          record.status,
-          record.worktree.changesSeq,
-          record.worktree.changes.added,
-        ]);
-      if (record?.status === "completed" && record.id === id) {
-        expect(record.worktree).toEqual(JSON.parse(await response).worktree);
-        break;
-      }
-    }
-    expect(samples).toEqual([
+    expect(await worktreeSamples(next, id, response)).toEqual([
       ["running", 1, 1],
       ["running", 2, 0],
       ["completed", 3, 0],
     ]);
-    // Set this to a Monitor source archive to verify its actual stream decoder.
-    if (process.env.TAUBE_MONITOR_SOURCE) {
-      const { readEvents } = await import(
-        resolve(process.env.TAUBE_MONITOR_SOURCE, "src/events.ts")
-      );
-      const decoded = [];
-      for await (const event of readEvents(
-        Readable.from([Buffer.from(`${stream.join("\n")}\n`)]),
-        (_session: unknown, value: unknown) => value,
-      ))
-        decoded.push(event);
-      expect(decoded).toEqual(stream.map((line) => JSON.parse(line)));
-    }
+    await expectMonitorDecodes(stream);
   } finally {
     watcher.kill();
     lines.close();

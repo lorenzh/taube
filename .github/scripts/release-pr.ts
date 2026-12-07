@@ -182,40 +182,55 @@ interface PullRequest {
   head: { sha: string; repo: { full_name: string } };
 }
 
-function syncRelease(requested: string) {
+interface Publication {
+  tag_name: string;
+  draft: boolean;
+  prerelease: boolean;
+}
+
+function parseOverride(requested: string) {
   const override = requested === "" ? undefined : requested;
   if (override !== undefined && !isBump(override))
     throw new Error("Expected patch, minor, or major");
+  return override;
+}
+
+function requireRepository() {
   const repo = process.env.GITHUB_REPOSITORY;
   if (!repo || !process.env.GH_TOKEN)
     throw new Error("Expected a GitHub repository and token");
-  const path = `repos/${repo}`;
-  git("fetch", "--tags", "origin");
-  const snapshot = git("rev-parse", "origin/main").trim();
-  const publications = gh<
-    { tag_name: string; draft: boolean; prerelease: boolean }[][]
-  >("api", "--paginate", "--slurp", `${path}/releases?per_page=100`)
+  return repo;
+}
+
+function listPublications(path: string) {
+  return gh<Publication[][]>(
+    "api",
+    "--paginate",
+    "--slurp",
+    `${path}/releases?per_page=100`,
+  )
     .flat()
     .filter((r) => !r.draft && !r.prerelease && versionTag.test(r.tag_name));
-  const published = new Map(
+}
+
+function publishedCommits(publications: Publication[]) {
+  return new Map(
     publications.map((r) => [
       git("rev-parse", `refs/tags/${r.tag_name}^{commit}`).trim(),
       r.tag_name,
     ]),
   );
-  const current = metadata(readChangelog(snapshot));
-  if (
-    current &&
-    !publications.some((r) => r.tag_name === `v${current.version}`)
-  ) {
-    console.log(`Waiting for v${current.version} to finish publishing`);
-    return;
-  }
-  const previous =
+}
+
+function previousRelease(snapshot: string, published: Map<string, string>) {
+  return (
     git("rev-list", "--first-parent", snapshot)
       .split("\n")
-      .find((sha) => published.has(sha)) ?? bootstrap;
+      .find((sha) => published.has(sha)) ?? bootstrap
+  );
+}
 
+function findReleasePull(path: string, repo: string) {
   const prs = api<PullRequest[]>(
     `${path}/pulls?state=open&head=${repo.split("/")[0]}:${branch}`,
   );
@@ -225,6 +240,10 @@ function syncRelease(requested: string) {
     (pr.user.login !== "github-actions[bot]" || pr.head.repo.full_name !== repo)
   )
     throw new Error(`Expected a bot-owned ${branch} branch`);
+  return pr;
+}
+
+function releaseLine(pr: PullRequest | undefined) {
   const remoteRef = `refs/remotes/origin/${branch}`;
   const line = git("for-each-ref", "--format=%(objectname)", remoteRef).trim();
   if (pr && pr.head.sha !== line)
@@ -232,47 +251,69 @@ function syncRelease(requested: string) {
   const pending = line && metadata(readChangelog(line));
   if (line && !pending)
     throw new Error(`The reserved branch ${branch} has no release metadata`);
-  // Once a release merges, the branch may still exist with its old version.
-  const bump =
-    override ??
-    (pending && pending.version !== current?.version ? pending.bump : "patch");
-  const { version, changes, files } = releaseFiles(snapshot, previous, bump);
+  return { line, pending };
+}
+
+function requireNewTag(version: string, publications: Publication[]) {
   if (
     publications.some((r) => r.tag_name === `v${version}`) ||
     git("tag", "--list", `v${version}`).trim()
   ) {
     throw new Error(`Tag v${version} already exists`);
   }
-  let head = line;
-  if (
-    !head ||
-    git("rev-parse", `${head}^`).trim() !== snapshot ||
-    [...files].some(
-      ([file, source]) =>
-        !git("ls-tree", head, "--", file) || read(head, file) !== source,
-    )
-  ) {
-    git("switch", "--detach", snapshot);
-    for (const [file, source] of files) writeFileSync(file, source);
-    git("add", "--", ...files.keys());
-    git(
-      "-c",
-      "user.name=github-actions[bot]",
-      "-c",
-      "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-      "commit",
-      "-m",
-      `chore: release v${version}`,
-    );
-    head = git("rev-parse", "HEAD").trim();
-    git(
-      "push",
-      `--force-with-lease=refs/heads/${branch}:${line}`,
-      "origin",
-      `${head}:refs/heads/${branch}`,
-    );
-  }
+}
 
+function releaseCommitCurrent(
+  head: string,
+  snapshot: string,
+  files: Map<string, string>,
+) {
+  return (
+    Boolean(head) &&
+    git("rev-parse", `${head}^`).trim() === snapshot &&
+    [...files].every(
+      ([file, source]) =>
+        Boolean(git("ls-tree", head, "--", file)) &&
+        read(head, file) === source,
+    )
+  );
+}
+
+function pushReleaseCommit(
+  snapshot: string,
+  line: string,
+  version: string,
+  files: Map<string, string>,
+) {
+  git("switch", "--detach", snapshot);
+  for (const [file, source] of files) writeFileSync(file, source);
+  git("add", "--", ...files.keys());
+  git(
+    "-c",
+    "user.name=github-actions[bot]",
+    "-c",
+    "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+    "commit",
+    "-m",
+    `chore: release v${version}`,
+  );
+  const head = git("rev-parse", "HEAD").trim();
+  git(
+    "push",
+    `--force-with-lease=refs/heads/${branch}:${line}`,
+    "origin",
+    `${head}:refs/heads/${branch}`,
+  );
+  return head;
+}
+
+function upsertReleasePull(
+  path: string,
+  pr: PullRequest | undefined,
+  version: string,
+  bump: string,
+  changes: string,
+) {
   const title = `chore: release v${version}`;
   const body = `Release bump: ${bump}\n\n${changes || "No changes yet."}`;
   const pull =
@@ -297,7 +338,10 @@ function syncRelease(requested: string) {
       `id=${pull.node_id}`,
     );
   }
+  return pull;
+}
 
+function dispatchReleaseChecks(path: string, pull: PullRequest, head: string) {
   for (const [workflow, inputs] of [
     ["ci.yml", { pull_request: String(pull.number), head_sha: head }],
     ["pr-title-status.yml", { head_sha: head }],
@@ -318,6 +362,40 @@ function syncRelease(requested: string) {
       rmSync(dir, { recursive: true, force: true });
     }
   }
+}
+
+function syncRelease(requested: string) {
+  const override = parseOverride(requested);
+  const repo = requireRepository();
+  const path = `repos/${repo}`;
+  git("fetch", "--tags", "origin");
+  const snapshot = git("rev-parse", "origin/main").trim();
+  const publications = listPublications(path);
+  const published = publishedCommits(publications);
+  const current = metadata(readChangelog(snapshot));
+  if (
+    current &&
+    !publications.some((r) => r.tag_name === `v${current.version}`)
+  ) {
+    console.log(`Waiting for v${current.version} to finish publishing`);
+    return;
+  }
+  const previous = previousRelease(snapshot, published);
+
+  const pr = findReleasePull(path, repo);
+  const { line, pending } = releaseLine(pr);
+  // Once a release merges, the branch may still exist with its old version.
+  const bump =
+    override ??
+    (pending && pending.version !== current?.version ? pending.bump : "patch");
+  const { version, changes, files } = releaseFiles(snapshot, previous, bump);
+  requireNewTag(version, publications);
+  const head = releaseCommitCurrent(line, snapshot, files)
+    ? line
+    : pushReleaseCommit(snapshot, line, version, files);
+
+  const pull = upsertReleasePull(path, pr, version, bump, changes);
+  dispatchReleaseChecks(path, pull, head);
 }
 
 export function prereleaseVersion(current: string, run: string) {
