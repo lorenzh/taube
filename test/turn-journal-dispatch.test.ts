@@ -664,6 +664,14 @@ test.each(["outside pattern", "only allow_always", "foreign session"])(
   },
 );
 
+// The tool name the adapter presents for each identity case; other cases
+// present the identity itself.
+const presentedShellNames: Record<string, string> = {
+  incomplete: "Bash",
+  invalid: "bad name",
+  conflict: "PowerShell",
+};
+
 for (const mode of ["deny", "caller"]) {
   test.each([
     "unnamed",
@@ -683,14 +691,7 @@ for (const mode of ["deny", "caller"]) {
         {
           toolCallId,
           ...(identity !== "unnamed" && {
-            name:
-              identity === "incomplete"
-                ? "Bash"
-                : identity === "invalid"
-                  ? "bad name"
-                  : identity === "conflict"
-                    ? "PowerShell"
-                    : identity,
+            name: presentedShellNames[identity] ?? identity,
           }),
         },
         ...Array.from({ length: 130 }, (_, i) => ({ toolCallId: String(i) })),

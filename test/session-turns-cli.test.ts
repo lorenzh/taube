@@ -743,10 +743,90 @@ function permission(number: number) {
   };
 }
 
+type Json = ReturnType<typeof JSON.parse>;
+
+function applyText(state: Json, data: Json, turn: Json) {
+  if (data.index !== null) {
+    turn.events ??= [];
+    if (data.at !== undefined)
+      turn.events[data.index] = { type: "text", at: data.at, text: "" };
+    turn.events[data.index].text += data.append;
+  }
+  turn.response += data.responseAppend;
+  return state;
+}
+
+function applyMessage(state: Json, data: Json) {
+  state.messages ??= [];
+  const index = state.messages.findIndex(
+    (m: { messageId: string }) => m.messageId === data.message.messageId,
+  );
+  state.messages[index === -1 ? state.messages.length : index] = data.message;
+  return state;
+}
+
+// Each wire operation returns the next state; "turn" is the delta's turn.
+const deltaOperations = new Map<
+  string,
+  (state: Json, data: Json, turn: Json) => Json
+>([
+  ["snapshot", (_state, data) => data],
+  [
+    "turn",
+    (state, data) => {
+      state.turns.push({
+        ...data.turn,
+        firstOutputAt: null,
+        omittedEvents: 0,
+        response: "",
+        finishedAt: null,
+        stopReason: null,
+      });
+      return state;
+    },
+  ],
+  [
+    "turn_update",
+    (state, data, turn) => {
+      Object.assign(turn, data.fields);
+      return state;
+    },
+  ],
+  [
+    "turn_end",
+    (state, data) => {
+      const { turn: number, ...fields } = data;
+      Object.assign(state.turns[number - 1], fields);
+      return state;
+    },
+  ],
+  [
+    "event",
+    (state, data, turn) => {
+      const owner = data.turn === null ? state : turn;
+      const key = data.turn === null ? "runEvents" : "events";
+      owner[key] ??= [];
+      owner[key][data.index] = data.event;
+      return state;
+    },
+  ],
+  ["text", applyText],
+  ["message", applyMessage],
+  [
+    "session",
+    (state, data) => {
+      state.available = data.available;
+      if (data.permissionPending) state.permissionPending = true;
+      else delete state.permissionPending;
+      return state;
+    },
+  ],
+]);
+
 // Apply the documented wire operations independently of the journal reader.
 function deltaReader(stream: ReturnType<typeof launch>) {
   let seq = 0;
-  let state: ReturnType<typeof JSON.parse>;
+  let state: Json;
   return {
     get state() {
       return state;
@@ -756,62 +836,9 @@ function deltaReader(stream: ReturnType<typeof launch>) {
       const { seq: actual, type, ...data } = line;
       expect(actual).toBe(seq++);
       const turn = state?.turns[data.turn - 1];
-      switch (type) {
-        case "snapshot":
-          state = data;
-          break;
-        case "turn":
-          state.turns.push({
-            ...data.turn,
-            firstOutputAt: null,
-            omittedEvents: 0,
-            response: "",
-            finishedAt: null,
-            stopReason: null,
-          });
-          break;
-        case "turn_update":
-          Object.assign(turn, data.fields);
-          break;
-        case "turn_end": {
-          const { turn: number, ...fields } = data;
-          Object.assign(state.turns[number - 1], fields);
-          break;
-        }
-        case "event": {
-          const owner = data.turn === null ? state : turn;
-          const key = data.turn === null ? "runEvents" : "events";
-          owner[key] ??= [];
-          owner[key][data.index] = data.event;
-          break;
-        }
-        case "text":
-          if (data.index !== null) {
-            turn.events ??= [];
-            if (data.at !== undefined)
-              turn.events[data.index] = { type: "text", at: data.at, text: "" };
-            turn.events[data.index].text += data.append;
-          }
-          turn.response += data.responseAppend;
-          break;
-        case "message": {
-          state.messages ??= [];
-          const index = state.messages.findIndex(
-            (m: { messageId: string }) =>
-              m.messageId === data.message.messageId,
-          );
-          state.messages[index === -1 ? state.messages.length : index] =
-            data.message;
-          break;
-        }
-        case "session":
-          state.available = data.available;
-          if (data.permissionPending) state.permissionPending = true;
-          else delete state.permissionPending;
-          break;
-        default:
-          throw new Error("Unexpected delta type");
-      }
+      const apply = deltaOperations.get(type);
+      if (!apply) throw new Error("Unexpected delta type");
+      state = apply(state, data, turn);
       return line;
     },
   };

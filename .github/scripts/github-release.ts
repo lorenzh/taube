@@ -107,14 +107,9 @@ async function api(path: string, body?: unknown, allowMissing = false) {
   return response.json();
 }
 
-export async function createRelease(
-  version: string,
-  sha: string,
-  request = api,
-  fallback = bootstrap,
-  approvedNotes?: string,
-) {
-  const tag = `v${version}`;
+type Request = typeof api;
+
+function verifyPushedVersion(tag: string, version: string, sha: string) {
   if (
     !versionTag.test(tag) ||
     !shaPattern.test(sha) ||
@@ -122,7 +117,9 @@ export async function createRelease(
     JSON.parse(git("show", `${sha}:package.json`)).version !== version
   )
     throw new Error("Expected the verified version at the push SHA");
+}
 
+async function listReleases(request: Request) {
   const releases: Release[] = [];
   for (let page = 1; ; page++) {
     const batch: Release[] = await request(
@@ -131,34 +128,67 @@ export async function createRelease(
     releases.push(...batch);
     if (batch.length < 100) break;
   }
+  return releases;
+}
+
+async function verifyTagTarget(
+  request: Request,
+  ref: { object: { type: string; sha: string } },
+  tag: string,
+  sha: string,
+) {
+  let object = ref.object;
+  while (object.type === "tag")
+    object = (await request(`git/tags/${object.sha}`)).object;
+  if (object.type !== "commit" || object.sha !== sha)
+    throw new Error(`Tag ${tag} points elsewhere`);
+}
+
+// A later backfill can change the nearest released ancestor. Verify the
+// original range instead of regenerating against today's releases.
+function verifyExistingRelease(
+  existing: Release,
+  hasRef: boolean,
+  tag: string,
+  sha: string,
+  approvedNotes?: string,
+) {
+  const marker =
+    /<!-- taube-release ([0-9a-f]{40})\.\.([0-9a-f]{40}) -->$/.exec(
+      existing.body ?? "",
+    );
+  const sameShape =
+    hasRef &&
+    !existing.draft &&
+    !existing.prerelease &&
+    existing.name === tag &&
+    marker?.[2] === sha;
+  if (
+    !sameShape ||
+    !git("rev-list", "--first-parent", `${sha}^`)
+      .split("\n")
+      .includes(marker[1]) ||
+    existing.body !== (approvedNotes ?? notes(marker[1], sha))
+  )
+    throw new Error(`Existing release ${tag} differs`);
+}
+
+export async function createRelease(
+  version: string,
+  sha: string,
+  request = api,
+  fallback = bootstrap,
+  approvedNotes?: string,
+) {
+  const tag = `v${version}`;
+  verifyPushedVersion(tag, version, sha);
+
+  const releases = await listReleases(request);
   const existing = releases.find((r) => r.tag_name === tag);
   const ref = await request(`git/ref/tags/${tag}`, undefined, true);
-  if (ref) {
-    let object = ref.object;
-    while (object.type === "tag")
-      object = (await request(`git/tags/${object.sha}`)).object;
-    if (object.type !== "commit" || object.sha !== sha)
-      throw new Error(`Tag ${tag} points elsewhere`);
-  }
+  if (ref) await verifyTagTarget(request, ref, tag, sha);
   if (existing) {
-    // A later backfill can change the nearest released ancestor. Verify the
-    // original range instead of regenerating against today's releases.
-    const marker =
-      /<!-- taube-release ([0-9a-f]{40})\.\.([0-9a-f]{40}) -->$/.exec(
-        existing.body ?? "",
-      );
-    if (
-      !ref ||
-      existing.draft ||
-      existing.prerelease ||
-      existing.name !== tag ||
-      marker?.[2] !== sha ||
-      !git("rev-list", "--first-parent", `${sha}^`)
-        .split("\n")
-        .includes(marker[1]) ||
-      existing.body !== (approvedNotes ?? notes(marker[1], sha))
-    )
-      throw new Error(`Existing release ${tag} differs`);
+    verifyExistingRelease(existing, Boolean(ref), tag, sha, approvedNotes);
     return;
   }
 

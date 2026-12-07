@@ -1,3 +1,4 @@
+import type { EngineInterface } from "claude-code";
 import { expect, test } from "claude-code/testing";
 
 // `claude plugin validate` type-checks this file without timer globals or
@@ -5,7 +6,12 @@ import { expect, test } from "claude-code/testing";
 declare function setTimeout(callback: () => void, ms: number): unknown;
 declare function clearTimeout(timer: unknown): void;
 
-function withResolvers<T>() {
+interface Resolvers<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+}
+
+function withResolvers<T>(): Resolvers<T> {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((r) => {
     resolve = r;
@@ -42,7 +48,7 @@ const legacyList = `taube sessions permissions ${session} --wait --include-actio
 const unsupportedFlag = "taube: Unknown option '--report-finished'";
 const legacyError = `Exit code 1\n${unsupportedFlag}. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--report-finished"`;
 
-for (const scenario of [
+const scenarios = [
   "user allows",
   "legacy CLI",
   "user allows after a slow approval",
@@ -68,260 +74,377 @@ for (const scenario of [
   "plan mode",
   "Bash preflight hook",
   "persistent option only",
-] as const) {
-  test(scenario, async ($, on) => {
-    const commands: string[] = [];
-    const checks: unknown[] = [];
-    const gates: unknown[] = [];
-    const logged = withResolvers<string>();
-    const approvalStarted = withResolvers<void>();
-    const releaseApproval =
-      scenario === "user allows after a slow approval"
-        ? withResolvers<void>()
-        : undefined;
-    const legacy = scenario === "legacy CLI";
-    const polls = legacy ? [list, legacyList, legacyList] : [list, list];
-    const command = scenario === "auto denies PR" ? pr : push;
-    const handoff = {
-      session,
-      request: requestId,
-      option: "custom-code",
-      command,
-      cwd,
+] as const;
+type Scenario = (typeof scenarios)[number];
+
+type TestBody = Extract<
+  Parameters<typeof test>[1],
+  (...args: never[]) => unknown
+>;
+type Host = Parameters<TestBody>[0];
+type On = Parameters<TestBody>[1];
+// What the host answers for an agent call: a tool result or a refusal.
+type AgentCallAnswer =
+  | { value: Awaited<ReturnType<EngineInterface["agent"]["call"]>> }
+  | { deny: string };
+
+function mountPane($: Host) {
+  return $.ui.mount(pane);
+}
+
+type Pane = Awaited<ReturnType<typeof mountPane>>;
+
+// The host answers these without opening the permission pane.
+const directScenarios: readonly Scenario[] = [
+  "auto allows push",
+  "auto denies PR",
+  "different directory",
+  "plan mode",
+  "Bash preflight hook",
+];
+// Besides the previews, the relay refuses the request in these scenarios.
+const blockingScenarios: readonly Scenario[] = [
+  "policy changes",
+  "auto denies PR",
+  "grant tool refuses",
+  "wrong receipt",
+  "different directory",
+  "missing action",
+  "plan mode",
+  "Bash preflight hook",
+];
+// The channel refuses the answer in these scenarios.
+const refusedScenarios: readonly Scenario[] = ["expired", "transport refuses"];
+
+function hostMode(scenario: Scenario) {
+  if (scenario.startsWith("auto")) return "auto";
+  return scenario === "plan mode" ? "plan" : "default";
+}
+
+interface ListedRequest {
+  preview: boolean;
+  noCwd: boolean;
+  action: object | undefined;
+  toolKind: string;
+  description: string;
+}
+
+function shellAction(scenario: Scenario, command: string) {
+  return {
+    command,
+    cwd: scenario === "different directory" ? "/elsewhere" : cwd,
+    ...(scenario ===
+    "user allows Claude Bash from an adapter that reports a cwd"
+      ? { title: command, description: "Publish fixture branch" }
+      : {}),
+  };
+}
+
+// The request the CLI lists for a scenario. A preview cannot be granted.
+function listedRequest(scenario: Scenario, command: string): ListedRequest {
+  if (scenario === "user rejects edit")
+    return {
+      preview: true,
+      noCwd: false,
+      action: { paths: ["/fixture/file.txt"] },
+      toolKind: "edit",
+      description: "Write file (edit)\nPaths: /fixture/file.txt",
     };
-    const mode = scenario.startsWith("auto")
-      ? "auto"
-      : scenario === "plan mode"
-        ? "plan"
-        : "default";
-    const edit = scenario === "user rejects edit";
-    const unknown = scenario === "user rejects unknown tool";
-    const truncated = scenario === "user rejects truncated command";
-    const noCwd = scenario === "user rejects Claude Bash without cwd";
-    const preview =
-      edit || truncated || unknown || noCwd || scenario === "missing action";
-    const shell = {
-      command,
-      cwd: scenario === "different directory" ? "/elsewhere" : cwd,
-      ...(scenario ===
-      "user allows Claude Bash from an adapter that reports a cwd"
-        ? { title: command, description: "Publish fixture branch" }
-        : {}),
+  if (scenario === "user rejects unknown tool")
+    return {
+      preview: true,
+      noCwd: false,
+      action: undefined,
+      toolKind: "other",
+      description: 'Look up fixture (other)\nInput: {"query": "widget"}',
     };
-    const action = edit
-      ? { paths: ["/fixture/file.txt"] }
-      : truncated
-        ? { command: `${command} [truncated]`, cwd, truncated: true }
-        : unknown || noCwd || scenario === "missing action"
-          ? undefined
-          : shell;
-    const toolKind = edit ? "edit" : unknown ? "other" : "execute";
-    const description = edit
-      ? "Write file (edit)\nPaths: /fixture/file.txt"
-      : unknown
-        ? 'Look up fixture (other)\nInput: {"query": "widget"}'
-        : `Run command (execute)\nCommand: ${truncated ? `${command} [truncated]` : command}\nDirectory: ${noCwd ? "unknown (adapter did not report it)" : shell.cwd}`;
-    let opened = false;
-    on("session.id", () => ({ value: caller }));
-    on("session.cwd", () => ({ value: cwd }));
-    on("session.surfaces", () => ({ value: ["terminal"] }));
-    on("state.get", { plugin: "engine", key: "mode" }, () => ({
-      value: { value: mode, version: 1 },
-    }));
-    on("settings.read", () => ({
-      value: {
-        hooks: {
-          PreToolUse: [
-            {
-              matcher:
-                scenario === "Bash preflight hook" ? "^Bash$" : "Read|Edit",
-            },
-          ],
-        },
+  const shell = shellAction(scenario, command);
+  const truncated = scenario === "user rejects truncated command";
+  const noCwd = scenario === "user rejects Claude Bash without cwd";
+  const withoutAction = noCwd || scenario === "missing action";
+  const shown = truncated ? `${command} [truncated]` : command;
+  const truncatedAction = { command: shown, cwd, truncated: true };
+  return {
+    preview: truncated || withoutAction,
+    noCwd,
+    action: truncated ? truncatedAction : withoutAction ? undefined : shell,
+    toolKind: "execute",
+    description: `Run command (execute)\nCommand: ${shown}\nDirectory: ${noCwd ? "unknown (adapter did not report it)" : shell.cwd}`,
+  };
+}
+
+function relayChoice(cancel: boolean, blocked: boolean, refuse: boolean) {
+  if (cancel) return "--cancel";
+  if (blocked) return "--option no";
+  return refuse ? "--option other-no" : "--option custom-code";
+}
+
+function pressedKey(cancel: boolean, preview: boolean, refuse: boolean) {
+  if (cancel) return `cancel-${requestId}`;
+  if (preview) return `${requestId}:no`;
+  return `${requestId}:${refuse ? "other-no" : "custom-code"}`;
+}
+
+// How the relay answers: the pressed key, the CLI choice and whether it asks
+// the grant tool.
+function relayAnswer(scenario: Scenario, preview: boolean) {
+  const refuse = scenario === "user chooses second refusal";
+  const cancel =
+    scenario === "user cancels" || scenario === "persistent option only";
+  const blocked = preview || blockingScenarios.includes(scenario);
+  const gateRefuses =
+    scenario === "grant tool refuses" || scenario === "wrong receipt";
+  return {
+    choice: relayChoice(cancel, blocked, refuse),
+    pressed: pressedKey(cancel, preview, refuse),
+    asksGate: !cancel && !refuse && (!blocked || gateRefuses),
+  };
+}
+
+function scenarioCase(scenario: Scenario) {
+  const legacy = scenario === "legacy CLI";
+  const command = scenario === "auto denies PR" ? pr : push;
+  const request = listedRequest(scenario, command);
+  return {
+    scenario,
+    legacy,
+    command,
+    request,
+    polls: legacy ? [list, legacyList, legacyList] : [list, list],
+    mode: hostMode(scenario),
+    direct: directScenarios.includes(scenario),
+    ...relayAnswer(scenario, request.preview),
+  };
+}
+
+type Case = ReturnType<typeof scenarioCase>;
+
+interface Run {
+  commands: string[];
+  checks: unknown[];
+  gates: unknown[];
+  logged: Resolvers<string>;
+  approvalStarted: Resolvers<void>;
+  releaseApproval: Resolvers<void> | undefined;
+  opened: boolean;
+}
+
+function toolCheckDecision(c: Case, opened: boolean) {
+  if (c.command === pr || (c.scenario === "policy changes" && opened))
+    return "deny";
+  return c.scenario === "auto asks" ? "ask" : "allow";
+}
+
+// Holds a slow approval until the test releases it. Returns the answer of a
+// grant tool that fails, or undefined to run the real grant tool.
+async function failedGrant(
+  c: Case,
+  run: Run,
+): Promise<AgentCallAnswer | undefined> {
+  if (run.releaseApproval) {
+    run.approvalStarted.resolve();
+    await run.releaseApproval.promise;
+  }
+  if (c.scenario === "grant tool refuses") return { deny: "policy" };
+  if (c.scenario === "wrong receipt")
+    return { value: { result: "invented receipt" } };
+  return undefined;
+}
+
+function listAnswer(c: Case, commands: string[]): AgentCallAnswer {
+  const options = [
+    { optionId: "forever", kind: "allow_always" },
+    { optionId: "no", kind: "reject_once" },
+    { optionId: "other-no", kind: "reject_once" },
+  ];
+  if (c.scenario !== "persistent option only")
+    options.unshift({ optionId: "custom-code", kind: "allow_once" });
+  const { toolKind, description, action } = c.request;
+  return {
+    value: {
+      result: {
+        stdout: JSON.stringify({
+          requests:
+            commands.length === c.polls.length - 1
+              ? []
+              : [
+                  {
+                    requestId,
+                    toolKind,
+                    description,
+                    toolTitle: "Read",
+                    options,
+                    action,
+                  },
+                ],
+        }),
       },
-    }));
-    on("tool.check", { tool: "Bash" }, (_$, e) => {
-      checks.push(e.input);
-      const decision =
-        command === pr || (scenario === "policy changes" && opened)
-          ? "deny"
-          : scenario === "auto asks"
-            ? "ask"
-            : "allow";
-      return { decision };
-    });
-    on("ui.open", () => {
-      opened = true;
-      return { value: { isPlaced: true } };
-    });
-    on("ui.log", (_$, e) => {
-      logged.resolve(e.text);
-      return { value: undefined };
-    });
-    on("agent.call", async (_$, e) => {
-      if (e.tool === "mcp__taube__grant_once") {
-        gates.push(e.input);
-        if (releaseApproval) {
-          approvalStarted.resolve();
-          await releaseApproval.promise;
-        }
-        if (scenario === "grant tool refuses") return { deny: "policy" };
-        if (scenario === "wrong receipt")
-          return { value: { result: "invented receipt" } };
-        const authorized = await $.tool.run({
-          tool: "mcp__taube__grant_once",
-          tool_use_id: "fixture",
-          ...e.input,
-        });
-        return { value: authorized };
-      }
-      if (e.tool !== "Bash") throw new Error("unexpected tool");
-      commands.push(String(e.input.command));
-      if (legacy && e.input.command === list)
-        return {
-          value: { isError: true, result: undefined, text: legacyError },
-        };
-      if (commands.length <= polls.length) {
-        const options = [
-          { optionId: "forever", kind: "allow_always" },
-          { optionId: "no", kind: "reject_once" },
-          { optionId: "other-no", kind: "reject_once" },
-        ];
-        if (scenario !== "persistent option only")
-          options.unshift({ optionId: "custom-code", kind: "allow_once" });
-        return {
-          value: {
-            result: {
-              stdout: JSON.stringify({
-                requests:
-                  commands.length === polls.length - 1
-                    ? []
-                    : [
-                        {
-                          requestId,
-                          toolKind,
-                          description,
-                          toolTitle: "Read",
-                          options,
-                          action,
-                        },
-                      ],
-              }),
-            },
+    },
+  };
+}
+
+function bashAnswer(
+  c: Case,
+  commands: string[],
+  command: unknown,
+): AgentCallAnswer {
+  commands.push(String(command));
+  if (c.legacy && command === list)
+    return {
+      value: { isError: true, result: undefined, text: legacyError },
+    };
+  if (commands.length <= c.polls.length) return listAnswer(c, commands);
+  if (refusedScenarios.includes(c.scenario))
+    return { deny: "channel closed or denied" };
+  return { value: { result: { stdout: '{"accepted":true}' } } };
+}
+
+function registerHost($: Host, on: On, c: Case, run: Run) {
+  on("session.id", () => ({ value: caller }));
+  on("session.cwd", () => ({ value: cwd }));
+  on("session.surfaces", () => ({ value: ["terminal"] }));
+  on("state.get", { plugin: "engine", key: "mode" }, () => ({
+    value: { value: c.mode, version: 1 },
+  }));
+  on("settings.read", () => ({
+    value: {
+      hooks: {
+        PreToolUse: [
+          {
+            matcher:
+              c.scenario === "Bash preflight hook" ? "^Bash$" : "Read|Edit",
           },
-        };
-      }
-      if (scenario === "expired" || scenario === "transport refuses")
-        return { deny: "channel closed or denied" };
-      return { value: { result: { stdout: '{"accepted":true}' } } };
-    });
+        ],
+      },
+    },
+  }));
+  on("tool.check", { tool: "Bash" }, (_$, e) => {
+    run.checks.push(e.input);
+    return { decision: toolCheckDecision(c, run.opened) };
+  });
+  on("ui.open", () => {
+    run.opened = true;
+    return { value: { isPlaced: true } };
+  });
+  on("ui.log", (_$, e) => {
+    run.logged.resolve(e.text);
+    return { value: undefined };
+  });
+  on("agent.call", async (_$, e) => {
+    if (e.tool === "mcp__taube__grant_once") {
+      run.gates.push(e.input);
+      const failed = await failedGrant(c, run);
+      if (failed) return failed;
+      const authorized = await $.tool.run({
+        tool: "mcp__taube__grant_once",
+        tool_use_id: "fixture",
+        ...e.input,
+      });
+      return { value: authorized };
+    }
+    if (e.tool !== "Bash") throw new Error("unexpected tool");
+    return bashAnswer(c, run.commands, e.input.command);
+  });
+}
+
+async function expectMissingDirectoryNotice(ui: Pane) {
+  expect((await ui.find({ type: "Text" }))?.text).toContain(
+    `Directory: unknown (adapter did not report it)\nThe adapter did not supply a grantable shell action. The relay requires an explicit directory`,
+  );
+  // Match the stable part; the label before it may be reworded.
+  expect(
+    (
+      await ui.find({
+        type: "Text",
+        text: /\(option ID: custom-code, unavailable in this relay\)/,
+      })
+    )?.text,
+  ).toMatch(/^[^\n]*\(option ID: custom-code, unavailable in this relay\)$/);
+}
+
+// A slow approval must not hold the pane: the press returns while the grant
+// tool is still pending.
+async function settlePress(press: Promise<unknown>, run: Run) {
+  const release = run.releaseApproval;
+  if (!release) {
+    await press;
+    return;
+  }
+  await run.approvalStarted.promise;
+  let timeout: unknown;
+  const returnedWhilePending = await Promise.race([
+    press.then(() => true),
+    new Promise<false>((resolve) => {
+      timeout = setTimeout(() => resolve(false), 2000);
+    }),
+  ]).finally(() => {
+    clearTimeout(timeout);
+    release.resolve();
+  });
+  await press;
+  await run.logged.promise;
+  expect(returnedWhilePending).toBe(true);
+}
+
+function expectedLog(c: Case, run: Run) {
+  if (refusedScenarios.includes(c.scenario)) return /No confirmation/;
+  return run.releaseApproval ? /One-time grant accepted by Taube/ : /accepted/;
+}
+
+async function answerInPane($: Host, c: Case, run: Run) {
+  expect(run.commands).toEqual(c.polls);
+  const ui = await mountPane($);
+  expect(await ui.find({ key: `${requestId}:forever` })).toBeUndefined();
+  if (c.request.preview)
+    expect(await ui.find({ key: `${requestId}:custom-code` })).toBeUndefined();
+  if (c.request.noCwd) await expectMissingDirectoryNotice(ui);
+  await settlePress(ui.press({ key: c.pressed }), run);
+  const message = await run.logged.promise;
+  await ui.unmount();
+  expect(message).toMatch(expectedLog(c, run));
+}
+
+for (const scenario of scenarios) {
+  test(scenario, async ($, on) => {
+    const c = scenarioCase(scenario);
+    const run: Run = {
+      commands: [],
+      checks: [],
+      gates: [],
+      logged: withResolvers<string>(),
+      approvalStarted: withResolvers<void>(),
+      releaseApproval:
+        scenario === "user allows after a slow approval"
+          ? withResolvers<void>()
+          : undefined,
+      opened: false,
+    };
+    registerHost($, on, c, run);
     const answer = await $.command.run({
       command: "taube-permissions",
       origin: { kind: "composer" },
       presentation: { isFullscreen: true, columns: 100 },
       args: `${session} ${dispatcher}`,
     });
-    const direct = [
-      "auto allows push",
-      "auto denies PR",
-      "different directory",
-      "plan mode",
-      "Bash preflight hook",
-    ].includes(scenario);
-    expect(opened).toBe(!direct);
-    if (direct) expect(answer.text).toContain(description);
-    const refuse = scenario === "user chooses second refusal";
-    const cancel =
-      scenario === "user cancels" || scenario === "persistent option only";
-    if (opened) {
-      expect(commands).toEqual(polls);
-      const ui = await $.ui.mount(pane);
-      expect(await ui.find({ key: `${requestId}:forever` })).toBeUndefined();
-      if (preview)
-        expect(
-          await ui.find({ key: `${requestId}:custom-code` }),
-        ).toBeUndefined();
-      if (noCwd) {
-        expect((await ui.find({ type: "Text" }))?.text).toContain(
-          `Directory: unknown (adapter did not report it)\nThe adapter did not supply a grantable shell action. The relay requires an explicit directory`,
-        );
-        // Match the stable part; the label before it may be reworded.
-        expect(
-          (
-            await ui.find({
-              type: "Text",
-              text: /\(option ID: custom-code, unavailable in this relay\)/,
-            })
-          )?.text,
-        ).toMatch(
-          /^[^\n]*\(option ID: custom-code, unavailable in this relay\)$/,
-        );
-      }
-      const press = ui.press({
-        key: cancel
-          ? `cancel-${requestId}`
-          : `${requestId}:${preview ? "no" : refuse ? "other-no" : "custom-code"}`,
-      });
-      if (releaseApproval) {
-        await approvalStarted.promise;
-        let timeout: unknown;
-        const returnedWhilePending = await Promise.race([
-          press.then(() => true),
-          new Promise<false>((resolve) => {
-            timeout = setTimeout(() => resolve(false), 2000);
-          }),
-        ]).finally(() => {
-          clearTimeout(timeout);
-          releaseApproval.resolve();
-        });
-        await press;
-        await logged.promise;
-        expect(returnedWhilePending).toBe(true);
-      } else {
-        await press;
-      }
-      const message = await logged.promise;
-      await ui.unmount();
-      expect(message).toMatch(
-        scenario === "expired" || scenario === "transport refuses"
-          ? /No confirmation/
-          : releaseApproval
-            ? /One-time grant accepted by Taube/
-            : /accepted/,
-      );
-    }
-    const blocked =
-      preview ||
-      [
-        "policy changes",
-        "auto denies PR",
-        "grant tool refuses",
-        "wrong receipt",
-        "different directory",
-        "missing action",
-        "plan mode",
-        "Bash preflight hook",
-      ].includes(scenario);
-    const choice = cancel
-      ? "--cancel"
-      : blocked
-        ? "--option no"
-        : refuse
-          ? "--option other-no"
-          : "--option custom-code";
-    expect(commands).toEqual([
-      ...polls,
-      `taube sessions permission ${session} ${requestId} ${choice} ${scope}`,
+    expect(run.opened).toBe(!c.direct);
+    if (c.direct) expect(answer.text).toContain(c.request.description);
+    if (run.opened) await answerInPane($, c, run);
+    expect(run.commands).toEqual([
+      ...c.polls,
+      `taube sessions permission ${session} ${requestId} ${c.choice} ${scope}`,
     ]);
-    for (const check of checks) expect(check).toEqual({ command });
-    if (scenario.startsWith("auto")) expect(checks.length).toBeGreaterThan(0);
-    const asksGate =
-      !cancel &&
-      !refuse &&
-      (!blocked ||
-        scenario === "grant tool refuses" ||
-        scenario === "wrong receipt");
-    expect(gates).toEqual(asksGate ? [handoff] : []);
+    for (const check of run.checks)
+      expect(check).toEqual({ command: c.command });
+    if (scenario.startsWith("auto"))
+      expect(run.checks.length).toBeGreaterThan(0);
+    const handoff = {
+      session,
+      request: requestId,
+      option: "custom-code",
+      command: c.command,
+      cwd,
+    };
+    expect(run.gates).toEqual(c.asksGate ? [handoff] : []);
   });
 }
 

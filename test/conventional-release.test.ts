@@ -157,29 +157,41 @@ test("release ranges, recovery and conflicts use the exact squash history", asyn
     let target: string | undefined;
     let interrupt = true;
     const writes: string[] = [];
+    const endpoints = new Map<string, (payload?: unknown) => unknown>([
+      ["releases?per_page=100&page=1", () => releases],
+      [
+        `git/ref/tags/${tag}`,
+        () => target && { object: { type: "tag", sha: "annotated" } },
+      ],
+      [
+        "git/tags/annotated",
+        () => ({ object: { type: "commit", sha: target } }),
+      ],
+      [
+        "git/refs",
+        (payload) => {
+          expect(payload).toEqual({ ref: `refs/tags/${tag}`, sha });
+          target = sha;
+        },
+      ],
+      [
+        "releases",
+        (payload) => {
+          if (interrupt) throw new Error("interrupted");
+          expect(payload).toMatchObject({
+            name: tag,
+            tag_name: tag,
+            target_commitish: sha,
+          });
+          releases.push({ ...earlier, ...(payload as typeof earlier) });
+        },
+      ],
+    ]);
     const api = async (path: string, payload?: unknown) => {
       if (payload) writes.push(path);
-      if (path === "releases?per_page=100&page=1") return releases;
-      if (path === `git/ref/tags/${tag}`)
-        return target && { object: { type: "tag", sha: "annotated" } };
-      if (path === "git/tags/annotated")
-        return { object: { type: "commit", sha: target } };
-      if (path === "git/refs") {
-        expect(payload).toEqual({ ref: `refs/tags/${tag}`, sha });
-        target = sha;
-        return;
-      }
-      if (path === "releases") {
-        if (interrupt) throw new Error("interrupted");
-        expect(payload).toMatchObject({
-          name: tag,
-          tag_name: tag,
-          target_commitish: sha,
-        });
-        releases.push({ ...earlier, ...(payload as typeof earlier) });
-        return;
-      }
-      throw new Error(`Unexpected endpoint ${path}`);
+      const endpoint = endpoints.get(path);
+      if (!endpoint) throw new Error(`Unexpected endpoint ${path}`);
+      return endpoint(payload);
     };
     const run = () => createRelease("1.0.4", sha, api, start);
     await expect(run()).rejects.toThrow("interrupted");
