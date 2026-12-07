@@ -26,6 +26,12 @@ old automatic version bump.
 
 ## Publishing
 
+Before merging the release PR, check that the documentation describes every
+change in its release notes: `README.md`, the guides in `docs/`, and the
+shipped skills in `plugins/taube/skills/`. Most files in `docs/` link to
+`plugins/taube/skills/taube-docs/references/`; edit them there. Fix any gap in
+a normal PR to `main` first. That push refreshes the release PR.
+
 GitHub holds the `pull_request` workflow runs on the bot-owned release PR
 until a maintainer approves them. Before merging, approve and run the waiting
 **CI** and **PR title event** runs on the PR. Then wait until
