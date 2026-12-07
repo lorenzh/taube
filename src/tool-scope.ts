@@ -1,0 +1,27 @@
+import { maxToolsPerScope, validToolCallId } from "./tool-limits.ts";
+import type { Observation, ToolEvent } from "./turn-events.ts";
+
+export function rememberOmission(ids: Set<string>, id: string) {
+  if (ids.size < maxToolsPerScope) ids.add(id);
+}
+
+// Return the status to retain, an omission marker, or nothing for a duplicate.
+export function toolChange(
+  event: Extract<Observation, { type: "tool" }>,
+  previous: ToolEvent["status"] | undefined,
+  admitted: number,
+  omitted: Set<string>,
+) {
+  if (!validToolCallId(event.toolCallId))
+    return event.initial ? "omitted" : undefined;
+  if (previous === undefined) {
+    if (!event.initial) return;
+    if (admitted >= maxToolsPerScope) {
+      if (omitted.has(event.toolCallId)) return;
+      rememberOmission(omitted, event.toolCallId);
+      return "omitted";
+    }
+  }
+  const status = event.status ?? previous ?? "pending";
+  if (status !== previous) return status;
+}

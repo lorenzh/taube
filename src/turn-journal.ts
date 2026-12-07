@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { taubeHome } from "./home.ts";
 
+import { rememberOmission, toolChange } from "./tool-scope.ts";
 import type { Observation, ToolEvent, TurnEvent } from "./turn-events.ts";
 
 type Status = "completed" | "failed" | "interrupted";
@@ -10,7 +11,7 @@ const textFlushMs = 20;
 const highWaterMark = 64 * 1024;
 type Entry =
   | (Exclude<TurnEvent, { type: "text" }> & { number: number; at: string })
-  | { type: "omitted"; number: number }
+  | { type: "omitted"; number: number; count: number }
   | {
       type: "queued" | "sending" | "discarded";
       messageId: string;
@@ -91,9 +92,31 @@ export async function openTurnJournal(id: string) {
         const batch = queued;
         queued = [];
         queuedChars = 0;
-        await file.appendFile(
-          `${batch.map((item) => JSON.stringify(item)).join("\n")}\n`,
-        );
+        let lines = "";
+        for (const item of batch) {
+          if (item.type === "omitted") {
+            const line = `${JSON.stringify({ type: "omitted", number: item.number })}\n`;
+            if (
+              lines.length + item.count * line.length > highWaterMark &&
+              lines
+            ) {
+              await file.appendFile(lines);
+              lines = "";
+            }
+            const batchSize = Math.floor(highWaterMark / line.length);
+            let remaining = item.count;
+            while (remaining > batchSize) {
+              await file.appendFile(line.repeat(batchSize));
+              remaining -= batchSize;
+            }
+            lines += line.repeat(remaining);
+          } else lines += `${JSON.stringify(item)}\n`;
+          if (lines.length >= highWaterMark) {
+            await file.appendFile(lines);
+            lines = "";
+          }
+        }
+        if (lines) await file.appendFile(lines);
         if (
           batch.some(
             (item) => item.type === "queued" || item.type === "sending",
@@ -104,6 +127,14 @@ export async function openTurnJournal(id: string) {
       pending = undefined;
     });
     return pending;
+  }
+  function checkScope() {
+    if (closed || (!active && number !== 0))
+      throw new Error("Cannot write an event outside its turn.");
+  }
+  function omit(count: number) {
+    checkScope();
+    return enqueue({ type: "omitted", number, count });
   }
   function checkActive() {
     if (closed || !active) throw new Error("No active journal turn.");
@@ -176,19 +207,24 @@ export async function openTurnJournal(id: string) {
       checkActive();
       return enqueue({ type: "text", number, at, text, messageKey });
     },
+    get queuedEntries() {
+      return queued.length;
+    },
+    rememberOmission(id: string) {
+      rememberOmission(omitted, id);
+    },
+    omit,
     observe(event: Observation) {
-      if (closed || (!active && number !== 0))
-        throw new Error("Cannot write an event outside its turn.");
-      if (event.type !== "tool") return enqueue({ ...event, number });
+      checkScope();
+      if (event.type !== "tool")
+        return {
+          write: enqueue({ ...event, number }),
+          firstOutput: event.type === "text",
+        };
       const previous = calls.get(event.toolCallId);
-      if (!previous && !event.initial) return;
-      const status = event.status ?? previous?.status ?? "pending";
-      if (previous?.status === status) return;
-      if (number !== 0 && !previous && calls.size >= 1000) {
-        if (omitted.has(event.toolCallId)) return;
-        omitted.add(event.toolCallId);
-        return enqueue({ type: "omitted", number });
-      }
+      const status = toolChange(event, previous?.status, calls.size, omitted);
+      if (status === undefined) return;
+      if (status === "omitted") return { write: omit(1), firstOutput: false };
       const tool: ToolEvent = {
         ...(previous ?? {
           type: "tool",
@@ -203,7 +239,10 @@ export async function openTurnJournal(id: string) {
           status === "completed" || status === "failed" ? event.at : null,
       };
       calls.set(tool.toolCallId, tool);
-      return enqueue({ ...tool, number, at: event.at });
+      return {
+        write: enqueue({ ...tool, number, at: event.at }),
+        firstOutput: event.initial,
+      };
     },
     // Permission denial or a process failure can override a normal ACP stop.
     setStopReason(

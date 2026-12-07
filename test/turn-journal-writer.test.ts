@@ -10,11 +10,13 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EarlyBuffer } from "../src/early-buffer.ts";
 import { listSessions, startSession } from "../src/sessions.ts";
 import type { Observation, PermissionEvent } from "../src/turn-events.ts";
 import {
   readLatestFinalResponse,
   readLatestResponse,
+  turnDeltas,
   turnHistory,
 } from "../src/turn-history.ts";
 import { openTurnJournal } from "../src/turn-journal.ts";
@@ -278,7 +280,7 @@ test.each([true, false])(
       optionKind: null,
     };
     if (inTurn) writer.start("p");
-    await writer.observe(permission);
+    await writer.observe(permission)?.write;
     const live = await snapshot();
     expect(inTurn ? live.turns[0].events : live.runEvents).toEqual([
       permission,
@@ -309,4 +311,162 @@ test("unknown journal entries and empty turns do not create events", async () =>
   );
   await writer.close("completed");
   expect((await snapshot()).turns[0]).not.toHaveProperty("events");
+});
+
+function initial(toolCallId: string): Extract<Observation, { type: "tool" }> {
+  return {
+    type: "tool",
+    toolCallId,
+    initial: true,
+    at: "now",
+    kind: "read",
+    title: "Read",
+  };
+}
+
+test("UTF-16 boundaries and malformed ids agree in snapshots and deltas", async () => {
+  const session = await startSession("codex", home, null);
+  const writer = await openTurnJournal(session.id);
+  await writer.start("p");
+  const [record] = await listSessions();
+  const controller = new AbortController();
+  const deltas = turnDeltas(record, { watch: true, signal: controller.signal });
+  try {
+    await deltas.next();
+    const prefix = "🌿".repeat(128);
+    writer.observe(initial(prefix));
+    const observeInvalid = (id: unknown) => {
+      const tool = initial(id as string);
+      writer.observe(tool);
+      writer.observe({ ...tool, initial: false });
+    };
+    observeInvalid(`${prefix}a`);
+    await writer.observe({ type: "text", text: "boundary", at: "now" })?.write;
+    expect((await snapshot()).turns[0].omittedEvents).toBe(1);
+    for (const id of [
+      prefix + "x".repeat(44),
+      prefix + "y".repeat(44),
+      undefined,
+      7,
+    ])
+      observeInvalid(id);
+    await writer.close("completed");
+    await session.finish("completed", 0);
+    const [turn] = (await snapshot()).turns;
+    expect(turn.events?.filter((e) => e.type === "tool")).toMatchObject([
+      { toolCallId: prefix },
+    ]);
+    expect(turn.omittedEvents).toBe(5);
+    const counts = [];
+    for await (const delta of deltas)
+      if (
+        delta.type === "turn_update" &&
+        "fields" in delta &&
+        delta.fields.omittedEvents !== undefined
+      )
+        counts.push(delta.fields.omittedEvents);
+    expect(counts).toEqual([1, 2, 3, 4, turn.omittedEvents]);
+  } finally {
+    controller.abort();
+    await deltas.return(undefined);
+  }
+});
+
+test("old journals retain oversized tool ids", async () => {
+  const session = await startSession("codex", home, null);
+  const writer = await openTurnJournal(session.id);
+  await writer.start("p");
+  const toolCallId = "a".repeat(5000);
+  await appendFile(
+    join(home, "turns", `${session.id}.ndjson`),
+    `${JSON.stringify({
+      ...initial(toolCallId),
+      number: 1,
+      startedAt: "now",
+      status: "pending",
+      finishedAt: null,
+    })}\n`,
+  );
+  await writer.close("completed");
+  expect((await snapshot()).turns[0].events).toMatchObject([{ toolCallId }]);
+});
+
+test("early admission ignores stale updates and retains status changes at capacity", async () => {
+  const early = new EarlyBuffer();
+  for (let i = 0; i < 500; i++)
+    early.push("s", { ...initial(`old${i}`), initial: false });
+  for (let i = 0; i < 1000; i++) early.push("s", initial(String(i)));
+  const update = {
+    ...initial("0"),
+    initial: false,
+    status: "in_progress" as const,
+  };
+  for (let i = 0; i < 10000; i++) {
+    early.push("s", update);
+    early.push("s", { ...update, status: undefined });
+  }
+  expect(early.length).toBe(1001);
+  early.push("s", { ...initial("0"), status: "completed" });
+  const session = await startSession("codex", home, null);
+  const writer = await openTurnJournal(session.id);
+  writer.start("p");
+  early.flush("s", writer.observe, writer.omit, writer.rememberOmission);
+  await writer.close("completed");
+  const [turn] = (await snapshot()).turns;
+  expect(turn.events).toHaveLength(1000);
+  expect(turn.events?.[0]).toMatchObject({
+    toolCallId: "0",
+    status: "completed",
+  });
+  expect(turn.omittedEvents).toBe(0);
+});
+
+test("overflow memory stays bounded in the buffer and live run scope", async () => {
+  const early = new EarlyBuffer();
+  const session = await startSession("codex", home, null);
+  const writer = await openTurnJournal(session.id);
+  for (let i = 0; i < 11000; i++) early.push("s", initial(String(i)));
+  const remembered: string[] = [];
+  early.flush("s", writer.observe, writer.omit, (id) => {
+    remembered.push(id);
+    writer.rememberOmission(id);
+  });
+  expect(remembered).toHaveLength(1000);
+  for (const id of ["1000", "1999", "2000", "2000"])
+    writer.observe(initial(id));
+  await writer.close("completed");
+  const lines = await readFile(
+    join(home, "turns", `${session.id}.ndjson`),
+    "utf8",
+  );
+  expect(lines.match(/"type":"omitted"/g)).toHaveLength(10002);
+  expect((await snapshot()).runEvents).toHaveLength(1000);
+});
+
+test("100000 invalid initials use one buffer marker and one bounded-batch queue item", async () => {
+  const early = new EarlyBuffer();
+  const invalid = initial("x".repeat(257));
+  for (let i = 0; i < 100000; i++) early.push("s", invalid);
+  expect(early.length).toBe(1);
+  const id = crypto.randomUUID();
+  const writer = await openTurnJournal(id);
+  const path = join(home, "turns", `${id}.ndjson`);
+  const file = await open(path, "r");
+  const prototype = Object.getPrototypeOf(file) as typeof file;
+  await file.close();
+  const writes = spyOn(prototype, "appendFile");
+  try {
+    early.flush("s", writer.observe, writer.omit, writer.rememberOmission);
+    expect(writer.queuedEntries).toBe(1);
+    await writer.close("completed");
+    for (const [data] of writes.mock.calls)
+      expect(String(data).length).toBeLessThanOrEqual(65536);
+    expect(await readFile(path, "utf8")).toBe(
+      JSON.stringify({ type: "omitted", number: 0 })
+        .concat("\n")
+        .repeat(100000),
+    );
+  } finally {
+    writes.mockRestore();
+  }
 });

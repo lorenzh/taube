@@ -675,3 +675,74 @@ for (const mode of ["deny", "caller"]) {
     },
   );
 }
+
+async function limitsDispatch(scenario: string) {
+  await writeFile(join(home, "tool-limits"), scenario);
+  return dispatch("tools", "json", barrierPeer, ["--model", "chosen"]);
+}
+
+test.each(["capacity", "no-prompt"])(
+  "1001 pre-prompt tools (%s)",
+  async (scenario) => {
+    const [code, , err] = await limitsDispatch(scenario);
+    expect(code, err).toBe(scenario === "capacity" ? 0 : 1);
+    const history = await snapshot();
+    if (scenario === "no-prompt") {
+      expect(history.turns).toEqual([]);
+      expect(history.runEvents).toHaveLength(1000);
+    } else {
+      expect(
+        history.turns[0].events?.filter((e) => e.type === "tool"),
+      ).toHaveLength(1000);
+      expect(history.turns[0].omittedEvents).toBe(1);
+    }
+  },
+);
+
+test.each(["invalid-before", "invalid-after"])(
+  "sole oversized tool leaves firstOutputAt unset (%s)",
+  async (scenario) => {
+    const [code, out, err] = await limitsDispatch(scenario);
+    expect(code, err).toBe(0);
+    expect(JSON.parse(out).timing.firstOutputAt).toBeNull();
+    expect((await snapshot()).turns[0]).toMatchObject({
+      firstOutputAt: null,
+      omittedEvents: 1,
+    });
+  },
+);
+
+test("a buffered omission separates text of the same message", async () => {
+  const [code, , err] = await limitsDispatch("text-boundary");
+  expect(code, err).toBe(0);
+  const [turn] = (await snapshot()).turns;
+  expect(turn.omittedEvents).toBe(32);
+  expect(turn.events?.filter((e) => e.type === "text")).toMatchObject([
+    { text: "A" },
+    { text: "B" },
+  ]);
+});
+
+test.each(["oversized", "capped"])(
+  "ACP permission preserves only a valid id (%s)",
+  async (scenario) => {
+    const toolCallId = scenario === "oversized" ? "x".repeat(5000) : "1000";
+    const updates =
+      scenario === "oversized"
+        ? [{ toolCallId }]
+        : Array.from({ length: 1001 }, (_, i) => ({ toolCallId: String(i) }));
+    const [code, , err] = await requestAllowance(
+      { updates, call: { toolCallId, kind: "read" } },
+      "deny",
+      "read",
+    );
+    expect(code, err).toBe(0);
+    const [turn] = (await snapshot()).turns;
+    expect(turn.omittedEvents).toBe(1);
+    const permission = turn.events?.find((e) => e.type === "permission");
+    expect(permission).toBeDefined();
+    if (scenario === "oversized")
+      expect(permission).not.toHaveProperty("toolCallId");
+    else expect(permission?.toolCallId).toBe(toolCallId);
+  },
+);

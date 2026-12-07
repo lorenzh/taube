@@ -7,6 +7,7 @@ import type {
 } from "@agentclientprotocol/sdk";
 import { journalSubject } from "./caller-permissions.ts";
 import type { PermissionTools } from "./permission.ts";
+import { validToolCallId } from "./tool-limits.ts";
 
 export type TextEvent = { type: "text"; at: string; text: string };
 export type ToolEvent = {
@@ -29,7 +30,7 @@ export type SelectionEvent = {
 export type PermissionEvent = {
   type: "permission";
   requestId: string;
-  toolCallId: string;
+  toolCallId?: string;
   at: string;
   expiresAt: string | null;
   decidedAt: string | null;
@@ -78,7 +79,9 @@ export function permissionRequest(
   return {
     type: "permission",
     requestId: randomUUID(),
-    toolCallId: params.toolCall?.toolCallId,
+    ...(validToolCallId(params.toolCall?.toolCallId) && {
+      toolCallId: params.toolCall.toolCallId,
+    }),
     at: new Date().toISOString(),
     expiresAt: null,
     decidedAt: null,

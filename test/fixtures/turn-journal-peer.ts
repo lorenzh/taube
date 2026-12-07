@@ -20,6 +20,30 @@ function chunk(
     },
   });
 }
+const limits = existsSync("tool-limits")
+  ? await Bun.file("tool-limits").text()
+  : undefined;
+function modelOptions(currentValue: string) {
+  return [
+    {
+      id: "model",
+      category: "model",
+      type: "select",
+      name: "Model",
+      currentValue,
+      options: ["default", "chosen"].map((value) => ({ name: value, value })),
+    },
+  ];
+}
+function tool(toolCallId: string) {
+  send({
+    method: "session/update",
+    params: {
+      sessionId,
+      update: { sessionUpdate: "tool_call", toolCallId, title: "Read" },
+    },
+  });
+}
 let turns = 0;
 let permissionPrompt: number | undefined;
 for await (const line of createInterface({ input: process.stdin })) {
@@ -61,7 +85,13 @@ for await (const line of createInterface({ input: process.stdin })) {
           },
         });
     }
-    send({ id, result: { sessionId } });
+    send({
+      id,
+      result: {
+        sessionId,
+        ...(limits && { configOptions: modelOptions("default") }),
+      },
+    });
     if (existsSync("early-events")) {
       chunk("agent_message_chunk", "before", sessionId, { messageId: "one" });
       for (const peer of ["foreign", sessionId])
@@ -81,8 +111,30 @@ for await (const line of createInterface({ input: process.stdin })) {
       chunk("agent_message_chunk", "after", sessionId, { messageId: "two" });
     }
   }
+  // The configuration reply is a barrier: these observations precede any prompt.
+  if (method === "session/set_config_option" && limits) {
+    if (limits === "capacity" || limits === "no-prompt") {
+      for (let i = 0; i <= 1000; i++) tool(String(i));
+      tool("1000");
+    }
+    if (limits === "text-boundary") {
+      chunk("agent_message_chunk", "A");
+      for (let i = 0; i < 32; i++) tool("x".repeat(300));
+      chunk("agent_message_chunk", "B");
+    }
+    if (limits === "invalid-before") tool("x".repeat(5000));
+    if (limits === "no-prompt")
+      send({ id, error: { code: -32602, message: "Configuration failed" } });
+    else send({ id, result: { configOptions: modelOptions("chosen") } });
+  }
   if (method === "session/prompt") {
     turns++;
+    if (limits) {
+      if (limits === "capacity") tool("1000");
+      if (limits === "invalid-after") tool("x".repeat(5000));
+      send({ id, result: { stopReason: "end_turn" } });
+      continue;
+    }
     const prompt = params.prompt[0].text;
     if (prompt === "allowance") {
       permissionPrompt = id;
