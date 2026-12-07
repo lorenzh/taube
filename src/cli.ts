@@ -13,6 +13,7 @@ import type { DirectOptions } from "./direct-session.ts";
 import {
   ConfigError,
   type Defaults,
+  type DispatchDefaults,
   effectiveDefaults,
   readConfig,
   resolvedOptions,
@@ -771,7 +772,7 @@ function dispatchRequest(
   const {
     prompt,
     "prompt-file": file,
-    output = "text",
+    output,
     detach,
     session,
     alias,
@@ -781,7 +782,7 @@ function dispatchRequest(
   if (settings.mode !== undefined && settings["accept-edits"])
     throw new Error("--mode cannot be combined with --accept-edits.");
   const source = modules.promptSource(prompt, file);
-  if (output !== "text" && output !== "json")
+  if (output !== undefined && output !== "text" && output !== "json")
     throw new Error("--output must be text or json.");
   for (const [name, value] of Object.entries(settings)) {
     if (name !== "worktree" && typeof value === "string" && !value.trim())
@@ -793,7 +794,6 @@ function dispatchRequest(
   )
     throw new Error("--worktree-base requires --worktree.");
   const request = {
-    values,
     source,
     output,
     detach,
@@ -869,6 +869,7 @@ type DispatchRequestFields = {
 };
 
 type DispatchContext = {
+  dispatchDefaults: DispatchDefaults;
   defaults?: Defaults;
   request: DispatchRequest;
   dispatcher: string | null;
@@ -945,18 +946,17 @@ function followUpCommand(
     throw new Error(
       `Alias ${request.alias} belongs to a different dispatcher.`,
     );
-  const contextOutput = defaults?.output ?? "text";
   return sessionCli.dispatchToSession(
     followUpId,
     request.source,
-    request.values.output === undefined ? contextOutput : request.output,
+    request.output ?? defaults?.output ?? "text",
     known ? known.dispatcher : dispatcher,
     provenance,
     {
       target: request.target,
       queueTimeoutMs: request.queueTimeoutMs,
       outputSource:
-        request.values.output !== undefined
+        request.output !== undefined
           ? "cli"
           : defaults?.output
             ? "defaults"
@@ -979,7 +979,7 @@ function cliSettings(request: DispatchRequest) {
     mode: settings["accept-edits"] ? "acceptEdits" : settings.mode,
     allow: request.allowances,
     permissionMode: request.permissionMode,
-    output: request.values.output === undefined ? undefined : request.output,
+    output: request.output,
   };
 }
 
@@ -1009,9 +1009,7 @@ async function routeDispatch(context: DispatchContext) {
     worktree: settings.worktree,
     worktreeBase: settings["worktree-base"],
     cwd: settings.cwd,
-    ...resolvedOptions(
-      effectiveDefaults(context.defaults, request.target, cliSettings(request)),
-    ),
+    ...resolvedOptions(context.dispatchDefaults),
     acceptEdits: settings["accept-edits"],
     requestId: alias ?? settings["request-id"],
     requestIdScope: alias === undefined ? undefined : "caller-project",
@@ -1050,11 +1048,19 @@ async function dispatchCommand(
     promptSource,
   });
   const { defaults } = await readConfig();
+  const dispatchDefaults = effectiveDefaults(
+    defaults,
+    target,
+    cliSettings(request),
+  );
   let caller: ReturnType<typeof resolveCaller>;
   try {
     caller = resolveCaller(process.env, parsed.values);
   } catch (error) {
-    if (request.output === "json" && error instanceof CallerError)
+    if (
+      dispatchDefaults.values.output === "json" &&
+      error instanceof CallerError
+    )
       sessionCli.printPreflightFailure(error);
     throw error;
   }
@@ -1064,6 +1070,7 @@ async function dispatchCommand(
   );
   const provenance = await sessionCli.dispatchProvenance(caller);
   return routeDispatch({
+    dispatchDefaults,
     defaults,
     request,
     dispatcher,
