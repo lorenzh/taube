@@ -158,6 +158,91 @@ const recordByRequest = (dispatcher: string, requestId: string) =>
     "utf8",
   );
 
+test.each([
+  ["completed", "resume"],
+  ["failed", "continue"],
+  ["interrupted", "continue"],
+])("send to a %s run prints a working %s command", async (status, action) => {
+  const requestId = "review";
+  const source = await dispatch("--request-id", requestId);
+  const stored = JSON.parse(await recordByRequest("owner", requestId));
+  stored.session.status = status;
+  await writeFile(
+    join(state, "sessions", sessionRecordName(stored.session)),
+    JSON.stringify(stored),
+  );
+
+  const reply = await start([
+    "sessions",
+    "send",
+    "--all",
+    "--request-id",
+    requestId,
+  ]).result;
+  expect(reply).toEqual({
+    code: 1,
+    out: "",
+    err: `taube: Session review is ${status}.\nNext: taube sessions ${action} ${source.sessionId} --dispatcher owner.\n`,
+  });
+  const command = reply.err.split("\n")[1].slice("Next: taube ".length, -1);
+  const next = await start(command.split(" "), "second", {
+    TAUBE_DISPATCHER: "other",
+  }).result;
+  expect(next).toMatchObject({ code: 0, out: "second" });
+});
+
+test("send by alias suggests alias dispatch and a registration retry", async () => {
+  const alias = "review job";
+  const source = await dispatch("--alias", alias);
+  const reply = await start(
+    ["sessions", "send", "--alias", alias],
+    "",
+    cliEnv(true),
+    workspace,
+  ).result;
+  expect(reply).toEqual({
+    code: 1,
+    out: "",
+    err: `taube: Session ${alias} is completed.\nNext: taube sessions resume ${source.sessionId} --dispatcher owner or taube dispatch --alias 'review job'.\nA follow-up started just now may not have registered yet; retry in a moment.\n`,
+  });
+});
+
+test.each(["failed", "interrupted", "completed"])(
+  "send to an unattached or unowned %s run suggests fresh dispatch",
+  async (status) => {
+    const source = await dispatch();
+    const stored = JSON.parse(await record(source.sessionId));
+    stored.session.status = status;
+    if (status === "completed") stored.session.dispatcher = null;
+    else stored.session.acpSessionId = null;
+    await writeFile(
+      join(state, "sessions", `${source.sessionId}.json`),
+      JSON.stringify(stored),
+    );
+    expect(
+      await start(["sessions", "send", "--all", source.sessionId]).result,
+    ).toEqual({
+      code: 1,
+      out: "",
+      err: `taube: Session ${source.sessionId} is ${status}.\nNext: taube dispatch claude.\n`,
+    });
+  },
+);
+
+test.each(["stop", "compact"])(
+  "%s keeps the terminal status error",
+  async (command) => {
+    const source = await dispatch();
+    expect(await start(["sessions", command, source.sessionId]).result).toEqual(
+      {
+        code: 1,
+        out: "",
+        err: `taube: Session ${source.sessionId} is completed.\n`,
+      },
+    );
+  },
+);
+
 test("dispatch reports the adapter stderr tail on initialization failure", async () => {
   await configure("broken-config");
   const { code, out, err } = await start(

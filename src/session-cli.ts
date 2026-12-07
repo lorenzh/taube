@@ -622,6 +622,30 @@ async function resumeSession(
   }
 }
 
+function commandArg(value: string) {
+  return /^[a-zA-Z0-9_./:@+-]+$/.test(value)
+    ? value
+    : `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function commandOption(flag: string, value: string) {
+  return `${flag}${value.startsWith("-") ? "=" : " "}${commandArg(value)}`;
+}
+
+function sendHint(session: SessionRecord, alias?: string) {
+  let command = `taube dispatch ${commandArg(session.target)}`;
+  if (session.dispatcher && session.acpSessionId?.trim()) {
+    const action = session.status === "completed" ? "resume" : "continue";
+    command = `taube sessions ${action} ${session.id} ${commandOption("--dispatcher", session.dispatcher)}`;
+    if (alias !== undefined)
+      command += ` or taube dispatch ${commandOption("--alias", alias)}`;
+  }
+  const hint = `Next: ${command}.`;
+  return alias === undefined
+    ? hint
+    : `${hint}\nA follow-up started just now may not have registered yet; retry in a moment.`;
+}
+
 async function controlSession(
   command: "send" | "compact" | "stop",
   args: string[],
@@ -677,10 +701,12 @@ async function controlSession(
           command === "compact" ? command : undefined,
         )
       : (await resolveAliases(aliases, values, command !== "send"))[0];
-  if (session.status !== "running")
+  if (session.status !== "running") {
+    const message = `Session ${alias ?? requestId ?? id} is ${session.status}.`;
     throw new Error(
-      `Session ${alias ?? requestId ?? id} is ${session.status}.`,
+      command === "send" ? `${message}\n${sendHint(session, alias)}` : message,
     );
+  }
   if (command === "stop") {
     await stopSession(session.id);
     console.log(JSON.stringify({ sessionId: session.id, status: "stopping" }));
