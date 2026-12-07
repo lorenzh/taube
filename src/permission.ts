@@ -29,6 +29,7 @@ type ToolSummary = {
   toolName?: string;
 };
 export type DispatchFailure =
+  | { code: "owner_lost" }
   | ({
       code: "permission_required" | "permission_rejected";
       acpErrorCode?: number;

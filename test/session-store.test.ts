@@ -55,6 +55,10 @@ test("concurrent processes leave one named record even when the winner exits bef
     ]);
     expect(await Promise.all([launch(), launch()])).toEqual([17, 17]);
     expect(await listSessions()).toEqual(history);
+    expect((await fs.readdir(join(home, "leases"))).sort()).toEqual([
+      history[0].id,
+      `${history[0].id}.lock`,
+    ]);
   } finally {
     if (previous === undefined) delete process.env.LOSOFT_TAUBE_HOME;
     else process.env.LOSOFT_TAUBE_HOME = previous;
@@ -203,8 +207,8 @@ test.skipIf(process.platform !== "linux")(
         await writeFile(path, contents);
         expect((await listSessions())[0]).toMatchObject({
           status: expected,
-          finishedAt: null,
-          exitCode: null,
+          finishedAt: expected === "running" ? null : expect.any(String),
+          exitCode: expected === "running" ? null : 130,
         });
         expect(await readFile(path, "utf8")).toBe(contents);
       }

@@ -10,6 +10,7 @@ import {
   rename,
   rm,
   symlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -56,13 +57,18 @@ function spawn(args: string[], dispatcher = "mine") {
   });
 }
 async function run(args: string[], dispatcher?: string, preload?: string) {
+  return sessionsCli(["prune", ...args], dispatcher, preload);
+}
+
+async function sessionsCli(
+  args: string[],
+  dispatcher?: string,
+  preload?: string,
+) {
   const options = preload
     ? ["--import", `data:text/javascript,${encodeURIComponent(preload)}`]
     : [];
-  const child = spawn(
-    [...options, cli, "sessions", "prune", ...args],
-    dispatcher,
-  );
+  const child = spawn([...options, cli, "sessions", ...args], dispatcher);
   const [code, out, err] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),
@@ -366,6 +372,8 @@ test("a killed pruner releases its lock and concurrent retries preserve a reused
       try {
         const handle = await startSession("grok", ".", "mine", undefined, {requestId: "reuse"});
         console.log(handle.id);
+        const { access } = await import("node:fs/promises");
+        while (!(await access(process.env.HOME + "/done").then(() => true, () => false))) await delay(10);
         break;
       } catch (error) {
         if (!error.message.includes("already exists")) throw error;
@@ -377,6 +385,7 @@ test("a killed pruner releases its lock and concurrent retries preserve a reused
   const reports = await Promise.all(
     Array.from({ length: 5 }, () => run([...age, "--apply"])),
   );
+  await writeFile(join(root, "done"), "");
   expect(await replacement.exited).toBe(0);
   const id = (await new Response(replacement.stdout).text()).trim();
   expect(id).not.toBe(old.id);
@@ -393,3 +402,143 @@ test("a killed pruner releases its lock and concurrent retries preserve a reused
     sessionRecordName({ id, dispatcher: "mine", requestId: "reuse" }),
   ]);
 }, 15_000);
+
+async function runningRecord(marked: boolean) {
+  const item = await seed({
+    status: "running",
+    requestId: "reused",
+    exitCode: null,
+    finishedAt: null,
+    permissionPending: true,
+  });
+  const record = JSON.parse(await readFile(item.path, "utf8"));
+  const lease = join(home, "leases", item.id);
+  if (marked) {
+    record.owner.lease = true;
+    await mkdir(join(home, "leases"), { recursive: true, mode: 0o700 });
+    await writeFile(lease, "");
+    const old = new Date("2001-02-01T00:00:00.000Z");
+    await utimes(lease, old, old);
+    await writeFile(item.path, JSON.stringify(record));
+  }
+  return { ...item, lease, record };
+}
+
+test("stop and repeated stop acknowledge an orphan without a channel", async () => {
+  const item = await runningRecord(true);
+  for (let i = 0; i < 2; i++) {
+    const stopped = await sessionsCli(["stop", item.id]);
+    expect(stopped.code).toBe(0);
+    expect(JSON.parse(stopped.out)).toEqual({
+      sessionId: item.id,
+      status: "interrupted",
+    });
+    expect(
+      JSON.parse(await readFile(item.path, "utf8")).session.failure,
+    ).toEqual({ code: "owner_lost" });
+  }
+});
+
+test("watch persists the owner_lost status event", async () => {
+  const item = await runningRecord(true);
+  const event = await sessionsCli(["watch", "--id", item.id, "--once"]);
+  expect(event.code).toBe(0);
+  expect(JSON.parse(event.out)).toMatchObject({
+    type: "status",
+    session: {
+      id: item.id,
+      status: "interrupted",
+      failure: { code: "owner_lost" },
+    },
+  });
+  expect(JSON.parse(await readFile(item.path, "utf8")).session.status).toBe(
+    "interrupted",
+  );
+});
+
+test("prune persists stale orphans and removes their lease and lock on apply", async () => {
+  const item = await runningRecord(true);
+  const preview = await run(age);
+  expect(JSON.parse(preview.out).selectedIds).toEqual([item.id]);
+  expect(JSON.parse(await readFile(item.path, "utf8")).session.status).toBe(
+    "interrupted",
+  );
+  expect(await Bun.file(`${item.lease}.lock`).exists()).toBe(true);
+  const applied = await run([...age, "--apply"]);
+  expect(applied.code).toBe(0);
+  expect(JSON.parse(applied.out).deletedCount).toBe(1);
+  for (const path of [item.path, item.lease, `${item.lease}.lock`])
+    expect(await Bun.file(path).exists()).toBe(false);
+});
+
+test("force closes a legacy session only when its channel is unreachable", async () => {
+  const item = await runningRecord(false);
+  const stop = ["stop", item.id];
+  expect((await sessionsCli(stop)).code).toBe(1);
+  expect(JSON.parse(await readFile(item.path, "utf8"))).toEqual(item.record);
+  const stopped = await sessionsCli([...stop, "--force"]);
+  expect(stopped.code).toBe(0);
+  expect(JSON.parse(stopped.out)).toEqual({
+    sessionId: item.id,
+    status: "interrupted",
+  });
+  expect(JSON.parse(await readFile(item.path, "utf8")).session.failure).toEqual(
+    { code: "owner_lost" },
+  );
+});
+
+// Interpose at BEGIN IMMEDIATE, after selection and before the locked re-read.
+function replaceAtLock(path: string, record: unknown) {
+  return `
+    import {DatabaseSync} from "node:sqlite";
+    import {writeFileSync} from "node:fs";
+    const exec = DatabaseSync.prototype.exec;
+    DatabaseSync.prototype.exec = function(sql) {
+      if (/BEGIN IMMEDIATE/i.test(sql)) {
+        DatabaseSync.prototype.exec = exec;
+        writeFileSync(${JSON.stringify(path)}, ${JSON.stringify(JSON.stringify(record))});
+      }
+      return exec.call(this, sql);
+    };
+  `;
+}
+
+test.each(["completed", "replaced"])(
+  "delayed stop --force preserves a %s record",
+  async (change) => {
+    const item = await runningRecord(false);
+    const replacement = structuredClone(item.record);
+    if (change === "completed")
+      Object.assign(replacement.session, {
+        status: "completed",
+        exitCode: 0,
+        finishedAt: new Date().toISOString(),
+      });
+    else replacement.session.id = randomUUID();
+    await sessionsCli(
+      ["stop", item.id, "--force"],
+      "mine",
+      replaceAtLock(item.path, replacement),
+    );
+    expect(JSON.parse(await readFile(item.path, "utf8"))).toEqual(replacement);
+  },
+);
+
+test("prune skips a replacement session at the selected request path", async () => {
+  const item = await seed({ requestId: "reuse" });
+  const replacement = JSON.parse(await readFile(item.path, "utf8"));
+  replacement.session.id = randomUUID();
+  const result = await run(
+    [...age, "--apply"],
+    "mine",
+    replaceAtLock(item.path, replacement),
+  );
+  expect(result.code).toBe(0);
+  expect(JSON.parse(result.out)).toMatchObject({
+    selectedIds: [item.id],
+    deletedCount: 0,
+    failedIds: [],
+  });
+  expect(JSON.parse(await readFile(item.path, "utf8"))).toEqual(replacement);
+  expect(await Bun.file(item.journal).exists()).toBe(true);
+});

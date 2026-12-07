@@ -115,7 +115,9 @@ npx @losoft/taube sessions --dispatcher review-42 --status finished
 npx @losoft/taube sessions --all
 ```
 
-A session is `running` until the dispatch ends. The `finished` filter matches `completed`, `failed`, and `interrupted`. You can filter by each of those outcomes separately. Each record includes a Taube `id`, the target and dispatcher, working directory, timestamps, exit code, and the adapter's `acpSessionId` once available. After a hard process kill, the exit code and finish time can be unknown.
+A session is `running` until the dispatch ends. The `finished` filter matches `completed`, `failed`, and `interrupted`. You can filter by each of those outcomes separately. Each record includes a Taube `id`, the target and dispatcher, working directory, timestamps, exit code, and the adapter's `acpSessionId` once available. If the owner dies before it saves a result, Taube reports `interrupted` with exit code 130 and `failure.code: "owner_lost"`. The finish time uses the last lease renewal or, if the lease is missing, the time Taube detected the loss. It is always at least the session start time.
+
+A running dispatch renews its lease every 15 seconds. If Taube can verify that the owner is alive, the session stays running. When process identity is unknown, for example across PID namespaces, a missing lease or a lease older than 90 seconds marks the owner as lost. On a host suspended longer than 90 seconds, a reader in another PID namespace can mark a live session interrupted. Its runner aborts when it wakes and finds the terminal record. A reader that can verify the owner in the same namespace keeps it running. The record lock supports processes and containers on one kernel. Sharing a Taube home between hosts over a network filesystem is unsupported.
 
 ### Read sessions by caller
 
@@ -240,13 +242,15 @@ On each update, wait follows the selected ID, request ID or alias to the newest 
 
 Use `--include-result` with either wait mode for a single `result` object containing `text`, `source` and `turnNumber`. A `final` source identifies the final assistant message. A `transcript` source contains the latest completed turn’s streamed response and can include progress messages. Failed or interrupted sessions, missing journals, and unfinished turns return `result: null`.
 
-When a foreground or detached runner records a failure or interruption, the saved session record includes an `error` string. Taube strips terminal escape sequences and normalizes whitespace and control characters, then limits the message to 1,024 UTF-16 code units. A longer message keeps its start and its end, joined by ` … ` in place of the omitted middle. The field is available in `sessions list`, `sessions watch`, and `sessions wait` with or without `--include-result`. Older records and interruptions detected after a worker exits without saving its outcome can omit the field or have a null value.
+When a foreground or detached runner records a failure or interruption, the saved session record includes an `error` string. Taube strips terminal escape sequences and normalizes whitespace and control characters, then limits the message to 1,024 UTF-16 code units. A longer message keeps its start and its end, joined by ` … ` in place of the omitted middle. The field is available in `sessions list`, `sessions watch`, and `sessions wait` with or without `--include-result`. Older records can omit the field or have a null value.
 
 Use `--include-final-response` with either wait mode to receive `finalResponse` separately. It contains the final assistant text of the latest successfully completed turn when the adapter supplies a final-answer marker or identifiable assistant messages. Older journals, incomplete turns and adapters without usable message boundaries return `null`. In `response`, two newline characters separate identified assistant messages. Streamed chunks of one message and text without message identifiers or phase markers keep their original spacing. New transcripts omit child-agent text and history replayed while resuming a session. Combine it with `--include-response` when you need both the full streamed reply and the final message. `sessions turns` retains the full conversation.
 
 ### Stop a session
 
-Use `taube sessions stop ID` or `taube sessions stop --request-id NAME` with the same dispatcher scope as `sessions send`. On acceptance, stop exits zero and prints `{"sessionId":"…","status":"stopping"}`. The foreground dispatch exits 130 and retains partial output. Its JSON result reports `status: "interrupted"` and `exitCode: 130`. For a detached dispatch, the launcher exits at registration. Read the worker’s terminal record with `taube sessions wait ID` or `taube sessions watch --id ID --status finished --once`. A successful wait exits zero even when a selected job was interrupted. Stop exits nonzero for a finished or missing session, an older runner without stop support, or an unconfirmed receipt. If acceptance is uncertain, check the session record.
+Use `taube sessions stop ID` or `taube sessions stop --request-id NAME` with the same dispatcher scope as `sessions send`. On acceptance, stop exits zero and prints `{"sessionId":"…","status":"stopping"}`. The foreground dispatch exits 130 and retains partial output. Its JSON result reports `status: "interrupted"` and `exitCode: 130`. For a detached dispatch, the launcher exits at registration. Read the worker’s terminal record with `taube sessions wait ID` or `taube sessions watch --id ID --status finished --once`. A successful wait exits zero even when a selected job was interrupted. For a lost owner, stop closes the record and prints `{"sessionId":"…","status":"interrupted"}` with exit code zero, including on repeated stops. Stop exits nonzero for other finished sessions, missing sessions, older runners without stop support, or an unconfirmed receipt. If acceptance is uncertain, check the session record.
+
+Sessions created by 0.5.x lack leases. Taube can still detect a dead owner from its process identity or boot history. If the owner’s state is unknown and the stop channel is unreachable, use `taube sessions stop ID --force` to mark the session interrupted. A live 0.5.x runner in another namespace can continue working after a forced stop.
 
 On Linux, Taube terminates background processes that keep its run marker when a dispatch finishes or stops. This includes shells in a separate process group. Taube needs to be able to read process environments in `/proc`.
 
@@ -279,13 +283,15 @@ The first command previews the finished sessions eligible for removal. The secon
 
 Both commands print a JSON summary. `mode` is `preview` or `applied`. `selectedIds` and `selectedCount` identify and count eligible sessions. `deletedCount` counts sessions removed and is zero in preview mode. If any removal fails, Taube lists the affected IDs in `failedIds`, prints the errors on stderr and exits 1.
 
+Preview and apply both save interrupted records when Taube detects a lost owner. When apply deletes a session, it also removes the session’s lease and lock files.
+
 With `--apply`, Taube also removes permission descriptors for workers it can confirm have stopped in the selected dispatcher scope. This cleanup applies at any session age.
 
 ## Watch sessions
 
 Use `taube sessions wait ID --include-result` to collect the result. Use continuous `taube sessions watch --id ID` for live metadata. It exits when that run finishes.
 
-`taube sessions watch` watches your own dispatches by default. In JSON mode it first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. A continuous watch emits updates for changes to status, `acpSessionId`, `permissionPending`, context window, confirmed model, confirmed effort, or reported model. After records are pruned, the watch sends a replacement snapshot. Listing, watching and waiting need only read access. When the observer cannot verify a worker’s process identity, it preserves the recorded state.
+`taube sessions watch` watches your own dispatches by default. In JSON mode it first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. A continuous watch emits updates for changes to status, `acpSessionId`, `permissionPending`, context window, confirmed model, confirmed effort, or reported model. After records are pruned, the watch sends a replacement snapshot. List and wait derive the current status from the record and lease. Watch, stop, and prune also save detected owner losses under the session’s record lock.
 
 With Claude ACP 0.114.0, `/effort` changes the effort inside the running Claude session, but the adapter does not report that change over ACP. The watch and session record keep the last effort the adapter confirmed.
 
