@@ -114,9 +114,7 @@ export async function writeCacheFile(path: string, text: string) {
 }
 
 export async function withSnapshot(agents: Manifest[]): Promise<Manifest[]> {
-  const { default: snapshot } = await import("./registry-snapshot.json", {
-    with: { type: "json" },
-  });
+  const { snapshot } = await import("./registry-snapshot.ts");
   const ids = new Set(agents.map(({ id }) => id));
   return [...agents, ...snapshot.agents.filter(({ id }) => !ids.has(id))];
 }

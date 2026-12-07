@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import manifest from "../package.json";
+import { unpackCli } from "./fixtures/packed-cli.ts";
 import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
@@ -54,21 +55,7 @@ test(
   async () => {
     const dir = mkdtempSync(join(tmpdir(), "taube-pack-"));
     try {
-      const archive = join(dir, "package.tgz");
-      const pack = Bun.spawnSync(
-        [
-          process.execPath,
-          "pm",
-          "pack",
-          "--ignore-scripts",
-          "--filename",
-          archive,
-        ],
-        { cwd: root },
-      );
-      expect(pack.exitCode, pack.stderr.toString()).toBe(0);
-      await new Bun.Archive(await Bun.file(archive).arrayBuffer()).extract(dir);
-      const bin = join(dir, "package", manifest.bin.taube);
+      const bin = await unpackCli(dir);
       const version = Bun.spawnSync(
         process.platform === "win32"
           ? ["node", bin, "--version"]
