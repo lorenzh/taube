@@ -12,7 +12,7 @@ import {
 } from "./install.ts";
 import { newerVersion, object, writeCacheFile } from "./registry.ts";
 import { registryIndex, targetIdPattern } from "./registry-overlay.ts";
-import { listSessions } from "./sessions.ts";
+import { isActive, listSessions } from "./sessions.ts";
 
 type Check = {
   lastUpdateCheckAt?: string;
@@ -143,10 +143,7 @@ async function clean(id: string, command: string) {
   if (!candidates.length) return;
   const keep = new Set<string | undefined>();
   for (const session of await listSessions()) {
-    if (
-      session.launcher &&
-      (session.acpSessionId || session.status === "running")
-    )
+    if (session.launcher && (session.acpSessionId || isActive(session.status)))
       keep.add(installationTree(id, session.launcher.command));
   }
   for (const entry of candidates) {

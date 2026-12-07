@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { DirectOptions } from "./direct-session.ts";
 import { taubeHome } from "./home.ts";
 import { canonical } from "./registry-overlay.ts";
-import { listSessions } from "./sessions.ts";
+import { isActive, listSessions } from "./sessions.ts";
 import { sqliteDatabase } from "./sqlite.ts";
 import { sessionTargetAliases } from "./targets.ts";
 
@@ -38,7 +38,8 @@ export async function acquireResume(
     }
     // A competing resume may have completed while this caller read stdin.
     const aliases = await sessionTargetAliases();
-    const native = (await listSessions()).filter(
+    const sessions = await listSessions();
+    const native = sessions.filter(
       (entry) =>
         entry.acpSessionId === acpSessionId &&
         (entry.targetId ?? canonical(entry.target, aliases)) === target,
@@ -52,7 +53,16 @@ export async function acquireResume(
       throw new Error(
         `The ${sourceStatus} source is no longer available in the selected scope.`,
       );
-    if (native.some((entry) => entry.status === "running"))
+    const nativeIds = new Set(native.map((entry) => entry.id));
+    if (
+      native.some((entry) => isActive(entry.status)) ||
+      sessions.some(
+        (entry) =>
+          entry.status === "queued" &&
+          entry.resumedFromSessionId &&
+          nativeIds.has(entry.resumedFromSessionId),
+      )
+    )
       throw new Error("The native session is already running.");
     // ACP has no historical load. Follow recorded parent links rather than
     // wall-clock timestamps, which can tie or move backwards between runs.

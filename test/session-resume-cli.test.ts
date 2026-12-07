@@ -1920,3 +1920,61 @@ test.each(["refused", "unknown"])(
     }
   },
 );
+
+test("queued native follow-up blocks a second resume and keeps following wait pending", async () => {
+  const source = await dispatch();
+  await writeFile(
+    join(state, "config.json"),
+    JSON.stringify({ maxSessions: 1 }),
+  );
+  const slot = join(state, "slots/local/global");
+  await mkdir(slot, { recursive: true });
+  await writeFile(
+    join(slot, "0"),
+    JSON.stringify({
+      sessionId: source.sessionId,
+      owner: {},
+      adapter: "starting",
+    }),
+  );
+  const result = await start([
+    "dispatch",
+    "--session",
+    source.sessionId,
+    "--prompt",
+    "again",
+    "--detach",
+  ]).result;
+  expect(result.code, result.err).toBe(0);
+  const receipt = JSON.parse(result.out);
+  expect(receipt.queue.position).toBe(1);
+  try {
+    expect(
+      (
+        await start([
+          "sessions",
+          "resume",
+          source.sessionId,
+          "--prompt",
+          "duplicate",
+        ]).result
+      ).code,
+    ).toBe(1);
+    expect(
+      (
+        await start([
+          "sessions",
+          "wait",
+          source.sessionId,
+          "--timeout-ms",
+          "100",
+        ]).result
+      ).code,
+    ).toBe(1);
+  } finally {
+    expect(
+      (await start(["sessions", "stop", receipt.sessionId]).result).code,
+    ).toBe(0);
+    await start(["sessions", "wait", receipt.sessionId]).result;
+  }
+});

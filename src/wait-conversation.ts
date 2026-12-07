@@ -1,9 +1,10 @@
 import { canonical } from "./registry-overlay.ts";
 import type { SessionRecord } from "./sessions.ts";
+import { isActive } from "./sessions.ts";
 
 function priority(session: SessionRecord) {
   if (session.acpSessionId !== null) return 1;
-  return session.status === "running" ? 0 : 2;
+  return isActive(session.status) ? 0 : 2;
 }
 
 export function conversationSnapshot(

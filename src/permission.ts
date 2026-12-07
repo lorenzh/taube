@@ -29,6 +29,7 @@ type ToolSummary = {
   toolName?: string;
 };
 export type DispatchFailure =
+  | { code: "queue_timeout" }
   | { code: "owner_lost" }
   | ({
       code: "permission_required" | "permission_rejected";

@@ -26,10 +26,13 @@ import {
   sendSessionMessage,
   stopSession,
 } from "./session-channel.ts";
+import { forceRelease, queueTimeout } from "./session-queue.ts";
 import { type SessionEvent, watchSessions } from "./session-watch.ts";
 import {
   type DispatchProvenance,
   findSessionByRequestId,
+  isActive,
+  isTerminal,
   listSessions,
   matchesAliasScope,
   matchesStatus,
@@ -198,6 +201,7 @@ export async function runDispatch(
 }
 
 type FollowUpOptions = {
+  queueTimeoutMs?: number;
   resultFile?: string;
   target?: Target;
   permissionMode?: PermissionMode;
@@ -215,13 +219,14 @@ async function runResumedSession(
   {
     permissionMode,
     allowances,
+    queueTimeoutMs,
     target: selectedTarget,
     resultFile,
     requestId,
     detachedEntry,
   }: FollowUpOptions,
 ) {
-  if (source.status === "running")
+  if (isActive(source.status))
     throw new Error("Cannot resume a running session.");
   if (typeof source.acpSessionId !== "string" || !source.acpSessionId.trim())
     throw new Error("The source has no ACP session ID.");
@@ -263,6 +268,7 @@ async function runResumedSession(
     target,
     {
       requestId,
+      queueTimeoutMs,
       ...prompt,
       resultFile,
       output,
@@ -319,7 +325,7 @@ function latestFollowUpSource(
     );
     const loading = aliasScope
       ? children.find(
-          (entry) => entry.acpSessionId === null && entry.status === "running",
+          (entry) => entry.acpSessionId === null && isActive(entry.status),
         )
       : undefined;
     // A live load can accept messages, and an attached retry supersedes failed loads.
@@ -493,6 +499,7 @@ export async function dispatchToSession(
       throw new Error(
         `Session ${id} uses ${source.target}, expected ${target.id}.`,
       );
+    if (source.status === "queued") throw queuedHint(source);
     const prompt = await readPrompt(promptInput);
     // The run can finish or be resumed while the caller writes to stdin.
     source = latestFollowUpSource(
@@ -502,7 +509,8 @@ export async function dispatchToSession(
       source.id,
       aliasScope,
     );
-    if (source.status === "running") {
+    if (source.status === "queued") throw queuedHint(source);
+    if (isActive(source.status)) {
       if (options.resultFile)
         throw new Error(
           `Use sessions wait ${source.id} --result-file PATH for a queued follow-up.`,
@@ -541,7 +549,7 @@ export async function dispatchToSession(
           source.id,
           aliasScope,
         );
-        if (ended.id !== source.id || ended.status === "running") throw error;
+        if (ended.id !== source.id || isActive(ended.status)) throw error;
         source = ended;
       }
     }
@@ -575,6 +583,7 @@ async function resumeSession(
       prompt: { type: "string" },
       "prompt-file": { type: "string" },
       output: { type: "string" },
+      "queue-timeout-ms": { type: "string" },
       ...permissionModeOptions,
       help: { type: "boolean", short: "h" },
     },
@@ -612,7 +621,7 @@ async function resumeSession(
     );
     const sourceStatus = source.status;
     if (
-      sourceStatus === "running" ||
+      isActive(sourceStatus) ||
       (command === "resume" && sourceStatus !== "completed") ||
       (command === "continue" && sourceStatus === "completed")
     ) {
@@ -628,7 +637,11 @@ async function resumeSession(
       output,
       dispatcher,
       await dispatchProvenance(caller),
-      { permissionMode, allowances: parseAllowances(values.allow) },
+      {
+        queueTimeoutMs: queueTimeout(values["queue-timeout-ms"]),
+        permissionMode,
+        allowances: parseAllowances(values.allow),
+      },
     );
   } catch (error) {
     if (output === "json") printPreflightFailure(error);
@@ -636,6 +649,9 @@ async function resumeSession(
   }
 }
 
+async function releaseTerminalSlots(session: SessionRecord) {
+  await forceRelease(sessionRecordPath(session), session.id);
+}
 function commandArg(value: string) {
   return /^[a-zA-Z0-9_./:@+-]+$/.test(value)
     ? value
@@ -644,6 +660,12 @@ function commandArg(value: string) {
 
 function commandOption(flag: string, value: string) {
   return `${flag}${value.startsWith("-") ? "=" : " "}${commandArg(value)}`;
+}
+
+function queuedHint(session: SessionRecord) {
+  return new Error(
+    `Session ${session.id} is queued.\nNext: taube sessions wait ${session.id} or taube sessions stop ${session.id}.`,
+  );
 }
 
 function sendHint(session: SessionRecord, alias?: string) {
@@ -716,18 +738,25 @@ async function controlSession(
           command === "compact" ? command : undefined,
         )
       : (await resolveAliases(aliases, values, command !== "send"))[0];
-  if (command === "stop" && session.failure?.code === "owner_lost") {
+  if (
+    command === "stop" &&
+    (session.failure?.code === "owner_lost" ||
+      (values.force && isTerminal(session.status)))
+  ) {
     const current = await persistOrphan(sessionRecordPath(session), session.id);
     if (!current) throw new Error(`Session ${session.id} no longer exists.`);
     session = current;
-    if (session.failure?.code === "owner_lost") {
+    if (isTerminal(session.status)) {
+      if (values.force) await releaseTerminalSlots(session);
       console.log(
         JSON.stringify({ sessionId: session.id, status: session.status }),
       );
       return 0;
     }
   }
-  if (session.status !== "running") {
+  if (session.status === "queued" && command !== "stop")
+    throw queuedHint(session);
+  if (isTerminal(session.status)) {
     const message = `Session ${alias ?? requestId ?? id} is ${session.status}.`;
     throw new Error(
       command === "send" ? `${message}\n${sendHint(session, alias)}` : message,
@@ -744,6 +773,7 @@ async function controlSession(
         values.force === true,
       );
       if (current?.failure?.code !== "owner_lost") throw error;
+      if (values.force) await releaseTerminalSlots(current);
       console.log(
         JSON.stringify({ sessionId: current.id, status: current.status }),
       );
@@ -1128,6 +1158,7 @@ export async function showSessions(args: string[], help: string) {
       }
     : readScope(values);
   const statuses = [
+    "queued",
     "running",
     "finished",
     "completed",

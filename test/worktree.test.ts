@@ -682,6 +682,12 @@ test("built watch stream reports both live turns and the terminal sample", async
     TAUBE_TEST_SEND_TRACE: trace,
     TAUBE_TEST_SEND_RELEASE: release,
   };
+  await mkdir(home, { recursive: true });
+  await writeFile(
+    join(home, "config.json"),
+    JSON.stringify({ maxSessions: 1 }),
+  );
+  const blocker = await startSession("agent", root, "fixture");
   const bin = resolve(import.meta.dir, "../dist/cli.js");
   const runner = Bun.spawn(
     [
@@ -716,7 +722,23 @@ test("built watch stream reports both live turns and the terminal sample", async
     return JSON.parse(value);
   }
   try {
-    expect((await next()).type).toBe("snapshot");
+    let observed = await next();
+    expect(observed.type).toBe("snapshot");
+    while (
+      observed.session?.status !== "queued" &&
+      !observed.sessions?.some((s: { status: string }) => s.status === "queued")
+    )
+      observed = await next();
+    const blockerPath = sessionRecordPath({
+      id: blocker.id,
+      dispatcher: "fixture",
+    });
+    const dead = JSON.parse(await readFile(blockerPath, "utf8"));
+    dead.owner.pidNamespace = "foreign";
+    await utimes(join(home, "leases", blocker.id), new Date(0), new Date(0));
+    await writeFile(blockerPath, JSON.stringify(dead));
+    while ((await next()).session?.failure?.code !== "owner_lost") {}
+    await blocker.finish("interrupted", 130);
     while (
       !(
         await Bun.file(trace)
@@ -728,7 +750,9 @@ test("built watch stream reports both live turns and the terminal sample", async
       await Bun.sleep(20);
     }
     const records = await readdir(join(home, "sessions"));
-    const id = records.find((name) => name.endsWith(".json"))?.slice(0, -5);
+    const id = records
+      .find((name) => name.endsWith(".json") && name !== `${blocker.id}.json`)
+      ?.slice(0, -5);
     if (!id) throw new Error("Missing session record.");
     await command(["sessions", "send", id, "--prompt", "hold next turn"]);
     await writeFile(join(root, ".worktrees/turns/local"), "one\n");
@@ -748,7 +772,7 @@ test("built watch stream reports both live turns and the terminal sample", async
           record.worktree.changesSeq,
           record.worktree.changes.added,
         ]);
-      if (record?.status === "completed") {
+      if (record?.status === "completed" && record.id === id) {
         expect(record.worktree).toEqual(JSON.parse(await response).worktree);
         break;
       }
@@ -776,5 +800,33 @@ test("built watch stream reports both live turns and the terminal sample", async
     lines.close();
     if (runner.exitCode === null) runner.kill();
     await Promise.all([runner.exited, watcher.exited]);
+  }
+});
+
+test("queued follow-up and terminal slot holder prevent worktree removal", async () => {
+  const tree = await managed();
+  const session = await startSession("agent", tree.path, "fixture", undefined, {
+    worktree: tree,
+    queued: true,
+    resumedFromSessionId: tree.rootSessionId,
+  });
+  const dir = join(home, "slots/local/global");
+  await mkdir(dir, { recursive: true });
+  for (const status of ["queued", "terminal"]) {
+    if (status === "terminal") {
+      await writeFile(
+        join(dir, "0"),
+        JSON.stringify({
+          sessionId: session.id,
+          owner: session.owner,
+          adapter: "starting",
+        }),
+      );
+      await session.finish("completed", 0);
+    }
+    for (const discard of [false, true])
+      await expect(remove(tree, true, discard)).rejects.toThrow(
+        `Worktree ${tree.path} is in use by session ${session.id}.`,
+      );
   }
 });

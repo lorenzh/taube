@@ -17,9 +17,11 @@ import { taubeHome } from "./home.ts";
 import { permissionDescriptorName } from "./permission-channel.ts";
 import { uuidPattern } from "./session-channel.ts";
 import { withSessionLock } from "./session-lease.ts";
+import { holdsSlot } from "./session-queue.ts";
 import {
   currentOwner,
   deriveOrphan,
+  isActive,
   ownerState,
   persistOrphan,
   type StoredSession,
@@ -339,10 +341,7 @@ export async function pruneSessions(options: {
       const relevant: StoredSession[] = [];
       for (const { record, name } of entries.values()) {
         if (!usesPath(record, path)) continue;
-        if (
-          record.session.status === "running" &&
-          (await deriveOrphan(record))
-        ) {
+        if (isActive(record.session.status) && (await deriveOrphan(record))) {
           await persistOrphan(join(directory.path, name), record.session.id);
           // A timeout returns a derived view. Removal needs the persisted fence.
           const current = inDirectory(directory, () => readRecord(name));
@@ -372,7 +371,7 @@ export async function pruneSessions(options: {
     const candidates = new Map<string, string>();
     for (const [id, { name, record }] of records) {
       let session = record.session;
-      if (session.status === "running" && (await deriveOrphan(record))) {
+      if (isActive(session.status) && (await deriveOrphan(record))) {
         const current = await persistOrphan(join(directory.path, name), id);
         if (!current) continue;
         session = current;
@@ -384,6 +383,11 @@ export async function pruneSessions(options: {
         storedTime(session.startedAt) <= finished &&
         finished < cutoff
       ) {
+        if (await holdsSlot(id)) {
+          result.keptSessions ??= [];
+          result.keptSessions.push({ sessionId: id, reason: "slot" });
+          continue;
+        }
         const tree = session.worktree;
         if (
           tree &&
@@ -454,6 +458,7 @@ export async function pruneSessions(options: {
             const current = inDirectory(directory, () => readRecord(name));
             if (
               current?.session.id !== id ||
+              (await holdsSlot(id)) ||
               !["completed", "failed", "interrupted"].includes(
                 current.session.status,
               )

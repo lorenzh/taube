@@ -16,6 +16,8 @@ import type {
 import type { Target } from "./targets.ts";
 
 export type DirectOptions = DispatchProvenance & {
+  queueTimeoutMs?: number;
+  reservedQueueSeq?: number;
   worktree?: string;
   worktreeBase?: string;
   prompt?: string;

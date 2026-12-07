@@ -4,6 +4,8 @@ import { createInterface } from "node:readline";
 import { taubeHome } from "./home.ts";
 import { uuidPattern } from "./session-channel.ts";
 import {
+  isActive,
+  isTerminal,
   listSessions,
   matchesStatus,
   type SessionRecord,
@@ -136,7 +138,7 @@ export async function* watchSessions({
       if (id !== undefined && sessions.length === 0)
         throw new Error(`Session ${id} was not found in the selected scope.`);
       const finished =
-        exitOnFinish && id !== undefined && sessions[0].status !== "running";
+        exitOnFinish && id !== undefined && isTerminal(sessions[0].status);
 
       if (snapshots) {
         yield { type: "snapshot", sessions };
@@ -190,13 +192,13 @@ export async function* watchSessions({
         if (signal?.aborted) return;
         if (sampled.has(session.id)) continue;
         if (!matchesStatus(session, status)) {
-          if (once && id !== undefined && session.status !== "running")
+          if (once && id !== undefined && isTerminal(session.status))
             throw new Error(
               `Session ${id} is ${session.status} and cannot match --status ${status}.`,
             );
           continue;
         }
-        if (!baseline && (id === undefined || session.status === "running"))
+        if (!baseline && (id === undefined || isActive(session.status)))
           continue;
         const before = baseline?.get(session.id);
         if (

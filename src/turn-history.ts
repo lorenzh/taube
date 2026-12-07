@@ -1,3 +1,6 @@
+import { isActive, isTerminal } from "./sessions.ts";
+export type MessageStatus = "queued" | "delivered" | "discarded" | "unknown";
+
 import { constants, unwatchFile, watchFile } from "node:fs";
 import { type FileHandle, open } from "node:fs/promises";
 import { join } from "node:path";
@@ -392,7 +395,7 @@ class TurnJournal {
     session: Pick<SessionRecord, "status" | "finishedAt" | "failure">,
   ) {
     const number = this.messages.get(messageId);
-    let status: "queued" | "delivered" | "discarded" | "unknown" = "queued";
+    let status: MessageStatus = "queued";
     if (typeof number === "number") status = "delivered";
     else if (number === "discarded") status = "discarded";
     else if (
@@ -401,7 +404,7 @@ class TurnJournal {
       messageId === this.inFlight
     )
       status = "unknown";
-    else if (session.status !== "running") status = "discarded";
+    else if (isTerminal(session.status)) status = "discarded";
     return {
       ...this.messageInfo.get(messageId),
       messageId,
@@ -539,7 +542,7 @@ class TurnJournal {
   snapshot(session: SessionRecord) {
     const turns = this.turns.map((turn) => ({ ...turn }));
     const last = turns.at(-1);
-    if (last?.status === "running" && session.status !== "running") {
+    if (last?.status === "running" && isTerminal(session.status)) {
       last.status = session.status;
       last.finishedAt = session.finishedAt;
     }
@@ -561,10 +564,9 @@ class TurnJournal {
       turns,
       ...(this.runEvents.length
         ? {
-            runEvents:
-              session.status === "running"
-                ? [...this.runEvents]
-                : project(this.runEvents, session.finishedAt),
+            runEvents: isActive(session.status)
+              ? [...this.runEvents]
+              : project(this.runEvents, session.finishedAt),
           }
         : {}),
       ...(messages.length ? { messages } : {}),
@@ -618,7 +620,7 @@ async function* observeHistory(
   const journal = new TurnJournal();
   const { signal } = options;
   if (signal.aborted) return;
-  if (!options.watch || selected.status !== "running") {
+  if (!options.watch || isTerminal(selected.status)) {
     await journal.drain(path);
     yield { journal, session: selected };
     return;
@@ -664,7 +666,7 @@ async function* observeHistory(
       // The writer flushes the journal before publishing terminal metadata.
       const changed = await journal.drain(path);
       if (signal.aborted) return;
-      const terminal = session.status !== "running";
+      const terminal = isTerminal(session.status);
       if (
         first ||
         changed ||
@@ -692,7 +694,7 @@ export async function* turnHistory(
   let printed: string | undefined;
   for await (const { journal, session } of observeHistory(selected, options)) {
     const snapshot = journal.snapshot(session);
-    if (!options.watch || selected.status !== "running") {
+    if (!options.watch || isTerminal(selected.status)) {
       yield snapshot;
       return;
     }
@@ -710,7 +712,7 @@ export async function* turnDeltas(
   let available: boolean | undefined;
   let pending: boolean | undefined;
   for await (const { journal, session } of observeHistory(selected, options)) {
-    const terminal = session.status !== "running";
+    const terminal = isTerminal(session.status);
     if (!journal.deltas) {
       yield { type: "snapshot", seq: seq++, ...journal.snapshot(session) };
     } else {
