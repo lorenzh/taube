@@ -6,8 +6,12 @@ import { taubeChildEnv } from "./home.ts";
 import { readPrompt } from "./prompt.ts";
 import type { Target } from "./targets.ts";
 
+import type { Worktree } from "./worktree.ts";
+
 type Job = { target: Target; options: DirectOptions };
-type Registration = { sessionId: string } | { error: string };
+type Registration =
+  | { sessionId: string; worktree?: Worktree }
+  | { error: string };
 type Peer = ChildProcess | NodeJS.Process;
 
 function send(peer: Peer, message: object | string) {
@@ -37,7 +41,11 @@ export async function dispatchDetached(
   options: DirectOptions,
 ) {
   const prompt = await readPrompt(options);
-  if (options.cwd && !(await stat(options.cwd)).isDirectory())
+  if (
+    !options.resume?.worktree &&
+    options.cwd &&
+    !(await stat(options.cwd)).isDirectory()
+  )
     throw new Error("--cwd must be a directory.");
 
   // An explicitly detached dispatch has its own lifecycle.
@@ -60,6 +68,7 @@ export async function dispatchDetached(
       throw new Error("Missing session ID from dispatch worker.");
     const receipt = {
       sessionId: registration.sessionId,
+      worktree: registration.worktree,
       resumedFromSessionId: options.resume?.sourceId,
       requestId: options.requestId ?? null,
       target: target.id,
@@ -89,8 +98,8 @@ export async function runDetachedWorker() {
   try {
     const { target, options } = await receive<Job>();
     const { runDirectAcp } = await import("./direct-acp.ts");
-    return await runDirectAcp(target, options, async (sessionId) => {
-      await send(process, { sessionId } satisfies Registration);
+    return await runDirectAcp(target, options, async (sessionId, worktree) => {
+      await send(process, { sessionId, worktree } satisfies Registration);
       if ((await receive<string>()) !== "start")
         throw new Error("Dispatch registration was not acknowledged.");
       if (process.connected) process.disconnect?.();

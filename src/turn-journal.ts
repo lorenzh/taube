@@ -158,6 +158,9 @@ export async function openTurnJournal(id: string) {
   }
   return {
     usageModels,
+    get activeTurn() {
+      return active ? number : null;
+    },
     get finalResponse() {
       return active ? undefined : finalResponse;
     },

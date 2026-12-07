@@ -105,6 +105,16 @@ scope, Taube exits with a hint to use `--alias`.
 | `--dispatcher ID` | Dispatcher from the environment, when available | Group dispatches and scope request IDs and session lookups. |
 | `--caller-harness NAME --caller-session-id ID` | Automatic detection | Supply the calling harness and its conversation ID together after `caller_required` or `caller_ambiguous`. Also available on `sessions resume` and `sessions continue`. |
 
+### Dispatch in a git worktree
+
+Pass `--worktree [NAME]` on a new dispatch to create `.worktrees/NAME` in the main checkout on branch `taube/NAME`. The start commit defaults to the current checkout’s HEAD. Use `--worktree-base REF` to choose another commit. The agent starts in the same relative subdirectory as `--cwd`. Taube resolves the adapter configuration in the original directory. Uncommitted changes stay there. Taube adds `/.worktrees/` to the local Git exclude file if needed.
+
+Use letters, digits, dots, underscores or hyphens for the name. Start with a letter or digit, use at most 129 characters, and avoid `..`, a trailing dot or a `.lock` suffix. The default is the request ID, or `run-` plus the first eight characters of the session ID. Request IDs from different dispatchers can collide in the same repository. Choose an explicit name in that case.
+
+The detached receipt, foreground JSON result, session record and wait entry include the path, branch, starting commit (`base`), requested ref or original branch (`baseRef`), `dirtyAtStart`, and the creating session’s `rootSessionId`. Follow-ups reuse the worktree and start their own sample sequence. The receipt starts with `changes: null`. At each turn end and at session end Taube measures changed files, lines added and removed, commits since the base, uncommitted entries, merge status and whether the worktree exists. Each Git call has a 10-second timeout. On error the record retains the previous counts and adds `changesError`. Watch emits one ordered status event per sample, including before a replacement snapshot. Status filters apply to each sample.
+
+The Claude permission pane refuses shell grants outside the caller’s directory. This also applies to worktree shell requests in caller permission mode.
+
 ## List sessions
 
 By default, `taube sessions` lists the current dispatcher’s work across working directories. Two conversations that use the same dispatcher see the same list. `--mine` makes that default explicit. Use `--dispatcher ID` to look up another dispatcher, or `--all` for all dispatches in the same Taube home. Each view accepts a status filter.
@@ -292,6 +302,21 @@ Both commands print a JSON summary. `mode` is `preview` or `applied`. `selectedI
 Preview and apply both save interrupted records when Taube detects a lost owner. When apply deletes a session, it also removes the session’s lease and lock files.
 
 With `--apply`, Taube also removes permission descriptors for workers it can confirm have stopped in the selected dispatcher scope. This cleanup applies at any session age.
+
+### Remove a dispatch worktree
+
+Ordinary age-based prune keeps a worktree and its records while it is in use, dirty, detached from its recorded branch, or its branch has moved beyond the base. It removes a clean, idle worktree still on its original branch and base commit. Preview the outcome before applying it.
+
+```sh
+taube sessions prune --remove-worktree ID --dispatcher review
+taube sessions prune --remove-worktree ID --dispatcher review --apply
+```
+
+This command targets one worktree and keeps the session record. Applying it discards uncommitted changes. A branch with new commits stays. To discard those commits too, preview with `--discard-commits`, inspect the commit list, then add `--apply`. This also permits removal of an otherwise unreachable detached HEAD. Unmerged commits discarded this way may be recoverable only through the reflog. Merging and opening pull requests are up to the caller.
+
+A running session or an orphan whose adapter may still be alive blocks removal. Older runners cannot participate in the path lock. Avoid running one during removal. If Taube cannot verify an orphan’s adapter process, check that it has stopped before removing the worktree manually with Git.
+
+The prune report lists retained worktrees and reasons in `keptWorktrees`. If another Git process moves or checks out the branch during deletion, inspect `keptBranches`. If prune is interrupted after deleting the ref but before repairing a concurrent checkout, run `git branch taube/<name> <base>` using the start commit from the record.
 
 ## Watch sessions
 

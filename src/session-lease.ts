@@ -17,10 +17,18 @@ export async function withSessionLock<T>(
   lease = leasePath(id),
   existingOnly = false,
 ): Promise<T | undefined> {
+  return withFileLock(`${lease}.lock`, work, timeoutMs, existingOnly);
+}
+
+export async function withFileLock<T>(
+  path: string,
+  work: () => Promise<T>,
+  timeoutMs = Infinity,
+  existingOnly = false,
+): Promise<T | undefined> {
   if (!existingOnly)
-    await mkdir(dirname(lease), { recursive: true, mode: 0o700 });
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const { DatabaseSync } = await sqliteDatabase();
-  const path = `${lease}.lock`;
   let lock: InstanceType<typeof DatabaseSync>;
   try {
     lock = new DatabaseSync(
