@@ -218,7 +218,22 @@ export async function createWorktree(tree: Worktree, common: string) {
       await appendFile(join(common, "info", "exclude"), "\n/.worktrees/\n");
     }
   });
-  await git(root, "worktree", "add", "-b", tree.branch, tree.path, tree.base);
+  await git(root, "branch", tree.branch, tree.base);
+  try {
+    await git(root, "worktree", "add", tree.path, tree.branch);
+  } catch (error) {
+    const ref = `refs/heads/${tree.branch}`;
+    try {
+      // A failing post-checkout hook can leave a registered worktree.
+      if (
+        !(await entries(root)).some((entry) => entry.includes(`branch ${ref}`))
+      )
+        await git(root, "update-ref", "-d", ref, tree.base);
+    } catch {
+      // Preserve the checkout error, including when the ref has moved.
+    }
+    throw error;
+  }
   const admin = (
     await git(tree.path, "rev-parse", "--absolute-git-dir")
   ).trimEnd();

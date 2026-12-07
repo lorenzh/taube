@@ -228,6 +228,70 @@ test("preflight rejects invalid names, refs, collisions and non-repositories bef
   const b = await dispatch(["--worktree", "--prompt", "default"]);
   expect(b.worktree.branch).toBe(`taube/run-${b.sessionId.slice(0, 8)}`);
 });
+test.each(["unchanged", "moved"])(
+  "failed worktree add rolls back only the original branch (%s)",
+  async (state) => {
+    await adapter();
+    const ref = "refs/heads/taube/five";
+    const base = (await git(root, "rev-parse", "HEAD")).trim();
+    const moved = await commit(root);
+    // Fail during checkout, including when directory permissions are bypassed.
+    await writeFile(
+      join(root, ".git/info/attributes"),
+      "tracked filter=fail\n",
+    );
+    await git(root, "config", "filter.fail.required", "true");
+    await git(root, "config", "filter.fail.clean", "cat");
+    await git(
+      root,
+      "config",
+      "filter.fail.smudge",
+      state === "moved"
+        ? `git update-ref ${ref} ${moved} ${base} && exit 1`
+        : "false",
+    );
+    const flags = ["--worktree", "five", "--worktree-base", base];
+    expect(await dispatch(flags, false)).toContain("worktree add");
+    const records = (await readdir(join(home, "sessions"))).filter((file) =>
+      file.endsWith(".json"),
+    );
+    expect(records).toHaveLength(1);
+    expect(
+      JSON.parse(await readFile(join(home, "sessions", records[0]), "utf8"))
+        .session.status,
+    ).toBe("failed");
+    if (state === "moved") {
+      expect((await git(root, "rev-parse", ref)).trim()).toBe(moved);
+    } else {
+      expect(await git(root, "branch", "--list", "taube/five")).toBe("");
+      await rm(join(root, ".git/info/attributes"));
+      expect((await dispatch(flags)).worktree.branch).toBe("taube/five");
+    }
+  },
+);
+test("a failing post-checkout hook leaves the checked-out branch intact", async () => {
+  const { tree, common } = await planWorktree(
+    sub,
+    "five",
+    undefined,
+    crypto.randomUUID(),
+  );
+  const hook = join(root, ".git/hooks/post-checkout");
+  await writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  await expect(createWorktree(tree, common)).rejects.toThrow("worktree add");
+  expect((await git(tree.path, "rev-parse", "HEAD")).trim()).toBe(tree.base);
+});
+test("worktree creation preserves a branch claimed after preflight", async () => {
+  const { tree, common } = await planWorktree(
+    sub,
+    "five",
+    undefined,
+    crypto.randomUUID(),
+  );
+  await git(root, "branch", tree.branch, tree.base);
+  await expect(createWorktree(tree, common)).rejects.toThrow("already exists");
+  expect((await git(root, "rev-parse", tree.branch)).trim()).toBe(tree.base);
+});
 test("main checkout discovery and Git-assigned marker directory", async () => {
   const other = join(tmp, "topic");
   await git(root, "worktree", "add", "--detach", other);
