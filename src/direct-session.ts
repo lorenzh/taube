@@ -24,10 +24,13 @@ export type DirectOptions = DispatchProvenance & {
     "base" | "baseRef" | "dirtyAtStart"
   >;
   queueTimeoutMs?: number;
+  remote?: boolean;
+  repository?: { url: string; ref: string };
   reservedQueueSeq?: number;
   worktree?: string;
   worktreeBase?: string;
   prompt?: string;
+  relayResult?: boolean;
   resultFile?: string;
   promptFile?: string;
   output?: "text" | "json";

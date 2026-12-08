@@ -207,12 +207,58 @@ export async function planWorktree(
   };
   return { tree, cwd: join(path, relative(top, await realpath(cwd))), common };
 }
+export const repositoriesDirectory = () => join(taubeHome(), "repositories");
+
+export async function planRemoteWorktree(
+  repo: string,
+  ref: string,
+  id: string,
+) {
+  if (!ref || ref.startsWith("-") || ref.includes(":") || ref.includes("*"))
+    throw new Error("--ref requires a fetchable branch, tag or commit");
+  const common = join(
+    repositoriesDirectory(),
+    createHash("sha256").update(repo).digest("hex"),
+  );
+  return withWorktreeLock(common, async () => {
+    await mkdir(common, { recursive: true, mode: 0o700 });
+    await git(common, "init", "--bare");
+    await git(common, "config", "remote.origin.url", repo);
+    await git(
+      common,
+      "-c",
+      "protocol.ext.allow=never",
+      "fetch",
+      "--no-tags",
+      "--",
+      "origin",
+      ref,
+    );
+    const base = (
+      await git(common, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+    ).trim();
+    const name = `run-${id}`;
+    const path = join(common, ".worktrees", name);
+    const tree: Worktree = {
+      path,
+      base,
+      branch: `taube/${name}`,
+      baseRef: ref,
+      dirtyAtStart: false,
+      rootSessionId: id,
+      changes: null,
+      changesSeq: 0,
+    };
+    return { tree, common, cwd: path };
+  });
+}
 export async function createWorktree(tree: Worktree, common: string) {
   const root = mainRoot(tree);
   await withWorktreeLock(dirname(tree.path), async () => {
     if (
+      root !== common &&
       (await optionalGit(root, 1, "check-ignore", "-q", ".worktrees/")) ===
-      undefined
+        undefined
     ) {
       await mkdir(join(common, "info"), { recursive: true });
       await appendFile(join(common, "info", "exclude"), "\n/.worktrees/\n");

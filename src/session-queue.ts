@@ -22,7 +22,7 @@ type Slot = {
   adapter: Exclude<SessionRecord["adapterProcess"], undefined>;
 };
 type Ticket = { sessionId: string; target: string; seq: number };
-export type QueuePosition = { position: number; pool: "local" };
+export type QueuePosition = { position: number; pool: string };
 export class QueueTimeout extends Error {}
 const pool = () => join(taubeHome(), "slots", "local");
 const queue = () => join(taubeHome(), "queue", "local");
@@ -48,6 +48,16 @@ export function queueTimeout(value?: string, flag = "--queue-timeout-ms") {
   if (value !== undefined)
     return positive(/^\d+$/.test(value) ? Number(value) : NaN, flag);
 }
+export function queuePoolKey(
+  target: Pick<Target, "typedId" | "id" | "registryId">,
+  limits: ReadonlyMap<string, number>,
+) {
+  return (
+    [target.typedId, target.id, target.registryId].find(
+      (id) => id !== undefined && limits.has(id),
+    ) ?? target.id
+  );
+}
 export async function sessionLimits(target: Target, override?: number) {
   const config =
     (await json<Record<string, unknown>>(join(taubeHome(), "config.json"))) ??
@@ -64,10 +74,7 @@ export async function sessionLimits(target: Target, override?: number) {
     for (const [key, value] of Object.entries(entries))
       targets.set(key, positive(value, `maxSessionsPerTarget.${key}`));
   }
-  const key =
-    [target.typedId, target.id, target.registryId].find(
-      (id) => id !== undefined && targets.has(id),
-    ) ?? target.id;
+  const key = queuePoolKey(target, targets);
   const timeout =
     config.queueTimeoutMs === undefined
       ? undefined

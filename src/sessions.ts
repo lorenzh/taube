@@ -99,6 +99,7 @@ export interface SessionRecord
   id: string;
   requestId?: string;
   group?: Group;
+  host?: string;
   worktree?: Worktree;
   adapterProcess?: null | "starting" | { pid: number; pgid: number };
   requestIdScope?: "caller-project";

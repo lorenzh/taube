@@ -11,6 +11,7 @@ import {
 } from "./caller.ts";
 import type { DirectOptions } from "./direct-session.ts";
 import {
+  type Defaults,
   type DispatchDefaults,
   effectiveDefaults,
   readConfig,
@@ -101,7 +102,7 @@ export function currentDispatcher(
   return null;
 }
 
-export function printPreflightFailure(error: unknown) {
+export function printPreflightFailure(error: unknown, errorCode?: string) {
   console.log(
     JSON.stringify({
       sessionId: null,
@@ -111,7 +112,7 @@ export function printPreflightFailure(error: unknown) {
       status: "failed",
       exitCode: 1,
       error: error instanceof Error ? error.message : String(error),
-      ...(error instanceof CallerError ? { errorCode: error.code } : {}),
+      errorCode: error instanceof CallerError ? error.code : errorCode,
       text: "",
     }),
   );
@@ -213,6 +214,8 @@ export async function runDispatch(
 }
 
 type FollowUpOptions = {
+  relayResult?: boolean;
+  remote?: boolean;
   outputSource?: "cli" | "defaults" | "builtin";
   queueTimeoutMs?: number;
   resultFile?: string;
@@ -297,6 +300,8 @@ async function runResumedSession(
     allowances,
     outputSource,
     queueTimeoutMs,
+    remote,
+    relayResult,
     target: selectedTarget,
     resultFile,
     requestId,
@@ -315,6 +320,7 @@ async function runResumedSession(
     permissionMode,
     outputSource,
   });
+  checkRemoteMode(remote, dispatchDefaults.values.permissionMode);
   return runDispatch(
     target,
     {
@@ -322,6 +328,7 @@ async function runResumedSession(
       queueTimeoutMs,
       ...prompt,
       resultFile,
+      relayResult,
       output,
       mode: source.sessionMode?.requested ?? undefined,
       dispatchDefaults,
@@ -556,16 +563,24 @@ function checkFollowUpTarget(
     );
 }
 
+function checkRemoteMode(
+  remote: boolean | undefined,
+  mode: PermissionMode | undefined,
+) {
+  if (remote && mode === "caller")
+    throw new Error("Remote dispatch requires --permission-mode deny.");
+}
 function checkQueuedFollowUp(
   source: SessionRecord,
   {
     resultFile,
+    relayResult,
     allowances,
     requestId,
     permissionMode,
   }: FollowUpOptions & { byAlias: boolean },
 ) {
-  if (resultFile)
+  if (resultFile || relayResult)
     throw new Error(
       `Use sessions wait ${source.id} --result-file PATH for a queued follow-up.`,
     );
@@ -636,6 +651,10 @@ export async function dispatchToSession(
       );
     let source = await latest(id);
     checkFollowUpTarget(source, target, aliases, id);
+    checkRemoteMode(
+      options.remote,
+      options.permissionMode ?? source.permissionMode,
+    );
     if (source.status === "queued") throw queuedHint(source);
     const prompt = await readPrompt(promptInput);
     // The run can finish or be resumed while the caller writes to stdin.
@@ -686,6 +705,7 @@ async function resumeSession(
   command: "resume" | "continue",
   args: string[],
   help: string,
+  invokingDefaults?: Defaults,
 ) {
   const { values, positionals } = parseArgs({
     args,
@@ -707,7 +727,7 @@ async function resumeSession(
     console.log(help);
     return 0;
   }
-  const { defaults } = await readConfig();
+  const defaults = invokingDefaults ?? (await readConfig()).defaults;
   const output = values.output ?? defaults?.output ?? "text";
   if (output !== "text" && output !== "json")
     throw new Error("--output must be text or json.");
@@ -745,6 +765,7 @@ async function resumeSession(
       {
         queueTimeoutMs: queueTimeout(values["queue-timeout-ms"]),
         permissionMode,
+        remote: !!invokingDefaults,
         allowances: parseAllowances(values.allow),
         outputSource: outputSource(values.output, defaults?.output),
       },
@@ -1474,7 +1495,12 @@ async function waitExactTurn(values: WaitValues, positionals: string[]) {
   return 0;
 }
 
-async function waitSessions(args: string[], help: string) {
+async function waitSessions(
+  args: string[],
+  help: string,
+  _defaults?: Defaults,
+  singleResult = false,
+) {
   const { values, positionals } = parseWaitArgs(args);
   if (values.help) {
     console.log(help);
@@ -1482,10 +1508,14 @@ async function waitSessions(args: string[], help: string) {
   }
   if (values["exact-turn"] !== undefined)
     return waitExactTurn(values, positionals);
-  return waitSelected(values, positionals);
+  return waitSelected(values, positionals, singleResult);
 }
 
-async function waitSelected(values: WaitValues, positionals: string[]) {
+async function waitSelected(
+  values: WaitValues,
+  positionals: string[],
+  singleResult: boolean,
+) {
   checkResultFlags(values);
   const { waitForSessions, waitForGroup } = await import("./sessions-wait.ts");
   const aliases = values.alias ?? [];
@@ -1514,6 +1544,7 @@ async function waitSelected(values: WaitValues, positionals: string[]) {
     onMissingRequest: requestIds.length ? requestAliasHint(values) : undefined,
     timeout: values["timeout-ms"],
     any: values.any,
+    singleResult,
     resultFile: values["result-file"] && resolve(values["result-file"]),
     resultDir: values["result-dir"] && resolve(values["result-dir"]),
     includeResult: values["include-result"],
@@ -1826,13 +1857,18 @@ function watchText(event: SessionEvent) {
   return event.sessions.map((session) => sessionLine(session, time)).join("\n");
 }
 
-type SessionsCommand = (args: string[], help: string) => Promise<number>;
+type SessionsCommand = (
+  args: string[],
+  help: string,
+  invokingDefaults?: Defaults,
+  singleResult?: boolean,
+) => Promise<number>;
 
 const sessionsCommands = new Map<string, SessionsCommand>([
   ["permissions", (args, help) => sessionPermission(true, args, help)],
   ["permission", (args, help) => sessionPermission(false, args, help)],
-  ["resume", (args, help) => resumeSession("resume", args, help)],
-  ["continue", (args, help) => resumeSession("continue", args, help)],
+  ["resume", (args, help, d) => resumeSession("resume", args, help, d)],
+  ["continue", (args, help, d) => resumeSession("continue", args, help, d)],
   ["prune", prune],
   ["turns", showTurns],
   ["send", (args, help) => controlSession("send", args, help)],
@@ -1841,9 +1877,14 @@ const sessionsCommands = new Map<string, SessionsCommand>([
   ["wait", waitSessions],
 ]);
 
-export async function showSessions(args: string[], help: string) {
+export async function showSessions(
+  args: string[],
+  help: string,
+  defaults?: Defaults,
+  singleResult?: boolean,
+) {
   const command = sessionsCommands.get(args[0]);
-  if (command) return command(args.slice(1), help);
+  if (command) return command(args.slice(1), help, defaults, singleResult);
   return listOrWatchSessions(args, help);
 }
 

@@ -67,3 +67,7 @@ The nightly **Release** workflow runs at 02:17 UTC and publishes new builds of `
 Merging the bot's release PR publishes the stable package to `@losoft/taube@latest`. The publish job waits for npm's version metadata and verifies the tarball's integrity. Then the workflow creates the GitHub Release from the approved notes.
 
 [Taube README](../README.md) · [Installation](installation.md) · [CLI reference](cli.md)
+
+## Remote host release check
+
+Before each release that touches remote code, run `bun run test:remote` on a Linux machine with Docker Compose, OpenSSH, Node, Bun, installed project dependencies and the `v0.6.0` tag. Prepare the fixture image once with `docker build -t taube-remote-test:node24 test/remote`. The check packs the candidate and the tagged older CLI locally, generates temporary SSH keys, preloads trusted host keys and runs on a private Compose network. It reports each SSH, placement and Git case and removes the containers on exit. The ordinary Bun suite uses a fake SSH executable and local Git repositories.

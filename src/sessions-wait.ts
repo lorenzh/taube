@@ -27,6 +27,7 @@ type WaitOptions = {
   timeout?: string;
   resultFile?: string;
   resultDir?: string;
+  singleResult?: boolean;
   includeResult?: boolean;
   includeResponse?: boolean;
   includeFinalResponse?: boolean;
@@ -176,6 +177,13 @@ function settle(
   };
 }
 
+function checkSingleResult(options: WaitOptions, selection: SnapshotSelection) {
+  if (
+    (options.resultFile || options.singleResult) &&
+    selection.selected.size + selection.unregistered.length > 1
+  )
+    throw new Error("Use --result-dir with several sessions.");
+}
 export async function waitForSessions(
   options: WaitOptions,
 ): Promise<WaitResult> {
@@ -206,11 +214,7 @@ export async function waitForSessions(
         registered,
         options,
       );
-      if (
-        resultFile &&
-        selection.selected.size + selection.unregistered.length > 1
-      )
-        throw new Error("Use --result-dir with several sessions.");
+      checkSingleResult(options, selection);
       const settled = settle(selection, options);
       if ("result" in settled) {
         result = settled.result;

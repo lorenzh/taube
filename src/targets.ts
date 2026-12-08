@@ -385,14 +385,14 @@ function localSurfaceRecords(index: RegistryIndex, records: Registration[]) {
   return local;
 }
 
-async function selectSurfaces(selected: Map<string, Target>) {
+async function selectSurfaces(selected: Map<string, Target>, cached: boolean) {
   const { registrations } = await import("./install.ts");
   const [index, records, configured] = await Promise.all([
-    registryIndex({ forDispatch: false }),
+    registryIndex({ forDispatch: cached }),
     registrations(),
     configuredTargets(),
   ]);
-  const detect = await pathDetections(index, records, true);
+  const detect = await pathDetections(index, records, !cached);
   const local = localSurfaceRecords(index, records);
   for (const record of local.values()) {
     const target = registryTarget(index, record, undefined, detect(record.id));
@@ -417,9 +417,11 @@ async function selectSurfaces(selected: Map<string, Target>) {
 
 export async function surfaces({
   full = false,
+  cached = false,
   probe,
 }: {
   full?: boolean;
+  cached?: boolean;
   probe?: {
     cwd?: string;
     signal: AbortSignal;
@@ -431,7 +433,7 @@ export async function surfaces({
   let registryWarning: string | undefined;
   const selected = new Map<string, Target>();
   if (probe?.target) selected.set(probe.target.id, probe.target);
-  else registryWarning = await selectSurfaces(selected);
+  else registryWarning = await selectSurfaces(selected, cached);
   const { lastCheck } = await import("./adapter-update.ts");
   const entries = await Promise.all(
     [...selected.values()].map(async (target) => {

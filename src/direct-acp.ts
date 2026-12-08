@@ -91,7 +91,9 @@ import { openTurnJournal } from "./turn-journal.ts";
 import {
   createWorktree,
   freshWorktree,
+  git,
   ownsWorktree,
+  planRemoteWorktree,
   planWorktree,
   type Worktree,
   withWorktreeLock,
@@ -468,6 +470,45 @@ async function admit(
   return journal;
 }
 
+async function registerDispatch(
+  run: Dispatch,
+  id: string,
+  originalCwd: string,
+  limits: Limits,
+) {
+  const { options } = run;
+  const plan = options.repository
+    ? await planRemoteWorktree(
+        options.repository.url,
+        options.repository.ref,
+        id,
+      )
+    : options.worktree === undefined
+      ? undefined
+      : await planWorktree(
+          originalCwd,
+          options.worktree,
+          options.requestId,
+          id,
+          options.worktreeBase,
+          options.worktreeSnapshot,
+        );
+  const tree =
+    plan?.tree ??
+    (options.resume?.worktree && freshWorktree(options.resume.worktree));
+  const cwd = plan ? plan.cwd : originalCwd;
+  if (options.repository && plan) await createWorktree(plan.tree, plan.common);
+  const { adapter, handle } = await register(run, {
+    id,
+    cwd,
+    originalCwd: options.repository ? cwd : originalCwd,
+    plan: options.repository ? undefined : plan,
+    tree,
+    limits,
+  });
+  return { adapter, handle, cwd };
+}
+
 async function dispatch(run: Dispatch): Promise<Outcome> {
   const { target, options, onRegistered, controller } = run;
   const originalCwd = resolve(options.cwd ?? ".");
@@ -489,29 +530,12 @@ async function dispatch(run: Dispatch): Promise<Outcome> {
   const id = options.memberId ?? randomUUID();
   await openFollowUps(run, id);
   controller.signal.throwIfAborted();
-  const plan =
-    options.worktree === undefined
-      ? undefined
-      : await planWorktree(
-          originalCwd,
-          options.worktree,
-          options.requestId,
-          id,
-          options.worktreeBase,
-          options.worktreeSnapshot,
-        );
-  const tree =
-    plan?.tree ??
-    (options.resume?.worktree && freshWorktree(options.resume.worktree));
-  const cwd = plan ? plan.cwd : originalCwd;
-  const { adapter, handle } = await register(run, {
+  const { adapter, handle, cwd } = await registerDispatch(
+    run,
     id,
-    cwd,
     originalCwd,
-    plan,
-    tree,
     limits,
-  });
+  );
   run.record = handle;
   const journal = await admit(run, id, handle, limits);
   if (run.permissions)
@@ -596,6 +620,17 @@ async function writeResult({
   options,
   record,
 }: Dispatch): Promise<ResultFileOutcome> {
+  if (options.relayResult) {
+    try {
+      const turn = record
+        ? await readLatestTurnText(record.id, true, true)
+        : { turnNumber: null };
+      console.log(JSON.stringify({ taubeResult: turn }));
+    } catch (error) {
+      console.log(JSON.stringify({ taubeResultError: errorText(error) }));
+    }
+    return noResultFile;
+  }
   if (!options.resultFile || !record) return noResultFile;
   try {
     const turn = await readLatestTurnText(record.id, true, true);
@@ -738,6 +773,9 @@ export async function runDirectAcp(
   let closing: Promise<void> | undefined;
   try {
     outcome = await dispatch(run);
+    const tree = run.record?.worktree;
+    if (outcome.status === "completed" && options.repository && tree)
+      await git(tree.path, "push", "origin", `refs/heads/${tree.branch}`);
   } catch (error) {
     outcome = failureOutcome(error);
   } finally {
@@ -1025,10 +1063,17 @@ async function runAdapter(
     mode = acceptEdits ? "acceptEdits" : undefined,
     resume,
     allowances = [],
+    relayResult,
     interruptNote = true,
   }: Pick<
     DirectOptions,
-    "acceptEdits" | "model" | "mode" | "resume" | "allowances" | "interruptNote"
+    | "acceptEdits"
+    | "model"
+    | "mode"
+    | "resume"
+    | "allowances"
+    | "interruptNote"
+    | "relayResult"
   >,
   foreground: boolean,
   queue: Queue | undefined,
@@ -1148,10 +1193,13 @@ async function runAdapter(
       return;
     }
     flushed = new Promise<void>((done) => {
-      process.stdout.write(chunk, (error) => {
-        if (error) fail(error);
-        done();
-      });
+      process.stdout.write(
+        relayResult ? `${JSON.stringify({ taubeText: chunk })}\n` : chunk,
+        (error) => {
+          if (error) fail(error);
+          done();
+        },
+      );
     });
   };
   // Gate reads from the child on downstream writes. This also bounds queued

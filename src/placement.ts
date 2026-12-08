@@ -1,0 +1,163 @@
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import type { HostConfig } from "./dispatch-defaults.ts";
+import { taubeHome } from "./home.ts";
+import { describe } from "./host-status.ts";
+import { withFileLock } from "./session-lease.ts";
+import { publishJson } from "./sessions.ts";
+import { defaultsTarget } from "./targets.ts";
+
+type Reservation = {
+  id: string;
+  host: string;
+  pool: string;
+  pid: number;
+  detached: boolean;
+};
+async function reservations(path: string): Promise<Reservation[]> {
+  try {
+    return JSON.parse(await readFile(path, "utf8"));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw e;
+  }
+}
+function alive(r: Reservation) {
+  if (r.detached) return true;
+  try {
+    process.kill(r.pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+type Host = Awaited<ReturnType<typeof describe>>;
+export function mismatch(host: Host, config?: HostConfig) {
+  const limit = host.status?.slots.limit;
+  return (
+    config?.maxSessions != null && limit != null && limit !== config.maxSessions
+  );
+}
+function candidate(
+  host: Host,
+  target: string,
+  adapter: string,
+  held: Reservation[],
+  config?: HostConfig,
+) {
+  const s = host.status;
+  if (!host.compatible || !s || mismatch(host, config)) return;
+  const pool = s.targetPools[target];
+  if (
+    !pool ||
+    !s.adapters.some(
+      (a) => [target, adapter].includes(a.id) && a.available && a.authenticated,
+    )
+  )
+    return;
+  const targetSlot = s.targetSlots[pool];
+  if (!targetSlot) return;
+  const global = Math.min(
+    s.slots.free ?? Infinity,
+    config?.maxSessions == null ? Infinity : config.maxSessions - s.slots.used,
+  );
+  const free = Math.min(
+    global - held.length,
+    (targetSlot.free ?? Infinity) - held.filter((r) => r.pool === pool).length,
+  );
+  if (free > 0)
+    return { name: host.name, pool, free, memory: s.freeMemoryBytes };
+}
+type Request = {
+  hosts: Record<string, HostConfig>;
+  target: string;
+  labels: string[];
+  wait: number;
+};
+async function select(req: Request, adapter: string, path: string) {
+  let held = (await reservations(path)).filter(alive);
+  const entries = Object.entries(req.hosts).filter(([, h]) =>
+    req.labels.every((l) => h.labels?.includes(l)),
+  );
+  const names = [
+    ...(!req.labels.length ? ["local"] : []),
+    ...entries.map(([n]) => n),
+  ];
+  const hosts = await Promise.all(
+    names.map((n) =>
+      describe(
+        n,
+        req.hosts[n],
+        held.filter((r) => r.host === n).map((r) => r.id),
+      ),
+    ),
+  );
+  const observed = new Set(
+    hosts.flatMap((h) => ("registered" in h ? (h.registered ?? []) : [])),
+  );
+  const missing = new Set(
+    hosts.flatMap((h) => ("missing" in h ? (h.missing ?? []) : [])),
+  );
+  held = held.filter(
+    (r) => !observed.has(r.id) && !(r.detached && missing.has(r.id)),
+  );
+  const choices = hosts.flatMap(
+    (h) =>
+      candidate(
+        h,
+        req.target,
+        adapter,
+        held.filter((r) => r.host === h.name),
+        req.hosts[h.name],
+      ) ?? [],
+  );
+  choices.sort(
+    (a, b) =>
+      b.free - a.free || b.memory - a.memory || a.name.localeCompare(b.name),
+  );
+  const best = choices[0];
+  if (!best) return;
+  const reservation = {
+    id: randomUUID(),
+    host: best.name,
+    pool: best.pool,
+    pid: process.pid,
+    detached: false,
+  };
+  await publishJson(path, [...held, reservation]);
+  return reservation;
+}
+export async function place(req: Request) {
+  const path = join(taubeHome(), "placement.json");
+  const adapter = (await defaultsTarget(req.target)).id;
+  const deadline = Date.now() + req.wait;
+  for (;;) {
+    const r = await withFileLock(`${path}.lock`, () =>
+      select(req, adapter, path),
+    );
+    if (r)
+      return {
+        ...r,
+        async finish(detached: boolean) {
+          await withFileLock(`${path}.lock`, async () => {
+            const rows = await reservations(path);
+            await publishJson(
+              path,
+              rows.flatMap((row) =>
+                row.id !== r.id
+                  ? [row]
+                  : detached
+                    ? [{ ...row, detached }]
+                    : [],
+              ),
+            );
+          });
+        },
+      };
+    if (Date.now() >= deadline) break;
+    await delay(Math.min(200, deadline - Date.now()));
+  }
+  throw new Error("No eligible host has free global and target slots.");
+}

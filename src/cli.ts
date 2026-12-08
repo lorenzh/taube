@@ -19,8 +19,10 @@ import {
   resolvedOptions,
 } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
+import type { RemoteRequest } from "./remote-cli.ts";
 import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
+let remoteRequest: RemoteRequest | undefined;
 const callerPair = "--caller-harness NAME --caller-session-id ID";
 const installedAdaptersHelp = "Installed adapters appear in taube surfaces.";
 const fallbackUsage = `[${callerPair}]`;
@@ -30,6 +32,12 @@ const waitOptionsUsage =
 const permissionModeUsage =
   "[--permission-mode deny|caller] [--allow KIND[:PATTERN]]";
 const flagHelp = {
+  host: "  --host NAME       Run on a configured SSH host. Use auto for placement.",
+  repo: "  --repo URL --ref REF   Fetch a committed ref into a fresh worktree.",
+  "host-label":
+    "  --host-label LABEL   Require this label for placement (repeatable).",
+  "host-wait-ms":
+    "  --host-wait-ms MS    Wait for placement capacity (default 0).",
   "result-file": "  --result-file PATH  Save the latest turn’s answer to PATH.",
   "result-dir":
     "  --result-dir DIR    Save each returned session’s answer in DIR.",
@@ -127,6 +135,8 @@ const sessionOutputHelp =
   "  --output FORMAT Print JSON (default) or human-readable text.";
 
 export const commandHelp: Record<string, HelpEntry> = {
+  hosts: { usage: ["  taube hosts [--json]"], flags: [] },
+  "host-info": { usage: ["  taube host-info [--json]"], flags: [] },
   config: {
     usage: [
       "  taube config get [KEY] | set KEY VALUE | unset KEY | add KEY VALUE | remove KEY VALUE",
@@ -150,7 +160,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "  taube surfaces --caller",
       "  taube surfaces <target> --models [--cwd DIR] [--full]",
     ],
-    flags: ["models", "cwd"],
+    flags: ["models", "cwd", "host"],
     prose: [
       "surfaces lists local targets and their last known authentication status.",
       "Use --full if you read targets[].registry. It also works with --models.",
@@ -421,6 +431,10 @@ export const commandHelp: Record<string, HelpEntry> = {
       `  taube dispatch <target> [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--mode ID | --accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
     ],
     flags: [
+      "host",
+      "host-label",
+      "host-wait-ms",
+      "repo",
       "cwd",
       "prompt",
       "prompt-file",
@@ -738,6 +752,8 @@ async function sessionsCommand(
     targetId && Object.hasOwn(commandHelp, `sessions ${targetId}`)
       ? renderHelp([commandHelp[`sessions ${targetId}`]])
       : help,
+    remoteRequest?.defaults,
+    remoteRequest?.singleResult,
   );
 }
 
@@ -927,6 +943,8 @@ async function dispatchGroupCommand(
     settings.group,
     {
       ...request.source,
+      repository: remoteRequest?.repository,
+      remote: !!remoteRequest,
       ...provenance,
       dispatcher,
       cwd: settings.cwd,
@@ -977,6 +995,7 @@ function followUpCommand(
     provenance,
     {
       target: request.target,
+      remote: !!remoteRequest,
       queueTimeoutMs: request.queueTimeoutMs,
       outputSource:
         request.output !== undefined
@@ -988,6 +1007,7 @@ function followUpCommand(
       allowances: request.allowances,
       permissionMode: request.permissionMode,
       requestId: settings["request-id"],
+      relayResult: remoteRequest?.relayResult,
       resultFile: request.resultFile,
       detachedEntry,
     },
@@ -1027,7 +1047,10 @@ async function routeDispatch(context: DispatchContext) {
       `Alias ${alias} does not exist in this caller conversation and project. Supply a target to start it.`,
     );
   const dispatch: DirectOptions = {
+    relayResult: remoteRequest?.relayResult,
     resultFile: request.resultFile,
+    repository: remoteRequest?.repository,
+    memberId: remoteRequest?.reservation,
     queueTimeoutMs: request.queueTimeoutMs,
     worktree: settings.worktree,
     worktreeBase: settings["worktree-base"],
@@ -1070,12 +1093,12 @@ async function dispatchCommand(
     queueTimeout,
     promptSource,
   });
-  const { defaults } = await readConfig();
-  const dispatchDefaults = effectiveDefaults(
-    defaults,
-    target,
-    cliSettings(request),
-  );
+  const defaults = remoteRequest?.defaults ?? (await readConfig()).defaults;
+  const dispatchDefaults =
+    remoteRequest?.resolved ??
+    effectiveDefaults(defaults, target, cliSettings(request));
+  if (remoteRequest && dispatchDefaults.values.permissionMode === "caller")
+    throw new Error("Remote dispatch requires --permission-mode deny.");
   let caller: ReturnType<typeof resolveCaller>;
   try {
     caller = resolveCaller(process.env, parsed.values);
@@ -1109,6 +1132,14 @@ type Command = (
 ) => Promise<number>;
 
 const commands = new Map<string, Command>([
+  ...(["hosts", "host-info"] as const).map((name): [string, Command] => [
+    name,
+    async (cmd, first, args) =>
+      (await import("./remote-cli.ts")).showHosts(
+        cmd,
+        first === undefined ? [] : [first, ...args],
+      ),
+  ]),
   ["registry", registryCommand],
   ["adapters", registryCommand],
   ["install", installCommand],
@@ -1126,12 +1157,31 @@ const commands = new Map<string, Command>([
   ],
 ]);
 
-async function main([command, targetId, ...args]: string[]) {
+async function main([command, targetId, ...args]: string[]): Promise<number> {
+  if (
+    command &&
+    ["dispatch", "surfaces", "sessions"].includes(command) &&
+    [targetId, ...args].some(
+      (a) => a && /^--(?:host(?:-wait-ms|-label)?|repo|ref)(?:=|$)/.test(a),
+    )
+  ) {
+    return (await import("./remote-cli.ts")).remoteCommand(
+      command,
+      targetId === undefined ? [] : [targetId, ...args],
+      async (argv, req) => {
+        remoteRequest = req;
+        return main(argv);
+      },
+    );
+  }
   const early = await runEarly(command, targetId, args);
   if (early !== undefined) return early;
   if (wantsHelp(command, targetId)) {
     console.log(
-      command === "surfaces" || command === "dispatch" || command === "config"
+      command &&
+        ["surfaces", "dispatch", "config", "host-info", "hosts"].includes(
+          command,
+        )
         ? renderHelp([commandHelp[command]])
         : help,
     );
@@ -1148,6 +1198,10 @@ async function main([command, targetId, ...args]: string[]) {
 // Older supported Node releases do not expose import.meta.main.
 if (import.meta.main ?? true) {
   try {
+    if (process.env.TAUBE_REMOTE_REQUEST) {
+      remoteRequest = JSON.parse(process.env.TAUBE_REMOTE_REQUEST);
+      delete process.env.TAUBE_REMOTE_REQUEST;
+    }
     process.exitCode = await main(process.argv.slice(2));
   } catch (error) {
     const code =

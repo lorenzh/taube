@@ -169,11 +169,14 @@ export async function dispatchGroup(
           effort: m.effort ?? undefined,
         }),
       );
+      if (options.remote && resolved.permissionMode === "caller")
+        throw new Error("Remote dispatch requires --permission-mode deny.");
       return { target, resolved };
     }),
   );
   if (
     options.worktree === undefined &&
+    !options.repository &&
     !sharedCwd &&
     members.some(({ resolved }) => writable(resolved))
   )

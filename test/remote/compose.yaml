@@ -1,0 +1,19 @@
+x-host: &host
+  image: taube-remote-test:node24
+  init: true
+  volumes:
+    - ${FIXTURE}:/fixture:ro
+  entrypoint: ["/bin/bash", "/fixture/start.sh"]
+  healthcheck:
+    test: ["CMD-SHELL", "test -s /run/sshd.pid"]
+    interval: 1s
+    timeout: 1s
+    retries: 20
+services:
+  host-a: *host
+  host-b: *host
+  git: *host
+  client: *host
+networks:
+  default:
+    internal: true
