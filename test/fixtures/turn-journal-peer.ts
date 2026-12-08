@@ -3,8 +3,25 @@ import { createInterface } from "node:readline";
 
 // The barrier lets the test inspect a live turn and queue follow-ups.
 const sessionId = crypto.randomUUID();
+function frame(message: object) {
+  return `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`;
+}
 function send(message: object) {
-  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  process.stdout.write(frame(message));
+}
+function chunkMessage(
+  sessionUpdate: string,
+  text: string,
+  id: string,
+  fields: object,
+) {
+  return {
+    method: "session/update",
+    params: {
+      sessionId: id,
+      update: { sessionUpdate, content: { type: "text", text }, ...fields },
+    },
+  };
 }
 function chunk(
   sessionUpdate: string,
@@ -12,13 +29,7 @@ function chunk(
   id: string = sessionId,
   fields: object = {},
 ) {
-  send({
-    method: "session/update",
-    params: {
-      sessionId: id,
-      update: { sessionUpdate, content: { type: "text", text }, ...fields },
-    },
-  });
+  send(chunkMessage(sessionUpdate, text, id, fields));
 }
 const limits = existsSync("tool-limits")
   ? await Bun.file("tool-limits").text()
@@ -238,15 +249,19 @@ for await (const line of createInterface({ input: process.stdin })) {
           messageId: "child",
           _meta: { claudeCode: { parentToolUseId: "tool" } },
         });
-      send({
+      const response = frame({
         id,
         result: {
           stopReason: prompt === "cancel ids" ? "cancelled" : "end_turn",
         },
       });
-      chunk("agent_message_chunk", "outside the prompt", sessionId, {
-        messageId: "late",
-      });
+      const late = chunkMessage(
+        "agent_message_chunk",
+        "outside the prompt",
+        sessionId,
+        { messageId: "late" },
+      );
+      process.stdout.write(response + frame(late));
       continue;
     }
     chunk("agent_thought_chunk", "hidden reasoning");

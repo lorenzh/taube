@@ -44,6 +44,7 @@ async function dispatch(
   output = "json",
   fixture = peer,
   flags: string[] = [],
+  nodeFlags: string[] = [],
 ) {
   await writeFile(
     join(home, ".acpxrc.json"),
@@ -56,6 +57,7 @@ async function dispatch(
   const processHandle = Bun.spawn(
     [
       node,
+      ...nodeFlags,
       "--experimental-strip-types",
       cli,
       "dispatch",
@@ -221,6 +223,29 @@ test.each(["ids", "cancel ids", "chunk ids"])(
   },
   12000,
 );
+
+test("the prompt reply closes capture before the SDK promise resumes", async () => {
+  const preload = resolve(import.meta.dir, "fixtures/delay-prompt-reply.mjs");
+  const result = dispatch(
+    "phases",
+    "json",
+    barrierPeer,
+    [],
+    ["--import", preload],
+  );
+  const id = await waitForText("α");
+  const messageId = await sendTracked(id, "ids");
+  await writeFile(join(home, "release"), "");
+  const [code, out, err] = await result;
+  expect(code, err).toBe(0);
+  expect(JSON.parse(out).finalResponse).toBe("  α🌿2\n");
+  expect(JSON.parse(out).text).not.toContain("outside the prompt");
+  expect(await journalText(id)).not.toContain("outside the prompt");
+  expect((await snapshot()).turns).toMatchObject([
+    { response: "progress\n\n  α🌿1\n\n\ntrailing commentary" },
+    { messageId, response: "progress\n\n  α🌿2\n" },
+  ]);
+}, 12000);
 
 test.each(["text", "json"])(
   "%s dispatch records only delivered prompts and visible chunks before wait returns",

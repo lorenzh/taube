@@ -1114,7 +1114,7 @@ async function runAdapter(
   function observe(id: string, event: Observation) {
     if (sessionId !== undefined && id !== sessionId) return;
     if (capture && !pendingPrompt) writeEvent(event, true);
-    else if (!firstTurnStarted || pendingPrompt || event.type === "selection")
+    else if (!firstTurnStarted || capture || event.type === "selection")
       early.push(id, event);
   }
   function flush(inTurn: boolean) {
@@ -1184,6 +1184,8 @@ async function runAdapter(
   // Let openSession install the session ID before dispatching the next envelope.
   let openRequestId: string | number | null | undefined;
   const sessionOpened = Promise.withResolvers<void>();
+  let promptRequestId: typeof openRequestId;
+  let hasSentPrompt = false;
 
   function onToolUpdate(
     id: string,
@@ -1255,13 +1257,9 @@ async function runAdapter(
         return onMessageChunk(id, update);
     }
   }
-  // A turn update after a redirect's prompt shows that the adapter took it.
-  function confirmFromUpdate(id: string, update: SessionUpdate) {
-    if (id === sessionId && isTurnUpdate(update)) confirmStart();
-  }
   function onSessionUpdate({ sessionId: id, update }: SessionNotification) {
     if (finished || (sessionId !== undefined && id !== sessionId)) return;
-    confirmFromUpdate(id, update);
+    if (!acceptTurnUpdate(update)) return;
     if (isToolUpdate(update)) return onToolUpdate(id, update);
     if (update.sessionUpdate === "available_commands_update")
       return onCommandsUpdate(id, update);
@@ -1271,6 +1269,11 @@ async function runAdapter(
       update.sessionUpdate === "config_option_update"
     )
       loadedOptions = update.configOptions;
+  }
+  function acceptTurnUpdate(update: SessionUpdate) {
+    if (!isTurnUpdate(update)) return true;
+    if (capture) confirmStart();
+    return !hasSentPrompt || !!capture;
   }
 
   function decidePermission(
@@ -1492,10 +1495,22 @@ async function runAdapter(
   // A redirect journals its turn start only once the adapter took its prompt.
   let deferredStart: ((confirmed: boolean) => void) | undefined;
   let redirectWrites = Promise.resolve();
-  // A prompt was written and has no response yet, journaled or not.
-  let promptOutstanding = false;
   function confirmStart() {
     if (!finished) startDeferred(true);
+  }
+  // The SDK resolves the request asynchronously. Close capture in wire
+  // order so a notification after the reply cannot extend this turn.
+  function observePromptReply(message: AnyMessage) {
+    if (
+      !("id" in message) ||
+      "method" in message ||
+      message.id !== promptRequestId ||
+      !("result" in message || "error" in message)
+    )
+      return;
+    confirmStart();
+    promptRequestId = undefined;
+    capture = undefined;
   }
   function startDeferred(confirmed: boolean) {
     const start = deferredStart;
@@ -1538,9 +1553,10 @@ async function runAdapter(
       .then(() => redirected(handoff, turn, discarded));
     persist(redirectWrites);
   }
-  // Sends the prompt that the SDK writes once it was journaled as started.
+  // Open the capture when the SDK sends the prompt. A fast adapter can
+  // respond before the pipe reports a successful write.
   async function sendPrompt(
-    message: AnyMessage,
+    message: Extract<AnyMessage, { method: string; id: unknown }>,
     prompt: NonNullable<typeof pendingPrompt>,
   ) {
     if (finished || permissionDenied || signal.aborted)
@@ -1548,6 +1564,8 @@ async function runAdapter(
     if (acceptEdits) configuration?.verifyAcceptEdits();
     tools.clear();
     permissionRejected = undefined;
+    promptRequestId = message.id;
+    hasSentPrompt = true;
     capture = prompt.capture;
     const { handoff } = prompt;
     if (handoff) {
@@ -1557,7 +1575,6 @@ async function runAdapter(
         startReplacement(prompt, handoff, at, confirmed);
     }
     await outbound.write(message);
-    promptOutstanding = true;
     if (!handoff) startTurn(prompt, new Date().toISOString());
   }
 
@@ -1572,6 +1589,7 @@ async function runAdapter(
       readable: transport.readable.pipeThrough(
         new TransformStream({
           async transform(message, controller) {
+            observePromptReply(message);
             controller.enqueue(message);
             if ("result" in message && message.id === openRequestId) {
               openRequestId = undefined;
@@ -1582,15 +1600,14 @@ async function runAdapter(
       ),
       writable: new WritableStream({
         async write(message) {
-          if (isSessionOpen(message) && "id" in message)
-            openRequestId = message.id;
-          const prompt =
-            "method" in message && message.method === "session/prompt"
-              ? pendingPrompt
-              : undefined;
-          if (!prompt) return outbound.write(message);
-          promptWrite = sendPrompt(message, prompt);
-          await promptWrite;
+          if ("id" in message && "method" in message) {
+            if (isSessionOpen(message)) openRequestId = message.id;
+            if (message.method === "session/prompt" && pendingPrompt) {
+              promptWrite = sendPrompt(message, pendingPrompt);
+              return promptWrite;
+            }
+          }
+          await outbound.write(message);
         },
       }),
     });
@@ -1700,21 +1717,16 @@ async function runAdapter(
     try {
       return await request;
     } catch (error) {
-      // A JSON-RPC error reply answers this prompt, so the adapter took it.
-      // A closed connection rejects with a plain error instead.
-      if (error instanceof RequestError) {
-        confirmStart();
-        // codex-acp rejects a prompt it had not inserted when it is cancelled.
-        if (cancelSent && error.code === -32800)
-          return { stopReason: "cancelled" as const };
-      }
+      // codex-acp rejects a prompt it had not inserted when it is cancelled.
+      if (cancelSent && error instanceof RequestError && error.code === -32800)
+        return { stopReason: "cancelled" as const };
       throw error;
     }
   }
   // The turn of the outstanding prompt. A replacement that the adapter has
   // not confirmed yet runs as the next turn.
   function interruptibleTurn() {
-    if (!promptOutstanding || !capture || stopped()) return null;
+    if (promptRequestId === undefined || stopped()) return null;
     if (journal.activeTurn !== null) return journal.activeTurn;
     return deferredStart ? journal.lastTurn + 1 : null;
   }
@@ -1835,12 +1847,7 @@ async function runAdapter(
         sessionId: id,
         prompt: [{ type: "text", text }],
       }),
-    ).finally(() => {
-      promptOutstanding = false;
-    });
-    // The prompt response also shows that the adapter took the prompt.
-    confirmStart();
-    capture = undefined;
+    );
     // A peer can finish its turn while a permission callback is outstanding.
     // An interrupt keeps the broker for the next turn.
     if (permissions?.hasPending && !interruption) permissions.close();
