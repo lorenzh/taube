@@ -893,13 +893,14 @@ Remote dispatch requires an effective permission mode of `deny`. This also appli
 
 When you pass `--repo URL --ref REF`, each run gets a worktree from the receiver's bare repository for the URL. When the run completes, Taube pushes its branch. Pass only committed, fetchable refs. Configure Git credentials on the receiver for fetch and push. A rejected push fails the run. `--repo` and `--ref` go together and replace `--cwd` and `--worktree`. Without them, Taube creates no worktree from a URL and pushes nothing. The receiver then resolves `--cwd` and `--worktree` on its own file system. A run with neither `--cwd` nor `--worktree` starts in the SSH login directory, usually the remote home. `--worktree` without `--cwd` starts the run in a new worktree of the repository in that directory.
 
-Placement chooses a host for one target, which it reads from the positional argument. A group names its targets with `--target` and has no positional target, so `--host auto` finds no host for it and fails with `No eligible host has free global and target slots.`, even when hosts have free slots. A group runs all members on one named host: `--detach --group NAME --target A --target B --host HOST`. To spread several jobs over hosts, start each job as its own dispatch with a positional target, `--host auto` and a distinct `--request-id`. Use one dispatcher for the whole batch, for example `--dispatcher batch` on every command, so the wait can find the jobs when Taube cannot detect the calling conversation. Keep the `host` of each receipt and wait once per host:
+Placement chooses a host for one target, which it reads from the positional argument. A group names its targets with `--target` and has no positional target, so `--host auto` finds no host for it and fails with `No eligible host has free global and target slots.`, even when hosts have free slots. A group runs all members on one named host: `--detach --group NAME --target A --target B --host HOST`. To spread several jobs over hosts, start each job as its own dispatch with a positional target, `--host auto` and a distinct `--request-id`. Create a fresh dispatcher ID for each batch and pass it with `--dispatcher` to every command of that batch, so the wait finds the jobs when Taube cannot detect the calling conversation. Request IDs are unique per dispatcher: a reused dispatcher ID rejects the new launches as duplicates, and its wait returns the earlier batch's jobs. Keep the `host` of each receipt and wait once per host:
 
 ```sh
-taube dispatch codex --host auto --repo URL --ref main --dispatcher batch --detach --request-id api --prompt-file api.md
-taube dispatch claude --host auto --repo URL --ref main --dispatcher batch --detach --request-id tests --prompt-file tests.md
+batch="batch-$(date +%Y%m%d-%H%M%S)-$$"
+taube dispatch codex --host auto --repo URL --ref main --dispatcher "$batch" --detach --request-id api --prompt-file api.md
+taube dispatch claude --host auto --repo URL --ref main --dispatcher "$batch" --detach --request-id tests --prompt-file tests.md
 # Both receipts named build-a; wait separately for jobs on other hosts.
-taube sessions wait --request-id api --request-id tests --host build-a --dispatcher batch --include-result
+taube sessions wait --request-id api --request-id tests --host build-a --dispatcher "$batch" --include-result
 ```
 
 Use the host from the receipt for subsequent `sessions` commands, including send, stop, turns, wait and permission handling. The receiver owns the records. The session key is `(host ?? "local", id)`. Turn snapshots and deltas carry the host, as does the queue pool. Run a separate watch for each host.
