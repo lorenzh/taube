@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.7.0
+
+<!-- release-pr minor 4876f44f27ad7eaa5a1a1ce6b365dedf42b27d79 1a806701cb32cf78618dcc18c79fdf7bc8b1e3a9 -->
+
+## Features
+
+- configurable dispatch defaults per target and taube config command (#246) (d512c1bb54e8)
+- **sessions**: interrupt the running turn and send a follow-up at once (#248) (31e85f56201f)
+- dispatch sessions to remote hosts over SSH and spread them automatically (#250) (ab4dc183a611)
+
+## Documentation
+
+- **release**: approve CI on the release PR before merging (#233) (755c795653ee)
+- **release**: check docs, skills and README before a release (#234) (bfe20764342d)
+- describe config defaults, interrupt and remote hosts (#254) (4ece97f700e1)
+- explain remote worktree push and spreading jobs with --host auto (#256) (4876f44f27ad)
+
+## Refactoring
+
+- **acp**: bring cognitive complexity of dispatch functions to 15 or less (#238) (b8d941115748)
+- **sessions**: bring cognitive complexity of CLI and session commands to 15 or less (#240) (b57299a9ee4b)
+- **adapters**: bring cognitive complexity of adapters, permissions and registry to 15 or less (#242) (97e51623e1ee)
+- **test**: bring cognitive complexity of tests and release scripts to 15 or less (#243) (59d65df0bc91)
+
+## CI
+
+- **release**: require a completed checklist on the release PR (#251) (2793194c7f9c)
+
+## Chores
+
+- **lint**: limit cognitive complexity to 15 with Biome (#245) (ddd6e7ef1cbb)
+
 ## 0.6.0
 
 <!-- release-pr minor 8e27da65c2703469d20d05a6680567d155a91b12 8ea513ae0721ced5b9462a6596fabeace76f1937 -->
