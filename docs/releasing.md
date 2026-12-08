@@ -26,23 +26,33 @@ old automatic version bump.
 
 ## Publishing
 
-Before merging the release PR, check that the documentation describes every
-change in its release notes: `README.md`, the guides in `docs/`, and the
-shipped skills in `plugins/taube/skills/`. Most files in `docs/` link to
-`plugins/taube/skills/taube-docs/references/`; edit them there. Fix any gap in
-a normal PR to `main` first. That push refreshes the release PR.
+### Release checklist
 
-GitHub holds the `pull_request` workflow runs on the bot-owned release PR
-until a maintainer approves them. Before merging, approve and run the waiting
-**CI** and **PR title event** runs on the PR. Then wait until
-**Build and test** passes on the release commit together with `CI guard` and
-`Conventional PR title`. The CI run that the release workflow dispatches
-reports `CI guard` but does not add **Build and test** to the PR. A merge
-state of `UNSTABLE` with **Build and test** missing means the runs are not
-approved yet; `gh run list --branch release/next` lists them as
-`action_required`.
+Merge only after every box is checked and `Conventional PR title` passes on
+the release head. Checking the last box triggers the final title check.
 
-Merge the release PR when the notes and required statuses are ready.
+- [ ] Read the documentation for every release-note entry. In its coverage row, name the README section, guide section and shipped skill, or enter `n/a` with a reason in each inapplicable cell.
+- [ ] Fix every documentation gap, including missing coverage for earlier features, in a normal PR to `main`. Verify the merged fixes on the refreshed candidate.
+- [ ] If remote code changed, run `bun run test:remote` and confirm it passed.
+- [ ] Pack the candidate and exercise dispatch, wait, follow-up and every new command with real agents. Compare with the last release and confirm no regression.
+- [ ] If a public contract changed, check affected downstream consumers and pass the taube-monitor suite against the packed candidate.
+- [ ] Approve the waiting CI and PR title event runs. Confirm `Build and test` and `CI guard` passed on the release head.
+
+Read each cited section. A keyword match alone does not establish coverage.
+The guides in `docs/` link to `plugins/taube/skills/taube-docs/references/`.
+Edit those sources and the shipped skills in `plugins/taube/skills/`.
+See the [remote test instructions](development.md#remote-host-release-check).
+
+A refresh keeps the checklist and coverage table for the same candidate.
+A new release head (including a changed range or version) starts with empty
+boxes and a fresh table. Review the new candidate before checking them again.
+
+The dispatched CI run reports `CI guard`. To get **Build and test** on the
+release commit, approve the waiting PR runs. Find runs marked
+`action_required` with `gh run list --branch release/next`.
+
+### After merge
+
 `prepare-patch.yml` packs and smoke-tests the exact release commit and publishes
 the stable version of `@losoft/taube` to `latest`. After any upload, the publish
 job waits for npm to report the version's SHA-512 integrity. If metadata is missing or a lookup fails,

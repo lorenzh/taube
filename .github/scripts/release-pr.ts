@@ -12,6 +12,8 @@ import {
 import { bootstrap, notes } from "./github-release";
 import { publishedNextHead } from "./publish-npm";
 
+import { currentChecklist, releaseBody } from "./release-checklist";
+
 const branch = "release/next";
 const changelog = "CHANGELOG.md";
 const heading = "# Changelog\n\n";
@@ -313,9 +315,11 @@ function upsertReleasePull(
   version: string,
   bump: string,
   changes: string,
+  head: string,
 ) {
   const title = `chore: release v${version}`;
-  const body = `Release bump: ${bump}\n\n${changes || "No changes yet."}`;
+  const keepBody = currentChecklist(pr?.body ?? "", head);
+  const body = releaseBody(bump, changes, head);
   const pull =
     pr ??
     api<PullRequest>(`${path}/pulls`, "POST", {
@@ -325,8 +329,12 @@ function upsertReleasePull(
       body,
       draft: !changes,
     });
-  if (pr && (pr.title !== title || pr.body !== body)) {
-    api(`${path}/pulls/${pr.number}`, "PATCH", { title, body });
+  if (pr && (pr.title !== title || !keepBody)) {
+    api(
+      `${path}/pulls/${pr.number}`,
+      "PATCH",
+      keepBody ? { title } : { title, body },
+    );
   }
   if (pull.draft && changes) {
     gh(
@@ -394,7 +402,7 @@ function syncRelease(requested: string) {
     ? line
     : pushReleaseCommit(snapshot, line, version, files);
 
-  const pull = upsertReleasePull(path, pr, version, bump, changes);
+  const pull = upsertReleasePull(path, pr, version, bump, changes, head);
   dispatchReleaseChecks(path, pull, head);
 }
 

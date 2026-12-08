@@ -46,7 +46,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24.16.0
-      - name: Validate current titles on this head
+      - name: Validate current titles and release checklist on this head
         env:
           GH_TOKEN: ${{ github.token }}
         run: node .github/scripts/pr-title.ts
