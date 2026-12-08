@@ -159,7 +159,6 @@ class TurnJournal {
     if (entry?.type === "sending") return this.applySending(entry);
     if (entry?.type === "discarded") return this.applyDiscarded(entry);
     if (entry?.type === "start") return this.applyStart(entry);
-    if (entry?.type === "redirect") return this.applyRedirect(entry);
     if (!entry || typeof entry.type !== "string") invalidRecord();
     if (!turnEntryTypes.includes(entry.type)) return false;
     return this.applyTurnEntry(entry);
@@ -450,23 +449,6 @@ class TurnJournal {
       if (entry.status !== "interrupted") invalidRecord();
       last.interruptedBy = interruptedBy(entry.interruptedBy);
     }
-    this.emitTurnEnd(last);
-    return true;
-  }
-
-  // Adds the redirect link to the interrupted turn before the next start.
-  private applyRedirect(entry: JournalEntry) {
-    const last = this.lastTurn;
-    if (
-      !last ||
-      entry.number !== last.number ||
-      last.status !== "interrupted" ||
-      last.interruptedBy !== undefined
-    )
-      invalidRecord();
-    const by = interruptedBy(entry.interruptedBy);
-    if (by.outcome !== "redirected") invalidRecord();
-    last.interruptedBy = by;
     this.emitTurnEnd(last);
     return true;
   }

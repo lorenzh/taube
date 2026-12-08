@@ -51,9 +51,8 @@ type Entry =
       reportedModel?: string;
       finalResponse?: string;
       interruptedBy?: InterruptedBy;
-    }
-  // Links an interrupted turn to the turn that runs its message next.
-  | { type: "redirect"; number: number; interruptedBy: InterruptedBy };
+    };
+type EndEntry = Extract<Entry, { type: "end" }>;
 
 type JournalFile = Awaited<ReturnType<typeof open>>;
 
@@ -159,7 +158,7 @@ export async function openTurnJournal(id: string) {
   function checkActive() {
     if (closed || !active) throw new Error("No active journal turn.");
   }
-  function end(status: Status) {
+  function endEntry(status: Status): EndEntry {
     checkActive();
     active = false;
     if (status !== "completed" || stopReason !== "end_turn")
@@ -167,7 +166,7 @@ export async function openTurnJournal(id: string) {
 
     const interruption = interruptedBy;
     interruptedBy = undefined;
-    return enqueue({
+    return {
       type: "end",
       number,
       finishedAt: new Date().toISOString(),
@@ -176,7 +175,18 @@ export async function openTurnJournal(id: string) {
       finalResponse,
       reportedModel: usageModels.report().reportedModel,
       interruptedBy: interruption,
-    });
+    };
+  }
+  function end(status: Status) {
+    return enqueue(endEntry(status));
+  }
+  // An interrupted turn whose end waits until its handoff settles.
+  let held: EndEntry | undefined;
+  function settleHeld(by?: InterruptedBy) {
+    const entry = held;
+    held = undefined;
+    if (!entry) return Promise.resolve();
+    return enqueue({ ...entry, ...(by && { interruptedBy: by }) });
   }
   return {
     usageModels,
@@ -210,18 +220,26 @@ export async function openTurnJournal(id: string) {
       checkActive();
       interruptedBy = by;
     },
-    // Links the last turn, ended by an interrupt, to the next turn start.
-    redirect(by: InterruptedBy) {
-      if (closed || active || number === 0)
-        throw new Error("No ended journal turn to redirect.");
-      return enqueue({ type: "redirect", number, interruptedBy: by });
+    // Captures the interrupted end of the active turn with its timestamp and
+    // model evidence. settleHeld writes it once, with or without a link.
+    hold() {
+      held = endEntry("interrupted");
+    },
+    get heldTurn() {
+      return held?.number ?? null;
+    },
+    settleHeld,
+    // The number of the latest started turn.
+    get lastTurn() {
+      return number;
     },
     start(
       prompt: string,
       messageId?: string,
       startedAt = new Date().toISOString(),
     ) {
-      if (closed || active) throw new Error("Cannot start a journal turn.");
+      if (closed || active || held)
+        throw new Error("Cannot start a journal turn.");
       active = true;
       number++;
       calls.clear();
@@ -287,6 +305,7 @@ export async function openTurnJournal(id: string) {
     end,
     async close(status: Status) {
       if (closed) throw new Error("Turn journal is already closed.");
+      void settleHeld();
       if (active) end(status);
       closed = true;
       try {

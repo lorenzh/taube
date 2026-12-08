@@ -1494,6 +1494,8 @@ async function runAdapter(
   }
   // A redirect journals its turn start only once the adapter took its prompt.
   let deferredStart: (() => void) | undefined;
+  // A prompt was written and has no response yet, journaled or not.
+  let promptOutstanding = false;
   function confirmStart() {
     const start = deferredStart;
     deferredStart = undefined;
@@ -1530,6 +1532,7 @@ async function runAdapter(
     capture = prompt.capture;
     prompt.hooks?.sending?.();
     await outbound.write(message);
+    promptOutstanding = true;
     const startedAt = new Date().toISOString();
     if (prompt.hooks?.sent) deferredStart = () => startTurn(prompt, startedAt);
     else startTurn(prompt, startedAt);
@@ -1683,10 +1686,16 @@ async function runAdapter(
       throw error;
     }
   }
+  // The turn of the outstanding prompt. A replacement that the adapter has
+  // not confirmed yet runs as the next turn.
+  function interruptibleTurn() {
+    if (!promptOutstanding || !capture || stopped()) return null;
+    if (journal.activeTurn !== null) return journal.activeTurn;
+    return deferredStart ? journal.lastTurn + 1 : null;
+  }
   function startInterrupt(request: InterruptRequest, messageId: string) {
-    const turn = journal.activeTurn;
-    if (turn === null || !capture || pendingPrompt || stopped() || !sessionId)
-      return;
+    const turn = interruptibleTurn();
+    if (turn === null || !sessionId) return;
     // Reserve the turn and its pending permissions before any async work.
     const reservation = interrupts.reserve(
       request,
@@ -1696,8 +1705,10 @@ async function runAdapter(
       permissions?.reserve() ?? [],
     );
     interruption = reservation;
+    // One deadline for the cancel and the handoff. The sender's socket allows
+    // the same grace period plus time for cleanup, so the runner settles first.
     reservation.timer = setTimeout(
-      () => forceInterrupt(reservation),
+      () => interruptDeadline(reservation),
       request.timeoutMs,
     );
     reservation.cancelled = cancelForInterrupt(reservation, sessionId);
@@ -1711,6 +1722,18 @@ async function runAdapter(
       fail(error);
     }
     permissions?.cancelReserved(reservation.permissionIds);
+  }
+  function interruptDeadline(reservation: Reservation) {
+    if (finished) return;
+    if (interruption === reservation) return forceInterrupt(reservation);
+    lapseHandoff(reservation);
+  }
+  // The cancelled turn ends without a link and the backlog stays queued.
+  function lapseHandoff(reservation: Reservation) {
+    if (reservation.settled) return;
+    reservation.lapsed = true;
+    persist(journal.settleHeld());
+    interrupts.unconfirmed(reservation);
   }
   function forceInterrupt(reservation: Reservation) {
     if (interruption !== reservation || finished) return;
@@ -1791,7 +1814,9 @@ async function runAdapter(
         sessionId: id,
         prompt: [{ type: "text", text }],
       }),
-    );
+    ).finally(() => {
+      promptOutstanding = false;
+    });
     // The prompt response also shows that the adapter took the prompt.
     confirmStart();
     capture = undefined;
@@ -1823,8 +1848,13 @@ async function runAdapter(
   // Once the adapter took the replacement prompt: links the cancelled turn,
   // discards the backlog and journals the message ahead of its turn start.
   function commitRedirect(reservation: Reservation) {
+    // After the deadline the message starts like a plain follow-up.
+    if (reservation.lapsed) {
+      persist(interrupts.handoff(reservation, journal));
+      return [];
+    }
     const { turn, request } = reservation;
-    persist(journal.redirect(interruptedBy(reservation, "redirected")));
+    persist(journal.settleHeld(interruptedBy(reservation, "redirected")));
     const removed = request.discardQueued
       ? followUps.remove(reservation.backlog)
       : [];
@@ -1840,6 +1870,7 @@ async function runAdapter(
   function redirected(reservation: Reservation, discarded: string[]) {
     const { turn, at } = reservation;
     reservation.journaled = "started";
+    if (reservation.lapsed) return;
     interrupts.settle(reservation, {
       status: "delivered",
       turn: journal.activeTurn ?? turn + 1,
@@ -1848,15 +1879,15 @@ async function runAdapter(
     });
     persist(record.recordInterrupt(interruptEntry(reservation, "redirected")));
   }
-  // The cancel took effect: the turn ends now with its model evidence and
-  // worktree sample. The redirect link waits until the adapter took the
-  // interrupt's message, for at most the grace period.
+  // The cancel took effect: the turn's end is captured now with its model
+  // evidence and worktree sample. It is written once, with the redirect link
+  // when the adapter takes the interrupt's message, or without it at the
+  // deadline or when the run ends.
   async function redirect(reservation: Reservation): Promise<TurnStep> {
     await reservation.cancelled;
-    clearTimeout(reservation.timer);
     interruption = undefined;
     const { turn, request } = reservation;
-    await journal.end("interrupted");
+    journal.hold();
     await record.sample(turn, "running");
     if (stopped()) return { end: true, stopReason: undefined };
     queuedAt = reservation.at;
@@ -1870,10 +1901,6 @@ async function runAdapter(
       hooks: {
         sending() {
           reservation.transmitting = true;
-          reservation.timer = setTimeout(
-            () => interrupts.unconfirmed(reservation),
-            request.timeoutMs,
-          );
         },
         sent() {
           discarded = commitRedirect(reservation);

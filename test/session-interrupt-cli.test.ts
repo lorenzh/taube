@@ -204,16 +204,12 @@ test("an interrupt cancels the running turn and continues the same run with the 
 
   const entries = await journal(id);
   const ends = entries.filter((entry) => entry.type === "end");
+  // One end per turn; the cancelled turn's end carries the link.
+  expect(ends.map((entry) => entry.number)).toEqual([1, 2, 3]);
   expect(ends[0]).toMatchObject({
     number: 1,
     status: "interrupted",
     stopReason: "cancelled",
-  });
-  // The link follows the end and precedes the replacement's start.
-  const link = entries.findIndex((entry) => entry.type === "redirect");
-  expect(entries[link]).toEqual({
-    type: "redirect",
-    number: 1,
     interruptedBy: {
       messageId: receipt.messageId,
       dispatcher: "lead",
@@ -222,10 +218,9 @@ test("an interrupt cancels the running turn and continues the same run with the 
       outcome: "redirected",
     },
   });
-  expect(link).toBeGreaterThan(entries.indexOf(ends[0]));
   expect(
     entries.findIndex((entry) => entry.type === "start" && entry.number === 2),
-  ).toBeGreaterThan(link);
+  ).toBeGreaterThan(entries.indexOf(ends[0]));
   const starts = entries.filter((entry) => entry.type === "start");
   expect(starts.map((entry) => [entry.number, entry.messageId])).toEqual([
     [1, undefined],
@@ -249,7 +244,9 @@ test("an interrupt cancels the running turn and continues the same run with the 
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line));
-  const end = stream.findLastIndex(
+  const turnEnds = stream.filter((delta) => delta.type === "turn_end");
+  expect(turnEnds.map((delta) => delta.turn)).toEqual([1, 2, 3]);
+  const end = stream.findIndex(
     (delta) => delta.type === "turn_end" && delta.turn === 1,
   );
   expect(stream[end].interruptedBy).toMatchObject({
@@ -686,7 +683,6 @@ test.each([
     expect((await running.done).status).not.toBe(0);
     const entries = await journal(id);
     expect(entries.filter((entry) => entry.type === "start")).toHaveLength(1);
-    expect(entries.some((entry) => entry.type === "redirect")).toBe(false);
     const end = entries.find((entry) => entry.type === "end");
     expect(end).toMatchObject({
       number: 1,
@@ -705,7 +701,7 @@ test.each([
   60_000,
 );
 
-test("a silent replacement ends the cancelled turn at once and releases the reservation", async () => {
+test("a silent replacement settles at the deadline and a later interrupt cancels it", async () => {
   const gate = join(home, "gate");
   await useHandoffAgent("silent", gate);
   const { running, id } = await dispatch("work");
@@ -722,6 +718,7 @@ test("a silent replacement ends the cancelled turn at once and releases the rese
   await waitFor(
     async () => (await Bun.file(`${gate}-read`).exists()) || undefined,
   );
+  // The cancelled turn ends within the bounded handoff.
   const exact = await run([
     "sessions",
     "wait",
@@ -729,34 +726,56 @@ test("a silent replacement ends the cancelled turn at once and releases the rese
     "--exact-turn",
     "1",
     "--timeout-ms",
-    "2000",
+    "3000",
   ]);
   expect(exact.status, exact.err).toBe(0);
   expect(JSON.parse(exact.out).sessions[0]).toMatchObject({
     status: "running",
     exactTurn: { number: 1, status: "interrupted", stopReason: "cancelled" },
   });
-  // The unconfirmed handoff ends after its bound and frees the reservation.
   const sent = await first.done;
   expect(sent.status).toBe(1);
   expect(JSON.parse(sent.out)).toMatchObject({ code: "outcome_unknown" });
+
+  // The silent replacement is still the outstanding prompt; it is cancelled.
   const second = await interrupt(id, "again");
   expect(second.status, second.out).toBe(0);
-  expect(JSON.parse(second.out)).toMatchObject({ status: "queued" });
-
-  await writeFile(gate, "");
+  const receipt = JSON.parse(second.out);
+  expect(receipt).toMatchObject({
+    status: "delivered",
+    turn: 3,
+    interrupted: { turn: 2 },
+  });
   expect((await running.done).status).toBe(0);
   const turns = (await json(["sessions", "turns", id])).turns;
   expect(turns.map((turn: { prompt: string }) => turn.prompt)).toEqual([
     "work",
     `${note}next`,
-    "again",
+    `${note}again`,
   ]);
-  expect(turns[0].interruptedBy).toMatchObject({
-    messageId: turns[1].messageId,
-    outcome: "redirected",
+  expect(turns[0].interruptedBy).toBeUndefined();
+  expect(turns[1]).toMatchObject({
+    status: "interrupted",
+    interruptedBy: { messageId: receipt.messageId, outcome: "redirected" },
   });
   expect(turns[0].finishedAt <= turns[1].startedAt).toBe(true);
+}, 60_000);
+
+test("the handoff deadline does not restart after a slow cancel, so a retry is never pending", async () => {
+  const gate = join(home, "gate");
+  await useHandoffAgent("silent", gate, "2400");
+  const { running, id } = await dispatch("work");
+  const began = Date.now();
+  const sent = await interrupt(id, "next", "--interrupt-timeout-ms", "3000");
+  const elapsed = Date.now() - began;
+  expect(sent.status).toBe(1);
+  expect(JSON.parse(sent.out)).toMatchObject({ code: "outcome_unknown" });
+  // One grace period covers the cancel and the handoff.
+  expect(elapsed).toBeLessThan(4_500);
+  const retry = await interrupt(id, "retry", "--interrupt-timeout-ms", "5000");
+  expect(retry.status, retry.out).toBe(0);
+  expect(JSON.parse(retry.out)).toMatchObject({ status: "delivered" });
+  expect((await running.done).status).toBe(0);
 }, 60_000);
 
 test("the cancelled turn keeps its reported model", async () => {
@@ -958,8 +977,8 @@ test("--force admits a caller identified only by the environment on an ownerless
   const finished = await running.done;
   expect(finished.status).toBe(0);
   expect(finished.err).toContain("taube: turn 1 interrupted by grok:fixture");
-  const link = (await journal(id)).find((entry) => entry.type === "redirect");
-  expect(link.interruptedBy).toMatchObject({
+  const end = (await journal(id)).find((entry) => entry.type === "end");
+  expect(end.interruptedBy).toMatchObject({
     dispatcher: null,
     caller: { host: "grok", conversationId: "fixture" },
     outcome: "redirected",
