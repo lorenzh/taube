@@ -13,6 +13,7 @@ import {
 } from "./sessions.ts";
 
 import type { TurnEvent } from "./turn-events.ts";
+import type { DiscardReason, InterruptedBy } from "./turn-journal.ts";
 
 type Turn = {
   firstOutputAt: string | null;
@@ -28,6 +29,7 @@ type Turn = {
   response: string;
   finalResponse?: string;
   reportedModel?: string;
+  interruptedBy?: InterruptedBy;
 };
 
 function invalidRecord(): never {
@@ -65,7 +67,12 @@ type Delta =
     }
   | ({ type: "turn_end"; turn: number } & Pick<
       Turn,
-      "status" | "finishedAt" | "stopReason" | "finalResponse" | "reportedModel"
+      | "status"
+      | "finishedAt"
+      | "stopReason"
+      | "finalResponse"
+      | "reportedModel"
+      | "interruptedBy"
     >)
   | { type: "message"; message: ReturnType<TurnJournal["message"]> };
 
@@ -81,6 +88,29 @@ function projectEvent(event: TurnEvent, finishedAt: string | null): TurnEvent {
 }
 
 type JournalEntry = Record<string, unknown>;
+
+function validCaller(caller: unknown) {
+  if (caller === undefined) return true;
+  const fields = caller as Record<string, unknown> | null;
+  return (
+    typeof fields?.host === "string" &&
+    typeof fields.conversationId === "string"
+  );
+}
+
+function interruptedBy(value: unknown): InterruptedBy {
+  const fields = value as Record<string, unknown> | null;
+  if (
+    typeof fields?.messageId !== "string" ||
+    !uuidPattern.test(fields.messageId) ||
+    (fields.dispatcher !== null && typeof fields.dispatcher !== "string") ||
+    typeof fields.at !== "string" ||
+    (fields.outcome !== "redirected" && fields.outcome !== "forced_stop") ||
+    !validCaller(fields.caller)
+  )
+    invalidRecord();
+  return fields as InterruptedBy;
+}
 
 const turnEntryTypes = [
   "text",
@@ -99,7 +129,7 @@ class TurnJournal {
   private continuingText = false;
   private messageInfo = new Map<
     string,
-    { prompt?: string; queuedAt?: string }
+    { prompt?: string; queuedAt?: string; reason?: DiscardReason }
   >();
   private messageKey?: string;
   private lastTurn?: Turn;
@@ -183,13 +213,25 @@ class TurnJournal {
     return false;
   }
 
+  // A queued message can be discarded in flight or before it was sent.
   private applyDiscarded(entry: JournalEntry) {
-    const { messageId } = entry;
-    if (typeof messageId !== "string" || this.inFlight !== messageId)
+    const { messageId, reason } = entry;
+    if (
+      typeof messageId !== "string" ||
+      (this.inFlight !== messageId && this.messages.get(messageId) !== null) ||
+      (reason !== undefined &&
+        reason !== "interrupt" &&
+        reason !== "forced_stop")
+    )
       invalidRecord();
+    if (reason !== undefined)
+      this.messageInfo.set(messageId, {
+        ...this.messageInfo.get(messageId),
+        reason,
+      });
     this.messages.set(messageId, "discarded");
     this.emitMessage(messageId);
-    this.inFlight = undefined;
+    if (this.inFlight === messageId) this.inFlight = undefined;
     return true;
   }
 
@@ -403,6 +445,10 @@ class TurnJournal {
         invalidRecord();
       last.finalResponse = entry.finalResponse;
     }
+    if (entry.interruptedBy !== undefined) {
+      if (entry.status !== "interrupted") invalidRecord();
+      last.interruptedBy = interruptedBy(entry.interruptedBy);
+    }
     this.emitTurnEnd(last);
     return true;
   }
@@ -429,6 +475,7 @@ class TurnJournal {
       stopReason,
       reportedModel,
       finalResponse,
+      interruptedBy,
     } = turn;
     this.emitCancellations(number, turn.events, finishedAt);
     this.deltas.push({
@@ -439,6 +486,7 @@ class TurnJournal {
       stopReason,
       reportedModel,
       finalResponse,
+      interruptedBy,
     });
   }
 
@@ -516,6 +564,39 @@ class TurnJournal {
     return turn.response
       ? { turnNumber: turn.number, source: "transcript", text: turn.response }
       : null;
+  }
+
+  permission(requestId: string) {
+    const lists = [this.runEvents, ...this.turns.map((t) => t.events ?? [])];
+    for (const event of lists.flat())
+      if (event.type === "permission" && event.requestId === requestId)
+        return event;
+  }
+
+  // Turn N as the snapshot shows it, with its result when it completed.
+  exactTurn(session: SessionRecord, number: number) {
+    // A partial line can only end a turn that is still running; a fully
+    // parsed terminal turn stays valid.
+    const parsed = this.turns.find((t) => t.number === number);
+    if (!parsed || (this.partial.length && parsed.status === "running")) return;
+    const turn = this.snapshot(session).turns.find((t) => t.number === number);
+    if (!turn) return;
+    const completed =
+      turn.status === "completed" && turn.stopReason === "end_turn";
+    let result: TurnResult | null = null;
+    if (completed && turn.finalResponse !== undefined)
+      result = {
+        turnNumber: number,
+        source: "final",
+        text: turn.finalResponse,
+      };
+    else if (completed && turn.response)
+      result = {
+        turnNumber: number,
+        source: "transcript",
+        text: turn.response,
+      };
+    return { turn, result };
   }
 
   latestFinalResponse() {
@@ -647,6 +728,21 @@ export async function readLatestTurnText(
     ...(final ? { finalResponse: journal.latestFinalResponse() } : {}),
     ...(result ? { result: journal.latestResult() } : {}),
   };
+}
+
+export async function readExactTurn(session: SessionRecord, number: number) {
+  const journal = new TurnJournal();
+  await journal.drain(journalPath(session.id));
+  return journal.exactTurn(session, number);
+}
+
+export async function readPermission(
+  session: Pick<SessionRecord, "id">,
+  requestId: string,
+) {
+  const journal = new TurnJournal();
+  await journal.drain(journalPath(session.id));
+  return journal.permission(requestId);
 }
 
 export async function readLatestResponse(id: string) {

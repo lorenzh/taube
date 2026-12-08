@@ -238,3 +238,83 @@ describe("test-acp prompts", () => {
     connection.close();
   });
 });
+
+describe("test-acp interrupt scenarios", () => {
+  test.each([
+    [{ permission: "yes" }, "Scenario step 1 needs a boolean permission."],
+    [
+      { onCancel: "later" },
+      "Scenario step 1 needs onCancel cancelled, ignore or error.",
+    ],
+  ])("rejects %j", (fields, message) => {
+    expect(() =>
+      createTestAgent({
+        steps: [{ prompt: "p", text: "t", ...fields }],
+      } as unknown as TestScenario),
+    ).toThrow(new Error(message));
+  });
+
+  test("a step that ignores its cancel ends its turn normally", async () => {
+    const { agent, connection, texts, session, prompt } = open({
+      steps: [{ prompt: "a", text: "late", delayMs: 300, onCancel: "ignore" }],
+    });
+    const id = await session();
+    const first = prompt(id, "a");
+    await Bun.sleep(20);
+    await agent.notify("session/cancel", { sessionId: id });
+    expect(await first).toEqual({ stopReason: "end_turn" });
+    expect(texts).toEqual(["late"]);
+    connection.close();
+  });
+
+  test("a step can fail its cancelled prompt with -32800", async () => {
+    const { agent, connection, session, prompt } = open({
+      steps: [
+        { prompt: "a", text: "late", delayMs: 10_000, onCancel: "error" },
+      ],
+    });
+    const id = await session();
+    const first = prompt(id, "a");
+    await Bun.sleep(20);
+    await agent.notify("session/cancel", { sessionId: id });
+    const error = await rejection(first);
+    expect(error.code).toBe(-32800);
+    connection.close();
+  });
+
+  test("a permission step waits for the client's answer", async () => {
+    const answers = ["allow", undefined];
+    const requests: unknown[] = [];
+    const connection = client()
+      .onRequest("session/request_permission", ({ params }) => {
+        requests.push(params.toolCall.kind);
+        const optionId = answers.shift();
+        return {
+          outcome: optionId
+            ? { outcome: "selected" as const, optionId }
+            : { outcome: "cancelled" as const },
+        };
+      })
+      .connect(
+        createTestAgent({
+          steps: [
+            { prompt: "a", text: "allowed", permission: true },
+            { prompt: "b", text: "never", permission: true },
+          ],
+        }),
+      );
+    const { sessionId } = await connection.agent.request("session/new", {
+      cwd: "/",
+      mcpServers: [],
+    });
+    const send = (text: string) =>
+      connection.agent.request("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text }],
+      });
+    expect(await send("a")).toEqual({ stopReason: "end_turn" });
+    expect(await send("b")).toEqual({ stopReason: "cancelled" });
+    expect(requests).toEqual(["fetch", "fetch"]);
+    connection.close();
+  });
+});

@@ -139,6 +139,7 @@ test("concurrent dispatchers see their own running sessions by default", async (
     expect(leftSessions).toEqual([
       {
         dispatchDefaults: expect.any(Object),
+        interruptNote: true,
         sessionMode: { requested: null, applied: null },
         resultFile: null,
         resultFileSource: null,

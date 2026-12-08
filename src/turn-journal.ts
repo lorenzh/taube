@@ -8,6 +8,14 @@ import { rememberOmission, toolChange } from "./tool-scope.ts";
 import type { Observation, ToolEvent, TurnEvent } from "./turn-events.ts";
 
 type Status = "completed" | "failed" | "interrupted";
+export type DiscardReason = "interrupt" | "forced_stop";
+export type InterruptedBy = {
+  messageId: string;
+  dispatcher: string | null;
+  caller?: { host: string; conversationId: string };
+  at: string;
+  outcome: "redirected" | "forced_stop";
+};
 const textFlushMs = 20;
 const highWaterMark = 64 * 1024;
 type Entry =
@@ -18,6 +26,7 @@ type Entry =
       messageId: string;
       prompt?: string;
       queuedAt?: string;
+      reason?: DiscardReason;
     }
   | {
       type: "start";
@@ -41,7 +50,9 @@ type Entry =
       stopReason: string | null;
       reportedModel?: string;
       finalResponse?: string;
+      interruptedBy?: InterruptedBy;
     };
+type EndEntry = Extract<Entry, { type: "end" }>;
 
 type JournalFile = Awaited<ReturnType<typeof open>>;
 
@@ -105,6 +116,7 @@ export async function openTurnJournal(id: string) {
   let closed = false;
   let stopReason: string | null = null;
   let finalResponse: string | undefined;
+  let interruptedBy: InterruptedBy | undefined;
   const usageModels = new UsageModels();
   let queued: Entry[] = [];
   let queuedChars = 0;
@@ -146,13 +158,15 @@ export async function openTurnJournal(id: string) {
   function checkActive() {
     if (closed || !active) throw new Error("No active journal turn.");
   }
-  function end(status: Status) {
+  function endEntry(status: Status): EndEntry {
     checkActive();
     active = false;
     if (status !== "completed" || stopReason !== "end_turn")
       finalResponse = undefined;
 
-    return enqueue({
+    const interruption = interruptedBy;
+    interruptedBy = undefined;
+    return {
       type: "end",
       number,
       finishedAt: new Date().toISOString(),
@@ -160,7 +174,19 @@ export async function openTurnJournal(id: string) {
       stopReason,
       finalResponse,
       reportedModel: usageModels.report().reportedModel,
-    });
+      interruptedBy: interruption,
+    };
+  }
+  function end(status: Status) {
+    return enqueue(endEntry(status));
+  }
+  // An interrupted turn whose end waits until its handoff settles.
+  let held: EndEntry | undefined;
+  function settleHeld(by?: InterruptedBy) {
+    const entry = held;
+    held = undefined;
+    if (!entry) return Promise.resolve();
+    return enqueue({ ...entry, ...(by && { interruptedBy: by }) });
   }
   return {
     usageModels,
@@ -185,22 +211,40 @@ export async function openTurnJournal(id: string) {
       if (closed) throw new Error("Turn journal is already closed.");
       return enqueue({ type: "sending", messageId });
     },
-    discard(messageId: string) {
+    discard(messageId: string, reason?: DiscardReason) {
       if (closed) throw new Error("Turn journal is already closed.");
-      return enqueue({ type: "discarded", messageId });
+      return enqueue({ type: "discarded", messageId, reason });
+    },
+    // Marks the active turn as ended by an interrupt.
+    interrupt(by: InterruptedBy) {
+      checkActive();
+      interruptedBy = by;
+    },
+    // Captures the interrupted end of the active turn with its timestamp and
+    // model evidence. settleHeld writes it once, with or without a link.
+    hold() {
+      held = endEntry("interrupted");
+      return { number: held.number, finishedAt: held.finishedAt };
+    },
+    settleHeld,
+    // The number of the latest started turn.
+    get lastTurn() {
+      return number;
     },
     start(
       prompt: string,
       messageId?: string,
       startedAt = new Date().toISOString(),
     ) {
-      if (closed || active) throw new Error("Cannot start a journal turn.");
+      if (closed || active || held)
+        throw new Error("Cannot start a journal turn.");
       active = true;
       number++;
       calls.clear();
       omitted.clear();
       stopReason = null;
       finalResponse = undefined;
+      interruptedBy = undefined;
       return enqueue({
         type: "start",
         number,
@@ -259,6 +303,7 @@ export async function openTurnJournal(id: string) {
     end,
     async close(status: Status) {
       if (closed) throw new Error("Turn journal is already closed.");
+      void settleHeld();
       if (active) end(status);
       closed = true;
       try {

@@ -84,7 +84,8 @@ test("root paths, validated mutations and concurrent writers preserve unrelated 
   const before = await readFile(file, "utf8");
   for (const [key, value] of [
     ["defaults.targets.codex.typo", "x"],
-    ["defaults.interruptNote", "true"],
+    ["defaults.interruptNote", "maybe"],
+    ["defaults.targets.codex.interruptNote", '"yes"'],
     ["agents.x", "{}"],
     ["defaults.output", "xml"],
     ["defaults.allow", "invalid"],
@@ -124,4 +125,30 @@ test("typed, target and registry ID precedence and CLI overrides", () => {
     effectiveDefaults(defaults, { ...target, typedId: "other", id: "else" })
       .values.mode,
   ).toBe("registry");
+});
+
+test("interruptNote validates as a boolean and a target overrides the global value", async () => {
+  expect(await config("set", "defaults.interruptNote", "false")).toEqual({
+    key: "defaults.interruptNote",
+    value: false,
+  });
+  await config("set", "defaults.targets.codex.interruptNote", "true");
+  expect(
+    await config("list", "--effective", "--target", "codex"),
+  ).toMatchObject({
+    values: { interruptNote: true },
+    sources: { interruptNote: "target" },
+  });
+  expect(await config("list", "--effective")).toMatchObject({
+    values: { interruptNote: false },
+    sources: { interruptNote: "defaults" },
+  });
+  expect(effectiveDefaults({}).values.interruptNote).toBe(true);
+  expect(effectiveDefaults({}).sources.interruptNote).toBe("builtin");
+  expect(
+    effectiveDefaults(
+      { interruptNote: true, targets: { id: { interruptNote: false } } },
+      { id: "id" },
+    ).values.interruptNote,
+  ).toBe(false);
 });

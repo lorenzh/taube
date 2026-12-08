@@ -44,12 +44,9 @@ function positive(value: unknown, key: string) {
     throw new Error(`${key} must be a positive integer.`);
   return value;
 }
-export function queueTimeout(value?: string) {
+export function queueTimeout(value?: string, flag = "--queue-timeout-ms") {
   if (value !== undefined)
-    return positive(
-      /^\d+$/.test(value) ? Number(value) : NaN,
-      "--queue-timeout-ms",
-    );
+    return positive(/^\d+$/.test(value) ? Number(value) : NaN, flag);
 }
 export async function sessionLimits(target: Target, override?: number) {
   const config =

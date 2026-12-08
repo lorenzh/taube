@@ -48,6 +48,15 @@ import {
 import { registerMember } from "./groups.ts";
 import { registration, withAdapterStateLock } from "./install.ts";
 import {
+  InterruptControl,
+  InterruptTimeout,
+  interruptEntry,
+  interruptedBy,
+  interruptNoteText,
+  notRunning,
+  type Reservation,
+} from "./interrupt.ts";
+import {
   type DispatchFailure,
   ModeError,
   PermissionTools,
@@ -63,7 +72,11 @@ import {
   resultFileFailure,
   writeResultFile,
 } from "./result-file.ts";
-import { type FollowUp, openSessionChannel } from "./session-channel.ts";
+import {
+  type FollowUp,
+  type InterruptRequest,
+  openSessionChannel,
+} from "./session-channel.ts";
 import {
   enterQueue,
   type QueuePosition,
@@ -136,9 +149,39 @@ class FollowUpQueue {
     return this.pending?.shift();
   }
 
+  ids() {
+    return this.pending?.map((item) => item.messageId) ?? [];
+  }
+
+  // Removes the listed messages that still wait in the queue.
+  remove(ids: string[]) {
+    const removed = this.pending?.filter((item) =>
+      ids.includes(item.messageId),
+    );
+    if (this.pending)
+      this.pending = this.pending.filter(
+        (item) => !ids.includes(item.messageId),
+      );
+    return removed ?? [];
+  }
+
+  // Closes the queue and returns the messages that never ran.
+  drain() {
+    const remaining = this.pending ?? [];
+    this.pending = null;
+    return remaining;
+  }
+
   close() {
     this.pending = null;
   }
+}
+
+function actorLabel({ dispatcher, caller }: InterruptRequest["actor"]) {
+  if (dispatcher !== null) return dispatcher;
+  return caller
+    ? `${caller.host}:${caller.conversationId}`
+    : "an unidentified dispatcher";
 }
 
 function signalOutcome(signal: NodeJS.Signals): Outcome {
@@ -182,6 +225,7 @@ type Dispatch = {
   requestedStop: Error;
   ownerLost: Outcome;
   followUps: FollowUpQueue;
+  interrupts: InterruptControl;
   journalReady: PromiseWithResolvers<TurnJournal | undefined>;
   selection: Selection;
   permissions?: CallerPermissions;
@@ -226,11 +270,35 @@ function failureOutcome(error: unknown): Outcome {
 
 type SessionRequest = Parameters<Parameters<typeof openSessionChannel>[1]>[0];
 
+async function acceptInterrupt(
+  run: Dispatch,
+  request: InterruptRequest,
+  messageId: string,
+) {
+  const writer = await run.journalReady.promise;
+  if (
+    !writer ||
+    run.controller.signal.aborted ||
+    run.followUps.closed ||
+    (run.queue && !run.admitted)
+  )
+    return notRunning();
+  return run.interrupts.accept(request, messageId, () =>
+    run.followUps.accept(
+      { type: "message", text: request.text },
+      messageId,
+      writer,
+    ),
+  );
+}
+
 async function acceptFollowUp(
   run: Dispatch,
   request: SessionRequest,
   messageId: string,
 ) {
+  if (request.type === "interrupt")
+    return acceptInterrupt(run, request, messageId);
   const writer = await run.journalReady.promise;
   if (!writer || run.controller.signal.aborted || run.followUps.closed)
     return false;
@@ -310,6 +378,7 @@ function publishSession(
     permissionMode: options.permissionMode,
     allowances: options.allowances,
     dispatchDefaults: options.dispatchDefaults,
+    interruptNote: options.interruptNote,
     requestedMode:
       options.mode ?? (options.acceptEdits ? "acceptEdits" : undefined),
     selection,
@@ -466,6 +535,7 @@ async function dispatch(run: Dispatch): Promise<Outcome> {
     !onRegistered,
     run.queue,
     run.permissions,
+    run.interrupts,
   );
 }
 
@@ -503,13 +573,18 @@ function finishFailure(outcome: Outcome, message: string): Outcome {
   return outcome;
 }
 
-async function closeJournal({ journal, record }: Dispatch, outcome: Outcome) {
+async function closeJournal(
+  { journal, record, interrupts }: Dispatch,
+  outcome: Outcome,
+) {
   try {
+    await interrupts.discardPending(journal);
     const lastTurn = journal?.activeTurn;
     await journal?.close(outcome.status);
     if (lastTurn != null) await record?.sample(lastTurn, "running");
     return outcome;
   } catch (error) {
+    interrupts.unpersisted();
     return finishFailure(
       outcome,
       `could not finish turn journal: ${errorText(error)}`,
@@ -540,7 +615,7 @@ function modelReport({ journal }: Dispatch) {
 type ModelReport = ReturnType<typeof modelReport>;
 
 async function finishRecord(
-  { record }: Dispatch,
+  { record, interrupts }: Dispatch,
   outcome: Outcome,
   models: ModelReport,
   file: ResultFileOutcome,
@@ -558,6 +633,7 @@ async function finishRecord(
     });
     return outcome;
   } catch (error) {
+    interrupts.unpersisted();
     return finishFailure(
       outcome,
       `could not finish session record: ${errorText(error)}`,
@@ -600,6 +676,7 @@ function printJson(
       warnings: record?.warnings,
       worktree: record?.worktree,
       ...record?.times,
+      interrupted: record?.interrupted,
       ...outcome,
       ...file,
       text: chunks.join(""),
@@ -648,6 +725,7 @@ export async function runDirectAcp(
       failure: { code: "owner_lost" },
     },
     followUps: new FollowUpQueue(),
+    interrupts: new InterruptControl(),
     journalReady: Promise.withResolvers<TurnJournal | undefined>(),
     selection: initialSelection(options),
     permissions:
@@ -657,6 +735,7 @@ export async function runDirectAcp(
     registered: false,
   };
   let outcome: Outcome;
+  let closing: Promise<void> | undefined;
   try {
     outcome = await dispatch(run);
   } catch (error) {
@@ -664,11 +743,14 @@ export async function runDirectAcp(
   } finally {
     run.followUps.close();
     run.journalReady.resolve(undefined);
-    await closeChannels(run);
+    // An accepted interrupt keeps its socket until the records are final.
+    closing = closeChannels(run);
   }
   try {
     outcome = await finish(run, outcome);
   } finally {
+    run.interrupts.release();
+    await closing;
     run.resumeLock?.close();
     await run.queue?.close();
     for (const signal of signals) process.off(signal, onSignal);
@@ -690,9 +772,10 @@ type AdapterExit = {
   status: number | null;
 };
 // A turn either ends the run or lets it continue with queued follow-ups.
+// An interrupted turn continues with the interrupt's message.
 type TurnResult =
   | { done: true; stopReason: StopReason | undefined }
-  | { done: false; stopReason: StopReason };
+  | { done: false; stopReason: StopReason; redirect?: Reservation };
 type Decide = (
   by: Parameters<typeof permissionDecision>[1],
   option?: string,
@@ -700,7 +783,7 @@ type Decide = (
 // Either the run ends with a stop reason or it sends the next prompt.
 type TurnStep =
   | { end: true; stopReason: StopReason | undefined }
-  | { end: false; text: string; messageId: string };
+  | { end: false; text: string; messageId: string; handoff?: Reservation };
 
 function launchAdapter(
   adapter: Adapter,
@@ -790,6 +873,18 @@ function isToolUpdate(
     update.sessionUpdate === "tool_call" ||
     update.sessionUpdate === "tool_call_update"
   );
+}
+
+// Updates that belong to a turn, unlike session-wide state such as usage.
+const turnUpdates = new Set([
+  "agent_message_chunk",
+  "agent_thought_chunk",
+  "tool_call",
+  "tool_call_update",
+  "plan",
+]);
+function isTurnUpdate(update: SessionUpdate) {
+  return turnUpdates.has(update.sessionUpdate);
 }
 
 function offersCompact(update: UpdateOf<"available_commands_update">) {
@@ -930,13 +1025,15 @@ async function runAdapter(
     mode = acceptEdits ? "acceptEdits" : undefined,
     resume,
     allowances = [],
+    interruptNote = true,
   }: Pick<
     DirectOptions,
-    "acceptEdits" | "model" | "mode" | "resume" | "allowances"
+    "acceptEdits" | "model" | "mode" | "resume" | "allowances" | "interruptNote"
   >,
   foreground: boolean,
   queue: Queue | undefined,
-  permissions?: CallerPermissions,
+  permissions: CallerPermissions | undefined,
+  interrupts: InterruptControl,
 ): Promise<Outcome> {
   signal.throwIfAborted();
   await record.adapterProcess("starting");
@@ -1017,7 +1114,7 @@ async function runAdapter(
   function observe(id: string, event: Observation) {
     if (sessionId !== undefined && id !== sessionId) return;
     if (capture && !pendingPrompt) writeEvent(event, true);
-    else if (!firstTurnStarted || pendingPrompt || event.type === "selection")
+    else if (!firstTurnStarted || capture || event.type === "selection")
       early.push(id, event);
   }
   function flush(inTurn: boolean) {
@@ -1037,8 +1134,13 @@ async function runAdapter(
         text: string;
         messageId?: string;
         capture: FinalResponseCapture;
+        handoff?: Reservation;
       }
     | undefined;
+  // The interrupt that cancelled the running turn and waits for its end.
+  let interruption: Reservation | undefined;
+  // A -32800 reply after Taube's own cancel ends the turn as cancelled.
+  let cancelSent = false;
   let promptWrite = Promise.resolve();
   const writeText = (chunk: string) => {
     if (chunks) {
@@ -1082,6 +1184,8 @@ async function runAdapter(
   // Let openSession install the session ID before dispatching the next envelope.
   let openRequestId: string | number | null | undefined;
   const sessionOpened = Promise.withResolvers<void>();
+  let promptRequestId: typeof openRequestId;
+  let hasSentPrompt = false;
 
   function onToolUpdate(
     id: string,
@@ -1155,6 +1259,7 @@ async function runAdapter(
   }
   function onSessionUpdate({ sessionId: id, update }: SessionNotification) {
     if (finished || (sessionId !== undefined && id !== sessionId)) return;
+    if (!acceptTurnUpdate(update)) return;
     if (isToolUpdate(update)) return onToolUpdate(id, update);
     if (update.sessionUpdate === "available_commands_update")
       return onCommandsUpdate(id, update);
@@ -1164,6 +1269,11 @@ async function runAdapter(
       update.sessionUpdate === "config_option_update"
     )
       loadedOptions = update.configOptions;
+  }
+  function acceptTurnUpdate(update: SessionUpdate) {
+    if (!isTurnUpdate(update)) return true;
+    if (capture) confirmStart();
+    return !hasSentPrompt || !!capture;
   }
 
   function decidePermission(
@@ -1310,48 +1420,143 @@ async function runAdapter(
     failAfterGrace(new Error(permissionError));
     return { outcome: { outcome: "cancelled" as const } };
   }
+  // An interrupt answers requests of the cancelled turn without a denial.
+  function interruptPermission(
+    params: RequestPermissionRequest,
+    request: PermissionEvent,
+    decide: Decide,
+  ) {
+    observe(params.sessionId, request);
+    decide("interrupt");
+    return { outcome: { outcome: "cancelled" as const } };
+  }
+  // Returns an allowance or the caller's answer, or nothing for a refusal.
+  async function allowOrAsk(
+    params: RequestPermissionRequest,
+    toolCall: ToolCallUpdate,
+    request: PermissionEvent,
+    summary: ToolSummary,
+    decide: Decide,
+    requestSignal: AbortSignal,
+    state: { interrupted: boolean },
+  ) {
+    const allowed = allowanceResponse(
+      params,
+      toolCall,
+      request,
+      summary,
+      decide,
+    );
+    if (allowed) return allowed;
+    const decision = askCaller(
+      params,
+      toolCall,
+      request,
+      summary,
+      decide,
+      requestSignal,
+    );
+    if (!decision) return;
+    const optionId = await decision;
+    const selected = callerResponse(params, summary, optionId, requestSignal);
+    if (selected) return selected;
+    // An interrupt's cancellation is not a denial of the run.
+    if (state.interrupted)
+      return { outcome: { outcome: "cancelled" as const } };
+  }
   async function onPermissionRequest(
     params: RequestPermissionRequest,
     requestSignal: AbortSignal,
   ): Promise<RequestPermissionResponse> {
+    if (params.sessionId === sessionId) confirmStart();
     const summary = deniedTool(params);
     const request = permissionRequest(params, summary);
-    const decide: Decide = (by, option) =>
+    const state = { interrupted: false };
+    const decide: Decide = (by, option) => {
+      if (by === "interrupt") state.interrupted = true;
       decidePermission(params.sessionId, request, by, option);
+    };
+    if (interruption) return interruptPermission(params, request, decide);
     const { toolCall } = params;
     if (toolCall && mayAllow(params, requestSignal)) {
-      const allowed = allowanceResponse(
-        params,
-        toolCall,
-        request,
-        summary,
-        decide,
-      );
-      if (allowed) return allowed;
-      const decision = askCaller(
+      const response = await allowOrAsk(
         params,
         toolCall,
         request,
         summary,
         decide,
         requestSignal,
+        state,
       );
-      if (decision) {
-        const optionId = await decision;
-        const selected = callerResponse(
-          params,
-          summary,
-          optionId,
-          requestSignal,
-        );
-        if (selected) return selected;
-      }
+      if (response) return response;
     }
     return refusePermission(params, request, summary, decide);
   }
-  // Sends the prompt that the SDK writes once it was journaled as started.
+  // A redirect journals its turn start only once the adapter took its prompt.
+  let deferredStart: ((confirmed: boolean) => void) | undefined;
+  let redirectWrites = Promise.resolve();
+  function confirmStart() {
+    if (!finished) startDeferred(true);
+  }
+  // The SDK resolves the request asynchronously. Close capture in wire
+  // order so a notification after the reply cannot extend this turn.
+  function observePromptReply(message: AnyMessage) {
+    if (
+      !("id" in message) ||
+      "method" in message ||
+      message.id !== promptRequestId ||
+      !("result" in message || "error" in message)
+    )
+      return;
+    confirmStart();
+    promptRequestId = undefined;
+    capture = undefined;
+  }
+  function startDeferred(confirmed: boolean) {
+    const start = deferredStart;
+    deferredStart = undefined;
+    start?.(confirmed);
+  }
+  function startTurn(prompt: NonNullable<typeof pendingPrompt>, at: string) {
+    const started = journal.start(prompt.text, prompt.messageId, at);
+    persist(started);
+    if (queuedAt)
+      persist(
+        record.updateTiming({
+          queueWaitMs:
+            (record.times.timing?.queueWaitMs ?? 0) +
+            Math.max(0, Date.parse(at) - Date.parse(queuedAt)),
+        }),
+      );
+    firstTurnStarted = true;
+    flush(true);
+    pendingPrompt = undefined;
+    return started;
+  }
+  function startReplacement(
+    prompt: NonNullable<typeof pendingPrompt>,
+    handoff: Reservation,
+    at: string,
+    confirmed: boolean,
+  ) {
+    if (!confirmed) {
+      persist(journal.settleHeld());
+      persist(interrupts.handoff(handoff, journal));
+      startTurn(prompt, at);
+      return;
+    }
+    const discarded = commitRedirect(handoff);
+    const started = startTurn(prompt, at);
+    const turn = journal.lastTurn;
+    redirectWrites = redirectWrites
+      .then(() => started)
+      .then(() => redirected(handoff, turn, discarded));
+    persist(redirectWrites);
+  }
+  // Open the capture when the SDK sends the prompt. A fast adapter can
+  // respond before the pipe reports a successful write.
   async function sendPrompt(
-    message: AnyMessage,
+    message: Extract<AnyMessage, { method: string; id: unknown }>,
     prompt: NonNullable<typeof pendingPrompt>,
   ) {
     if (finished || permissionDenied || signal.aborted)
@@ -1359,21 +1564,18 @@ async function runAdapter(
     if (acceptEdits) configuration?.verifyAcceptEdits();
     tools.clear();
     permissionRejected = undefined;
+    promptRequestId = message.id;
+    hasSentPrompt = true;
     capture = prompt.capture;
+    const { handoff } = prompt;
+    if (handoff) {
+      handoff.transmitting = true;
+      const at = new Date().toISOString();
+      deferredStart = (confirmed) =>
+        startReplacement(prompt, handoff, at, confirmed);
+    }
     await outbound.write(message);
-    const startedAt = new Date().toISOString();
-    persist(journal.start(prompt.text, prompt.messageId, startedAt));
-    if (queuedAt)
-      persist(
-        record.updateTiming({
-          queueWaitMs:
-            (record.times.timing?.queueWaitMs ?? 0) +
-            Math.max(0, Date.parse(startedAt) - Date.parse(queuedAt)),
-        }),
-      );
-    firstTurnStarted = true;
-    flush(true);
-    pendingPrompt = undefined;
+    if (!handoff) startTurn(prompt, new Date().toISOString());
   }
 
   const connection = client()
@@ -1387,6 +1589,7 @@ async function runAdapter(
       readable: transport.readable.pipeThrough(
         new TransformStream({
           async transform(message, controller) {
+            observePromptReply(message);
             controller.enqueue(message);
             if ("result" in message && message.id === openRequestId) {
               openRequestId = undefined;
@@ -1397,15 +1600,14 @@ async function runAdapter(
       ),
       writable: new WritableStream({
         async write(message) {
-          if (isSessionOpen(message) && "id" in message)
-            openRequestId = message.id;
-          const prompt =
-            "method" in message && message.method === "session/prompt"
-              ? pendingPrompt
-              : undefined;
-          if (!prompt) return outbound.write(message);
-          promptWrite = sendPrompt(message, prompt);
-          await promptWrite;
+          if ("id" in message && "method" in message) {
+            if (isSessionOpen(message)) openRequestId = message.id;
+            if (message.method === "session/prompt" && pendingPrompt) {
+              promptWrite = sendPrompt(message, pendingPrompt);
+              return promptWrite;
+            }
+          }
+          await outbound.write(message);
         },
       }),
     });
@@ -1413,6 +1615,7 @@ async function runAdapter(
   const cancel = () => {
     permissions?.close();
     followUps.close();
+    cancelSent = true;
     if (sessionId)
       void agent.notify("session/cancel", { sessionId }).catch(fail);
     failAfterGrace(new Error(`Interrupted (${signal.reason})`));
@@ -1510,35 +1713,218 @@ async function runAdapter(
         await record.setMode(config.effectiveMode, warning);
     }
   }
+  async function promptResult(request: Promise<{ stopReason?: StopReason }>) {
+    try {
+      return await request;
+    } catch (error) {
+      // codex-acp rejects a prompt it had not inserted when it is cancelled.
+      if (cancelSent && error instanceof RequestError && error.code === -32800)
+        return { stopReason: "cancelled" as const };
+      throw error;
+    }
+  }
+  // The turn of the outstanding prompt. A replacement that the adapter has
+  // not confirmed yet runs as the next turn.
+  function interruptibleTurn() {
+    if (promptRequestId === undefined || stopped()) return null;
+    if (journal.activeTurn !== null) return journal.activeTurn;
+    return deferredStart ? journal.lastTurn + 1 : null;
+  }
+  function startInterrupt(request: InterruptRequest, messageId: string) {
+    const turn = interruptibleTurn();
+    if (turn === null || !sessionId) return;
+    // Reserve the turn and its pending permissions before any async work.
+    const reservation = interrupts.reserve(
+      request,
+      messageId,
+      turn,
+      followUps.ids(),
+      permissions?.reserve() ?? [],
+    );
+    interruption = reservation;
+    // One deadline for the cancel and the handoff. The sender's socket allows
+    // the same grace period plus time for cleanup, so the runner settles first.
+    reservation.timer = setTimeout(
+      () => interruptDeadline(reservation),
+      request.timeoutMs,
+    );
+    reservation.cancelled = cancelForInterrupt(reservation, sessionId);
+    return reservation;
+  }
+  async function cancelForInterrupt(reservation: Reservation, id: string) {
+    cancelSent = true;
+    try {
+      await agent.notify("session/cancel", { sessionId: id });
+    } catch (error) {
+      fail(error);
+    }
+    permissions?.cancelReserved(reservation.permissionIds);
+  }
+  function interruptDeadline(reservation: Reservation) {
+    if (!finished && interruption === reservation)
+      return forceInterrupt(reservation);
+    interrupts.lapse(reservation);
+  }
+  function forceInterrupt(reservation: Reservation) {
+    if (interruption !== reservation || finished) return;
+    reservation.dropped = followUps.drain().map((item) => item.messageId);
+    fail(
+      new InterruptTimeout(
+        `Turn ${reservation.turn} ignored the interrupt for ${reservation.request.timeoutMs} ms and was stopped.`,
+      ),
+    );
+  }
+  // Ends the run after the grace period and records the lost messages.
+  // The receipt waits for the final records; a failed write withholds it.
+  async function forcedStop(reservation: Reservation, error: Error) {
+    try {
+      startDeferred(false);
+      if (journal.activeTurn !== reservation.turn)
+        throw new Error("The forced stop has no active journal turn.");
+      journal.interrupt(interruptedBy(reservation, "forced_stop"));
+      await journal.end("interrupted");
+      await interrupts.discard(reservation, journal, "forced_stop");
+      for (const id of reservation.dropped)
+        await journal.discard(id, "forced_stop");
+      await record.sample(reservation.turn, "running");
+      await record.recordInterrupt(interruptEntry(reservation, "forced_stop"));
+      reservation.final = {
+        status: "forced_stop",
+        interrupted: { turn: reservation.turn, at: reservation.at },
+      };
+    } catch (failure) {
+      interrupts.unpersisted();
+      console.error(
+        `taube: could not record the forced stop: ${errorText(failure)}`,
+      );
+    }
+    return {
+      status: "interrupted",
+      exitCode: 130,
+      error: error.message,
+      failure: { code: "interrupt_timeout" },
+    } satisfies Outcome;
+  }
+  // The turn ended before its cancel took effect.
+  async function interruptedTurn(
+    reservation: Reservation,
+    stopReason: StopReason | undefined,
+  ): Promise<TurnResult> {
+    if (stopReason === "cancelled")
+      return { done: false, stopReason, redirect: reservation };
+    interruption = undefined;
+    await reservation.cancelled;
+    if (stopReason !== "end_turn") return { done: true, stopReason };
+    await rememberAuth(target, true);
+    // end_turn won: the message becomes an ordinary follow-up.
+    const accepted = await followUps.accept(
+      { type: "message", text: reservation.request.text },
+      reservation.messageId,
+      journal,
+    );
+    interrupts.settle(
+      reservation,
+      accepted === true
+        ? { status: "queued", interrupted: null }
+        : notRunning(),
+    );
+    return { done: false, stopReason };
+  }
   async function sendTurn(
     id: string,
     config: Configuration,
     text: string,
     messageId: string | undefined,
+    handoff?: Reservation,
   ): Promise<TurnResult> {
     if (acceptEdits) config.verifyAcceptEdits();
     const turnCapture = new FinalResponseCapture();
     journal.usageModels.clear();
-    pendingPrompt = { text, messageId, capture: turnCapture };
-    const result = await agent.request("session/prompt", {
-      sessionId: id,
-      prompt: [{ type: "text", text }],
-    });
-    capture = undefined;
+    cancelSent = false;
+    pendingPrompt = { text, messageId, capture: turnCapture, handoff };
+    const result = await promptResult(
+      agent.request("session/prompt", {
+        sessionId: id,
+        prompt: [{ type: "text", text }],
+      }),
+    );
     // A peer can finish its turn while a permission callback is outstanding.
-    if (permissions?.hasPending) permissions.close();
+    // An interrupt keeps the broker for the next turn.
+    if (permissions?.hasPending && !interruption) permissions.close();
     await promptWrite;
     if (finished) return { done: true, stopReason: undefined };
     if (pendingPrompt)
       throw new Error("Prompt response preceded transmission.");
+    return finishTurn(result, turnCapture);
+  }
+  async function finishTurn(
+    result: { stopReason?: StopReason } | undefined,
+    turnCapture: FinalResponseCapture,
+  ): Promise<TurnResult> {
     journal.setStopReason(
       typeof result?.stopReason === "string" ? result.stopReason : null,
       result?.stopReason === "end_turn" ? turnCapture.response() : null,
     );
-    if (result?.stopReason !== "end_turn" || signal.aborted || permissionDenied)
+    if (signal.aborted || permissionDenied)
+      return { done: true, stopReason: result?.stopReason };
+    if (interruption) return interruptedTurn(interruption, result?.stopReason);
+    if (result?.stopReason !== "end_turn")
       return { done: true, stopReason: result?.stopReason };
     await rememberAuth(target, true);
     return { done: false, stopReason: result.stopReason };
+  }
+  // Once the adapter took the replacement prompt: links the cancelled turn,
+  // discards the backlog and journals the message ahead of its turn start.
+  function commitRedirect(reservation: Reservation) {
+    const { turn, request } = reservation;
+    persist(journal.settleHeld(interruptedBy(reservation, "redirected")));
+    const removed = request.discardQueued
+      ? followUps.remove(reservation.backlog)
+      : [];
+    for (const item of removed)
+      persist(journal.discard(item.messageId, "interrupt"));
+    persist(interrupts.handoff(reservation, journal));
+    if (foreground)
+      console.error(
+        `taube: turn ${turn} interrupted by ${actorLabel(request.actor)}`,
+      );
+    return removed.map((item) => item.messageId);
+  }
+  async function redirected(
+    reservation: Reservation,
+    replacementTurn: number,
+    discarded: string[],
+  ) {
+    const { turn, at } = reservation;
+    reservation.journaled = "started";
+    await record.recordInterrupt(interruptEntry(reservation, "redirected"));
+    interrupts.settle(reservation, {
+      status: "delivered",
+      turn: replacementTurn,
+      interrupted: { turn, at },
+      discarded,
+    });
+  }
+  // The cancel took effect: the turn's end is captured now with its model
+  // evidence and worktree sample. It is written once, with the redirect link
+  // when the adapter takes the interrupt's message, or without it if the
+  // unconfirmed handoff ends.
+  async function redirect(reservation: Reservation): Promise<TurnStep> {
+    interruption = undefined;
+    await reservation.cancelled;
+    const { turn, request } = reservation;
+    await record.acknowledgeCancellation(journal.hold());
+    await record.sample(turn, "running");
+    if (stopped()) return { end: true, stopReason: undefined };
+    queuedAt = reservation.at;
+    return {
+      end: false,
+      text: interruptNote
+        ? `${interruptNoteText}\n\n${request.text}`
+        : request.text,
+      messageId: reservation.messageId,
+      handoff: reservation,
+    };
   }
   // Skips queued commands that the adapter no longer offers.
   async function sendable(
@@ -1590,15 +1976,20 @@ async function runAdapter(
       }
       let text = instruction;
       let messageId: string | undefined;
+      let handoff: Reservation | undefined;
+      interrupts.handler = startInterrupt;
       for (;;) {
-        const turn = await sendTurn(id, config, text, messageId);
+        const turn = await sendTurn(id, config, text, messageId, handoff);
         if (turn.done) return turn.stopReason;
-        const next = await nextFollowUp(turn.stopReason);
+        const next = turn.redirect
+          ? await redirect(turn.redirect)
+          : await nextFollowUp(turn.stopReason);
         if (next.end) return next.stopReason;
-        ({ text, messageId } = next);
+        ({ text, messageId, handoff } = next);
         writeText("\n");
       }
     } finally {
+      interrupts.handler = undefined;
       // Refuse new sends before yielding after the final queue check.
       followUps.close();
       capture = undefined;
@@ -1621,6 +2012,7 @@ async function runAdapter(
     stopReason: StopReason | undefined,
   ): Promise<AdapterExit> {
     finished = true;
+    if (!(failure instanceof InterruptTimeout)) deferredStart = undefined;
     sessionOpened.resolve();
     permissions?.close();
     followUps.close();
@@ -1654,6 +2046,7 @@ async function runAdapter(
       // An ACP error can reach us before the pipe reports a successful write.
       // Settle its delivery evidence before the journal is closed.
       await promptWrite.catch(() => {});
+      await redirectWrites.catch(() => interrupts.unpersisted());
       await saving;
     }
     return exit;
@@ -1677,6 +2070,8 @@ async function runAdapter(
   }
 
   signal.throwIfAborted();
+  if (failure instanceof InterruptTimeout && interruption)
+    return forcedStop(interruption, failure);
   const rejection = stopReason === "cancelled" ? permissionRejected : undefined;
   const permissionFailure = rejection ?? permissionDenied;
   if (permissionFailure)

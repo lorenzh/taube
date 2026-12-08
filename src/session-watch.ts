@@ -118,7 +118,8 @@ function sameDetails(before: SessionRecord, session: SessionRecord) {
       session.selection?.confirmed?.model &&
     before.selection?.confirmed?.effort ===
       session.selection?.confirmed?.effort &&
-    before.reportedModel === session.reportedModel
+    before.reportedModel === session.reportedModel &&
+    before.interrupted?.length === session.interrupted?.length
   );
 }
 

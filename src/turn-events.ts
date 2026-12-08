@@ -48,6 +48,7 @@ export type PermissionEvent = {
     | "allowance"
     | "adapter"
     | "runner"
+    | "interrupt"
     | null;
   allowance?: string;
 };
@@ -107,7 +108,14 @@ export function permissionRequest(
 
 export function permissionDecision(
   request: PermissionEvent,
-  decidedBy: "caller" | "adapter" | "expiry" | "runner" | "deny" | "allowance",
+  decidedBy:
+    | "caller"
+    | "adapter"
+    | "expiry"
+    | "runner"
+    | "deny"
+    | "allowance"
+    | "interrupt",
   optionId?: string,
 ): PermissionEvent & { decidedAt: string } {
   const outcomes = {
@@ -117,6 +125,7 @@ export function permissionDecision(
     adapter: "cancelled",
     runner: "cancelled",
     caller: "cancelled",
+    interrupt: "cancelled",
   } as const;
   return {
     ...request,

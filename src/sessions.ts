@@ -63,6 +63,15 @@ export type Selection = {
 
 type ContextWindow = { used: number; size: number };
 
+export type InterruptOutcome = "redirected" | "forced_stop";
+export type InterruptEntry = {
+  turn: number;
+  messageId: string;
+  dispatcher: string | null;
+  at: string;
+  outcome: InterruptOutcome;
+};
+
 export function initialSelection({
   model = null,
   effort = null,
@@ -99,6 +108,8 @@ export interface SessionRecord
   permissionPending?: true;
   acpSessionId: string | null;
   dispatchDefaults?: DispatchDefaults;
+  interruptNote?: boolean;
+  interrupted?: InterruptEntry[];
   sessionMode?: { requested: string | null; applied: string | null };
   warnings?: string[];
   selection: Selection;
@@ -134,7 +145,13 @@ type Owner = {
   pidNamespace?: string;
   timeNamespace?: string;
 };
-export type StoredSession = { owner?: Owner; session: SessionRecord };
+type CancelledTurn = { number: number; finishedAt: string };
+export type StoredSession = {
+  owner?: Owner;
+  session: SessionRecord;
+  // Exact-turn readers can see an acknowledgement before the canonical end.
+  cancelledTurns?: CancelledTurn[];
+};
 
 export function sessionsDirectory() {
   return join(taubeHome(), "sessions");
@@ -397,6 +414,7 @@ export async function startSession(
     allowances = [],
     selection = initialSelection(),
     dispatchDefaults,
+    interruptNote = true,
     requestedMode,
     caller = unknownCaller,
     dispatcherCwd,
@@ -420,6 +438,7 @@ export async function startSession(
     allowances?: string[];
     selection?: Selection;
     dispatchDefaults?: DispatchDefaults;
+    interruptNote?: boolean;
     requestedMode?: string;
   } = {},
 ) {
@@ -454,6 +473,7 @@ export async function startSession(
     allowances,
     acpSessionId: null,
     dispatchDefaults,
+    interruptNote,
     sessionMode: { requested: requestedMode ?? null, applied: null },
     selection,
     target,
@@ -560,9 +580,14 @@ export async function startSession(
       renewing = false;
     }
   }, 15_000).unref();
+  let cancelledTurns: CancelledTurn[] = [];
   function update(changes: Partial<SessionRecord>) {
     session = { ...session, ...changes };
-    const snapshot = { owner, session };
+    const snapshot = {
+      owner,
+      session,
+      cancelledTurns: cancelledTurns.length ? cancelledTurns : undefined,
+    };
     return checkedWrite(async () => {
       await publishJson(path, snapshot);
       if (isTerminal(snapshot.session.status)) {
@@ -664,6 +689,22 @@ export async function startSession(
     },
     get warnings() {
       return session.warnings;
+    },
+    get interrupted() {
+      return session.interrupted;
+    },
+    acknowledgeCancellation(turn: CancelledTurn) {
+      cancelledTurns = [...cancelledTurns, turn];
+      return update({});
+    },
+    recordInterrupt(entry: InterruptEntry) {
+      cancelledTurns = cancelledTurns.filter(
+        ({ number }) => number !== entry.turn,
+      );
+      const interrupted = [...(session.interrupted ?? []), entry].sort(
+        (a, b) => a.turn - b.turn,
+      );
+      return update({ interrupted });
     },
     async resolveLatest(model: string | null) {
       if (!model)
@@ -776,6 +817,7 @@ export async function startSession(
                 .replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ")
                 .trim(),
             ).toWellFormed() || `Dispatch ${status}.`;
+      cancelledTurns = [];
       return update({
         status,
         ...(session.status === "queued" && {
@@ -939,18 +981,25 @@ export async function readCurrentSession(
   path: string,
   persist: PersistOrphans = false,
 ): Promise<SessionRecord> {
+  return (await readCurrentSessionState(path, persist)).session;
+}
+
+export async function readCurrentSessionState(
+  path: string,
+  persist: PersistOrphans = false,
+): Promise<StoredSession> {
   let contents = await readFile(path, "utf8");
   while (true) {
     const record: StoredSession = JSON.parse(contents);
     applyReadDefaults(record.session);
     const orphan = await deriveOrphan(record);
-    if (!orphan) return record.session;
+    if (!orphan) return record;
     if (typeof persist === "function" ? persist(record.session) : persist) {
       const current = await persistCurrent(path, record.session.id);
-      if (current) return current;
+      if (current) return { session: current };
     }
     const latest = await readFile(path, "utf8");
-    if (latest === contents) return orphan;
+    if (latest === contents) return { ...record, session: orphan };
     contents = latest;
   }
 }

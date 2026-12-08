@@ -18,13 +18,47 @@ export const uuidPattern =
   /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 const overhead = nonceBytes + tagBytes + receiptBytes;
 const deadlineMs = 5_000;
+// An interrupt header carries flags and the actor ahead of the prompt text.
+const maxInterruptHeaderBytes = 4096;
+const interruptHeaderOverhead = 1 + 4;
+// Time after the grace period for a forced stop and its final records.
+export const interruptCleanupMs = 15_000;
+export const defaultInterruptTimeoutMs = 10_000;
 
 export type FollowUp = { type: "message"; text: string } | { type: "compact" };
-type SessionRequest = FollowUp | { type: "stop" };
-// Invalid UTF-8 keeps this control frame distinct from every text prompt.
+export type InterruptActor = {
+  dispatcher: string | null;
+  caller?: { host: string; conversationId: string };
+};
+export type InterruptRequest = {
+  type: "interrupt";
+  text: string;
+  discardQueued: boolean;
+  timeoutMs: number;
+  actor: InterruptActor;
+};
+type SessionRequest = FollowUp | { type: "stop" } | InterruptRequest;
+// Invalid UTF-8 keeps these control frames distinct from every text prompt.
 const stopPayload = Buffer.from([0xff]);
+const interruptMarker = 0xfe;
+const interruptReplyByte = 4;
 
-type Acceptance = boolean | "unsupported";
+export type InterruptReply =
+  | {
+      status: "delivered";
+      turn: number;
+      interrupted: { turn: number; at: string };
+      discarded: string[];
+    }
+  | { status: "queued"; interrupted: null }
+  | { status: "forced_stop"; interrupted: { turn: number; at: string } }
+  | {
+      status: "error";
+      code: "not_running" | "interrupt_pending" | "outcome_unknown";
+      message?: string;
+    };
+
+type Acceptance = boolean | "unsupported" | InterruptReply;
 
 function endpointPath(id: string) {
   if (!uuidPattern.test(id)) throw new Error("Expected a Taube session ID.");
@@ -54,15 +88,88 @@ function validateText(text: string) {
     throw new Error("Follow-up messages require non-empty text.");
 }
 
-function decodeRequest(payload: Buffer): SessionRequest {
-  if (payload.equals(stopPayload)) return { type: "stop" };
-  if (!payload.length) return { type: "compact" };
+function decodeText(payload: Buffer) {
   const text = new TextDecoder("utf-8", {
     fatal: true,
     ignoreBOM: true,
   }).decode(payload);
   validateText(text);
-  return { type: "message", text };
+  return text;
+}
+
+function validTimeout(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= 1 &&
+    value <= 2_147_483_647
+  );
+}
+
+function validActor(actor: unknown): actor is InterruptActor {
+  if (!actor || typeof actor !== "object") return false;
+  const { dispatcher, caller } = actor as Record<string, unknown>;
+  if (dispatcher !== null && typeof dispatcher !== "string") return false;
+  if (caller === undefined) return true;
+  const fields = caller as Record<string, unknown> | null;
+  return (
+    typeof fields?.host === "string" &&
+    typeof fields.conversationId === "string"
+  );
+}
+
+function decodeInterrupt(payload: Buffer): InterruptRequest {
+  const length = payload.readUInt32BE(1);
+  if (length > maxInterruptHeaderBytes) throw new Error("Invalid interrupt.");
+  const start = interruptHeaderOverhead;
+  const header = JSON.parse(
+    decodeText(payload.subarray(start, start + length)),
+  );
+  const { discardQueued, timeoutMs, actor } = header ?? {};
+  if (
+    typeof discardQueued !== "boolean" ||
+    !validTimeout(timeoutMs) ||
+    !validActor(actor)
+  )
+    throw new Error("Invalid interrupt.");
+  const text = decodeText(payload.subarray(start + length));
+  return { type: "interrupt", text, discardQueued, timeoutMs, actor };
+}
+
+function decodeRequest(payload: Buffer): SessionRequest {
+  if (payload.equals(stopPayload)) return { type: "stop" };
+  if (!payload.length) return { type: "compact" };
+  if (payload[0] === interruptMarker && payload.length >= 5)
+    return decodeInterrupt(payload);
+  return { type: "message", text: decodeText(payload) };
+}
+
+function encodeInterrupt({ text, ...header }: InterruptRequest) {
+  const json = Buffer.from(
+    JSON.stringify({
+      discardQueued: header.discardQueued,
+      timeoutMs: header.timeoutMs,
+      actor: header.actor,
+    }),
+  );
+  if (json.length > maxInterruptHeaderBytes)
+    throw new Error("The interrupt actor is too long.");
+  const prefix = Buffer.alloc(interruptHeaderOverhead);
+  prefix[0] = interruptMarker;
+  prefix.writeUInt32BE(json.length, 1);
+  return Buffer.concat([prefix, json, Buffer.from(text)]);
+}
+
+function replyBody(accepted: Acceptance) {
+  if (typeof accepted === "object")
+    return [
+      Buffer.from([interruptReplyByte]),
+      Buffer.from(JSON.stringify(accepted)),
+    ];
+  return [
+    Buffer.from([accepted === "unsupported" ? 2 : Number(accepted)]),
+    Buffer.alloc(0),
+  ];
 }
 
 // Reads one length-prefixed frame; "wait" asks for more data.
@@ -74,7 +181,14 @@ function readFrame(
     const header: Buffer | null = socket.read(4);
     if (!header) return "wait";
     frame.length = header.length === 4 ? header.readUInt32BE() : 0;
-    if (frame.length < overhead || frame.length > maxTextBytes + overhead)
+    if (
+      frame.length < overhead ||
+      frame.length >
+        maxTextBytes +
+          overhead +
+          maxInterruptHeaderBytes +
+          interruptHeaderOverhead
+    )
       return "invalid";
   }
   const bytes: Buffer | null = socket.read(frame.length);
@@ -115,7 +229,7 @@ export async function openSessionChannel(
       return;
     }
     incoming.add(socket);
-    const deadline = setTimeout(() => socket.destroy(), deadlineMs);
+    let deadline = setTimeout(() => socket.destroy(), deadlineMs);
     socket.on("error", () => socket.destroy());
     socket.once("close", () => {
       clearTimeout(deadline);
@@ -135,13 +249,23 @@ export async function openSessionChannel(
         const request = decodeRequest(plain.subarray(receiptBytes));
         // Once accept runs, shutdown must allow this response to flush.
         incoming.delete(socket);
+        if (request.type === "interrupt") {
+          // The reply follows the grace period and a possible forced stop.
+          clearTimeout(deadline);
+          deadline = setTimeout(
+            () => socket.destroy(),
+            request.timeoutMs + interruptCleanupMs,
+          );
+        }
         const messageId = randomUUID();
         const accepted = !closing && (await accept(request, messageId));
+        const [status, body] = replyBody(accepted);
         socket.end(
           Buffer.concat([
-            Buffer.from([accepted === "unsupported" ? 2 : Number(accepted)]),
+            status,
             plain.subarray(0, receiptBytes),
             Buffer.from(messageId),
+            body,
           ]),
           () => socket.destroy(),
         );
@@ -182,6 +306,7 @@ export async function openSessionChannel(
           trackedReceipts: true,
           compactRequests: true,
           stopRequests: true,
+          interruptRequests: true,
         }),
         { mode: 0o600, flag: "wx" },
       );
@@ -232,7 +357,7 @@ function replyOutcome(
   reply: Buffer,
   receipt: Buffer,
   tracked: boolean,
-  request: SessionRequest,
+  request: FollowUp | { type: "stop" },
 ): ReplyOutcome | undefined {
   const length = 1 + receiptBytes + (tracked ? uuidBytes : 0);
   if (
@@ -266,22 +391,17 @@ function replyOutcome(
     };
 }
 
-async function sendFollowUp(id: string, request: SessionRequest) {
-  const closedMessage =
-    request.type === "stop"
-      ? "Session is not accepting stop requests."
-      : "Session is not accepting follow-up messages.";
-  const unknownDelivery =
-    request.type === "stop"
-      ? "No stop receipt was received; acceptance is unknown."
-      : "No queue receipt was received; delivery is unknown.";
+type Endpoint = {
+  port: number;
+  key: Buffer;
+  tracked: boolean;
+  compactRequests: boolean;
+  stopRequests: boolean;
+  interruptRequests: boolean;
+};
+
+async function readEndpoint(id: string, closedMessage: string) {
   const path = endpointPath(id);
-  if (request.type === "message") validateText(request.text);
-  let port: number;
-  let key: Buffer;
-  let tracked: boolean;
-  let compactRequests: boolean;
-  let stopRequests: boolean;
   try {
     await checkDirectory(join(taubeHome(), "channels"));
     const endpoint = JSON.parse(await readFile(path, "utf8"));
@@ -293,31 +413,26 @@ async function sendFollowUp(id: string, request: SessionRequest) {
       !/^[\da-f]{64}$/.test(endpoint.key)
     )
       throw new SessionChannelUnreachable(closedMessage);
-    port = endpoint.port;
-    key = Buffer.from(endpoint.key, "hex");
-    tracked = endpoint.trackedReceipts === true;
-    stopRequests = endpoint.stopRequests === true && tracked;
-    compactRequests = endpoint.compactRequests === true && tracked;
+    const tracked = endpoint.trackedReceipts === true;
+    return {
+      port: endpoint.port,
+      key: Buffer.from(endpoint.key, "hex"),
+      tracked,
+      stopRequests: endpoint.stopRequests === true && tracked,
+      compactRequests: endpoint.compactRequests === true && tracked,
+      interruptRequests: endpoint.interruptRequests === true && tracked,
+    } satisfies Endpoint;
   } catch {
     throw new SessionChannelUnreachable(closedMessage);
   }
-  if (request.type === "compact" && !compactRequests)
-    throw new Error("This session runner does not support compact requests.");
+}
 
-  if (request.type === "stop" && !stopRequests)
-    throw new Error("This session runner does not support stop requests.");
-
+function sealRequest(key: Buffer, payload: Buffer) {
   // A stale port can belong to another listener. Only the session owner can
   // decrypt the request and return its random receipt.
   const nonce = randomBytes(nonceBytes);
   const receipt = randomBytes(receiptBytes);
   const cipher = createCipheriv("aes-256-gcm", key, nonce);
-  const payload =
-    request.type === "message"
-      ? Buffer.from(request.text)
-      : request.type === "stop"
-        ? stopPayload
-        : Buffer.alloc(0);
   const body = Buffer.concat([
     nonce,
     cipher.update(receipt),
@@ -327,13 +442,41 @@ async function sendFollowUp(id: string, request: SessionRequest) {
   ]);
   const length = Buffer.alloc(4);
   length.writeUInt32BE(body.length);
+  return { frame: Buffer.concat([length, body]), receipt };
+}
+
+async function sendFollowUp(id: string, request: FollowUp | { type: "stop" }) {
+  const closedMessage =
+    request.type === "stop"
+      ? "Session is not accepting stop requests."
+      : "Session is not accepting follow-up messages.";
+  const unknownDelivery =
+    request.type === "stop"
+      ? "No stop receipt was received; acceptance is unknown."
+      : "No queue receipt was received; delivery is unknown.";
+  if (request.type === "message") validateText(request.text);
+  const { port, key, tracked, compactRequests, stopRequests } =
+    await readEndpoint(id, closedMessage);
+  if (request.type === "compact" && !compactRequests)
+    throw new Error("This session runner does not support compact requests.");
+
+  if (request.type === "stop" && !stopRequests)
+    throw new Error("This session runner does not support stop requests.");
+
+  const payload =
+    request.type === "message"
+      ? Buffer.from(request.text)
+      : request.type === "stop"
+        ? stopPayload
+        : Buffer.alloc(0);
+  const { frame, receipt } = sealRequest(key, payload);
   return new Promise<string | undefined>((resolve, reject) => {
     const socket = connect(port, "127.0.0.1");
     const deadline = setTimeout(() => socket.destroy(), deadlineMs);
     let connected = false;
     socket.once("connect", () => {
       connected = true;
-      socket.write(Buffer.concat([length, body]));
+      socket.write(frame);
     });
     socket.on("readable", () => {
       // Older senders can still consume the original authenticated prefix.
@@ -359,4 +502,83 @@ async function sendFollowUp(id: string, request: SessionRequest) {
       reject(new Error(unknownDelivery));
     });
   });
+}
+
+// The runner does not advertise interrupts. Nothing was sent to it.
+export class InterruptUnsupported extends Error {}
+
+export class InterruptOutcomeUnknown extends Error {}
+
+function interruptReply(reply: Buffer, receipt: Buffer) {
+  const prefix = 1 + receiptBytes + uuidBytes;
+  if (
+    reply.length < prefix ||
+    !reply.subarray(1, 1 + receiptBytes).equals(receipt)
+  )
+    return;
+  const messageId = reply.toString("utf8", 1 + receiptBytes, prefix);
+  if (!uuidPattern.test(messageId)) return;
+  if (reply[0] === 0 && reply.length === prefix)
+    return { messageId, reply: undefined };
+  if (reply[0] !== interruptReplyByte) return;
+  try {
+    const parsed = JSON.parse(reply.toString("utf8", prefix));
+    if (parsed && typeof parsed.status === "string")
+      return { messageId, reply: parsed as InterruptReply };
+  } catch {
+    // An unparsable reply leaves the outcome unknown.
+  }
+}
+
+export async function interruptSession(
+  id: string,
+  request: Omit<InterruptRequest, "type">,
+) {
+  const closedMessage = "Session is not accepting interrupts.";
+  const unknown = "No interrupt receipt was received; the outcome is unknown.";
+  validateText(request.text);
+  const { port, key, interruptRequests } = await readEndpoint(
+    id,
+    closedMessage,
+  );
+  if (!interruptRequests)
+    throw new InterruptUnsupported(
+      "This session runner does not support interrupts.",
+    );
+  const { frame, receipt } = sealRequest(
+    key,
+    encodeInterrupt({ type: "interrupt", ...request }),
+  );
+  return new Promise<{ messageId: string; reply?: InterruptReply }>(
+    (resolve, reject) => {
+      const socket = connect(port, "127.0.0.1");
+      const deadline = setTimeout(
+        () => socket.destroy(),
+        deadlineMs + request.timeoutMs + interruptCleanupMs,
+      );
+      const chunks: Buffer[] = [];
+      let connected = false;
+      socket.once("connect", () => {
+        connected = true;
+        socket.write(frame);
+      });
+      socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+      socket.once("end", () => {
+        const outcome = interruptReply(Buffer.concat(chunks), receipt);
+        if (outcome) resolve(outcome);
+        socket.destroy();
+      });
+      socket.once("error", (error: NodeJS.ErrnoException) => {
+        reject(
+          !connected && error.code === "ECONNREFUSED"
+            ? new SessionChannelUnreachable(closedMessage)
+            : new InterruptOutcomeUnknown(unknown),
+        );
+      });
+      socket.once("close", () => {
+        clearTimeout(deadline);
+        reject(new InterruptOutcomeUnknown(unknown));
+      });
+    },
+  );
 }
