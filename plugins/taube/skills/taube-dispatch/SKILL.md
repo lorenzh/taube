@@ -25,7 +25,7 @@ Done when the orchestrator has the available choices or the reason discovery cou
 
 ## 2. Dispatch the task
 
-Read `taube hosts --json` before placement. Use `--host auto` by default. Choose a label or fixed host only when the task needs a capability in its description. Remote dispatch requires deny permissions. Pass a fetchable `--repo URL --ref REF` for repository work and use the receipt’s host for follow-ups.
+Omit `--host` to run on this machine. Use a remote host only when the user asks for it or the orchestration spreads jobs across hosts. Then read `taube hosts --json` and pass `--host NAME`, or `--host auto` for placement. Add `--host-label LABEL` with `auto` only for a capability the task needs. Remote dispatch, including `auto`, requires permission mode `deny`; it cannot use `--permission-mode caller`. Pass a fetchable `--repo URL --ref REF` for repository work, in place of `--cwd` and `--worktree`. If the receipt has a `host`, pass `--host NAME` on every later command for that job.
 
 Use a registry ID or alias as the dispatch target. Browse `taube surfaces --registry` for catalog IDs. Use the target, working directory, and settings authorized by the user or the enclosing orchestration workflow. Write a self-contained brief with the task, relevant files, scope, and expected result.
 
@@ -43,6 +43,8 @@ taube sessions wait --dispatcher "codex:$caller_id" --request-id review --includ
 Pass the brief on stdin to `taube dispatch <target> [--model ID] [--effort LEVEL] [--cwd DIR]` when using the compatible CLI on PATH. Otherwise, pass it on stdin to `npx --yes @losoft/taube@latest dispatch <target> [--model ID] [--effort LEVEL] [--cwd DIR]`. Use the CLI invocation selected during discovery throughout the task to avoid sending the brief twice.
 
 For a short brief, use `--prompt TEXT`. For an existing UTF-8 text file, use `--prompt-file FILE`. When the caller needs a structured result, use `--output json` and read `status`, `exitCode`, `text`, and `error`. The output also includes the Taube `sessionId` and the adapter’s `acpSessionId`.
+
+Configured defaults can set model, effort, mode, permission mode, allowances and output. Before dispatch, run `taube config list --effective --target ID --output json` to see each value and its source. CLI flags override target settings and global defaults. Allowances merge across all three.
 
 When a model or effort is selected, pass it explicitly. Omit an optional setting only when the target default is acceptable to the caller. If Taube rejects an unsupported effort, report the advertised values from the error when present. If the target cannot select a required setting, report the limit and ask for a supported choice.
 
@@ -91,7 +93,7 @@ taube sessions wait --dispatcher "$dispatcher" --request-id api-fix --request-id
 
 Wait follows the newest run from any run or request ID, including a failed follow-up superseded by a retry. Read the returned run's `id`, `turnNumber` and optional `followedFrom`. Use `--exact` to wait for the initially selected run.
 
-Check `taube config list --effective --target ID --output json` before dispatch. It shows each configured value and its source. CLI flags override target settings and global defaults. Allowances merge across all three. Use `--mode ID` to request an advertised session mode independently of `--permission-mode`.
+Use `--mode ID` to request an advertised session mode independently of `--permission-mode`.
 
 Reserve `--mode`, `--model`, `--effort`, `--cwd` and `--accept-edits` for new conversations. A session follow-up keeps the recorded target. For an alias, omit `--request-id`. For a running adapter, omit `--request-id` as well. It queues the message in the current run even with `--detach`. Check its delivery with `taube sessions turns ID` before retrying.
 
@@ -103,7 +105,7 @@ If an interrupt returns `outcome_unknown` at the deadline, the replacement can s
 
 Use `--allow KIND` or `--allow execute:GLOB` to grant authorized requests up front. A bare kind such as `--allow edit` grants the whole kind without a path check. Prefer an exact command such as `--allow 'execute:node --test test/api.test.js'`. A pattern like `node --test*` also matches `node --test --require=extra.js`. Follow-ups inherit allowances. Supplying allowances for a new run replaces its list.
 
-By default, Taube cancels unmatched ACP permission requests. If the calling harness is allowed to answer them, start the dispatch with `--permission-mode caller`. List pending requests with `taube sessions permissions ID` and answer one with `taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel`. In a Claude Code terminal with the native Taube plugin, `/taube-permissions SESSION_ID` reviews a request. See [Answer a live permission request](https://github.com/lorenzh/taube/blob/main/plugins/taube/skills/taube-docs/references/cli.md#answer-a-live-permission-request).
+By default, Taube cancels unmatched ACP permission requests unless the config sets `permissionMode` to `caller`. If the calling harness is allowed to answer them, start the dispatch with `--permission-mode caller`. List pending requests with `taube sessions permissions ID` and answer one with `taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel`. In a Claude Code terminal with the native Taube plugin, `/taube-permissions SESSION_ID` reviews a request. See [Answer a live permission request](https://github.com/lorenzh/taube/blob/main/plugins/taube/skills/taube-docs/references/cli.md#answer-a-live-permission-request).
 
 For a failed or interrupted run with an ACP ID, use `taube sessions continue ID --output json` in the same dispatcher scope. You can also select the source with `--request-id NAME`. At a terminal or with blank stdin, the agent checks partial work before continuing the original task. Supply a different instruction with `--prompt TEXT`, `--prompt-file FILE`, or piped text. Save the new Taube ID from the result. If the adapter cannot load the session, report the error.
 

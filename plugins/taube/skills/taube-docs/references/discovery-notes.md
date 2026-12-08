@@ -35,6 +35,8 @@ When the adapter advertises native modes, `modeIds` lists their IDs. Discovery d
 
 For example, if you have OpenCode installed, run `taube surfaces opencode --models` to see which models it reports.
 
+To list the targets of a configured [remote host](cli.md#remote-hosts), run `taube surfaces --host NAME`. `taube hosts --json` shows which hosts are reachable and which adapters on them are signed in.
+
 ## Registry and installation
 
 `taube surfaces --registry` prints the stable ACP index as `version` and `agents`. The index supplies target names, descriptions, versions and distributions. Taube caches the validated index under its home. Catalog lookups refresh the index when the cache is missing or at least one hour old. Refresh requests time out after three seconds. After a failed refresh, Taube reuses any stale index and waits five minutes before trying again. Catalog refreshes leave registered versions and installed executables untouched.

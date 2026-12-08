@@ -16,6 +16,7 @@ Use the Taube CLI to read existing jobs. Preserve the Taube home, scope and sele
    - For the current dispatcher, run `taube sessions --mine`. For another dispatcher, use its recorded `--dispatcher ID`. This includes `NAME:ID` when the strict caller fallback supplied the dispatcher.
    - To collect one conversation across dispatchers, use `--caller-harness NAME --caller-session-id ID` on `sessions list`, `sessions wait`, and `sessions turns`. Use dispatcher scope when waiting for a request ID to register.
    - If the registration receipt shows a null dispatcher, use `--all` with the known Taube session IDs for wait and turns. If the scope is unknown, ask for the dispatcher or session IDs from the original dispatch.
+   - If a receipt or record has a `host`, that job lives on a remote host. Add `--host NAME` to every list, wait and turns call for it, and collect each host separately.
 3. If you have the Taube session IDs, use those directly. Otherwise read the `sessions` array. If the caller specifies a batch or names jobs, select those jobs. Otherwise select jobs in the current scope. Match request names against `requestId` and use the matching Taube `id` values. On “collect the next one”, use the previous pending jobs and exclude results already reported for that batch. If the list is empty or no jobs match, report that and stop.
 
 Done when the selected Taube IDs and scope are known, or the CLI reports why they cannot be resolved.
@@ -36,7 +37,7 @@ Done when the wait returns a snapshot or a concrete error.
 
 ## Report what the agent returned
 
-For each record, give the Taube ID, request name when present, target, status and exit code. For a failed or interrupted job, include its `error` when present. Include any recorded `failure.code`, `failure.toolKind`, `failure.toolName`, and `failure.toolTitle` for a failed job. An interrupted job can have an unknown exit code.
+For each record, give the Taube ID, request name when present, target, status and exit code. For a failed or interrupted job, include its `error` when present. Include any recorded `failure.code`, `failure.toolKind`, `failure.toolName`, and `failure.toolTitle` for a failed job. An interrupted job can have an unknown exit code. If the record has an `interrupted` list, report which turns an interrupt ended and by which dispatcher.
 
 - `result.source` is `final` — report `result.text` as the final assistant message.
 - `result.source` is `transcript` — label `result.text` as a transcript of the latest completed turn. It can include progress messages.

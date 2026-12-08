@@ -58,6 +58,10 @@ taube surfaces
 
 Add the `export PATH` line to your shell startup file to use Taube in future sessions.
 
+## Install on a remote host
+
+To run jobs on another machine over SSH, install the CLI there as well, version 0.7.0 or later. Sign in to the target agents on that machine. By default Taube runs `taube` on the remote host, so put it on the `PATH` of a non-interactive SSH login or set the host's `command`. See [Remote hosts](cli.md#remote-hosts).
+
 ## Install your host plugin
 
 Each plugin includes all five skills.
