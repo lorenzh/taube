@@ -19,6 +19,8 @@ Use the paths relative to this file. The guides work without a checkout or an in
 
 ## Which ID goes where?
 
+Use the remote hosts section of the CLI reference for SSH configuration, `taube hosts --json`, placement and per-host session addressing.
+
 - A **Taube session ID** identifies one run. Listings call it `id`. Receipts and foreground results call it `sessionId`. Use this value for a positional `ID`.
 - A **request ID** is an optional name the caller chose for a job. Pass it with `--request-id NAME` in the original dispatcher scope.
 - An **ACP session ID** (`acpSessionId`) identifies the adapter’s native conversation. Taube reads it from the selected run when loading that conversation.

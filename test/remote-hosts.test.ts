@@ -1,0 +1,464 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { detectedCallerEnv } from "./fixtures/caller-env.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
+const root = resolve(import.meta.dir, "..");
+const command = ["node", join(root, "dist/cli.js")];
+const adapter = ["node", join(root, "dist/taube-test-acp.js")];
+let dir: string, home: string;
+const json = (path: string, data: unknown) =>
+  writeFile(path, JSON.stringify(data));
+async function run(args: string[], ok = true) {
+  const p = Bun.spawn([...command, ...args], {
+    cwd: dir,
+    env: {
+      ...process.env,
+      ...detectedCallerEnv,
+      TAUBE_DISPATCHER: "fixture",
+      LOSOFT_TAUBE_HOME: home,
+      FAKE_ROOT: dir,
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      HOME: dir,
+      PATH: `${dir}:${process.env.PATH}`,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [out, err, code] = await Promise.all([
+    new Response(p.stdout).text(),
+    new Response(p.stderr).text(),
+    p.exited,
+  ]);
+  expect(code, err + out).toBe(ok ? 0 : 1);
+  return ok ? out : err + out;
+}
+const call = async (...args: string[]) => JSON.parse(await run(args));
+const host = (ssh: string) => ({
+  ssh,
+  command,
+  description: "Build",
+  labels: ["build", "unix"],
+});
+async function localConfig(hosts: object, extra: object = {}) {
+  await json(join(home, "config.json"), { hosts, ...extra });
+}
+async function receiver(ssh: string, extra: object = {}) {
+  const path = join(dir, ssh);
+  await mkdir(join(path, "auth"), { recursive: true });
+  await json(join(path, "config.json"), {
+    agents: { fixture: { argv: adapter } },
+    ...extra,
+  });
+}
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "tb-"));
+  home = join(dir, "local");
+  await mkdir(home);
+  await symlink(join(root, "test/fixtures/fake-ssh.cjs"), join(dir, "ssh"));
+  await receiver("pi5");
+  await localConfig({ a: host("pi5") });
+});
+afterEach(() => rm(dir, { recursive: true, force: true }));
+test("host config validates atomic edits and labels", async () => {
+  const cfg = (...a: string[]) => call("config", ...a, "--output", "json");
+  await cfg("add", "hosts.a.labels", "large");
+  expect((await cfg("get", "hosts.a.labels")).value).toContain("large");
+  await cfg("remove", "hosts.a.labels", "large");
+  for (const [key, value] of [
+    ["hosts.auto", '{"ssh":"x"}'],
+    ["hosts.local", '{"ssh":"x"}'],
+    ["hosts.-a", '{"ssh":"x"}'],
+    ["hosts.empty", "{}"],
+    ["hosts.a.command", "[]"],
+    ["hosts.a.bad", "0"],
+  ]) {
+    const e = JSON.parse(
+      await run(["config", "set", key, value, "--output", "json"], false),
+    );
+    expect(e.error.code).toBe("invalid_config");
+    expect(e.error.path).toStartWith(key);
+  }
+});
+test("parallel probes, protocol, authentication, cache, deadlines and private control sockets", async () => {
+  await localConfig(
+    Object.fromEntries(
+      ["pi5", "denied", "down", "old", "slow"].map((n) => [n, host(n)]),
+    ),
+  );
+  const { hosts } = await call("hosts", "--json");
+  expect(hosts[0].name).toBe("local");
+  expect(hosts[1].status.adapters).toContainEqual({
+    id: "fixture",
+    available: true,
+    authenticated: null,
+  });
+  expect(hosts[1].status.slots).toEqual({ limit: null, free: null, used: 0 });
+  expect(hosts[2]).toMatchObject({
+    reachable: false,
+    error: "auth_required",
+    status: null,
+  });
+  expect(hosts[3].error).toContain("connection refused");
+  expect(hosts[4].compatible).toBe(false);
+  expect(hosts[5].error).toContain("timeout");
+  expect(await run(["hosts"])).toContain("ssh-copy-id denied");
+  const calls = (await readFile(join(dir, "calls"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l) as string[]);
+  expect(calls).toHaveLength(5);
+  expect(calls[0]).toContain("BatchMode=yes");
+  expect(calls[0]).toContain("ConnectTimeout=3");
+  expect(calls[0]).toContain("ControlMaster=auto");
+  expect(
+    new Set(calls.map((c) => c.find((o) => o.startsWith("ControlPath=")))).size,
+  ).toBe(5);
+  expect((await stat(join(home, "ssh"))).mode & 0o777).toBe(0o700);
+  expect(
+    await run(
+      ["dispatch", "fixture", "--host", "denied", "--prompt", "x"],
+      false,
+    ),
+  ).toContain("auth_required");
+  const failure = await run(
+    [
+      "dispatch",
+      "fixture",
+      "--host",
+      "denied",
+      "--output",
+      "json",
+      "--prompt",
+      "x",
+    ],
+    false,
+  );
+  expect(failure).toContain('"errorCode":"auth_required"');
+  home = join(dir, "x".repeat(110));
+  await mkdir(home);
+  await localConfig({ a: host("pi5") });
+  expect(
+    (await call("surfaces", "--host", "a")).targets.some(
+      (t: { id: string }) => t.id === "fixture",
+    ),
+  ).toBe(true);
+  expect(await readFile(join(dir, "calls"), "utf8")).toContain(
+    "ControlMaster=no",
+  );
+});
+const dispatch = (...args: string[]) =>
+  call(
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--prompt",
+    "a '$HOME'\nb",
+    "--output",
+    "json",
+    ...args,
+  );
+test("SSH relays answers, authoritative sessions, turn events and invoking defaults", async () => {
+  await receiver("pi5", {
+    defaults: { permissionMode: "caller" },
+    maxSessions: 2,
+  });
+  await localConfig({ a: host("pi5") }, { defaults: { interruptNote: false } });
+  const result = await dispatch();
+  expect(result).toMatchObject({
+    host: "a",
+    text: "test-acp: a '$HOME'\nb",
+    dispatchDefaults: {
+      values: { interruptNote: false, permissionMode: "deny" },
+    },
+  });
+  const id = result.sessionId;
+  const sessions = (...a: string[]) =>
+    call("sessions", ...a, "--host", "a", "--all");
+  expect((await sessions("list")).sessions[0]).toMatchObject({ id, host: "a" });
+  expect((await sessions("wait", id)).sessions[0].host).toBe("a");
+  expect((await sessions("watch", "--id", id, "--once")).session.host).toBe(
+    "a",
+  );
+  const lines = await run([
+    "sessions",
+    "turns",
+    id,
+    "--host",
+    "a",
+    "--all",
+    "--watch",
+    "--deltas",
+  ]);
+  for (const line of lines.trim().split("\n"))
+    expect(JSON.parse(line).host).toBe("a");
+  await cp(join(dir, "pi5"), join(dir, "copy"), { recursive: true });
+  await localConfig({ a: host("pi5"), b: host("copy") });
+  expect(
+    (await call("sessions", "list", "--host", "b", "--all")).sessions[0],
+  ).toMatchObject({ id, host: "b" });
+  await localConfig({ a: { ...host("pi5"), maxSessions: 1 } });
+  expect(await run(["dispatch", "fixture", "--host", "a"], false)).toContain(
+    "maxSessions mismatch",
+  );
+  await localConfig(
+    { a: host("pi5") },
+    { defaults: { permissionMode: "caller" } },
+  );
+  expect(await run(["dispatch", "fixture", "--host", "a"], false)).toContain(
+    "requires --permission-mode deny",
+  );
+});
+async function git(cwd: string, ...args: string[]) {
+  const p = Bun.spawnSync(["git", ...args], {
+    cwd,
+    env: {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+    },
+  });
+  expect(p.exitCode, p.stderr.toString()).toBe(0);
+  return p.stdout.toString().trim();
+}
+test("repository runs fetch into one bare repo, push fresh branches and report rejection", async () => {
+  await git(dir, "init", "-b", "main", "source");
+  const src = join(dir, "source");
+  await git(
+    src,
+    "-c",
+    "user.name=test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "base",
+  );
+  await git(dir, "clone", "--bare", "source", "origin.git");
+  const repo = join(dir, "origin.git");
+  const a = await dispatch("--repo", repo, "--ref", "main");
+  const b = await dispatch("--repo", repo, "--ref", a.worktree.base);
+  expect(a.worktree.path).not.toBe(b.worktree.path);
+  expect(await readdir(join(dir, "pi5/repositories"))).toHaveLength(1);
+  expect(await git(repo, "rev-parse", b.worktree.branch)).toBe(a.worktree.base);
+  await writeFile(join(repo, "hooks/pre-receive"), "#!/bin/sh\nexit 1\n", {
+    mode: 0o755,
+  });
+  expect(
+    await run(
+      [
+        "dispatch",
+        "fixture",
+        "--host",
+        "a",
+        "--repo",
+        repo,
+        "--ref",
+        "main",
+        "--prompt",
+        "x",
+        "--output",
+        "json",
+      ],
+      false,
+    ),
+  ).toContain("rejected");
+});
+test(
+  "ten concurrent admissions share two labelled receivers within their target limits",
+  async () => {
+    for (const dest of ["pi5", "vm"]) {
+      await receiver(dest, {
+        maxSessions: 8,
+        maxSessionsPerTarget: { fixture: 5 },
+        agents: {
+          fixture: { argv: [...adapter, "--scenario", join(dir, "slow.json")] },
+        },
+      });
+      await json(join(dir, dest, "auth/fixture.json"), {
+        authenticated: true,
+        checkedAt: new Date().toISOString(),
+      });
+    }
+    await json(join(dir, "slow.json"), {
+      steps: [{ prompt: "x", text: "ok", delayMs: 10000 }],
+    });
+    await localConfig({
+      a: host("pi5"),
+      b: host("vm"),
+      ignored: { ...host("down"), labels: ["build"] },
+    });
+    const args = [
+      "dispatch",
+      "fixture",
+      "--host",
+      "auto",
+      "--host-label",
+      "unix",
+      "--host-label",
+      "build",
+      "--detach",
+      "--prompt",
+      "x",
+    ];
+    const receipts = await Promise.all(
+      Array.from({ length: 10 }, () => call(...args)),
+    );
+    expect(receipts.filter((r) => r.host === "a")).toHaveLength(5);
+    expect(receipts.filter((r) => r.host === "b")).toHaveLength(5);
+    expect(receipts.every((r) => r.queue?.pool === r.host)).toBe(true);
+    expect(await run(args, false)).toContain("No eligible host");
+    const waited = await call(
+      ...args.filter((a) => a !== "--detach"),
+      "--host-wait-ms",
+      "20000",
+      "--output",
+      "json",
+    );
+    expect(waited.status).toBe("completed");
+    for (const name of ["a", "b"]) {
+      const ids = receipts
+        .filter((r) => r.host === name)
+        .map((r) => r.sessionId);
+      const result = await call(
+        "sessions",
+        "wait",
+        ...ids,
+        "--all",
+        "--host",
+        name,
+      );
+      expect(
+        result.sessions.every(
+          (s: { status: string }) => s.status === "completed",
+        ),
+      ).toBe(true);
+    }
+  },
+  scaled(60000),
+);
+
+test("receiver selects latest and the advertised mode in its worktree", async () => {
+  await git(dir, "init", "-b", "main", "project");
+  const project = join(dir, "project");
+  await json(join(project, ".acpxrc.json"), {
+    agents: {
+      claude: {
+        argv: [
+          "node",
+          join(root, "fixtures/resume-agent.ts"),
+          "mode-from-file",
+        ],
+      },
+    },
+  });
+  await writeFile(join(project, ".fixture-mode"), "selection-modes");
+  await git(project, "add", ".");
+  await git(
+    project,
+    "-c",
+    "user.name=test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "-m",
+    "adapter",
+  );
+  await git(dir, "clone", "--bare", "project", "fixture.git");
+  await localConfig(
+    { a: host("pi5") },
+    {
+      defaults: {
+        targets: { claude: { model: "latest", mode: "act", output: "json" } },
+      },
+    },
+  );
+  const result = await call(
+    "dispatch",
+    "claude",
+    "--host",
+    "a",
+    "--prompt",
+    "first",
+    "--repo",
+    join(dir, "fixture.git"),
+    "--ref",
+    "main",
+  );
+  expect(result.selection.requested.model).toBe("fixture/default");
+  expect(result.sessionMode).toEqual({ requested: "act", applied: "act" });
+  expect(result.dispatchDefaults.sources.model).toBe("target");
+});
+test("typed pool keys, eligibility and unlimited capacity ordering", async () => {
+  await receiver("pi5", {
+    maxSessions: 20,
+    maxSessionsPerTarget: { claude: 4, "claude-acp": 2 },
+  });
+  await receiver("vm");
+  for (const n of ["pi5", "vm"])
+    await json(join(dir, n, "auth/fixture.json"), {
+      authenticated: true,
+      checkedAt: new Date().toISOString(),
+    });
+  await receiver("unsigned");
+  await localConfig({
+    finite: host("pi5"),
+    unlimited: { ...host("vm"), maxSessions: null },
+    unsigned: host("unsigned"),
+    old: host("old"),
+    down: host("down"),
+  });
+  const info = await call("hosts", "--json");
+  expect(info.hosts[1].status.targetPools).toMatchObject({
+    claude: "claude",
+    "claude-acp": "claude-acp",
+  });
+  expect(info.hosts[1].status.targetSlots["claude-acp"]).toEqual({
+    limit: 2,
+    used: 0,
+    free: 2,
+  });
+  const result = await call(
+    "dispatch",
+    "fixture",
+    "--host",
+    "auto",
+    "--host-label",
+    "unix",
+    "--prompt",
+    "x",
+    "--output",
+    "json",
+  );
+  expect(result.host).toBe("unlimited");
+});
+
+test("prompt-file is read by the invoker and SSH relays its exact text", async () => {
+  const prompt = "x".repeat(160000);
+  await writeFile(join(dir, "brief.txt"), prompt);
+  const result = await run([
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--prompt-file",
+    "brief.txt",
+  ]);
+  expect(result).toBe(`test-acp: ${prompt}`);
+});

@@ -860,3 +860,26 @@ If an initialized adapter exits with a nonzero status, Taube returns that exit c
 If Taube reports an empty instruction, send a non-empty brief on stdin. If the adapter rejects a model or effort value, select a value it advertises. If a launcher fails to start, check `PATH` and the local launcher override. For a missing Codex or Claude adapter, run `taube install codex npx` or `taube install claude npx`.
 
 [Installation](installation.md)
+
+## Remote hosts
+
+Configure a destination with `taube config set hosts.build-a '{"ssh":"pi5","description":"Linux build","labels":["linux"],"maxSessions":4,"command":["taube"]}'`.
+Only `ssh` is required. Names accept 1–64 ASCII letters, digits, underscores and hyphens, beginning with a letter or digit. Taube reserves `local` and `auto`. The command defaults to `["taube"]`.
+
+Taube passes the destination to OpenSSH unchanged. Set up key login and trusted host keys first. For example, use `ssh-copy-id pi5`. Use `ssh-agent` for passphrase keys. A `Host` alias in `~/.ssh/config` can set User, Port, IdentityFile and ProxyJump. Set `BatchMode yes` and trust the host key for **each jump host**. Password-only hosts are unsupported. An authentication denial produces `auth_required`. Taube reuses connections through private control sockets under its home when the socket path fits.
+
+Run `taube hosts --json` for local and configured hosts. Each entry reports reachability, host protocol compatibility, cached adapter authentication, load per core, free memory and disk, repositories, and global and per-target capacity. Probes run in parallel with a three-second deadline. Results are cached for five seconds. A null slot limit means unlimited. Use `targetPools[TARGET]` to find the corresponding entry in `targetSlots`. On the receiver, `taube host-info --json` returns the protocol version and status. A missing auth observation gives `authenticated: null`.
+
+```sh
+taube dispatch codex --host auto --host-label linux --host-wait-ms 5000 \
+  --repo git@example.org:team/project.git --ref main --prompt-file task.md --detach
+taube sessions wait ID --host build-a --include-result
+taube sessions watch --host build-a --id ID
+taube surfaces --host build-a
+```
+
+Omit `--host` for local execution. Choose a fixed host by name or use `auto` to select a reachable, compatible host with a signed-in adapter. Every repeated label must match. Placement reserves capacity in both global and target pools, ranks unlimited capacity first, then free slots, free memory and host name. A full pool fails immediately unless you set `--host-wait-ms`. The receiver enforces its own queue. If both global limits are set, they must agree.
+
+Remote dispatch requires an effective permission mode of `deny`. The invoking host supplies dispatch defaults. The adapter resolves model and mode in its execution directory. Pass only committed, fetchable refs. Each run gets a worktree from the receiver's bare repository for the URL. On completion Taube pushes its branch. Configure Git credentials on the receiver for fetch and push. A rejected push fails the run.
+
+Use the host from the receipt for subsequent `sessions` commands, including send, stop, turns, wait and permission handling. The receiver owns the records. The session key is `(host ?? "local", id)`. Turn snapshots and deltas carry the host, as does the queue pool. Run a separate watch for each host.

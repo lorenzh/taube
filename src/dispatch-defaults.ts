@@ -14,7 +14,17 @@ export type Settings = {
   interruptNote?: boolean;
 };
 export type Defaults = Settings & { targets?: Record<string, Settings> };
-export type Config = Record<string, unknown> & { defaults?: Defaults };
+export type HostConfig = {
+  ssh: string;
+  description?: string;
+  labels?: string[];
+  maxSessions?: number | null;
+  command?: string[];
+};
+export type Config = Record<string, unknown> & {
+  defaults?: Defaults;
+  hosts?: Record<string, HostConfig>;
+};
 
 export class ConfigError extends Error {
   readonly code = "invalid_config";
@@ -29,6 +39,11 @@ export function object(value: unknown): value is Record<string, unknown> {
 }
 
 type Kind =
+  | "hosts"
+  | "host"
+  | "labels"
+  | "command"
+  | "limit"
   | "settings"
   | "targets"
   | "overrides"
@@ -40,6 +55,19 @@ type Kind =
   | "integer"
   | "boolean";
 function childKind(parent: Kind, key: string): Kind | undefined {
+  if (parent === "hosts")
+    return /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(key) &&
+      !["auto", "local"].includes(key)
+      ? "host"
+      : undefined;
+  if (parent === "host")
+    return new Map<string, Kind>([
+      ["ssh", "string"],
+      ["description", "string"],
+      ["labels", "labels"],
+      ["command", "command"],
+      ["maxSessions", "limit"],
+    ]).get(key);
   if (parent === "limits") return "integer";
   if (parent === "targets") return "overrides";
   if (parent !== "settings" && parent !== "overrides") return;
@@ -52,6 +80,7 @@ function childKind(parent: Kind, key: string): Kind | undefined {
 export function configKind(parts: string[]): Kind {
   const roots = new Map<string, Kind>([
     ["defaults", "settings"],
+    ["hosts", "hosts"],
     ["maxSessions", "integer"],
     ["queueTimeoutMs", "integer"],
     ["maxSessionsPerTarget", "limits"],
@@ -63,6 +92,8 @@ export function configKind(parts: string[]): Kind {
 }
 function validateObject(kind: Kind, value: unknown, path: string) {
   if (!object(value)) throw new ConfigError(path, "expected an object");
+  if (kind === "host" && !Object.hasOwn(value, "ssh"))
+    throw new ConfigError(`${path}.ssh`, "required");
   for (const [key, child] of Object.entries(value)) {
     const nested = childKind(kind, key);
     if (!nested) throw new ConfigError(`${path}.${key}`, "unknown key");
@@ -79,7 +110,16 @@ function validAllow(value: unknown) {
   }
   return true;
 }
+function strings(v: unknown): v is string[] {
+  return (
+    Array.isArray(v) &&
+    v.every((i) => typeof i === "string" && !!i.trim() && !i.includes("\0"))
+  );
+}
 const scalars: Partial<Record<Kind, (value: unknown) => boolean>> = {
+  labels: strings,
+  command: (v) => strings(v) && v.length > 0,
+  limit: (v) => v === null || !!scalars.integer?.(v),
   allow: validAllow,
   integer: (value) =>
     typeof value === "number" && Number.isSafeInteger(value) && value > 0,
@@ -89,7 +129,11 @@ const scalars: Partial<Record<Kind, (value: unknown) => boolean>> = {
   boolean: (value) => typeof value === "boolean",
 };
 export function validateValue(kind: Kind, value: unknown, path: string) {
-  if (["settings", "targets", "overrides", "limits"].includes(kind))
+  if (
+    ["hosts", "host", "settings", "targets", "overrides", "limits"].includes(
+      kind,
+    )
+  )
     return validateObject(kind, value, path);
   if (scalars[kind]?.(value)) return;
   throw new ConfigError(path, `invalid ${kind} value`);
@@ -113,6 +157,8 @@ export async function readConfig(): Promise<Config> {
     throw new ConfigError("config.json", "expected an object");
   if (Object.hasOwn(config, "defaults"))
     validateValue("settings", config.defaults, "defaults");
+  if (Object.hasOwn(config, "hosts"))
+    validateValue("hosts", config.hosts, "hosts");
   return config;
 }
 type Source = "cli" | "target" | "defaults" | "builtin";

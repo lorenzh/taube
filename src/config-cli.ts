@@ -67,7 +67,8 @@ function changedValue(
 ) {
   if (action === "unset") return undefined;
   if (action === "set") return parseValue(key, kind, raw);
-  if (kind !== "allow") throw new ConfigError(key, "expected an array path");
+  if (!["allow", "labels", "command"].includes(kind))
+    throw new ConfigError(key, "expected an array path");
   validateValue(kind, [raw], key);
   const items = Array.isArray(previous) ? previous : [];
   if (action === "add") return [...new Set([...items, raw])];
@@ -84,6 +85,8 @@ async function mutate(action: string, key: string, raw: string) {
     const value = changedValue(action, key, kind, raw, previous);
     if (value !== undefined) validateValue(kind, value, key);
     replace(config, parts, value);
+    if (Object.hasOwn(config, "hosts"))
+      validateValue("hosts", config.hosts, "hosts");
     const tmp = `${path}.${randomUUID()}`;
     try {
       await writeFile(tmp, `${JSON.stringify(config, null, 2)}\n`, {
