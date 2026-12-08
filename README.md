@@ -102,7 +102,6 @@ npx @losoft/taube-monitor
 - Open a job and read its conversation live, with tool calls, model, effort and context usage.
 - Compare the answers of a group side by side.
 - Reply to an agent, redirect a running turn or stop a job.
-- In Claude Code, type `/taube-sessions` to see the jobs of the current conversation in a pane. This needs the [Claude Code plugin](https://github.com/lorenzh/taube-monitor/blob/main/docs/claude-code-plugin.md).
 
 See the [Taube Monitor README](https://github.com/lorenzh/taube-monitor#readme) for screenshots of each view, keys and settings.
 
