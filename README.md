@@ -82,7 +82,7 @@ You can also use any agent from the Agent Client Protocol (ACP) registry by its 
 - Stop a running job. [Stop a session](plugins/taube/skills/taube-docs/references/cli.md#stop-a-session)
 - Resume a finished conversation, or continue a failed or interrupted run in the agent's own session. [Resume and continue](plugins/taube/skills/taube-docs/references/resume.md)
 - Wait for jobs to finish, collect their answers and save them to files. [Waiting and collecting](plugins/taube/skills/taube-docs/references/cli.md#wait-and-collect-results)
-- List jobs as JSON or as a text table, and see which model and effort each one used. [List sessions](plugins/taube/skills/taube-docs/references/cli.md#list-sessions) · [Model and effort](plugins/taube/skills/taube-docs/references/cli.md#choose-a-model-and-effort)
+- List jobs as JSON or as a text table, with model, effort and context usage for each. [List sessions](plugins/taube/skills/taube-docs/references/cli.md#list-sessions) · [Model and effort](plugins/taube/skills/taube-docs/references/cli.md#choose-a-model-and-effort)
 - Read a job's whole conversation, live or after it ends. [Inspect a conversation](plugins/taube/skills/taube-docs/references/cli.md#inspect-a-conversation)
 - Compact the context of a long conversation, and prune old local session records. [Compact](plugins/taube/skills/taube-docs/references/cli.md#compact-the-context-of-a-running-session) · [Prune](plugins/taube/skills/taube-docs/references/cli.md#prune-old-local-sessions)
 - Find the agents installed on your machine, their models and efforts, and their login status. [Surface discovery](plugins/taube/skills/taube-docs/references/discovery-notes.md)

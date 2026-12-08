@@ -60,7 +60,7 @@ Add the `export PATH` line to your shell startup file to use Taube in future ses
 
 ## Install on a remote host
 
-To run jobs on another machine over SSH, install the CLI there as well, version 0.7.0 or later. Sign in to the target agents on that machine. `--host auto` picks a host only after Taube has seen a successful login there: run `taube auth check TARGET` on that machine, or finish one dispatch with `--host NAME` first. Until then `taube hosts --json` shows `authenticated: null` for the adapter. By default Taube runs `taube` on the remote host, so put it on the `PATH` of a non-interactive SSH login or set the host's `command`. See [Remote hosts](cli.md#remote-hosts).
+To run jobs on another machine over SSH, install the CLI there as well, version 0.7.0 or later. Sign in to the target agents on that machine. `--host auto` picks a host only when its cached adapter status is `authenticated: true`. Until a check, `taube hosts --json` shows `authenticated: null`. Run `taube auth check TARGET` on that machine, or finish one dispatch with `--host NAME` first. The check also marks an adapter that needs no login as eligible. By default Taube runs `taube` on the remote host, so put it on the `PATH` of a non-interactive SSH login or set the host's `command`. See [Remote hosts](cli.md#remote-hosts).
 
 ## Install your host plugin
 
