@@ -15,7 +15,7 @@ Write one self-contained brief per job. Name the Git ref to read, owned files, e
 ## Start the batch
 
 Use `taube surfaces --models --cwd DIR` to choose available targets, model IDs and supported efforts. Read `installedVersion` and `latestVersion` when comparing adapter versions. Missing values mean the version is unknown.
-Use one Taube home and dispatcher for the batch. If Grok supplied `GROK_SESSION_ID` and no dispatcher is set, run `export TAUBE_DISPATCHER="grok:$GROK_SESSION_ID"` before the first dispatch and keep it set for waits and follow-ups. Start each job with a distinct request ID and save the receipt's session ID. For example:
+Use one Taube home and dispatcher for the batch. To spread jobs over configured SSH hosts, add `--host auto` and `--repo URL --ref REF` in place of `--cwd`, with permission mode `deny`. Keep each receipt's `host`, pass `--host NAME` on that job's commands and wait once per host. If Grok supplied `GROK_SESSION_ID` and no dispatcher is set, run `export TAUBE_DISPATCHER="grok:$GROK_SESSION_ID"` before the first dispatch and keep it set for waits and follow-ups. Start each job with a distinct request ID and save the receipt's session ID. For example:
 
 ```sh
 taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --detach --request-id api --prompt-file api.md
@@ -23,7 +23,7 @@ taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --deta
 taube sessions wait --request-id api --request-id tests --include-result
 ```
 
-Set permissions at launch. Unmatched requests follow the permission mode (default `deny`). Use `--permission-mode caller` for authorized decisions.
+Set permissions at launch. Unmatched requests follow the permission mode: the configured default, otherwise `deny`. Check it with `taube config list --effective --target ID`. Use `--permission-mode caller` for authorized decisions.
 A bare `--allow KIND` grants the whole kind without a path check. Use a narrow `--allow execute:GLOB` for a known command. Follow-ups inherit allowances.
 While waiting in caller mode, monitor `permissionPending` and inspect `taube sessions permissions ID --include-action`. Before `expiresAt`, answer authorized requests with `taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel`. Reuse the original Taube home, caller identity, and dispatcher. See [Answer a live permission request](https://github.com/lorenzh/taube/blob/main/plugins/taube/skills/taube-docs/references/cli.md#answer-a-live-permission-request).
 
@@ -35,5 +35,6 @@ Report the adapter selection from `selection.confirmed` and the concrete `report
 To explain delays, read run `timing`. `firstOutputAt` marks the first output of the run. `permissionWaitMs` measures time with a pending permission. `queueWaitMs` sums queue delays for delivered messages.
 
 Check each result against its brief and inspect the actual changes. Before retrying a failed job, read `taube sessions turns ID` for that run and recover any usable reply.
-Send a concrete finding back to its author with `taube dispatch --session ID --detach --request-id NAME --prompt-file finding.md`. Use the latest finished run ID and a fresh request name.
+If a running job heads the wrong way, redirect it with `taube sessions send ID --interrupt --prompt-file correction.md`. It keeps the agent's context; do not stop and redispatch. Taube takes the interrupting dispatcher from `TAUBE_DISPATCHER`, otherwise from the caller's default, never from `--dispatcher`. If the batch uses an explicit `--dispatcher ID`, run the interrupt with `TAUBE_DISPATCHER=ID`; any other actor gets `not_owner`. On `forced_stop` (exit 2), run the printed `next` command with the same dispatcher and host.
+Send a concrete finding back to its author with `taube dispatch --session ID --detach --request-id NAME --prompt-file finding.md`. Use the latest finished run ID and a fresh request name. For a remote job, add `--host NAME --permission-mode deny`.
 Wait for the fixes, verify them, then integrate the contributions and run the combined acceptance checks. Report results and unresolved findings.
