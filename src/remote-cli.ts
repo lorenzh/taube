@@ -3,17 +3,21 @@ import {
   type Defaults,
   type DispatchDefaults,
   effectiveDefaults,
+  type HostConfig,
   readConfig,
 } from "./dispatch-defaults.ts";
 import { describe, hostInfo, hostList } from "./host-status.ts";
 import { parseAllowances, parsePermissionMode } from "./permission.ts";
 import { mismatch, place } from "./placement.ts";
+import { remoteResults } from "./remote-results.ts";
 import { relay } from "./ssh.ts";
 import { defaultsTarget } from "./targets.ts";
 import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
 export type RemoteRequest = {
   defaults: Defaults;
+  relayResult?: boolean;
+  singleResult?: boolean;
   resolved?: DispatchDefaults;
   reservation?: string;
   repository?: { url: string; ref: string };
@@ -90,18 +94,27 @@ function options(argv: string[]) {
   });
   const values = new Map<string, string[]>(),
     remove = new Set<number>();
+  const localOnly = new Set<number>();
   for (const t of tokens) {
     if (t.kind !== "option") continue;
     values.set(t.name, [...(values.get(t.name) ?? []), t.value ?? ""]);
-    if (!remoteFlags.includes(t.name)) continue;
-    remove.add(t.index);
-    if (!t.inlineValue) remove.add(t.index + 1);
+    const transportOption = remoteFlags.includes(t.name);
+    const callerFile = ["result-file", "result-dir", "prompt-file"].includes(
+      t.name,
+    );
+    if (!transportOption && !callerFile) continue;
+    const indexes = transportOption ? remove : localOnly;
+    indexes.add(t.index);
+    if (!t.inlineValue) indexes.add(t.index + 1);
   }
+  const stripped = argv.filter((_, i) => !remove.has(i));
+  const forwarded = argv.filter((_, i) => !remove.has(i) && !localOnly.has(i));
   const get = (k: string) => values.get(k)?.at(-1);
   return {
     get,
     values,
-    args: argv.filter((_, i) => !remove.has(i)),
+    args: stripped,
+    forwarded,
     positionals,
   };
 }
@@ -184,15 +197,11 @@ function placementArgs(p: Parsed, name: string) {
   return { labels, wait };
 }
 function forwarded(command: string, p: Parsed) {
-  const args = [command, ...p.args];
-  const index = args.findIndex(
-    (a) => a === "--prompt-file" || a.startsWith("--prompt-file="),
-  );
-  if (index < 0) return { args };
+  const args = [command, ...p.forwarded];
+  if (!p.values.has("prompt-file")) return { args };
   const file = p.get("prompt-file");
   if (!file || p.values.has("prompt"))
     throw new Error("Choose --prompt or --prompt-file");
-  args.splice(index, args[index] === "--prompt-file" ? 2 : 1);
   return { args, file };
 }
 async function destination(command: string, p: Parsed, name: string) {
@@ -228,6 +237,37 @@ async function destination(command: string, p: Parsed, name: string) {
   const host = reservation?.host ?? name;
   return { repo, hosts, defaults, reservation, host, d };
 }
+async function forwardRemote(
+  command: string,
+  p: Parsed,
+  hosts: Record<string, HostConfig>,
+  host: string,
+  req: RemoteRequest,
+  d: DispatchDefaults,
+) {
+  if (!Object.hasOwn(hosts, host)) throw new Error(`Unknown host ${host}.`);
+  const { args, file } = forwarded(command, p);
+  const results = remoteResults(command, p.positionals, p.values);
+  if (results) args.push(...results.flags);
+  const env = {
+    ...callerEnv(),
+    TAUBE_REMOTE_REQUEST: JSON.stringify({
+      ...req,
+      singleResult: command === "sessions" && p.values.has("result-file"),
+      relayResult: results && command === "dispatch",
+    }),
+  };
+  const code = await relay(
+    hosts[host],
+    host,
+    args,
+    env,
+    results?.format ?? format(command, p, d),
+    file,
+    results?.receive,
+  );
+  return results ? results.exitCode(code) : code;
+}
 export async function remoteCommand(
   command: string,
   argv: string[],
@@ -255,16 +295,7 @@ export async function remoteCommand(
     };
     if (host === "local") code = await local([command, ...p.args], req);
     else {
-      if (!Object.hasOwn(hosts, host)) throw new Error(`Unknown host ${host}.`);
-      const { args, file } = forwarded(command, p);
-      code = await relay(
-        hosts[host],
-        host,
-        args,
-        { ...callerEnv(), TAUBE_REMOTE_REQUEST: JSON.stringify(req) },
-        format(command, p, d),
-        file,
-      );
+      code = await forwardRemote(command, p, hosts, host, req, d);
     }
     return code;
   } finally {

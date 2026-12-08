@@ -214,6 +214,7 @@ export async function runDispatch(
 }
 
 type FollowUpOptions = {
+  relayResult?: boolean;
   remote?: boolean;
   outputSource?: "cli" | "defaults" | "builtin";
   queueTimeoutMs?: number;
@@ -300,6 +301,7 @@ async function runResumedSession(
     outputSource,
     queueTimeoutMs,
     remote,
+    relayResult,
     target: selectedTarget,
     resultFile,
     requestId,
@@ -326,6 +328,7 @@ async function runResumedSession(
       queueTimeoutMs,
       ...prompt,
       resultFile,
+      relayResult,
       output,
       mode: source.sessionMode?.requested ?? undefined,
       dispatchDefaults,
@@ -571,12 +574,13 @@ function checkQueuedFollowUp(
   source: SessionRecord,
   {
     resultFile,
+    relayResult,
     allowances,
     requestId,
     permissionMode,
   }: FollowUpOptions & { byAlias: boolean },
 ) {
-  if (resultFile)
+  if (resultFile || relayResult)
     throw new Error(
       `Use sessions wait ${source.id} --result-file PATH for a queued follow-up.`,
     );
@@ -1491,7 +1495,12 @@ async function waitExactTurn(values: WaitValues, positionals: string[]) {
   return 0;
 }
 
-async function waitSessions(args: string[], help: string) {
+async function waitSessions(
+  args: string[],
+  help: string,
+  _defaults?: Defaults,
+  singleResult = false,
+) {
   const { values, positionals } = parseWaitArgs(args);
   if (values.help) {
     console.log(help);
@@ -1499,10 +1508,14 @@ async function waitSessions(args: string[], help: string) {
   }
   if (values["exact-turn"] !== undefined)
     return waitExactTurn(values, positionals);
-  return waitSelected(values, positionals);
+  return waitSelected(values, positionals, singleResult);
 }
 
-async function waitSelected(values: WaitValues, positionals: string[]) {
+async function waitSelected(
+  values: WaitValues,
+  positionals: string[],
+  singleResult: boolean,
+) {
   checkResultFlags(values);
   const { waitForSessions, waitForGroup } = await import("./sessions-wait.ts");
   const aliases = values.alias ?? [];
@@ -1531,6 +1544,7 @@ async function waitSelected(values: WaitValues, positionals: string[]) {
     onMissingRequest: requestIds.length ? requestAliasHint(values) : undefined,
     timeout: values["timeout-ms"],
     any: values.any,
+    singleResult,
     resultFile: values["result-file"] && resolve(values["result-file"]),
     resultDir: values["result-dir"] && resolve(values["result-dir"]),
     includeResult: values["include-result"],
@@ -1847,6 +1861,7 @@ type SessionsCommand = (
   args: string[],
   help: string,
   invokingDefaults?: Defaults,
+  singleResult?: boolean,
 ) => Promise<number>;
 
 const sessionsCommands = new Map<string, SessionsCommand>([
@@ -1866,9 +1881,10 @@ export async function showSessions(
   args: string[],
   help: string,
   defaults?: Defaults,
+  singleResult?: boolean,
 ) {
   const command = sessionsCommands.get(args[0]);
-  if (command) return command(args.slice(1), help, defaults);
+  if (command) return command(args.slice(1), help, defaults, singleResult);
   return listOrWatchSessions(args, help);
 }
 

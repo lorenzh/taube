@@ -118,30 +118,32 @@ function tag(value: unknown, host: string, turn: boolean): unknown {
     if (obj[key]) obj[key] = tag(obj[key], host, false);
   return obj;
 }
+type Receive = (value: unknown) => Promise<unknown>;
 async function relayOutput(
   stdout: Readable,
   format: "raw" | "json" | "lines",
   host: string,
   argv: string[],
+  receive?: Receive,
 ) {
   if (format === "raw") {
     stdout.pipe(process.stdout, { end: false });
     return;
   }
-  const emit = (s: string) => {
-    if (s.trim())
-      console.log(
-        JSON.stringify(
-          tag(
-            JSON.parse(s),
-            host,
-            argv[0] === "sessions" && argv[1] === "turns",
-          ),
-        ),
-      );
+  const emit = async (s: string) => {
+    if (!s.trim()) return;
+    const tagged = tag(
+      JSON.parse(s),
+      host,
+      argv[0] === "sessions" && argv[1] === "turns",
+    );
+    const value = receive ? await receive(tagged) : tagged;
+    if (value !== undefined) console.log(JSON.stringify(value));
   };
-  if (format === "json") emit(await text(stdout));
-  else for await (const line of createInterface({ input: stdout })) emit(line);
+  if (format === "json") await emit(await text(stdout));
+  else
+    for await (const line of createInterface({ input: stdout }))
+      await emit(line);
 }
 
 export async function relay(
@@ -151,6 +153,7 @@ export async function relay(
   env: Record<string, string>,
   format: "raw" | "json" | "lines",
   file?: string,
+  receive?: Receive,
 ) {
   const args = await sshArgs(config, argv, env);
   const input = file === undefined ? undefined : await open(file);
@@ -173,7 +176,7 @@ export async function relay(
   try {
     const [code] = await Promise.all([
       done,
-      relayOutput(stdout, format, host, argv),
+      relayOutput(stdout, format, host, argv, receive),
     ]);
     if (code === 255) throw new Error(sshError(code, diagnostic));
     return code ?? 1;

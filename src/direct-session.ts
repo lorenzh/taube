@@ -30,6 +30,7 @@ export type DirectOptions = DispatchProvenance & {
   worktree?: string;
   worktreeBase?: string;
   prompt?: string;
+  relayResult?: boolean;
   resultFile?: string;
   promptFile?: string;
   output?: "text" | "json";

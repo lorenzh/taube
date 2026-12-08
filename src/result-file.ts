@@ -14,7 +14,10 @@ export const noResultFile: ResultFileOutcome = {
   resultFileSource: null,
 };
 
-export function resultPaths(dir: string, sessions: SessionRecord[]) {
+export function resultPaths(
+  dir: string,
+  sessions: Pick<SessionRecord, "id" | "requestId">[],
+) {
   const names = sessions.map(({ requestId, id }) =>
     requestId && /^[A-Za-z0-9][A-Za-z0-9._-]{0,128}$/.test(requestId)
       ? requestId

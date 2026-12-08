@@ -620,6 +620,17 @@ async function writeResult({
   options,
   record,
 }: Dispatch): Promise<ResultFileOutcome> {
+  if (options.relayResult) {
+    try {
+      const turn = record
+        ? await readLatestTurnText(record.id, true, true)
+        : { turnNumber: null };
+      console.log(JSON.stringify({ taubeResult: turn }));
+    } catch (error) {
+      console.log(JSON.stringify({ taubeResultError: errorText(error) }));
+    }
+    return noResultFile;
+  }
   if (!options.resultFile || !record) return noResultFile;
   try {
     const turn = await readLatestTurnText(record.id, true, true);
@@ -1052,10 +1063,17 @@ async function runAdapter(
     mode = acceptEdits ? "acceptEdits" : undefined,
     resume,
     allowances = [],
+    relayResult,
     interruptNote = true,
   }: Pick<
     DirectOptions,
-    "acceptEdits" | "model" | "mode" | "resume" | "allowances" | "interruptNote"
+    | "acceptEdits"
+    | "model"
+    | "mode"
+    | "resume"
+    | "allowances"
+    | "interruptNote"
+    | "relayResult"
   >,
   foreground: boolean,
   queue: Queue | undefined,
@@ -1175,10 +1193,13 @@ async function runAdapter(
       return;
     }
     flushed = new Promise<void>((done) => {
-      process.stdout.write(chunk, (error) => {
-        if (error) fail(error);
-        done();
-      });
+      process.stdout.write(
+        relayResult ? `${JSON.stringify({ taubeText: chunk })}\n` : chunk,
+        (error) => {
+          if (error) fail(error);
+          done();
+        },
+      );
     });
   };
   // Gate reads from the child on downstream writes. This also bounds queued

@@ -753,6 +753,7 @@ async function sessionsCommand(
       ? renderHelp([commandHelp[`sessions ${targetId}`]])
       : help,
     remoteRequest?.defaults,
+    remoteRequest?.singleResult,
   );
 }
 
@@ -1006,6 +1007,7 @@ function followUpCommand(
       allowances: request.allowances,
       permissionMode: request.permissionMode,
       requestId: settings["request-id"],
+      relayResult: remoteRequest?.relayResult,
       resultFile: request.resultFile,
       detachedEntry,
     },
@@ -1045,6 +1047,7 @@ async function routeDispatch(context: DispatchContext) {
       `Alias ${alias} does not exist in this caller conversation and project. Supply a target to start it.`,
     );
   const dispatch: DirectOptions = {
+    relayResult: remoteRequest?.relayResult,
     resultFile: request.resultFile,
     repository: remoteRequest?.repository,
     memberId: remoteRequest?.reservation,

@@ -462,3 +462,81 @@ test("prompt-file is read by the invoker and SSH relays its exact text", async (
   ]);
   expect(result).toBe(`test-acp: ${prompt}`);
 });
+
+test("remote dispatch and wait write result files in the caller directory", async () => {
+  const result = await dispatch(
+    "--result-file=answer.md",
+    "--request-id",
+    "first",
+  );
+  expect(await readFile(join(dir, "answer.md"), "utf8")).toBe(result.text);
+  expect(result.resultFile).toBe(join(dir, "answer.md"));
+  const wait = ["sessions", "wait", result.sessionId, "--host", "a", "--all"];
+  const answer = (await call(...wait, "--result-file", "wait.md")).sessions[0];
+  expect(await readFile(join(dir, "wait.md"), "utf8")).toBe(result.text);
+  expect(answer).toMatchObject({
+    resultFile: join(dir, "wait.md"),
+    resultFileSource: result.resultFileSource,
+  });
+  expect(answer).not.toHaveProperty("response");
+  expect(answer).not.toHaveProperty("finalResponse");
+  const many = await call(
+    ...wait,
+    "--result-dir",
+    "answers",
+    "--include-response",
+  );
+  expect(many.sessions[0].response).toBe(result.text);
+  expect(await readFile(join(dir, "answers/first.md"), "utf8")).toBe(
+    result.text,
+  );
+  const second = await dispatch("--request-id", "second");
+  expect(
+    await run(
+      [...wait, second.sessionId, "--any", "--result-file", "one.md"],
+      false,
+    ),
+  ).toContain("Use --result-dir with several sessions");
+  const both = await call(...wait, second.sessionId, "--result-dir=answers");
+  expect(
+    both.sessions
+      .map((session: { resultFile: string }) => session.resultFile)
+      .sort(),
+  ).toEqual([join(dir, "answers/first.md"), join(dir, "answers/second.md")]);
+  const files = await readdir(join(dir, "pi5"));
+  for (const name of ["answer.md", "wait.md", "answers"])
+    expect(files).not.toContain(name);
+});
+
+test("remote text dispatch streams the answer and reports local write failures", async () => {
+  const args = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--prompt",
+    "line 1\nline 2",
+  ];
+  const path = join(dir, "text.md");
+  await writeFile(path, "replace me");
+  const output = await run([...args, "--result-file", path]);
+  expect(output).toBe("test-acp: line 1\nline 2");
+  expect(await readFile(path, "utf8")).toBe(output);
+  expect((await stat(path)).mode & 0o777).toBe(0o600);
+  const failure = await run(
+    [...args, "--result-file", "absent/answer", "--output", "json"],
+    false,
+  );
+  expect(failure).toContain('"resultFile":null');
+  expect(failure).toContain('"resultFileError":');
+  expect(failure).toContain('"exitCode":1');
+  expect(
+    await run([...args, "--detach", "--result-file", "later"], false),
+  ).toContain("Use sessions wait --host");
+  expect(
+    await run([...args, "--detach", "--result-dir", "later"], false),
+  ).toContain("Use sessions wait --host");
+  const log = await readFile(join(dir, "calls"), "utf8");
+  expect(log).not.toContain("--result-file");
+  expect(log).not.toContain("--result-dir");
+});

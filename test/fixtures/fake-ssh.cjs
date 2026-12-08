@@ -28,6 +28,7 @@ function main() {
     return;
   }
   const child = spawnSync("sh", ["-c", command], {
+    cwd: join(process.env.FAKE_ROOT, destination),
     stdio: "inherit",
     env: {
       ...process.env,
