@@ -135,7 +135,17 @@ const sessionOutputHelp =
   "  --output FORMAT Print JSON (default) or human-readable text.";
 
 export const commandHelp: Record<string, HelpEntry> = {
-  hosts: { usage: ["  taube hosts [--json]"], flags: [] },
+  hosts: {
+    usage: [
+      "  taube hosts [--json]",
+      "  taube hosts connect NAME [--persist DURATION|forever] [--json]",
+      "  taube hosts disconnect NAME [--force] [--json]",
+    ],
+    flags: [],
+    prose: [
+      "connect opens an SSH connection in the terminal, so OpenSSH can ask for a key passphrase, a password or a host key. Later Taube calls reuse it until it has been idle for DURATION (default 8h), or until it closes with forever. disconnect lets running commands finish and then closes it; --force closes it at once.",
+    ],
+  },
   "host-info": { usage: ["  taube host-info [--json]"], flags: [] },
   config: {
     usage: [

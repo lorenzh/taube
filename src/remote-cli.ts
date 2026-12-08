@@ -10,7 +10,7 @@ import { describe, hostInfo, hostList } from "./host-status.ts";
 import { parseAllowances, parsePermissionMode } from "./permission.ts";
 import { mismatch, place } from "./placement.ts";
 import { remoteResults } from "./remote-results.ts";
-import { relay } from "./ssh.ts";
+import { relay, sshConnect, sshDisconnect } from "./ssh.ts";
 import { defaultsTarget } from "./targets.ts";
 import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
@@ -23,7 +23,92 @@ export type RemoteRequest = {
   repository?: { url: string; ref: string };
 };
 const remoteFlags = ["host", "repo", "ref", "host-label", "host-wait-ms"];
+const say = (json: boolean | undefined, value: object, line: string) =>
+  console.log(json ? JSON.stringify(value) : line);
+async function hostConfig(action: string, positionals: string[]) {
+  const [name, ...rest] = positionals;
+  if (!name || rest.length)
+    throw new Error(`Expected one host name: taube hosts ${action} NAME`);
+  const config = (await readConfig()).hosts?.[name];
+  if (!config)
+    throw new Error(
+      `Unknown host ${name}. Add it with: taube config set hosts.${name} '{"ssh":"DESTINATION"}'`,
+    );
+  return { name, config };
+}
+async function disconnectHost(args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { json: { type: "boolean" }, force: { type: "boolean" } },
+  });
+  const { name, config } = await hostConfig("disconnect", positionals);
+  const status = (await sshDisconnect(config, values.force))
+    ? "disconnected"
+    : "not_connected";
+  say(
+    values.json,
+    { host: name, status },
+    `${name}: ${status.replace("_", " ")}`,
+  );
+  return 0;
+}
+async function connectHost(args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { persist: { type: "string" }, json: { type: "boolean" } },
+  });
+  const { name, config } = await hostConfig("connect", positionals);
+  const persist = values.persist ?? "8h";
+  if (
+    persist !== "forever" &&
+    (!/^(?:\d+[smhdw]?)+$/i.test(persist) || !/[1-9]/.test(persist))
+  )
+    throw new Error(
+      "--persist expects a nonzero OpenSSH time such as 30m, 8h or 1d, or forever",
+    );
+  if (!values.json && !process.stdin.isTTY)
+    console.error(
+      "taube hosts connect: no terminal; SSH cannot ask for a passphrase or password.",
+    );
+  const status = await sshConnect(
+    config,
+    persist === "forever" ? "yes" : persist,
+  );
+  say(
+    values.json,
+    { host: name, status, persist },
+    status === "connected"
+      ? persist === "forever"
+        ? `${name}: connected; Taube reuses this SSH connection until it closes.`
+        : `${name}: connected; Taube reuses this SSH connection until it has been idle for ${persist}.`
+      : `${name}: already connected`,
+  );
+  return 0;
+}
+const hostHint: Record<
+  string,
+  (h: { name: string; ssh?: string | null }) => string
+> = {
+  auth_required: (h) => `auth_required (run: taube hosts connect ${h.name})`,
+  host_key_unknown: (h) =>
+    `host_key_unknown (run: taube hosts connect ${h.name} to confirm the host key)`,
+};
+function printHosts(hosts: Awaited<ReturnType<typeof hostList>>["hosts"]) {
+  for (const h of hosts) {
+    const hint = h.error ? hostHint[h.error] : undefined;
+    const state = hint ? hint(h) : (h.error ?? JSON.stringify(h.status));
+    console.log(
+      `${h.name} ${h.description ?? ""} ${h.labels.join(",")} ${state}`,
+    );
+  }
+}
 export async function showHosts(command: string, args: string[]) {
+  if (command === "hosts" && args[0] === "connect")
+    return connectHost(args.slice(1));
+  if (command === "hosts" && args[0] === "disconnect")
+    return disconnectHost(args.slice(1));
   const { values } = parseArgs({
     args,
     options: { json: { type: "boolean" } },
@@ -38,16 +123,7 @@ export async function showHosts(command: string, args: string[]) {
   }
   const result = await hostList((await readConfig()).hosts ?? {}, true);
   if (values.json) console.log(JSON.stringify(result));
-  else
-    for (const h of result.hosts) {
-      const state =
-        h.error === "auth_required"
-          ? `auth_required (set up key login: ssh-copy-id ${h.ssh})`
-          : (h.error ?? JSON.stringify(h.status));
-      console.log(
-        `${h.name} ${h.description ?? ""} ${h.labels.join(",")} ${state}`,
-      );
-    }
+  else printHosts(result.hosts);
   return 0;
 }
 function options(argv: string[]) {
@@ -172,12 +248,18 @@ async function checkHost(
   if (!Object.hasOwn(config, name)) throw new Error(`Unknown host ${name}.`);
   const h = await describe(name, config[name]);
   if (!h.reachable) {
-    const error = new Error(h.error ?? "unreachable");
+    const error = new Error(
+      h.error === "auth_required" || h.error === "host_key_unknown"
+        ? `${h.error}: run taube hosts connect ${name} in a terminal`
+        : (h.error ?? "unreachable"),
+    );
     if (output === "json") {
       const { printPreflightFailure } = await import("./session-cli.ts");
       printPreflightFailure(
         error,
-        h.error === "auth_required" ? "auth_required" : "unreachable",
+        h.error === "auth_required" || h.error === "host_key_unknown"
+          ? h.error
+          : "unreachable",
       );
     }
     throw error;
