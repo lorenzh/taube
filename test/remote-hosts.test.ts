@@ -94,6 +94,69 @@ test("host config validates atomic edits and labels", async () => {
     expect(e.error.path).toStartWith(key);
   }
 });
+test("hosts connect opens, reuses and closes an interactive master connection", async () => {
+  const log = async () =>
+    (await readFile(join(dir, "calls"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as string[]);
+  const master = () => readFile(join(dir, "master-pi5"), "utf8");
+  expect(await call("hosts", "connect", "a", "--json")).toEqual({
+    host: "a",
+    status: "connected",
+    persist: "8h",
+  });
+  const open = (await log()).at(-1) ?? [];
+  expect(open).not.toContain("BatchMode=yes");
+  for (const option of [
+    "BatchMode=no",
+    "ControlMaster=yes",
+    "ControlPersist=8h",
+    "ServerAliveInterval=30",
+    "ServerAliveCountMax=3",
+  ])
+    expect(open).toContain(option);
+  expect(open.find((o) => o.startsWith("ControlPath="))).toBe(
+    (await log())[0]?.find((o) => o.startsWith("ControlPath=")),
+  );
+  expect((await call("hosts", "connect", "a", "--json")).status).toBe(
+    "already_connected",
+  );
+  expect((await call("hosts", "disconnect", "a", "--json")).status).toBe(
+    "disconnected",
+  );
+  expect((await log()).at(-1)).toContain("stop");
+  expect((await call("hosts", "disconnect", "a", "--json")).status).toBe(
+    "not_connected",
+  );
+  expect(await run(["hosts", "connect", "a", "--persist", "30m"])).toContain(
+    "idle for 30m",
+  );
+  expect(await master()).toContain("ControlPersist=30m");
+  expect(
+    (await call("hosts", "disconnect", "a", "--force", "--json")).status,
+  ).toBe("disconnected");
+  expect((await log()).at(-1)).toContain("exit");
+  expect(
+    await run(["hosts", "connect", "a", "--persist", "forever"]),
+  ).toContain("until it closes");
+  expect(await master()).toContain("ControlPersist=yes");
+  await call("hosts", "disconnect", "a", "--json");
+  // A master that a batch probe left behind is replaced, not reused.
+  await writeFile(join(dir, "master-pi5"), "ControlPersist=60");
+  expect((await call("hosts", "connect", "a", "--json")).status).toBe(
+    "connected",
+  );
+  expect((await log()).at(-2)).toContain("stop");
+  expect(await master()).toContain("ControlPersist=8h");
+  for (const bad of ["soon", "0", "0s"])
+    expect(
+      await run(["hosts", "connect", "a", "--persist", bad], false),
+    ).toContain("--persist");
+  expect(await run(["hosts", "connect", "nope"], false)).toContain(
+    "Unknown host nope",
+  );
+});
 test("parallel probes, protocol, authentication, cache, deadlines and private control sockets", async () => {
   await localConfig(
     Object.fromEntries(
@@ -116,7 +179,7 @@ test("parallel probes, protocol, authentication, cache, deadlines and private co
   expect(hosts[3].error).toContain("connection refused");
   expect(hosts[4].compatible).toBe(false);
   expect(hosts[5].error).toContain("timeout");
-  expect(await run(["hosts"])).toContain("ssh-copy-id denied");
+  expect(await run(["hosts"])).toContain("run: taube hosts connect denied");
   const calls = (await readFile(join(dir, "calls"), "utf8"))
     .trim()
     .split("\n")
