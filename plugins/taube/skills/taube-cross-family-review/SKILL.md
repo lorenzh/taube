@@ -24,13 +24,14 @@ taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --deta
 taube sessions wait --request-id review-1 --include-result
 ```
 
+Before launch, run `taube config list --effective --target ID --output json`. Configured allowances and mode apply even with `--permission-mode deny`, and CLI flags cannot remove allowances. For a read-only review, `allow` may contain only read, search, think or fetch, plus narrow verification commands. Override a configured write mode such as `acceptEdits` with an advertised read-only `--mode ID`. If the config still grants writes, report it and ask the user before launch.
 Pass `--permission-mode deny`, or `--permission-mode caller` when the caller can decide. A configured default can otherwise set `caller`.
 Grant only authorized operations. A bare `--allow KIND` covers the whole kind without a path check. Prefer a narrow `--allow execute:GLOB` for a verification command. Follow-ups inherit allowances.
 Monitor `permissionPending` during the wait. Read `taube sessions permissions ID --include-action`. Before `expiresAt`, answer authorized requests with `taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel`. Reuse the original Taube home, caller identity, and dispatcher. See [Answer a live permission request](https://github.com/lorenzh/taube/blob/main/plugins/taube/skills/taube-docs/references/cli.md#answer-a-live-permission-request).
 
 Check status, exit code and the reviewer's recorded model evidence. Confirm the families differ before attributing an independent verdict.
 Wait follows the newest run from any run ID or request ID, including a failed follow-up superseded by a retry. Read the returned `id`, run-local `turnNumber` and optional `followedFrom`. Use `--exact` for the originally selected run.
-If a run's receipt has a `host`, pass `--host NAME` on its waits and follow-ups.
+If a run's receipt has a `host`, pass `--host NAME` on its waits and follow-ups. Add `--permission-mode deny` to each remote `dispatch --session` follow-up; a configured `caller` default otherwise rejects it.
 If a run failed, inspect `taube sessions turns ID` and recover any completed reply before retrying.
 Use run `timing` to explain delays. `firstOutputAt` marks the first output of the run, `permissionWaitMs` measures time with a pending permission and `queueWaitMs` sums waits for delivered queued messages.
 

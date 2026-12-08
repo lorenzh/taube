@@ -73,7 +73,7 @@ A CLI flag wins over a target override, then a global default, then the built-in
 
 Set `interruptNote` (`true` or `false`) globally or per target. With the built-in `true`, the message of a successful [interrupt](#interrupt-the-running-turn) starts with `The previous step was interrupted. Check the current state before continuing.` and a blank line. A new dispatch resolves the value and stores it on its run. Config edits do not change a running dispatch.
 
-Follow-ups inherit the source run's permissions, allowances, selection, requested mode and `interruptNote`. A resumed run requests the mode again. Existing explicit permission overrides still apply. Follow-up output uses the CLI flag, then global `defaults.output`, then `text`.
+Follow-ups inherit the source run's permissions, allowances, selection, requested mode and `interruptNote`. `--allow` on a follow-up replaces the inherited allowances instead of adding to them. A resumed run requests the mode again. Existing explicit permission overrides still apply. Follow-up output uses the CLI flag, then global `defaults.output`, then `text`.
 
 ```sh
 taube config get
@@ -154,7 +154,7 @@ scope, Taube exits with a hint to use `--alias`.
 | --- | --- | --- |
 | `--prompt TEXT` | Read stdin to EOF | Send this argument as the full instruction. |
 | `--prompt-file FILE` | Read stdin to EOF | Read the entire UTF-8 file as the instruction. Relative paths start in the calling shell’s directory, including when you set `--cwd`. Choose one input flag. |
-| `--allow KIND` or `--allow execute:GLOB` | Recorded allowances for follow-ups, otherwise the [configured](#configure-dispatch-defaults) allowances | Repeat to grant multiple allowances on dispatch, resume or continue. They add to the configured allowances. |
+| `--allow KIND` or `--allow execute:GLOB` | Recorded allowances for follow-ups, otherwise the [configured](#configure-dispatch-defaults) allowances | Repeat to grant multiple allowances on dispatch, resume or continue. On a new dispatch they add to the configured allowances. On a follow-up they replace the inherited list. |
 | `--permission-mode deny\|caller` | Recorded mode for follow-ups, otherwise the configured mode or `deny` | Choose who answers ACP permission requests for the new run. Also available on `sessions resume` and `sessions continue`. |
 | `--accept-edits` | Off | Ask the adapter to use its advertised native `acceptEdits` mode and require confirmation before sending the prompt. Shell commands can still require approval. |
 | `--detach` | Off | Return a JSON registration receipt and continue the dispatch in a local background worker. |
@@ -887,7 +887,7 @@ taube sessions watch --host build-a --id ID
 taube surfaces --host build-a
 ```
 
-Omit `--host` for local execution. Choose a fixed host by name or use `auto` to select a reachable, compatible host with a signed-in adapter. `--host-label` and `--host-wait-ms` require `--host auto`. Without a label, `auto` also considers the local host. Every repeated label must match. Placement reserves capacity in both global and target pools, ranks unlimited capacity first, then free slots, free memory and host name. A full pool fails immediately unless you set `--host-wait-ms`. The receiver enforces its own queue. If both global limits are set, they must agree.
+Omit `--host` for local execution. Choose a fixed host by name or use `auto` to select a reachable, compatible host with a signed-in adapter. `auto` skips an adapter whose cached `authenticated` value is not `true`. On a new host, run `taube auth check TARGET` there or finish one dispatch with `--host NAME` first. `--host-label` and `--host-wait-ms` require `--host auto`. Without a label, `auto` also considers the local host. Every repeated label must match. Placement reserves capacity in both global and target pools, ranks unlimited capacity first, then free slots, free memory and host name. A full pool fails immediately unless you set `--host-wait-ms`. The receiver enforces its own queue. If both global limits are set, they must agree.
 
 Remote dispatch requires an effective permission mode of `deny`. This also applies to `--host auto` when it picks the local host. If your configured default is `caller`, pass `--permission-mode deny`. The invoking host supplies dispatch defaults. The adapter resolves model and mode in its execution directory. Pass only committed, fetchable refs. Each run gets a worktree from the receiver's bare repository for the URL. On completion Taube pushes its branch. Configure Git credentials on the receiver for fetch and push. A rejected push fails the run.
 
