@@ -6,6 +6,11 @@ import { join } from "node:path";
 import { parseSubject } from "../.github/scripts/conventional";
 import { createRelease, previousBase } from "../.github/scripts/github-release";
 import { validTitles } from "../.github/scripts/pr-title";
+import {
+  checklist,
+  currentChecklist,
+  releaseBody,
+} from "../.github/scripts/release-checklist";
 import { useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
@@ -97,17 +102,64 @@ test("conventional titles accept every supported type and treat punctuation as d
 
 test("rechecks the live title on an unchanged SHA including shared PR heads", () => {
   const sha = "a".repeat(40);
-  const pr = { head: { sha }, title: "ci: generate release notes" };
-  const old = { head: { sha: "b".repeat(40) }, title: "WIP" };
-  expect(validTitles([old, pr], sha)).toBe(true);
+  const repo = "example/repo";
+  const head = { sha, ref: "feature", repo: { full_name: repo } };
+  const pr = { head, body: null, title: "ci: generate release notes" };
+  const old = { ...pr, head: { ...head, sha: "b".repeat(40) }, title: "WIP" };
+  expect(validTitles([old, pr], sha, repo)).toBe(true);
   pr.title = "WIP again";
-  expect(validTitles([pr], sha)).toBe(false);
-  expect(validTitles([old], sha)).toBe(false);
-  expect(validTitles([pr, { ...pr, title: "ci: corrected" }], sha)).toBe(false);
+  expect(validTitles([pr], sha, repo)).toBe(false);
+  expect(validTitles([old], sha, repo)).toBe(false);
+  expect(validTitles([pr, { ...pr, title: "ci: corrected" }], sha, repo)).toBe(
+    false,
+  );
   pr.title = "ci: corrected";
   expect(
-    validTitles([pr, { ...pr, title: "fix: handle another case" }], sha),
+    validTitles([pr, { ...pr, title: "fix: handle another case" }], sha, repo),
   ).toBe(true);
+});
+
+test("body edits re-evaluate the release checklist on the same head", () => {
+  const sha = "a".repeat(40);
+  const repo = "example/repo";
+  const head = { sha, ref: "release/next", repo: { full_name: repo } };
+  const unchecked = releaseBody(
+    "minor",
+    "## Features\n\n- first\n- second",
+    sha,
+  );
+  const pull = { head, title: "chore: release v1.2.0", body: unchecked };
+  const valid = () => validTitles([pull], sha, repo);
+  expect(valid()).toBe(false);
+  expect(unchecked).toContain("| first | | | |\n| second | | | |");
+  const checked = unchecked
+    .replaceAll("- [ ]", "- [x]")
+    .replaceAll("\n", "\r\n");
+  pull.body = checked;
+  expect(valid()).toBe(true);
+  for (const edit of ["- [ ]", "deleted", "- [x] changed"]) {
+    pull.body = checked.replace("- [x]", edit);
+    expect(valid()).toBe(false);
+  }
+  pull.body = "";
+  expect(valid()).toBe(false);
+  pull.body = checked;
+  head.sha = "b".repeat(40);
+  expect(validTitles([pull], head.sha, repo)).toBe(false);
+  expect(currentChecklist(checked, sha)).toBe(true);
+  expect(currentChecklist(checked, head.sha)).toBe(false);
+  head.repo.full_name = "fork/repo";
+  pull.body = unchecked;
+  expect(validTitles([pull], head.sha, repo)).toBe(true);
+});
+
+test("the release guide lists the generated checklist in order", async () => {
+  const guide = await Bun.file(
+    new URL("../docs/releasing.md", import.meta.url),
+  ).text();
+  expect(guide.split("\n").filter((line) => line.startsWith("- [ ] "))).toEqual(
+    checklist.map((item) => `- [ ] ${item}`),
+  );
 });
 
 test("release ranges, recovery and conflicts use the exact squash history", async () => {
