@@ -6,7 +6,7 @@ import {
   isTerminal,
   listSessions,
   matchesStatus,
-  readCurrentSession,
+  readCurrentSessionState,
   type SessionRecord,
   sessionRecordPath,
 } from "./sessions.ts";
@@ -441,7 +441,16 @@ async function exactTurnOf(session: SessionRecord, number: number) {
 
 function exactTurnEntry(
   session: SessionRecord,
-  { turn, result }: NonNullable<Awaited<ReturnType<typeof readExactTurn>>>,
+  {
+    turn,
+    result,
+  }: {
+    turn: Pick<
+      NonNullable<Awaited<ReturnType<typeof readExactTurn>>>["turn"],
+      "number" | "status" | "stopReason" | "finishedAt" | "interruptedBy"
+    >;
+    result: Awaited<ReturnType<typeof readLatestTurnText>>["result"];
+  },
   includeResult: boolean,
 ) {
   const { number, status, stopReason, finishedAt, interruptedBy } = turn;
@@ -474,12 +483,27 @@ export async function waitForExactTurn(
   const path = sessionRecordPath(selected);
   for (;;) {
     // The runner flushes the journal before it publishes a terminal record.
-    const session = await readCurrentSession(path);
+    const { session, cancelledTurns } = await readCurrentSessionState(path);
     if (session.id !== selected.id)
       throw new Error(`Session ${selected.id} no longer exists.`);
     const exact = await exactTurnOf(session, number);
     if (exact && exact.turn.status !== "running")
       return { sessions: [exactTurnEntry(session, exact, includeResult)] };
+    const cancelledTurn = cancelledTurns?.find(
+      (turn) => turn.number === number,
+    );
+    if (cancelledTurn) {
+      const turn = {
+        ...cancelledTurn,
+        status: "interrupted" as const,
+        stopReason: "cancelled",
+      };
+      return {
+        sessions: [
+          exactTurnEntry(session, { turn, result: null }, includeResult),
+        ],
+      };
+    }
     if (isTerminal(session.status))
       throw new Error(`Session ${session.id} has no turn ${number}.`);
     if (Date.now() >= deadline)

@@ -224,9 +224,7 @@ export async function openTurnJournal(id: string) {
     // model evidence. settleHeld writes it once, with or without a link.
     hold() {
       held = endEntry("interrupted");
-    },
-    get heldTurn() {
-      return held?.number ?? null;
+      return { number: held.number, finishedAt: held.finishedAt };
     },
     settleHeld,
     // The number of the latest started turn.

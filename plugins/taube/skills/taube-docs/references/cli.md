@@ -508,7 +508,11 @@ With no input flag, `sessions send` reads stdin. It returns a JSON receipt with 
 
 ### Interrupt the running turn
 
-To redirect an agent now, add `--interrupt`. Taube sends ACP `session/cancel` for the running turn and keeps the adapter process and the ACP session alive. When the turn ends as cancelled, the message runs as the next turn of the **same run**, so the agent keeps its context. When the cancel takes effect, Taube captures the cancelled turn's end, model evidence and worktree sample, then sends the new message. It writes that end once, when the handoff settles. When the adapter shows that it took the new prompt, the end carries `interruptedBy` and is followed by the discarded backlog and the new turn. Evidence is an update of the turn (message, thought, tool call or plan), a permission request, or the response to the prompt, including an error response. Session-wide updates such as usage do not count. One grace period, `--interrupt-timeout-ms` counted from the interrupt, covers the cancel and the handoff. Without evidence by then, the turn ends as a plain `interrupted` turn without `interruptedBy`, the backlog stays queued, the result is `outcome_unknown`, and the session accepts another interrupt. That interrupt can cancel the unconfirmed message, which then starts as a plain follow-up turn. If the adapter is lost first, the turn also ends without `interruptedBy`. A waiter for the cancelled turn sees its end within the grace period.
+To redirect an agent now, add `--interrupt`. Taube sends ACP `session/cancel` for the running turn. When the adapter acknowledges the cancel, Taube sends the replacement in the same ACP session and run. The agent keeps its context.
+
+Taube exposes the acknowledged cancellation to `sessions wait --exact-turn` while the replacement is still pending. When the adapter confirms the replacement, Taube writes the cancelled turn's end with `interruptedBy`. It records the discarded backlog next, then the replacement turn. A turn update or permission request from the replacement confirms it. A response to the replacement also counts, including an error response. Session-wide updates such as usage leave the replacement unconfirmed.
+
+One grace period covers the cancel and the handoff. If the handoff has yet to be confirmed and saved at the deadline, the sender gets `outcome_unknown`. The outstanding prompt can still be interrupted. If confirmation comes later, Taube still records the redirect and applies `--discard-queued` to the original backlog. If the adapter is lost before confirmation, Taube writes the cancelled turn's end without `interruptedBy`.
 
 ```sh
 taube sessions send "$session_id" --interrupt --prompt 'Stop the refactor. Fix the failing test first.'
@@ -519,7 +523,7 @@ taube sessions send --request-id implementation --interrupt --discard-queued --p
 | --- | --- |
 | `--discard-queued` | Discard the messages that were queued when the interrupt arrived. They report `status: "discarded"` with `reason: "interrupt"`. Messages sent later stay queued. Without it, queued messages keep their order behind the new message. |
 | `--force` | Interrupt a session that another dispatcher owns, or a session without an owner. Without it, only the owning dispatcher can interrupt. A forced interrupt needs an actor that Taube identifies from the environment: `TAUBE_DISPATCHER`, or a caller conversation that Taube detects. |
-| `--interrupt-timeout-ms MS` | Wait up to `MS` (default 10000) for the cancelled turn to end. |
+| `--interrupt-timeout-ms MS` | Allow `MS` (default 10000) for both cancellation and confirmation of the replacement. Forced-stop cleanup can take longer. |
 
 Taube identifies the interrupting dispatcher from the environment, not from `--dispatcher`, which only selects the session. Caller options such as `--caller-harness` only select the session. It records the actor in `interruptedBy` and in the session record's `interrupted` list. With `--interrupt`, every result is one JSON line on stdout:
 
@@ -540,7 +544,7 @@ A foreground `dispatch` stays attached. It writes `taube: turn 3 interrupted by 
 taube sessions wait "$session_id" --exact-turn 3 --include-result
 ```
 
-The entry has `exactTurn: {number, status, stopReason, finishedAt, interruptedBy?}` and `turnNumber: N`. With `--include-result`, `result` is the turn's answer when it completed, or `null` when it was interrupted or failed. The wait exits 1 on timeout or when the run ended without turn N.
+The entry has `exactTurn: {number, status, stopReason, finishedAt, interruptedBy?}` and `turnNumber: N`. With `--include-result`, `result` is the turn's answer when it completed, or `null` when it was interrupted or failed. If the adapter has acknowledged the cancel, the wait can return before the journal has the final `interruptedBy` link. The wait exits 1 on timeout or when the run ended without turn N.
 
 A cancelled turn can leave partial edits in the working tree. Taube does not roll them back. The interrupt note asks the agent to check the current state first. Set `defaults.interruptNote` to `false` to send the message unchanged.
 

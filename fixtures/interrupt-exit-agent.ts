@@ -5,6 +5,7 @@
 // - silent: take the replacement and stay silent until the gate file
 //   exists. It creates "<gate>-read" when the replacement arrives. A cancel
 //   ends the silent replacement as cancelled.
+// - confirm: like silent, with a text update before waiting at the gate.
 // - model: report a model on the first turn.
 // - edit: the replacement writes two files before its first update.
 // Each cancel is acknowledged after CANCEL_DELAY_MS (default 0).
@@ -71,7 +72,14 @@ function silent(id: number) {
 
 function later(id: number, text: string) {
   if (mode === "usage") return;
-  if (mode === "silent" && prompts === 2) return silent(id);
+  if ((mode === "silent" || mode === "confirm") && prompts === 2) {
+    if (mode === "confirm")
+      update({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "taking the replacement" },
+      });
+    return silent(id);
+  }
   if (mode === "edit" && prompts === 2) {
     writeFileSync(join(cwd, "edit-a.txt"), "a\n");
     writeFileSync(join(cwd, "edit-b.txt"), "b\n");

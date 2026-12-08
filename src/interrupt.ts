@@ -30,9 +30,6 @@ export type Reservation = {
   journaled: "none" | "queued" | "sending" | "started" | "discarded";
   // The replacement prompt went to the adapter; its delivery can be unknown.
   transmitting?: true;
-  // The deadline passed before the adapter took the message. The cancelled
-  // turn ended without a link; a later start runs as a plain follow-up.
-  lapsed?: true;
   // A reply that waits until the journal and the record are final.
   final?: InterruptReply;
   unknown?: true;
@@ -178,13 +175,12 @@ export class InterruptControl {
     }
   }
 
-  // The adapter did not take the message before the deadline. The sender
-  // and the reservation are released.
-  unconfirmed(reservation: Reservation) {
+  // The receipt deadline does not decide the outcome of the handoff.
+  lapse(reservation: Reservation) {
     this.settle(reservation, {
       status: "error",
       code: "outcome_unknown",
-      message: `The adapter did not confirm the interrupt message within ${reservation.request.timeoutMs} ms.`,
+      message: `The interrupt could not be confirmed and saved within ${reservation.request.timeoutMs} ms.`,
     });
   }
 

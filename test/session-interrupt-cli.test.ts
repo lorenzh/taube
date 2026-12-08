@@ -30,11 +30,13 @@ const children: ReturnType<typeof Bun.spawn>[] = [];
 let home: string;
 let workspace: string;
 let state: string;
+let dispatchNodeArgs: string[];
 
 beforeEach(async () => {
   home = await realpath(await mkdtemp(join(tmpdir(), "taube-interrupt-")));
   workspace = join(home, "workspace");
   state = join(home, "state");
+  dispatchNodeArgs = [];
   await mkdir(workspace);
 });
 
@@ -62,7 +64,13 @@ async function scenario(steps: TestScenario["steps"]) {
 // A null dispatcher leaves only the detected caller to identify the actor.
 function start(args: string[], dispatcher: string | null = "lead") {
   const child = Bun.spawn(
-    [node, "--disable-warning=ExperimentalWarning", cli, ...args],
+    [
+      node,
+      "--disable-warning=ExperimentalWarning",
+      ...(args[0] === "dispatch" ? dispatchNodeArgs : []),
+      cli,
+      ...args,
+    ],
     {
       cwd: workspace,
       env: {
@@ -753,12 +761,210 @@ test("a silent replacement settles at the deadline and a later interrupt cancels
     `${note}next`,
     `${note}again`,
   ]);
-  expect(turns[0].interruptedBy).toBeUndefined();
+  // The cancel reply is itself a correlated response to the first replacement.
+  expect(turns[0].interruptedBy).toMatchObject({
+    messageId: turns[1].messageId,
+    outcome: "redirected",
+  });
   expect(turns[1]).toMatchObject({
     status: "interrupted",
     interruptedBy: { messageId: receipt.messageId, outcome: "redirected" },
   });
   expect(turns[0].finishedAt <= turns[1].startedAt).toBe(true);
+}, 60_000);
+
+test("late confirmation links the replacement and discards only the reserved backlog", async () => {
+  const gate = join(home, "gate");
+  await useHandoffAgent("silent", gate);
+  const { running, id } = await dispatch("work");
+  const backlog = await json(["sessions", "send", id, "--prompt", "backlog"]);
+  const sent = await interrupt(
+    id,
+    "next",
+    "--discard-queued",
+    "--interrupt-timeout-ms",
+    "1000",
+  );
+  expect(sent.status).toBe(1);
+  expect(JSON.parse(sent.out)).toMatchObject({ code: "outcome_unknown" });
+  const later = await json(["sessions", "send", id, "--prompt", "later"]);
+  await writeFile(gate, "");
+  expect((await running.done).status).toBe(0);
+
+  const entries = await journal(id);
+  const starts = entries.filter((entry) => entry.type === "start");
+  expect(starts.map((entry) => entry.prompt)).toEqual([
+    "work",
+    `${note}next`,
+    "later",
+  ]);
+  expect(starts[2].messageId).toBe(later.messageId);
+  const ends = entries.filter((entry) => entry.type === "end");
+  expect(ends.map((entry) => entry.number)).toEqual([1, 2, 3]);
+  expect(ends[0].interruptedBy).toMatchObject({
+    messageId: starts[1].messageId,
+    outcome: "redirected",
+  });
+  const discarded = entries.find((entry) => entry.type === "discarded");
+  expect(discarded).toMatchObject({
+    messageId: backlog.messageId,
+    reason: "interrupt",
+  });
+  expect(entries.indexOf(ends[0])).toBeLessThan(entries.indexOf(discarded));
+  expect(entries.indexOf(discarded)).toBeLessThan(entries.indexOf(starts[1]));
+  expect((await record(id)).interrupted).toMatchObject([
+    { turn: 1, outcome: "redirected", messageId: starts[1].messageId },
+  ]);
+}, 60_000);
+
+test("forced stop journals the silent replacement named in its receipt", async () => {
+  const gate = join(home, "gate");
+  await useHandoffAgent("silent", gate, "600");
+  const { running, id } = await dispatch("work");
+  const deltas = start(["sessions", "turns", id, "--watch", "--deltas"]);
+  const first = await interrupt(id, "next", "--interrupt-timeout-ms", "1800");
+  expect(first.status).toBe(1);
+  expect(JSON.parse(first.out)).toMatchObject({ code: "outcome_unknown" });
+  expect(await Bun.file(`${gate}-read`).exists()).toBe(true);
+
+  const forced = await interrupt(id, "again", "--interrupt-timeout-ms", "100");
+  expect(forced.status, forced.out).toBe(2);
+  const receipt = JSON.parse(forced.out);
+  expect(receipt.interrupted.turn).toBe(2);
+  expect((await record(id)).interrupted).toMatchObject([
+    { turn: 2, messageId: receipt.messageId, outcome: "forced_stop" },
+  ]);
+  const entries = await journal(id);
+  expect(
+    entries.filter((entry) => entry.type === "end").map((e) => e.number),
+  ).toEqual([1, 2]);
+  expect(
+    entries.find((entry) => entry.type === "start" && entry.number === 2),
+  ).toMatchObject({ prompt: `${note}next`, messageId: uuid });
+  const expectedEnd = {
+    status: "interrupted",
+    stopReason: null,
+    interruptedBy: { outcome: "forced_stop", messageId: receipt.messageId },
+  };
+  expect(
+    entries.find((entry) => entry.type === "end" && entry.number === 2),
+  ).toMatchObject(expectedEnd);
+  const turns = (await json(["sessions", "turns", id])).turns;
+  expect(turns[1]).toMatchObject({ number: 2, ...expectedEnd });
+  expect(turns[0].interruptedBy).toBeUndefined();
+  const stream = (await deltas.done).out
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const ends = stream.filter((event) => event.type === "turn_end");
+  expect(ends.map((event) => event.turn)).toEqual([1, 2]);
+  expect(ends[1]).toMatchObject({ turn: 2, ...expectedEnd });
+  expect((await running.done).status).toBe(130);
+}, 60_000);
+
+test("exact-turn wait sees cancellation while the replacement is still silent", async () => {
+  const gate = join(home, "gate");
+  await useHandoffAgent("silent", gate);
+  const { running, id } = await dispatch("work");
+  const sent = interrupt(id, "next", "--interrupt-timeout-ms", "5000");
+  await waitFor(
+    async () => (await Bun.file(`${gate}-read`).exists()) || undefined,
+  );
+  const exact = await run([
+    "sessions",
+    "wait",
+    id,
+    "--exact-turn",
+    "1",
+    "--timeout-ms",
+    "250",
+    "--include-result",
+  ]);
+  expect(exact.status, exact.err).toBe(0);
+  const entry = JSON.parse(exact.out).sessions[0];
+  expect(entry).toMatchObject({
+    status: "running",
+    exactTurn: { number: 1, status: "interrupted", stopReason: "cancelled" },
+    result: null,
+  });
+  expect(entry.exactTurn.interruptedBy).toBeUndefined();
+  expect((await journal(id)).filter((event) => event.type === "end")).toEqual(
+    [],
+  );
+  await writeFile(gate, "");
+  expect((await sent).status).toBe(0);
+  expect((await running.done).status).toBe(0);
+  expect(
+    (await journal(id)).find((event) => event.type === "end"),
+  ).toMatchObject({
+    finishedAt: entry.exactTurn.finishedAt,
+    interruptedBy: { outcome: "redirected" },
+  });
+}, 60_000);
+
+async function blockReplacementJournalWrite(gate: string) {
+  const preload = join(home, "journal-gate.cjs");
+  await writeFile(
+    preload,
+    `
+const fs = require("node:fs/promises");
+const { syncBuiltinESMExports } = require("node:module");
+const { setTimeout: delay } = require("node:timers/promises");
+const open = fs.open;
+const gate = ${JSON.stringify(gate)};
+fs.open = async function (path, ...args) {
+  const file = await open(path, ...args);
+  if (typeof path !== "string" || !path.endsWith(".ndjson") || args[0] !== "ax")
+    return file;
+  const append = file.appendFile.bind(file);
+  file.appendFile = async function (data, ...options) {
+    if (data.includes('"type":"start","number":2,')) {
+      await fs.writeFile(gate + "-blocked", "");
+      while (true) {
+        try { await fs.access(gate); break; }
+        catch (error) { if (error.code !== "ENOENT") throw error; }
+        await delay(20);
+      }
+    }
+    return append(data, ...options);
+  };
+  return file;
+};
+syncBuiltinESMExports();
+`,
+  );
+  dispatchNodeArgs = ["--require", preload];
+}
+
+test("confirmed redirect survives a journal write crossing the receipt deadline", async () => {
+  const adapterGate = join(home, "adapter");
+  const journalGate = join(home, "journal");
+  await useHandoffAgent("confirm", adapterGate);
+  await blockReplacementJournalWrite(journalGate);
+  const { running, id } = await dispatch("work");
+  try {
+    const sent = interrupt(id, "next", "--interrupt-timeout-ms", "1500");
+    await waitFor(
+      async () =>
+        (await Bun.file(`${journalGate}-blocked`).exists()) || undefined,
+    );
+    const reply = await sent;
+    expect(reply.status).toBe(1);
+    expect(JSON.parse(reply.out)).toMatchObject({ code: "outcome_unknown" });
+  } finally {
+    await writeFile(journalGate, "");
+    await writeFile(adapterGate, "");
+  }
+  const result = await running.done;
+  expect(result.status, result.err).toBe(0);
+  const entries = await journal(id);
+  const link = entries.find((entry) => entry.type === "end").interruptedBy;
+  expect(link).toMatchObject({ outcome: "redirected", messageId: uuid });
+  const metadata = [
+    { turn: 1, messageId: link.messageId, outcome: "redirected" },
+  ];
+  expect((await record(id)).interrupted).toMatchObject(metadata);
+  expect(JSON.parse(result.out).interrupted).toMatchObject(metadata);
 }, 60_000);
 
 test("the handoff deadline does not restart after a slow cancel, so a retry is never pending", async () => {
