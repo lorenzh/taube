@@ -1,0 +1,40 @@
+import { expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+const root = resolve(import.meta.dir, "..");
+const overview = readFileSync(
+  resolve(root, "docs/development/architecture.md"),
+  "utf8",
+);
+// File names appear in backticks, for example `cli.ts`.
+const named = new Set(
+  Array.from(
+    overview.matchAll(/`([\w-]+\.(?:ts|json))`/g),
+    (match) => match[1],
+  ),
+);
+const files = readdirSync(resolve(root, "src"));
+
+test("the architecture overview names every file of src", () => {
+  expect(files.filter((file) => !named.has(file))).toEqual([]);
+});
+
+test("the architecture overview names only files that exist", () => {
+  const known = new Set([
+    ...files,
+    ...readdirSync(resolve(root, "test")),
+    // Files of the Taube home.
+    "ID.json",
+    "request-HASH.json",
+    ".acpxrc.json",
+    "config.json",
+    "registry.json",
+    "registry-v1.json",
+    "active.json",
+    "update.json",
+    "placement.json",
+    "host-status.json",
+  ]);
+  expect([...named].filter((name) => !known.has(name))).toEqual([]);
+});

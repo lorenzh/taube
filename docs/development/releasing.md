@@ -7,12 +7,20 @@ Maintainer procedures for merging, the release PR and publishing.
 Open a conventional pull request against `main` and use a squash merge.
 Require the `CI guard` and `Conventional PR title` statuses.
 
+The title follows Conventional Commits, for example
+`fix(cli): handle empty input`. The scope is optional. Add `!` before the
+colon for a breaking change. The title becomes the squash commit subject.
+
+CI checks the build, types, formatting and tests. It also fails a pull
+request that changes `CHANGELOG.md` or a package or plugin version.
+
 ## Release pull request
 
 Leave versions and `CHANGELOG.md` to the release workflow. Ordinary pushes to
 `main` refresh the bot-owned PR from `release/next` and dispatch CI and title
 checks. The PR contains the next version and notes for every change since the
-last published release. A PR with an empty release range stays a draft.
+last published release. The notes group the squash commit subjects by type
+and mark breaking changes. A PR with an empty release range stays a draft.
 
 To change the next version, run **Release** from `main` with `bump` set to
 `patch`, `minor`, or `major`. The selection persists on the release branch
@@ -41,7 +49,7 @@ the release head. Checking the last box triggers the final title check.
 Read each cited section. A keyword match alone does not establish coverage.
 The guides in `docs/` link to `plugins/taube/skills/taube-docs/references/`.
 Edit those sources and the shipped skills in `plugins/taube/skills/`.
-See the [remote test instructions](development.md#remote-host-release-check).
+See the [remote host release check](#remote-host-release-check).
 
 A refresh keeps the checklist and coverage table for the same candidate.
 A new release head (including a changed range or version) starts with empty
@@ -50,6 +58,17 @@ boxes and a fresh table. Review the new candidate before checking them again.
 The dispatched CI run reports `CI guard`. To get **Build and test** on the
 release commit, approve the waiting PR runs. Find runs marked
 `action_required` with `gh run list --branch release/next`.
+
+### Remote host release check
+
+Before each release that touches remote code, run `bun run test:remote` on a
+Linux machine with Docker Compose, OpenSSH, Node, Bun, installed project
+dependencies and the `v0.6.0` tag. Prepare the fixture image once with
+`docker build -t taube-remote-test:node24 test/remote`. The check packs the
+candidate and the tagged older CLI locally, generates temporary SSH keys,
+preloads trusted host keys and runs on a private Compose network. It reports
+each SSH, placement and Git case and removes the containers on exit. The
+ordinary Bun suite uses a fake SSH executable and local Git repositories.
 
 ### After merge
 
@@ -86,3 +105,5 @@ job requests an OIDC token. If npm accepts the upload but verification times
 out, rerun the publish job on the original commit. A matching published
 version lets the job finish without uploading again. You can also rerun a
 failed GitHub Release job on the original commit.
+
+[Development guide](README.md) · [Architecture](architecture.md) · [Taube README](../../README.md)
