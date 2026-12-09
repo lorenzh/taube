@@ -471,3 +471,224 @@ test("100000 invalid initials use one buffer marker and one bounded-batch queue 
     writes.mockRestore();
   }
 });
+
+test("a later update refines the title of a streamed tool call", async () => {
+  const session = await startSession("claude", home, null);
+  const writer = await openTurnJournal(session.id);
+  writer.start("prompt");
+  const first = {
+    ...initial("s1"),
+    kind: "execute" as const,
+    toolName: "Bash",
+    title: "Bash",
+    status: "pending" as const,
+  };
+  writer.observe(first);
+  writer.observe({
+    ...first,
+    initial: false,
+    title: "bun test",
+    titled: true,
+    status: "pending",
+  });
+  writer.observe({ ...first, initial: false, status: "completed" });
+  await writer.close("completed");
+  const [turn] = (await snapshot()).turns;
+  expect(turn.events).toMatchObject([
+    { toolCallId: "s1", title: "bun test", status: "completed" },
+  ]);
+});
+
+test("a title-only update after completion keeps the finish time", async () => {
+  const session = await startSession("claude", home, null);
+  const writer = await openTurnJournal(session.id);
+  writer.start("prompt");
+  const call = { ...initial("s1"), kind: "execute" as const, title: "Bash" };
+  writer.observe({ ...call, at: "t1" });
+  writer.observe({ ...call, initial: false, at: "t2", status: "completed" });
+  writer.observe({
+    ...call,
+    initial: false,
+    at: "t3",
+    title: "bun test",
+    titled: true,
+  });
+  await writer.close("completed");
+  const [turn] = (await snapshot()).turns;
+  expect(turn.events).toMatchObject([
+    { title: "bun test", status: "completed", finishedAt: "t2" },
+  ]);
+});
+
+test("early buffering keeps title refinements of admitted calls only", async () => {
+  const early = new EarlyBuffer();
+  const call = { ...initial("s1"), kind: "execute" as const, title: "Bash" };
+  const refine = (title: string, status?: "in_progress") => ({
+    ...call,
+    initial: false,
+    title,
+    titled: true,
+    status,
+  });
+  early.push("s", call);
+  // A refinement of a call the buffer never admitted stays out.
+  early.push("s", { ...refine("unknown"), toolCallId: "other" });
+  // An untitled update repeats the fallback and adds nothing.
+  early.push("s", { ...call, initial: false });
+  // Refinements between two status changes share one item.
+  for (let i = 0; i < 1000; i++) early.push("s", refine(`bun test ${i}`));
+  early.push("s", refine("bun test 999"));
+  expect(early.length).toBe(2);
+  early.push("s", refine("bun test 999", "in_progress"));
+  early.push("s", refine("bun test --watch"));
+  expect(early.length).toBe(4);
+  const session = await startSession("claude", home, null);
+  const writer = await openTurnJournal(session.id);
+  writer.start("p");
+  early.flush("s", writer.observe, writer.omit, writer.rememberOmission);
+  await writer.close("completed");
+  const [turn] = (await snapshot()).turns;
+  expect(turn.events).toMatchObject([
+    { toolCallId: "s1", title: "bun test --watch", status: "in_progress" },
+  ]);
+});
+
+test("early buffering coalesces only consecutive title refinements", async () => {
+  const early = new EarlyBuffer();
+  const call = (toolCallId: string) => ({
+    ...initial(toolCallId),
+    kind: "execute" as const,
+    title: "Bash",
+  });
+  const refine = (toolCallId: string, title: string) => ({
+    ...call(toolCallId),
+    initial: false,
+    title,
+    titled: true,
+  });
+  const text = (value: string): Observation => ({
+    type: "text",
+    at: "now",
+    text: value,
+    messageKey: "m",
+  });
+  early.push("s", call("a"));
+  early.push("s", call("b"));
+  early.push("s", refine("a", "one"));
+  early.push("s", text("alpha"));
+  early.push("s", refine("a", "two"));
+  early.push("s", { ...call("b"), initial: false, status: "completed" });
+  early.push("s", refine("a", "three"));
+  early.push("s", text("beta"));
+  // A run of refinements keeps one entry per call.
+  for (let i = 0; i < 10000; i++) {
+    early.push("s", refine("a", `a${i}`));
+    early.push("s", refine("b", `b${i}`));
+  }
+  expect(early.length).toBe(10);
+  early.push("s", { ...call("a"), initial: false, status: "completed" });
+  const session = await startSession("claude", home, null);
+  const writer = await openTurnJournal(session.id);
+  writer.start("p");
+  early.flush("s", writer.observe, writer.omit, writer.rememberOmission);
+  await writer.close("completed");
+  const lines = (
+    await readFile(join(home, "turns", `${session.id}.ndjson`), "utf8")
+  )
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .filter((entry) => entry.type === "tool" || entry.type === "text")
+    .map((entry) =>
+      entry.type === "text"
+        ? entry.text
+        : `${entry.toolCallId}:${entry.title}:${entry.status}`,
+    );
+  expect(lines).toEqual([
+    "a:Bash:pending",
+    "b:Bash:pending",
+    "a:one:pending",
+    "alpha",
+    "a:two:pending",
+    "b:Bash:completed",
+    "a:three:pending",
+    "beta",
+    "a:a9999:pending",
+    "b:b9999:completed",
+    "a:a9999:completed",
+  ]);
+  const [turn] = (await snapshot()).turns;
+  expect(
+    turn.events?.filter((event) => event.type === "text").map((e) => e.text),
+  ).toEqual(["alpha", "beta"]);
+});
+
+test("the journal reports the latest kind of each call the turn admitted", async () => {
+  const session = await startSession("claude", home, null);
+  const writer = await openTurnJournal(session.id);
+  writer.start("p");
+  writer.observe({ ...initial("s1"), kind: "execute" });
+  expect(writer.toolKind("s1")).toBe("execute");
+  // A kind change without a status or title change writes nothing.
+  expect(
+    writer.observe({ ...initial("s1"), initial: false, kind: "read" }),
+  ).toBeUndefined();
+  expect(writer.toolKind("s1")).toBe("read");
+  writer.rememberKind("s1", "edit");
+  writer.rememberKind("s2", "edit");
+  expect(writer.toolKind("s1")).toBe("edit");
+  expect(writer.toolKind("s2")).toBeUndefined();
+  writer.observe({ ...initial("s2"), initial: false, kind: "edit" });
+  expect(writer.toolKind("s2")).toBeUndefined();
+  writer.end("completed");
+  writer.start("next");
+  expect(writer.toolKind("s1")).toBeUndefined();
+  await writer.close("completed");
+});
+
+test("early buffering replays interleaved title refinements in update order", async () => {
+  const early = new EarlyBuffer();
+  const call = (toolCallId: string) => ({
+    ...initial(toolCallId),
+    kind: "execute" as const,
+    title: "Bash",
+  });
+  const refine = (toolCallId: string, title: string) => ({
+    ...call(toolCallId),
+    initial: false,
+    title,
+    titled: true,
+  });
+  early.push("s", call("a"));
+  early.push("s", call("b"));
+  early.push("s", refine("a", "A1"));
+  early.push("s", refine("b", "B1"));
+  early.push("s", refine("a", "A2"));
+  expect(early.length).toBe(4);
+  // A kind change without a title or status change is kept for the journal.
+  early.push("s", { ...call("b"), initial: false, kind: "read" });
+  expect(early.toolKind("b")).toBe("read");
+  expect(early.length).toBe(4);
+  const session = await startSession("claude", home, null);
+  const writer = await openTurnJournal(session.id);
+  writer.start("p");
+  early.flush(
+    "s",
+    writer.observe,
+    writer.omit,
+    writer.rememberOmission,
+    writer.rememberKind,
+  );
+  expect(writer.toolKind("a")).toBe("execute");
+  expect(writer.toolKind("b")).toBe("read");
+  await writer.close("completed");
+  const lines = (
+    await readFile(join(home, "turns", `${session.id}.ndjson`), "utf8")
+  )
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .filter((entry) => entry.type === "tool")
+    .map((entry) => `${entry.toolCallId}:${entry.title}`);
+  expect(lines).toEqual(["a:Bash", "b:Bash", "b:B1", "a:A2"]);
+});
