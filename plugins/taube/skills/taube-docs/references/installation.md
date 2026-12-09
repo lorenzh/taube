@@ -60,7 +60,7 @@ Add the `export PATH` line to your shell startup file to use Taube in future ses
 
 ## Install on a remote host
 
-To run jobs on another machine over SSH, install the CLI there as well, version 0.7.0 or later. Sign in to the target agents on that machine. `--host auto` picks a host only when its cached adapter status is `authenticated: true`. Until a check, `taube hosts --json` shows `authenticated: null`. Run `taube auth check TARGET` on that machine. Only an `authenticated` or `not_required` result sets the flag. If the check returns `unknown` (`authenticated: null`), finish one successful dispatch with `--host NAME` first; a completed turn sets the flag. By default Taube runs `taube` on the remote host, so put it on the `PATH` of a non-interactive SSH login or set the host's `command`. See [Remote hosts](cli.md#remote-hosts).
+To run jobs on another machine over SSH, install the CLI there as well, version 0.7.0 or later. Sign in to the target agents on that machine. `--host auto` picks a host only when its cached adapter status is `authenticated: true`. Until a check, `taube hosts --json` shows `authenticated: null`. Run `taube auth check TARGET` on that machine. Only an `authenticated` or `not_required` result sets the flag. If the check returns `unknown` (`authenticated: null`), finish one successful dispatch with `--host NAME` first; a completed turn sets the flag. By default Taube runs `taube` on the remote host, so put it on the `PATH` of a non-interactive SSH login or set the host's `command`. See [Remote hosts](remote-hosts.md).
 
 ## Install your host plugin
 
@@ -84,7 +84,7 @@ claude plugin install taube@taube-plugins
 
 Start a new Claude Code session and run `/taube:taube-dispatch`, `/taube:taube-collect`, `/taube:taube-docs`, `/taube:taube-orchestrating`, or `/taube:taube-cross-family-review`.
 
-The Claude Code plugin also adds `/taube-permissions SESSION_ID` for reviewing a delegated permission request. See [Answer a live permission request](cli.md#answer-a-live-permission-request).
+The Claude Code plugin also adds `/taube-permissions SESSION_ID` for reviewing a delegated permission request. See [Answer a live permission request](permissions.md#answer-a-live-permission-request).
 
 ### Grok Build
 

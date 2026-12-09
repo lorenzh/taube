@@ -9,7 +9,7 @@ taube sessions resume --dispatcher review --request-id first-check --prompt-file
 
 With no prompt flag, Taube reads the instruction from stdin.
 
-To change the instruction of a run that is still working, use [`sessions send --interrupt`](cli.md#interrupt-the-running-turn) instead. It keeps the run and its context.
+To change the instruction of a run that is still working, use [`sessions send --interrupt`](follow-ups.md#interrupt-the-running-turn) instead. It keeps the run and its context.
 
 ## Continue a failed or interrupted run
 
@@ -23,7 +23,7 @@ taube sessions continue "$session_id" --prompt-file recovery.txt
 
 On Linux, Taube recognizes a previous boot using the host identifier recorded when a run starts. For older records it checks the local system journal. If the origin cannot be verified, the run keeps its recorded status.
 
-A [forced stop after an interrupt](cli.md#interrupt-the-running-turn) ends the run `interrupted` and prints this command as `next`.
+A [forced stop after an interrupt](follow-ups.md#interrupt-the-running-turn) ends the run `interrupted` and prints this command as `next`.
 
 At a terminal, the command immediately asks the agent to check partial work and finish the original task. Empty or whitespace-only stdin selects the same default. To supply your own instruction, use `--prompt TEXT`, `--prompt-file FILE`, or pipe text to the command. An explicit prompt or file must contain nonblank text.
 
@@ -31,7 +31,7 @@ At a terminal, the command immediately asks the agent to check partial work and 
 
 Both commands use the current dispatcher by default. Use `--mine` for that scope or `--dispatcher ID` to select one explicitly. The original working directory must still exist. Restore it first if a reboot removed it.
 
-For a run on a [remote host](cli.md#remote-hosts), add the `--host NAME` from its receipt. The remote host owns the record and loads the session.
+For a run on a [remote host](remote-hosts.md), add the `--host NAME` from its receipt. The remote host owns the record and loads the session.
 
 The new record captures the caller and process directory of the follow-up. Read its `caller` and `dispatcherCwd` fields with `taube sessions list`.
 

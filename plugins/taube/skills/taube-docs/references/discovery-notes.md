@@ -35,7 +35,7 @@ When the adapter advertises native modes, `modeIds` lists their IDs. Discovery d
 
 For example, if you have OpenCode installed, run `taube surfaces opencode --models` to see which models it reports.
 
-To list the targets of a configured [remote host](cli.md#remote-hosts), run `taube surfaces --host NAME`. `taube hosts --json` shows which hosts are reachable and which adapters on them are signed in.
+To list the targets of a configured [remote host](remote-hosts.md), run `taube surfaces --host NAME`. `taube hosts --json` shows which hosts are reachable and which adapters on them are signed in.
 
 ## Registry and installation
 

@@ -2255,7 +2255,7 @@ test("group permission requests identify the deciding channel", async () => {
 test("group guides describe target selection and explicit loser disposal", async () => {
   for (const guide of [
     "taube-dispatch/SKILL.md",
-    "taube-docs/references/cli.md",
+    "taube-docs/references/parallel-jobs.md",
   ]) {
     const text = await readFile(
       join(root, "plugins/taube/skills", guide),
