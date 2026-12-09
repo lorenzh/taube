@@ -1247,6 +1247,8 @@ async function runAdapter(
     if (sessionId === undefined) return;
     const { toolKind = "other", toolTitle } = summarize(update);
     const name = toolName(update) ?? undefined;
+    const fallback = name ?? toolTitle ?? toolKind;
+    const { title } = journalSubject(update, toolKind, fallback);
     observe(sessionId, {
       type: "tool",
       at: new Date().toISOString(),
@@ -1254,8 +1256,8 @@ async function runAdapter(
       toolCallId: update.toolCallId,
       kind: toolKind,
       status: update.status,
-      title: journalSubject(update, toolKind, name ?? toolTitle ?? toolKind)
-        .title,
+      title,
+      titled: title !== fallback,
       toolName: name,
     });
   }

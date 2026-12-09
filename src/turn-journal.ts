@@ -10,7 +10,7 @@ import type {
 import { taubeHome } from "./home.ts";
 
 import { UsageModels } from "./reported-model.ts";
-import { rememberOmission, toolChange } from "./tool-scope.ts";
+import { rememberOmission, toolChange, toolRetitle } from "./tool-scope.ts";
 import type { Observation } from "./turn-events.ts";
 
 type Status = "completed" | "failed" | "interrupted";
@@ -270,9 +270,11 @@ export async function openTurnJournal(id: string) {
           firstOutput: event.type === "text",
         };
       const previous = calls.get(event.toolCallId);
-      const status = toolChange(event, previous?.status, calls.size, omitted);
-      if (status === undefined) return;
-      if (status === "omitted") return { write: omit(1), firstOutput: false };
+      const change = toolChange(event, previous?.status, calls.size, omitted);
+      const title = toolRetitle(event, previous?.title);
+      if (change === undefined && title === undefined) return;
+      if (change === "omitted") return { write: omit(1), firstOutput: false };
+      const status = change ?? previous?.status ?? "pending";
       const tool: ToolEvent = {
         ...(previous ?? {
           type: "tool",
@@ -282,6 +284,7 @@ export async function openTurnJournal(id: string) {
           toolName: event.toolName,
           startedAt: event.at,
         }),
+        ...(title === undefined ? {} : { title }),
         status,
         finishedAt:
           status === "completed" || status === "failed" ? event.at : null,

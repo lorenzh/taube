@@ -471,3 +471,30 @@ test("100000 invalid initials use one buffer marker and one bounded-batch queue 
     writes.mockRestore();
   }
 });
+
+test("a later update refines the title of a streamed tool call", async () => {
+  const session = await startSession("claude", home, null);
+  const writer = await openTurnJournal(session.id);
+  writer.start("prompt");
+  const first = {
+    ...initial("s1"),
+    kind: "execute" as const,
+    toolName: "Bash",
+    title: "Bash",
+    status: "pending" as const,
+  };
+  writer.observe(first);
+  writer.observe({
+    ...first,
+    initial: false,
+    title: "bun test",
+    titled: true,
+    status: "pending",
+  });
+  writer.observe({ ...first, initial: false, status: "completed" });
+  await writer.close("completed");
+  const [turn] = (await snapshot()).turns;
+  expect(turn.events).toMatchObject([
+    { toolCallId: "s1", title: "bun test", status: "completed" },
+  ]);
+});

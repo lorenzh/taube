@@ -26,3 +26,13 @@ export function toolChange(
   const status = event.status ?? previous ?? "pending";
   if (status !== previous) return status;
 }
+
+// A streaming adapter sends the command or path after the first event.
+export function toolRetitle(
+  event: Extract<Observation, { type: "tool" }>,
+  previous: string | undefined,
+) {
+  return previous !== undefined && event.titled && event.title !== previous
+    ? event.title
+    : undefined;
+}
