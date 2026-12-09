@@ -508,7 +508,7 @@ test("journal command redaction respects quoted and array arguments and never us
         kind,
         "Fallback",
       ),
-    ).toEqual({ title: "Fallback", description: "Fallback" });
+    ).toEqual({ title: "Fallback", titled: false, description: "Fallback" });
   const path = journalSubject(
     {
       toolCallId: "id",
@@ -520,8 +520,29 @@ test("journal command redaction respects quoted and array arguments and never us
   );
   expect(path).toEqual({
     title: "first\\u{a}file",
+    titled: true,
     description: "Paths: first\\u{a}file, second",
   });
+});
+
+test("journal subject reports whether a command or path supplied the title", () => {
+  // A command can equal the tool name and still name the call.
+  expect(
+    journalSubject(
+      { toolCallId: "id", rawInput: { command: "Bash" } },
+      "execute",
+      "Bash",
+    ),
+  ).toMatchObject({ title: "Bash", titled: true });
+  // A bounded long fallback differs from the raw fallback but names no input.
+  const name = `T${"x".repeat(126)}`;
+  const long = journalSubject(
+    { toolCallId: "id", rawInput: {} },
+    "execute",
+    name,
+  );
+  expect(long.title).not.toBe(name);
+  expect(long.titled).toBe(false);
 });
 
 test("permissionRequest omits missing and non-string tool-call ids", () => {

@@ -615,6 +615,52 @@ test.each([true, false])(
   },
 );
 
+// The Claude adapter streams a Bash call: its first event has no input, and
+// each refinement resends only what changed, so it omits the kind and title.
+const streamedBash = [
+  {
+    sessionUpdate: "tool_call",
+    toolCallId: "bash",
+    kind: "execute",
+    title: "Bash",
+    status: "pending",
+    rawInput: {},
+    _meta: { claudeCode: { toolName: "Bash" } },
+  },
+  {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "bash",
+    rawInput: { command: "bun test" },
+  },
+  {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "bash",
+    status: "completed",
+  },
+];
+
+test.each(["turn", "early"])(
+  "a streamed %s tool call takes its command from a sparse refinement",
+  async (phase) => {
+    await writeFile(
+      join(home, "updates.json"),
+      JSON.stringify({ [phase]: streamedBash }),
+    );
+    const [code, , err] = await dispatch("updates", "json", barrierPeer);
+    expect(code, err).toBe(0);
+    expect((await snapshot()).turns[0].events).toMatchObject([
+      {
+        type: "tool",
+        toolCallId: "bash",
+        kind: "execute",
+        toolName: "Bash",
+        title: "bun test",
+        status: "completed",
+      },
+    ]);
+  },
+);
+
 const testAllowance = "execute:node --test*";
 async function requestAllowance(
   scenario: object,

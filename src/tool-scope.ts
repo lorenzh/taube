@@ -36,3 +36,13 @@ export function toolRetitle(
     ? event.title
     : undefined;
 }
+
+// A title-only refinement keeps the time the status last changed.
+export function finishedAt(
+  change: ToolEvent["status"] | undefined,
+  previous: ToolEvent | undefined,
+  at: string,
+) {
+  if (change === undefined) return previous?.finishedAt ?? null;
+  return change === "completed" || change === "failed" ? at : null;
+}

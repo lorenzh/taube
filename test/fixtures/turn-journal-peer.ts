@@ -55,6 +55,14 @@ function tool(toolCallId: string) {
     },
   });
 }
+// Raw adapter updates: `early` after session/new, `turn` in a prompt.
+const scripted = existsSync("updates.json")
+  ? await Bun.file("updates.json").json()
+  : {};
+function sendUpdates(updates: object[] = []) {
+  for (const update of updates)
+    send({ method: "session/update", params: { sessionId, update } });
+}
 let turns = 0;
 let permissionPrompt: number | undefined;
 for await (const line of createInterface({ input: process.stdin })) {
@@ -103,6 +111,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         ...(limits && { configOptions: modelOptions("default") }),
       },
     });
+    sendUpdates(scripted.early);
     if (existsSync("early-events")) {
       chunk("agent_message_chunk", "before", sessionId, { messageId: "one" });
       for (const peer of ["foreign", sessionId])
@@ -147,6 +156,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue;
     }
     const prompt = params.prompt[0].text;
+    if (prompt === "updates") {
+      sendUpdates(scripted.turn);
+      send({ id, result: { stopReason: "end_turn" } });
+      continue;
+    }
     if (prompt === "allowance" || prompt === "open tools") {
       permissionPrompt = id;
       const scenario = await Bun.file("allowance.json").json();

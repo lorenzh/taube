@@ -10,7 +10,12 @@ import type {
 import { taubeHome } from "./home.ts";
 
 import { UsageModels } from "./reported-model.ts";
-import { rememberOmission, toolChange, toolRetitle } from "./tool-scope.ts";
+import {
+  finishedAt,
+  rememberOmission,
+  toolChange,
+  toolRetitle,
+} from "./tool-scope.ts";
 import type { Observation } from "./turn-events.ts";
 
 type Status = "completed" | "failed" | "interrupted";
@@ -286,8 +291,7 @@ export async function openTurnJournal(id: string) {
         }),
         ...(title === undefined ? {} : { title }),
         status,
-        finishedAt:
-          status === "completed" || status === "failed" ? event.at : null,
+        finishedAt: finishedAt(change, previous, event.at),
       };
       calls.set(tool.toolCallId, tool);
       return {
