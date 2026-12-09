@@ -35,6 +35,7 @@ import {
   compactSession,
   defaultInterruptTimeoutMs,
   FollowUpNotAccepted,
+  FollowUpReceiptUnknown,
   type InterruptActor,
   type InterruptReply,
   InterruptUnsupported,
@@ -110,6 +111,7 @@ export function printPreflightFailure(error: unknown, errorCode?: string) {
   console.log(
     JSON.stringify({
       sessionId: null,
+      promptDelivered: error instanceof FollowUpReceiptUnknown ? null : false,
       resultFile: null,
       resultFileSource: null,
       reportedModelSource: "unavailable",

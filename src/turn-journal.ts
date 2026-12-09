@@ -23,12 +23,19 @@ const textFlushMs = 20;
 const highWaterMark = 64 * 1024;
 type Entry =
   | (Exclude<TurnEvent, { type: "text" }> & { number: number; at: string })
+  | {
+      type: "delivery";
+      requestId?: string;
+      messageId?: string;
+      promptDelivered: boolean | null;
+    }
   | { type: "omitted"; number: number; count: number }
   | {
       type: "queued" | "sending" | "discarded";
       messageId: string;
       prompt?: string;
       queuedAt?: string;
+      promptDelivered?: false;
       reason?: DiscardReason;
     }
   | {
@@ -70,7 +77,14 @@ async function writeBatch(file: JournalFile, batch: Entry[]) {
     }
   }
   if (lines) await file.appendFile(lines);
-  if (batch.some((item) => item.type === "queued" || item.type === "sending"))
+  if (
+    batch.some(
+      (item) =>
+        item.type === "queued" ||
+        item.type === "sending" ||
+        item.type === "delivery",
+    )
+  )
     await file.sync();
 }
 
@@ -93,7 +107,7 @@ async function writeOmitted(
   return lines + line.repeat(remaining);
 }
 
-export async function openTurnJournal(id: string) {
+export async function openTurnJournal(id: string, requestId?: string) {
   if (
     !/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(
       id,
@@ -204,13 +218,28 @@ export async function openTurnJournal(id: string) {
     get backpressure() {
       return queuedChars >= highWaterMark ? pending : undefined;
     },
+    delivery(value: boolean | null, messageId?: string) {
+      if (closed) throw new Error("Turn journal is already closed.");
+      return enqueue({
+        type: "delivery",
+        requestId: messageId === undefined ? requestId : undefined,
+        messageId,
+        promptDelivered: value,
+      });
+    },
     queue(
       messageId: string,
       prompt?: string,
       queuedAt = new Date().toISOString(),
     ) {
       if (closed) throw new Error("Turn journal is already closed.");
-      return enqueue({ type: "queued", messageId, prompt, queuedAt });
+      return enqueue({
+        type: "queued",
+        messageId,
+        prompt,
+        queuedAt,
+        promptDelivered: false,
+      });
     },
     sending(messageId: string) {
       if (closed) throw new Error("Turn journal is already closed.");

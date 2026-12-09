@@ -53,6 +53,10 @@ Review the recent changes for bugs. Return findings with file names and line num
 BRIEF
 ```
 
+Terminal dispatch JSON and the session record report `promptDelivered` for the opening prompt of that attempt. A resumed dispatch starts a fresh attempt. `false` means the prompt did not reach the adapter. `true` means Taube wrote the ACP request successfully or received its matching reply. `null` means delivery is unknown. Only `false` establishes that retrying cannot repeat work from that prompt.
+
+Taube records the unknown state before writing to the adapter, so a killed dispatch can leave `null` even with no visible output. Read a follow-up or replacement's own `promptDelivered` in `sessions turns` using its message ID. A queue receipt only identifies the queued message. Older records without delivery evidence mean unknown.
+
 ## Configure dispatch defaults
 
 Set a default model, effort, mode, permission mode, allowances and output globally or per target in `config.json` or with `taube config`. See [Configuration](configuration.md#configure-dispatch-defaults).

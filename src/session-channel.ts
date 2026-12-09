@@ -331,6 +331,8 @@ export async function openSessionChannel(
   };
 }
 
+export class FollowUpReceiptUnknown extends Error {}
+
 // These failures prove that the follow-up never entered the receiver's queue.
 export class FollowUpNotAccepted extends Error {}
 
@@ -494,12 +496,12 @@ async function sendFollowUp(id: string, request: FollowUp | { type: "stop" }) {
       reject(
         !connected && error.code === "ECONNREFUSED"
           ? new SessionChannelUnreachable(closedMessage)
-          : new Error(unknownDelivery),
+          : new FollowUpReceiptUnknown(unknownDelivery),
       );
     });
     socket.once("close", () => {
       clearTimeout(deadline);
-      reject(new Error(unknownDelivery));
+      reject(new FollowUpReceiptUnknown(unknownDelivery));
     });
   });
 }

@@ -149,6 +149,7 @@ test.each(["completed", "running", "queued"] as const)(
   async (status) => {
     const finishedAt = "2026-01-01T00:00:01.000Z";
     const session: SessionRecord = {
+      promptDelivered: null,
       id: crypto.randomUUID(),
       acpSessionId: "fixture",
       target: "codex",
@@ -201,6 +202,7 @@ test.each(["completed", "running", "queued"] as const)(
 
 test("continuous watch emits metadata-only changes including the ACP session ID", async () => {
   const session = {
+    promptDelivered: null,
     id: crypto.randomUUID(),
     acpSessionId: null,
     target: "codex",
@@ -530,19 +532,20 @@ test.each([
 });
 test("list and watch preserve default and explicit JSON bytes", async () => {
   await saveRecord(saved);
+  const projected = { ...saved, promptDelivered: null };
   for (const flags of [[], ["--output", "json"]]) {
     const commands = [
       {
         args: ["sessions"],
-        expected: JSON.stringify({ sessions: [saved] }, null, 2),
+        expected: JSON.stringify({ sessions: [projected] }, null, 2),
       },
       {
         args: [...watch, "--id", saved.id],
-        expected: JSON.stringify({ type: "snapshot", sessions: [saved] }),
+        expected: JSON.stringify({ type: "snapshot", sessions: [projected] }),
       },
       {
         args: [...watch, "--id", saved.id, "--once"],
-        expected: JSON.stringify({ type: "status", session: saved }),
+        expected: JSON.stringify({ type: "status", session: projected }),
       },
     ];
     for (const { args, expected } of commands) {

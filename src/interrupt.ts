@@ -125,14 +125,19 @@ export class InterruptControl {
     reservation.resolve(reply);
   }
 
-  // Enqueues the replacement message as queued and sent. The caller enqueues
-  // its turn start next, so the entries share one flush.
-  handoff(reservation: Reservation, journal: TurnJournal) {
-    void journal.queue(
+  // Give the replacement its own delivery identity before transmission.
+  queueReplacement(reservation: Reservation, journal: TurnJournal) {
+    if (reservation.journaled !== "none") return;
+    reservation.journaled = "queued";
+    return journal.queue(
       reservation.messageId,
       reservation.request.text,
       reservation.at,
     );
+  }
+
+  handoff(reservation: Reservation, journal: TurnJournal) {
+    void this.queueReplacement(reservation, journal);
     reservation.journaled = "sending";
     return journal.sending(reservation.messageId);
   }

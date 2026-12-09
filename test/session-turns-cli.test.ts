@@ -129,6 +129,7 @@ test("scoped snapshots preserve full text, UTF-8, turn order and terminal outcom
         number: 1,
         firstOutputAt: null,
         omittedEvents: 0,
+        promptDelivered: null,
         prompt,
         response: `${response}end `,
         startedAt: start(1, "").startedAt,
@@ -140,6 +141,7 @@ test("scoped snapshots preserve full text, UTF-8, turn order and terminal outcom
         number: 2,
         firstOutputAt: null,
         omittedEvents: 0,
+        promptDelivered: null,
         prompt: "next\n",
         response: "partial",
         startedAt: start(2, "").startedAt,
@@ -162,7 +164,8 @@ test("scoped snapshots preserve full text, UTF-8, turn order and terminal outcom
   ]) {
     const result = await once(args);
     expect(result.status).toEqual(ok);
-    expect(result.out).not.toContain("prompt");
+    expect(result.out).not.toContain('"prompt"');
+    expect(result.out).not.toContain("🚲");
     expect(result.out).not.toContain("response");
     expect(result.out).not.toContain("🌱");
   }
@@ -379,8 +382,18 @@ test("owner death between transmission and confirmation has an unknown delivery 
   const result = await once(["turns", id]);
   expect(result.status).toEqual(ok);
   expect(JSON.parse(result.out).messages).toEqual([
-    { messageId: inFlight, status: "unknown", turnNumber: null },
-    { messageId: waiting, status: "discarded", turnNumber: null },
+    {
+      messageId: inFlight,
+      promptDelivered: null,
+      status: "unknown",
+      turnNumber: null,
+    },
+    {
+      messageId: waiting,
+      promptDelivered: null,
+      status: "discarded",
+      turnNumber: null,
+    },
   ]);
 });
 
@@ -544,8 +557,13 @@ test("watch notices owner death with no journal or status write", async () => {
     const messageId = randomUUID();
     await appendFile(journal(id), ndjson({ type: "queued", messageId }));
     expect((await next()).messages).toEqual([
-      { messageId: inflight, status: "queued", turnNumber: null },
-      { messageId, status: "queued", turnNumber: null },
+      {
+        messageId: inflight,
+        promptDelivered: null,
+        status: "queued",
+        turnNumber: null,
+      },
+      { messageId, promptDelivered: null, status: "queued", turnNumber: null },
     ]);
     expect((await replay.next()).message.messageId).toBe(messageId);
     await writeFile(join(home, "sessions", "unrelated.json"), "{");
@@ -553,8 +571,18 @@ test("watch notices owner death with no journal or status write", async () => {
     await owner.exited;
     const terminal = await next();
     expect(terminal.messages).toEqual([
-      { messageId: inflight, status: "unknown", turnNumber: null },
-      { messageId, status: "discarded", turnNumber: null },
+      {
+        messageId: inflight,
+        promptDelivered: null,
+        status: "unknown",
+        turnNumber: null,
+      },
+      {
+        messageId,
+        promptDelivered: null,
+        status: "discarded",
+        turnNumber: null,
+      },
     ]);
     expect(terminal.turns).toEqual([
       expect.objectContaining({

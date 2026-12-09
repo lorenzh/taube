@@ -476,6 +476,7 @@ test("a detached follow-up uses the model and effort reported by the first turn"
       {
         messageId,
         prompt: "Reply OK",
+        promptDelivered: true,
         queuedAt: expect.any(String),
         status: "delivered",
         turnNumber: 2,

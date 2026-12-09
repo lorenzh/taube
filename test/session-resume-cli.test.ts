@@ -252,7 +252,11 @@ test("dispatch reports the adapter stderr tail on initialization failure", async
     { TAUBE_DEBUG: undefined },
   ).result;
   expect(code).toBe(23);
-  expect(JSON.parse(out)).toMatchObject({ status: "failed", exitCode: 23 });
+  expect(JSON.parse(out)).toMatchObject({
+    status: "failed",
+    exitCode: 23,
+    promptDelivered: false,
+  });
   expect(err).toContain(
     "Cannot read adapter configuration: missing config.toml",
   );
@@ -322,7 +326,8 @@ test("setup text keeps its session, order and keys across new and load, excludin
     const rows = (await journal(run.sessionId))
       .trimEnd()
       .split("\n")
-      .map((line) => JSON.parse(line));
+      .map((line) => JSON.parse(line))
+      .filter((row) => row.type !== "delivery");
     expect(rows[0].type).toBe("start");
     expect(rows.slice(1, -1).map((row) => [row.messageKey, row.text])).toEqual([
       ["id:opened", "opened"],
@@ -617,6 +622,10 @@ test.skipIf(process.platform === "win32")(
     expect(
       JSON.parse(await record(killed)).session.selection.confirmedAt,
     ).toBeUndefined();
+    expect(source.promptDelivered).toBe(true);
+    expect(JSON.parse(await record(killed)).session.promptDelivered).toBe(
+      false,
+    );
     // The killed process could not finalize its record.
     expect(JSON.parse(await record(killed)).session).toMatchObject({
       status: "running",
@@ -1196,6 +1205,10 @@ test.each(["resume", "continue"])(
       .split("\n")
       .map((line) => JSON.parse(line));
     expect(entries).toMatchObject([
+      ...[false, null, true].map((promptDelivered) => ({
+        type: "delivery",
+        promptDelivered,
+      })),
       { type: "start", number: 1, prompt },
       { type: "text", text: prompt },
       { type: "end", status: "completed" },
@@ -1236,7 +1249,11 @@ test.each(["unsupported", "missing", "method-missing"])(
           ? { code: "load_unsupported", acpErrorCode: -32601 }
           : undefined,
     );
-    expect(await journal(failed.sessionId)).toBe("");
+    expect(JSON.parse(await journal(failed.sessionId))).toMatchObject({
+      type: "delivery",
+      promptDelivered: false,
+    });
+    expect(failed.promptDelivered).toBe(false);
     expect((await trace()).slice(3).map((e) => e.method)).toEqual(
       mode === "unsupported" ? ["initialize"] : ["initialize", "session/load"],
     );
@@ -1949,6 +1966,8 @@ test.each(["refused", "unknown"])(
         "--session",
         sessionId,
         "--detach",
+        "--output",
+        "json",
         "--prompt",
         "second",
       ]).result;
@@ -1956,6 +1975,7 @@ test.each(["refused", "unknown"])(
       if (delivery === "unknown") {
         expect(reply.code).toBe(1);
         expect(reply.err).toContain("delivery is unknown");
+        expect(JSON.parse(reply.out).promptDelivered).toBeNull();
         expect(await readdir(join(state, "sessions"))).toHaveLength(1);
       } else {
         expect(reply.code, reply.err).toBe(0);

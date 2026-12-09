@@ -72,6 +72,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ id: permissionPrompt, result: { stopReason: "end_turn" } });
     continue;
   }
+  if (method === "initialize" && existsSync("exit-initialize"))
+    process.exit(23);
   if (method === "initialize")
     send({
       id,
