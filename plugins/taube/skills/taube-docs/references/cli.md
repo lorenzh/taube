@@ -504,6 +504,12 @@ When a turn or run ends, project any pending permission in its events as `outcom
 
 Open [Taube Monitor](https://github.com/lorenzh/taube-monitor) to follow local sessions and inspect their conversations in a terminal. The monitor can show jobs from one calling conversation. See [Read sessions by caller](#read-sessions-by-caller) for that scope.
 
+```sh
+npx @losoft/taube-monitor
+```
+
+Add `--demo` to try it with sample sessions. The monitor needs Bun 1.4.2 or later.
+
 ## Send a follow-up
 
 Use the Taube `id` from `taube sessions --status running`. The current dispatcher is the default scope. Use `--dispatcher ID` or `--all` for another scope.
