@@ -248,3 +248,35 @@ test("command patterns check resolved session and request directories", () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test.each(["completed", "failed"] as const)(
+  "a late update after %s describes only the journal event",
+  (status) => {
+    const tools = new PermissionTools(false, true);
+    tools.update(
+      "session",
+      { ...call, kind: "execute", name: "PowerShell" },
+      true,
+    );
+    tools.update("session", { ...call, status }, false);
+    const late = tools.update("session", { ...call, kind: "execute" }, false);
+    expect(late.summary.toolKind).toBe("execute");
+    const request = { ...call, rawInput: executeCall.rawInput };
+    expect(tools.denied("session", request).toolKind).toBeUndefined();
+    expect(allowance(tools, request)).toBeUndefined();
+
+    tools.update("session", { ...call, status }, false);
+    tools.update("session", { ...call, name: "PowerShell" }, false);
+    tools.update("session", { ...call, name: "Bash" }, true);
+    tools.update(
+      "session",
+      { ...call, kind: "execute", title: "Active" },
+      false,
+    );
+    expect(tools.denied("session", request)).toMatchObject({
+      toolKind: "execute",
+      toolName: "Bash",
+    });
+    expect(allowance(tools, request)).toBe("execute:*");
+  },
+);
