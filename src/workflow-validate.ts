@@ -372,19 +372,22 @@ export async function validateWorkflow(
   text: string,
   cwd: string,
   pairs: string[] = [],
+  requireInputs = false,
 ) {
   const v = new Validator(cwd);
   const result = v.result;
   let inputs: Fields = {};
+  let raw: Fields = {};
   try {
     const parsed = parseWorkflowJson(text);
     checkFormat(parsed, v.problem);
-    const raw = fields(parsed);
+    raw = fields(parsed);
     const limits = fields(raw.limits);
     for (const k of Object.keys(result.limits))
       if (Number.isInteger(limits[k])) result.limits[k] = Number(limits[k]);
     inputs = workflowInputs(fields(raw.inputs), pairs, result.problems);
     v.inputNames = new Set(Object.keys(fields(raw.inputs)));
+    if (requireInputs) checkRequiredInputs(v, inputs);
     v.define(fields(raw.define));
     const scope = {
       names: new Set(["inputs"]),
@@ -407,5 +410,16 @@ export async function validateWorkflow(
     else v.problem("", "json", `Supply valid workflow JSON. ${errorText(e)}`);
   }
   result.ok = !result.problems.length;
-  return { result, inputs, expressions: v.expressions };
+  return { result, inputs, raw, expressions: v.expressions };
+}
+
+function checkRequiredInputs(v: Validator, inputs: Fields) {
+  for (const name of v.inputNames) {
+    if (!Object.hasOwn(inputs, name))
+      v.problem(
+        `inputs.${name}`,
+        "required-input",
+        `Supply --input ${name}=VALUE.`,
+      );
+  }
 }

@@ -2,44 +2,123 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
+import { object } from "./workflow-format.ts";
+import { parseWorkflowJson } from "./workflow-json.ts";
+
 import { validateWorkflow, validationResult } from "./workflow-validate.ts";
-export async function workflowCommand(
-  command: string | undefined,
-  args: string[],
-  help: string,
-) {
-  let result = validationResult();
-  try {
-    if (command !== "validate")
-      throw Error("Use workflow validate FILE or workflow validate -.");
-    const { values, positionals } = parseArgs({
-      args,
+
+async function readStubs(stub: string | undefined, cwd: string) {
+  if (stub === undefined) return;
+  if (stub === "") return {};
+  const data = parseWorkflowJson(await readFile(resolve(cwd, stub), "utf8"));
+  if (!object(data)) throw Error("Supply a stub object keyed by step ID.");
+  return data;
+}
+function parseRunArgs(args: string[], run: boolean) {
+  // parseArgs has no optional string argument. Keep the workflow positional
+  // when --stub appears alone or immediately before its only file.
+  const normalized = args.map((arg, i) => {
+    if (!run || arg !== "--stub") return arg;
+    const next = args[i + 1];
+    if (!next || next.startsWith("-")) return "--stub=";
+    return arg;
+  });
+  const parse = (argv: string[]) =>
+    parseArgs({
+      args: argv,
       allowPositionals: true,
       options: {
         cwd: { type: "string" },
         input: { type: "string", multiple: true },
         help: { type: "boolean", short: "h" },
+        ...(run && {
+          stub: { type: "string" as const },
+          "accept-edits": { type: "boolean" as const },
+          "permission-mode": { type: "string" as const },
+        }),
       },
     });
+  const result = parse(normalized);
+  if (run && !result.positionals.length && normalized.includes("--stub"))
+    return parse(normalized.map((arg) => (arg === "--stub" ? "--stub=" : arg)));
+  return result;
+}
+export async function workflowCommand(
+  command: string | undefined,
+  args: string[],
+  help: string,
+) {
+  const run = command === "run";
+  let result = validationResult();
+  try {
+    if (!run && command !== "validate")
+      throw Error("Use workflow run or workflow validate.");
+    const { values, positionals } = parseRunArgs(args, run);
     if (values.help) {
       console.log(help);
       return 0;
     }
-    if (positionals.length !== 1)
-      throw Error("Supply one workflow file or - for stdin.");
-    const cwd = resolve(values.cwd ?? ".");
-    const source =
-      positionals[0] === "-"
-        ? await text(process.stdin)
-        : await readFile(resolve(cwd, positionals[0]), "utf8");
-    result = (await validateWorkflow(source, cwd, values.input)).result;
+    checkPermissionMode(values["permission-mode"]);
+    const { cwd, program } = await loadProgram(values, positionals, run);
+    result = program.result;
+    if (run && result.ok) {
+      const stub = await readStubs(
+        typeof values.stub === "string" ? values.stub : undefined,
+        cwd,
+      );
+      const { runWorkflow } = await import("./workflow-run.ts");
+      const outcome = await runWorkflow(program, {
+        cwd,
+        edits: !!values["accept-edits"],
+        stub,
+      });
+      console.log(JSON.stringify(outcome));
+      return outcome.status === "completed" ? 0 : 1;
+    }
   } catch (e) {
+    result.ok = false;
     result.problems.push({
       path: "",
       rule: "usage",
-      message: `Use workflow validate FILE or -. ${e instanceof Error ? e.message : String(e)}`,
+      message: e instanceof Error ? e.message : String(e),
     });
   }
-  console.log(JSON.stringify(result));
+  console.log(
+    JSON.stringify(
+      run
+        ? {
+            runId: null,
+            status: "invalid",
+            output: null,
+            problems: result.problems,
+          }
+        : result,
+    ),
+  );
   return result.ok ? 0 : 2;
+}
+
+function checkPermissionMode(mode: unknown) {
+  if (mode !== undefined && mode !== "deny")
+    throw Error(
+      "Workflow run requires deny permissions. Use --accept-edits to permit edit mode.",
+    );
+}
+
+async function loadProgram(
+  values: ReturnType<typeof parseRunArgs>["values"],
+  positionals: string[],
+  run: boolean,
+) {
+  if (positionals.length !== 1)
+    throw Error("Supply one workflow file or - for stdin.");
+  const cwd = resolve(values.cwd ?? ".");
+  const source =
+    positionals[0] === "-"
+      ? await text(process.stdin)
+      : await readFile(resolve(cwd, positionals[0]), "utf8");
+  return {
+    cwd,
+    program: await validateWorkflow(source, cwd, values.input, run),
+  };
 }

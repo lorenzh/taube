@@ -613,10 +613,16 @@ Configure SSH hosts under `hosts` in `config.json`, list them with `taube hosts`
 
 [Installation](installation.md) · [Getting started](getting-started.md) · [Concepts](concepts.md) · [Troubleshooting](troubleshooting.md)
 
-## Workflow validation
+## Workflows
 
 `taube workflow validate (FILE | -) [--input NAME=VALUE ...] [--cwd DIR]` checks a version-1 JSON workflow. Use `-` to read stdin. Relative file paths and launcher overrides use the selected working directory. Supply each input at most once. Validation also checks workflows with missing required inputs.
 
 The npm package ships `schemas/workflow-v1.json`. Write steps in execution order. Use JSONata variables such as `$inputs.issue` and `$review` to read declared inputs and earlier steps. A prompt accepts text or lines with `${expression}` placeholders. Write `$${` for a literal opening delimiter. Move placeholder comments and regular expressions containing quotes or braces into a transform.
 
 Validation prints one JSON document. Exit 0 indicates success. Exit 2 includes problems with a path, rule and suggested correction. The dispatch bound includes spreads, loop maxima, retries and schema corrections. A warning identifies a bound above the dispatch budget. Validation checks installed launchers offline. Read-only steps require an explicitly mapped launcher. Eligibility must be checked again at dispatch in its effective working directory.
+
+Run a validated workflow with `taube workflow run FILE [--input NAME=VALUE ...] [--cwd DIR] [--accept-edits] [--stub [FILE]]`. Use `-` for stdin. Run requires all declared inputs. A stub file maps step IDs to JSON values reused on every element and round. Without a file, stubs use a schema-matching value or fixed text. Stub runs perform zero dispatches.
+
+Run agent steps from a detected caller conversation. Agent steps use local installed launchers and clear configured tool allowances on every turn. By default they require a confirmed safe off mode. With `--accept-edits`, writable steps request the adapter’s edit mode. Codex workspace-write also permits sandboxed shell commands. A `readOnly` step requires safe off even when continuing an editing conversation. An unmapped launcher cannot confirm safe off.
+
+A schema step checks the final JSON value and requests corrections in the same conversation. A spread returns input-ordered `ok` and `errors` lists and requires all elements to succeed unless you set `minOk`. A loop returns `count`, `done`, and the final round’s values in `last`. Inspect the single JSON result for the run ID, status, output and dispatch totals.
