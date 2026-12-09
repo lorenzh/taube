@@ -179,6 +179,7 @@ export class PermissionTools {
       this.calls.delete(key);
       return tracked;
     }
+    if (!admitIdentity && !previous && !identity) return tracked;
     this.updateIdentity(key, call, summary, identity, admitIdentity);
     this.calls.delete(key);
     if (this.calls.size >= 128) {
