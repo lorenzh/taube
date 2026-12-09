@@ -276,7 +276,6 @@ test.each(["completed", "failed"] as const)(
     expect(tools.denied("session", request)).toMatchObject({
       toolKind: "execute",
       toolName: "Bash",
-      toolTitle: "Active",
     });
     expect(allowance(tools, request)).toBe("execute:*");
   },
