@@ -46,6 +46,7 @@ const ordinaryTargets = surfaceDefinitions.map(([id, profile], index) => {
     },
     registryVersion: entry.version,
     availability: "installed",
+    installedOnlyEligible: true,
     authenticated: false,
     checkedAt: null,
   };
@@ -250,6 +251,7 @@ test("surfaces reports the missing override command without its arguments", asyn
       {
         ...ordinaryTargets[0],
         launcher,
+        installedOnlyEligible: false,
         modelIds: null,
         modelError:
           "Could not start the adapter. Check the launcher and working directory.",
@@ -328,6 +330,7 @@ test("model discovery distinguishes empty advertisements, missing metadata and u
   expect(targets[2]).toEqual({
     ...grok,
     availability: "install-required",
+    installedOnlyEligible: false,
     launcher: { command: "grok", onPath: false, source: "unavailable" },
     modelIds: null,
     modelError: expect.stringMatching(/install.*grok/i),

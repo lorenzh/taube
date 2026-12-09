@@ -347,6 +347,15 @@ async function dispatchAdapter(
   { target, options, controller }: Dispatch,
   { originalCwd }: Placement,
 ) {
+  if (options.installedOnly) {
+    const { installedAdapter, installedTarget } = await import(
+      "./installed-target.ts"
+    );
+    const current = options.resume?.launcher
+      ? target
+      : await installedTarget(target.typedId ?? target.id, originalCwd);
+    return installedAdapter(current, originalCwd, options.resume?.launcher);
+  }
   const current =
     target.registryId && !options.resume
       ? await registration(target.registryId)
@@ -891,11 +900,19 @@ async function startAdapter(
   signal: AbortSignal,
   queue: Queue | undefined,
   fail: (error: unknown) => void,
+  target: Target,
+  installedOnly?: boolean,
 ) {
   let spawned: ReturnType<typeof launchAdapter> | undefined;
   try {
     await record.checkedWrite(async () => {
       await queue?.mark("starting");
+      if (installedOnly) {
+        const { recheckInstalledLauncher } = await import(
+          "./installed-target.ts"
+        );
+        await recheckInstalledLauncher(target, cwd, adapter.launcher);
+      }
       signal.throwIfAborted();
       spawned = launchAdapter(adapter, cwd, record, fail);
       const pid = spawned.child.pid;
@@ -912,8 +929,13 @@ async function startAdapter(
   return spawned;
 }
 
-function updateInBackground(target: Target, adapter: Adapter) {
+function updateInBackground(
+  target: Target,
+  adapter: Adapter,
+  installedOnly?: boolean,
+) {
   if (
+    installedOnly ||
     !target.registryId ||
     !["managed", "registry-install", "npx"].includes(adapter.source)
   )
@@ -1117,6 +1139,7 @@ async function runAdapter(
   followUps: FollowUpQueue,
   journal: TurnJournal,
   {
+    installedOnly,
     model: requestedModel,
     acceptEdits,
     mode,
@@ -1126,6 +1149,7 @@ async function runAdapter(
     interruptNote = true,
   }: Pick<
     DirectOptions,
+    | "installedOnly"
     | "acceptEdits"
     | "model"
     | "mode"
@@ -1151,8 +1175,10 @@ async function runAdapter(
     signal,
     queue,
     fail,
+    target,
+    installedOnly,
   );
-  updateInBackground(target, adapter);
+  updateInBackground(target, adapter, installedOnly);
   const adapterTransportErrors = new WeakSet<Error>();
   const failTransport = (error: Error) => {
     adapterTransportErrors.add(error);

@@ -157,7 +157,12 @@ export async function dispatchGroup(
       );
   const members = await Promise.all(
     claim.members.map(async (m) => {
-      const target = await findTarget(m.target, { required: true });
+      const target = options.installedOnly
+        ? await (await import("./installed-target.ts")).installedTarget(
+            m.target,
+            cwd,
+          )
+        : await findTarget(m.target, { required: true });
       if (!target) throw new Error(`Unknown target: ${m.target}`);
       const resolved = resolvedOptions(
         effectiveDefaults(defaults, target, {

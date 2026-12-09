@@ -2281,6 +2281,52 @@ test.each([
   },
 );
 
+test("installed-only resume uses the recorded Codex install for edit mode and clears inherited allowances", async () => {
+  await registerModePeer("codex-acp", "agent");
+  await configure("selection-edit-modes");
+  const source = await json([
+    "dispatch",
+    "codex",
+    "--installed-only",
+    "--accept-edits",
+    "--allow",
+    "edit",
+    "--output",
+    "json",
+    "--prompt",
+    "first",
+  ]);
+  expect(source.sessionMode.applied).toBe("workspace-write");
+  expect(source.dispatchDefaults.values.allow).toEqual(["edit"]);
+
+  // A fresh dispatch would now select the configured command.
+  await writeFile(
+    join(workspace, ".acpxrc.json"),
+    JSON.stringify({
+      agents: { codex: { argv: ["missing-custom-command"] } },
+    }),
+  );
+  const next = await json(
+    resume(
+      source.sessionId,
+      "--installed-only",
+      "--no-accept-edits",
+      "--no-allow",
+      "--prompt",
+      "second",
+    ),
+  );
+  expect(next.status).toBe("completed");
+  expect(next.sessionMode).toEqual({
+    requested: "read-only",
+    applied: "read-only",
+  });
+  expect(next.dispatchDefaults.values.allow).toEqual([]);
+  expect(JSON.parse(await record(next.sessionId)).session.launcher.source).toBe(
+    "registry-install",
+  );
+});
+
 test("Codex requires the mode config option and its returned confirmation on continue", async () => {
   await registerModePeer("codex-acp", "read-only");
   await configure("native-edit-modes");
