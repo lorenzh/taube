@@ -169,7 +169,7 @@ Checked in review:
 
 ## Documentation
 
-Edit the CLI, installation, discovery, and session follow-up guides in `plugins/taube/skills/taube-docs/references/`. The standalone installer copies that directory with the skill. `docs/cli.md`, `docs/discovery-notes.md`, `docs/installation.md` and `docs/resume.md` are symlinks to those guides. Development documents belong in this folder and are not shipped with the skill.
+Edit the CLI, installation, discovery, and session follow-up guides in `plugins/taube/skills/taube-docs/references/`. The standalone installer copies that directory with the skill. Each guide has a symlink of the same name in `docs/`; add one with every new guide. Development documents belong in this folder and are not shipped with the skill.
 
 ## Measuring CLI startup
 

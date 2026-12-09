@@ -32,7 +32,7 @@ Run `bun run build`, `bun run check` and `bun test` before proposing a change.
 - Name every new file of `src/` in `docs/development/architecture.md`; `test/architecture.test.ts` checks it.
 - Use each host's native plugin format.
 - Use the pinned ACP SDK for dispatch; a new dispatch opens a fresh session. A follow-up to a running session queues a turn on its existing runner.
-- Edit user guides in `plugins/taube/skills/taube-docs/references/`; `docs/cli.md`, `docs/discovery-notes.md`, `docs/installation.md` and `docs/resume.md` are symlinks to those guides. Development documents go in `docs/development/`.
+- Edit user guides in `plugins/taube/skills/taube-docs/references/`; each guide has a symlink of the same name in `docs/`. Development documents go in `docs/development/`.
 - Do not edit versions, plugin versions or `CHANGELOG.md`; the release workflow owns them.
 - Do not push to `release/next`; the release workflow owns it.
 - PR title: `type(scope)!: description`; scope optional; `!` only for breaking changes; it becomes the squash subject.

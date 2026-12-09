@@ -198,7 +198,7 @@ Taube streams the reply in your terminal. See the [CLI reference](plugins/taube/
 | [CLI reference](plugins/taube/skills/taube-docs/references/cli.md) | Commands, flags, output, and exit status |
 | [Troubleshooting](plugins/taube/skills/taube-docs/references/troubleshooting.md) | Common failures with message, cause, and remedy |
 
-For contributors: [Development](docs/development.md) covers local checks and plugin integration tests. [Releasing](docs/releasing.md) covers releases, merging and publishing.
+For contributors: [Development](docs/development/README.md) covers setup, testing and conventions. [Architecture](docs/development/architecture.md) describes the modules and data flows. [Releasing](docs/development/releasing.md) covers releases, merging and publishing.
 
 ## Project status
 
