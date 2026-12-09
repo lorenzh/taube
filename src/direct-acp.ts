@@ -33,6 +33,13 @@ import {
   journalSubject,
   permissionAction,
 } from "./caller-permissions.ts";
+import type {
+  DispatchFailure,
+  PermissionEvent,
+  ResultFileOutcome,
+  Selection,
+  Worktree,
+} from "./contract.ts";
 import {
   type DirectOptions,
   GenericAcpClient,
@@ -57,7 +64,6 @@ import {
   type Reservation,
 } from "./interrupt.ts";
 import {
-  type DispatchFailure,
   ModeError,
   PermissionTools,
   summarize,
@@ -68,7 +74,6 @@ import { readPrompt } from "./prompt.ts";
 import { agentInfoHasQuirk, targetTaubeFields } from "./registry-overlay.ts";
 import {
   noResultFile,
-  type ResultFileOutcome,
   resultFileFailure,
   writeResultFile,
 } from "./result-file.ts";
@@ -83,7 +88,7 @@ import {
   QueueTimeout,
   sessionLimits,
 } from "./session-queue.ts";
-import { initialSelection, type Selection, startSession } from "./sessions.ts";
+import { initialSelection, startSession } from "./sessions.ts";
 import type { Target } from "./targets.ts";
 import { readLatestTurnText } from "./turn-history.ts";
 import { openTurnJournal } from "./turn-journal.ts";
@@ -95,7 +100,6 @@ import {
   ownsWorktree,
   planRemoteWorktree,
   planWorktree,
-  type Worktree,
   withWorktreeLock,
 } from "./worktree.ts";
 
@@ -110,7 +114,6 @@ type Outcome = {
 
 import {
   type Observation,
-  type PermissionEvent,
   permissionDecision,
   permissionRequest,
 } from "./turn-events.ts";

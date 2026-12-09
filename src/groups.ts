@@ -1,16 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import { link, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { Group, SessionRecord } from "./contract.ts";
 import { taubeHome } from "./home.ts";
 import { withFileLock } from "./session-lease.ts";
 import {
   publishJson,
-  type SessionRecord,
   type StoredSession,
   sessionRecordPath,
 } from "./sessions.ts";
 
-export type Group = { id: string; index: number; label: string; size: number };
 export type Member = {
   index: number;
   label: string;

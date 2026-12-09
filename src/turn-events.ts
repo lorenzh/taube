@@ -1,62 +1,19 @@
 import { randomUUID } from "node:crypto";
 import type {
-  PermissionOption,
   RequestPermissionRequest,
   ToolCallStatus,
   ToolKind,
 } from "@agentclientprotocol/sdk";
 import { journalSubject } from "./caller-permissions.ts";
+import type {
+  PermissionEvent,
+  TextEvent,
+  ToolEvent,
+  TurnEvent,
+} from "./contract.ts";
 import type { PermissionTools } from "./permission.ts";
 import { validToolCallId } from "./tool-limits.ts";
 
-export type TextEvent = { type: "text"; at: string; text: string };
-export type ToolEvent = {
-  type: "tool";
-  toolCallId: string;
-  toolName?: string;
-  title: string;
-  kind: ToolKind;
-  status: ToolCallStatus;
-  startedAt: string;
-  finishedAt: string | null;
-};
-type Change = { from: string | null; to: string | null };
-export type SelectionEvent = {
-  type: "selection";
-  at: string;
-  model?: Change;
-  effort?: Change;
-};
-export type PermissionEvent = {
-  type: "permission";
-  requestId: string;
-  toolCallId?: string;
-  at: string;
-  expiresAt: string | null;
-  decidedAt: string | null;
-  toolKind: ToolKind;
-  toolName?: string;
-  description: string;
-  options: Pick<PermissionOption, "optionId" | "kind">[];
-  outcome: "pending" | "selected" | "denied" | "expired" | "cancelled";
-  optionId: string | null;
-  optionKind: PermissionOption["kind"] | null;
-  decidedBy:
-    | "caller"
-    | "deny"
-    | "expiry"
-    | "allowance"
-    | "adapter"
-    | "runner"
-    | "interrupt"
-    | null;
-  allowance?: string;
-};
-export type TurnEvent =
-  | ToolEvent
-  | TextEvent
-  | SelectionEvent
-  | PermissionEvent;
 export type Observation =
   | Exclude<TurnEvent, ToolEvent | TextEvent>
   | (TextEvent & { messageKey?: string })

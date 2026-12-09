@@ -1,5 +1,5 @@
+import type { SessionRecord } from "./contract.ts";
 import { canonical } from "./registry-overlay.ts";
-import type { SessionRecord } from "./sessions.ts";
 import { isActive } from "./sessions.ts";
 
 function priority(session: SessionRecord) {

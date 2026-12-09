@@ -1,3 +1,4 @@
+import type { SessionRecord } from "./contract.ts";
 import { loadGroup, selectMembers } from "./groups.ts";
 import { noResultFile, resultPaths, writeResultFile } from "./result-file.ts";
 import { watchSessions } from "./session-watch.ts";
@@ -7,7 +8,6 @@ import {
   listSessions,
   matchesStatus,
   readCurrentSessionState,
-  type SessionRecord,
   sessionRecordPath,
 } from "./sessions.ts";
 import { sessionTargetAliases } from "./targets.ts";

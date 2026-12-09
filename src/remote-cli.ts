@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
+import type { DispatchDefaults } from "./contract.ts";
 import {
   type Defaults,
-  type DispatchDefaults,
   effectiveDefaults,
   type HostConfig,
   readConfig,

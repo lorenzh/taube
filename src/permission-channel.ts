@@ -8,11 +8,11 @@ import {
 import { createSocket } from "node:dgram";
 import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { CallerIdentity } from "./caller.ts";
 import type {
   CallerPermissions,
   PermissionCommand,
 } from "./caller-permissions.ts";
+import type { CallerIdentity } from "./contract.ts";
 import { taubeHome } from "./home.ts";
 import { uuidPattern } from "./session-channel.ts";
 import { permissionWorkerIsGone } from "./sessions.ts";

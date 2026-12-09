@@ -1,6 +1,7 @@
 import { watch } from "node:fs";
 import { link, mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
+import type { SessionRecord } from "./contract.ts";
 import { taubeHome } from "./home.ts";
 import { withFileLock, withSessionLock } from "./session-lease.ts";
 import {
@@ -10,7 +11,6 @@ import {
   ownerState,
   persistOrphan,
   publishJson,
-  type SessionRecord,
   type StoredSession,
   sessionsDirectory,
 } from "./sessions.ts";

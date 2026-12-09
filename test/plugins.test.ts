@@ -196,8 +196,11 @@ test("README workflow bullet links the standalone installation section", () => {
   ).toMatch(/^## Install standalone skills$/m);
 });
 
-test("CLI guide recommends result files for long answers and follow-ups", () => {
-  const cli = readFileSync(join(repo, referencesPath, "cli.md"), "utf8");
+test("Parallel jobs guide recommends result files for long answers and follow-ups", () => {
+  const cli = readFileSync(
+    join(repo, referencesPath, "parallel-jobs.md"),
+    "utf8",
+  );
   expect(cli).toMatch(/keep long answers[^\n]*dispatch <target> --result-file/);
   expect(cli).toMatch(/sessions send[^\n]*sessions wait ID --result-file/);
 });
@@ -292,6 +295,15 @@ test("standalone docs contain the repository guides and resolve links offline", 
     "installation.md",
     "discovery-notes.md",
     "resume.md",
+    "getting-started.md",
+    "concepts.md",
+    "permissions.md",
+    "parallel-jobs.md",
+    "follow-ups.md",
+    "configuration.md",
+    "remote-hosts.md",
+    "test-adapter.md",
+    "troubleshooting.md",
   ];
   const files = [index];
   for (const guide of guides) {
@@ -393,8 +405,8 @@ nativeTest(
   30_000,
 );
 
-test("CLI guide takes the interrupting actor from the environment only", () => {
-  const cli = readFileSync(join(repo, referencesPath, "cli.md"), "utf8");
+test("Follow-up guide takes the interrupting actor from the environment only", () => {
+  const cli = readFileSync(join(repo, referencesPath, "follow-ups.md"), "utf8");
   const force = cli
     .split("\n")
     .find((line) => line.startsWith("| `--force` |"));

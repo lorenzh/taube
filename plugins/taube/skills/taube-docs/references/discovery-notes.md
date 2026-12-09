@@ -35,7 +35,7 @@ When the adapter advertises native modes, `modeIds` lists their IDs. Discovery d
 
 For example, if you have OpenCode installed, run `taube surfaces opencode --models` to see which models it reports.
 
-To list the targets of a configured [remote host](cli.md#remote-hosts), run `taube surfaces --host NAME`. `taube hosts --json` shows which hosts are reachable and which adapters on them are signed in.
+To list the targets of a configured [remote host](remote-hosts.md), run `taube surfaces --host NAME`. `taube hosts --json` shows which hosts are reachable and which adapters on them are signed in.
 
 ## Registry and installation
 
@@ -68,7 +68,3 @@ Use `taube install TARGET binary` for a host-matching binary. For example, run `
 For a uvx distribution, Taube uses `uvx --from NAME==VERSION TOOL` from PATH. On the first use of an npm distribution without a local launcher, Taube installs it into a versioned private directory and records the installation. Windows runs the exact package through npx. Plain discovery reports these options through `availability` without starting a runner. Binary-only entries require an explicit install.
 
 A configured `argv` takes precedence. Taube otherwise checks the worktree profile, active install receipt, PATH, off-PATH user directories, then the available registry distribution. Repeat `registry add` to refresh a pin and run `install` to select a new active executable. A follow-up uses its recorded launcher when available. Older session records follow the same launcher resolution as a new dispatch.
-
-## Update the bundled registry
-
-Run `bun run registry:snapshot` to download the registry and its pinned npm bin maps together. Include both `src/registry-snapshot.json` and `src/npm-bins.json` in the change. `bun run build` embeds the checked-in data and overlay and works offline.

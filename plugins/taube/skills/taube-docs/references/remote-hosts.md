@@ -1,0 +1,40 @@
+# Remote hosts
+
+Configure a destination with `taube config set hosts.build-a '{"ssh":"pi5","description":"Linux build","labels":["linux"],"maxSessions":4,"command":["taube"]}'`.
+Only `ssh` is required. Names accept 1–64 ASCII letters, digits, underscores and hyphens, beginning with a letter or digit. Taube reserves `local` and `auto`. The command defaults to `["taube"]`.
+
+Taube passes the destination to OpenSSH unchanged. Set up key login and trusted host keys first. For example, use `ssh-copy-id pi5`. Use `ssh-agent` for passphrase keys. A `Host` alias in `~/.ssh/config` can set User, Port, IdentityFile and ProxyJump. Set `BatchMode yes` and trust the host key for **each jump host**. An authentication denial produces `auth_required`, and an unknown host key produces `host_key_unknown`.
+
+For a key with a passphrase, a password-only host or a new host key, run `taube hosts connect NAME` in a terminal. OpenSSH asks for what it needs once, even when your SSH config sets `BatchMode yes`, and opens a master connection on Taube's control socket. Probes, dispatches and `sessions` commands reuse it in batch mode until it has been idle for `--persist`: `8h` by default, any nonzero OpenSSH time such as `30m` or `1d`, or `forever` for no idle limit. The connection sends keepalives every 30 seconds and closes after about 90 seconds without an answer. It does not survive a reboot, a suspended machine or a lost network; run `connect` again then. `taube hosts disconnect NAME` lets running commands finish and then closes the connection; `--force` closes it at once. With `--json`, both print `{"host","status"}`, where status is `connected`, `already_connected`, `disconnected` or `not_connected`. For access that lasts across reboots, load the key into an SSH agent (`ssh-add`, or `AddKeysToAgent yes` with a desktop or password-manager agent). A password cannot be kept in an agent; switch such a host to key login with `ssh-copy-id`.
+
+Run `taube hosts --json` for local and configured hosts. Each entry reports reachability, host protocol compatibility, cached adapter authentication, load per core, free memory and disk, repositories, and global and per-target capacity. Probes run in parallel with a three-second deadline. Results are cached for five seconds. A null slot limit means unlimited. Use `targetPools[TARGET]` to find the corresponding entry in `targetSlots`. On the receiver, `taube host-info --json` returns the protocol version and status. A missing auth observation gives `authenticated: null`.
+
+```sh
+taube dispatch codex --host auto --host-label linux --host-wait-ms 5000 \
+  --repo git@example.org:team/project.git --ref main --prompt-file task.md --detach
+taube sessions wait ID --host build-a --include-result
+taube sessions watch --host build-a --id ID
+taube surfaces --host build-a
+```
+
+Omit `--host` for local execution. Choose a fixed host by name or use `auto` to select a reachable, compatible host with a signed-in adapter. `auto` skips an adapter whose cached `authenticated` value is not `true`. On a new host, run `taube auth check TARGET` there. Only an `authenticated` or `not_required` result sets `true`. If the check returns `unknown` (`authenticated: null`), finish one successful dispatch with `--host NAME` first; a completed turn sets the flag. `--host-label` and `--host-wait-ms` require `--host auto`. Without a label, `auto` also considers the local host. Every repeated label must match. Placement reserves capacity in both global and target pools, ranks unlimited capacity first, then free slots, free memory and host name. A full pool fails immediately unless you set `--host-wait-ms`. The receiver enforces its own queue. If both global limits are set, they must agree.
+
+Remote dispatch requires an effective permission mode of `deny`. This also applies to `--host auto` when it picks the local host. If your configured default is `caller`, pass `--permission-mode deny`. The invoking host supplies dispatch defaults. The adapter resolves model and mode in its execution directory.
+
+When you pass `--repo URL --ref REF`, each run gets a worktree from the receiver's bare repository for the URL. When the run completes, Taube pushes its branch. Pass only committed, fetchable refs. Configure Git credentials on the receiver for fetch and push. A rejected push fails the run. `--repo` and `--ref` go together and replace `--cwd` and `--worktree`. Without them, Taube creates no worktree from a URL and pushes nothing. The receiver then resolves `--cwd` and `--worktree` on its own file system. A run with neither `--cwd` nor `--worktree` starts in the SSH login directory, usually the remote home. `--worktree` without `--cwd` starts the run in a new worktree of the repository in that directory.
+
+Placement chooses a host for one target, which it reads from the positional argument. A group names its targets with `--target` and has no positional target, so `--host auto` finds no host for it and fails with `No eligible host has free global and target slots.`, even when hosts have free slots. A group runs all members on one named host: `--detach --group NAME --target A --target B --host HOST`. To spread several jobs over hosts, start each job as its own dispatch with a positional target, `--host auto` and a distinct `--request-id`. Create a fresh dispatcher ID for each batch and pass it with `--dispatcher` to every command of that batch, so the wait finds the jobs when Taube cannot detect the calling conversation. Request IDs are unique per dispatcher: a reused dispatcher ID rejects the new launches as duplicates, and its wait returns the earlier batch's jobs. Keep the `host` of each receipt and wait once per host:
+
+```sh
+batch="batch-$(date +%Y%m%d-%H%M%S)-$$"
+taube dispatch codex --host auto --repo URL --ref main --dispatcher "$batch" --detach --request-id api --prompt-file api.md
+taube dispatch claude --host auto --repo URL --ref main --dispatcher "$batch" --detach --request-id tests --prompt-file tests.md
+# Both receipts named build-a; wait separately for jobs on other hosts.
+taube sessions wait --request-id api --request-id tests --host build-a --dispatcher "$batch" --include-result
+```
+
+Use the host from the receipt for subsequent `sessions` commands, including send, stop, turns, wait and permission handling. The receiver owns the records. The session key is `(host ?? "local", id)`. Turn snapshots and deltas carry the host, as does the queue pool. Run a separate watch for each host.
+
+For a foreground SSH dispatch, `--result-file PATH` saves the latest turn on the invoking machine. For a detached run or group, collect the answer with `taube sessions wait ID --host NAME --result-file PATH` or `taube sessions wait --group GROUP --host NAME --result-dir DIR`. Detached SSH dispatch rejects result paths because its registration receipt arrives before the answer. Wait resolves relative paths in the caller’s working directory and uses the same filenames and atomic writes as a local wait. The remote session record describes the receiver’s own files.
+
+[CLI reference](cli.md) · [Installation](installation.md#install-on-a-remote-host)

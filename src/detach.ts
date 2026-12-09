@@ -2,6 +2,7 @@ import { type ChildProcess, fork } from "node:child_process";
 import { on } from "node:events";
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
+import type { Worktree } from "./contract.ts";
 import type { DirectOptions } from "./direct-session.ts";
 import {
   type Defaults,
@@ -14,11 +15,7 @@ import { taubeChildEnv } from "./home.ts";
 import { readPrompt } from "./prompt.ts";
 import { type QueuePosition, reserveQueueSequences } from "./session-queue.ts";
 import { findTarget, type Target } from "./targets.ts";
-import {
-  validWorktreeName,
-  type Worktree,
-  worktreeSnapshot,
-} from "./worktree.ts";
+import { validWorktreeName, worktreeSnapshot } from "./worktree.ts";
 
 type Job = { target: Target; options: DirectOptions };
 type Registration =

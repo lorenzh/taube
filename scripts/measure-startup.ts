@@ -7,7 +7,8 @@ import {
 } from "node:fs";
 import { arch, cpus, platform, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { initialSelection, type SessionRecord } from "../src/sessions.ts";
+import type { SessionRecord } from "../src/contract.ts";
+import { initialSelection } from "../src/sessions.ts";
 
 const entry = resolve(process.argv[2] ?? "dist/cli.js");
 const node = Bun.which("node");

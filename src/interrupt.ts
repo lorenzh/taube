@@ -1,10 +1,11 @@
-import type { InterruptReply, InterruptRequest } from "./session-channel.ts";
-import type { InterruptEntry, InterruptOutcome } from "./sessions.ts";
 import type {
   DiscardReason,
+  InterruptEntry,
   InterruptedBy,
-  openTurnJournal,
-} from "./turn-journal.ts";
+  InterruptOutcome,
+} from "./contract.ts";
+import type { InterruptReply, InterruptRequest } from "./session-channel.ts";
+import type { openTurnJournal } from "./turn-journal.ts";
 
 type TurnJournal = Awaited<ReturnType<typeof openTurnJournal>>;
 

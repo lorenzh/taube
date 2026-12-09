@@ -248,9 +248,9 @@ test("limits resolve typed, target and registry IDs and validate timeout overrid
   expect(await sessionLimits(target)).toBeUndefined();
 });
 
-test("CLI reference and skill define queued sessions, queued messages and timeouts", async () => {
+test("Configuration guide and skill define queued sessions, queued messages and timeouts", async () => {
   const docs = join(import.meta.dir, "../plugins/taube/skills/taube-docs");
-  for (const guide of ["SKILL.md", "references/cli.md"]) {
+  for (const guide of ["SKILL.md", "references/configuration.md"]) {
     const text = (await Bun.file(join(docs, guide)).text()).toLowerCase();
     for (const term of [
       "queued session",

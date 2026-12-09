@@ -11,13 +11,20 @@ Use the paths relative to this file. The guides work without a checkout or an in
 
 | Question | Guide |
 | --- | --- |
+| How do I get from installation to a first dispatch and its result? | [Getting started](references/getting-started.md) |
+| What do session, run, turn, dispatcher, caller, request ID, alias, target, adapter, surface and group mean? | [Concepts](references/concepts.md) |
 | How do I install the CLI, a host plugin, or a standalone skill? | [Installation](references/installation.md) |
 | What commands, flags, scopes, output fields, and exit codes does Taube support? | [CLI reference](references/cli.md) |
-| How do I find launchers, models, and authentication status? | [Surface discovery](references/discovery-notes.md) |
+| How do I check a login, allow a tool or command, or answer a permission request? | [Authentication and permissions](references/permissions.md) |
+| How do I run jobs in the background, send one brief to a group, or wait and collect results? | [Parallel jobs and groups](references/parallel-jobs.md) |
+| How do I send another prompt to a conversation or a running job? | [Follow-ups and interrupts](references/follow-ups.md) |
+| How do I redirect a running agent without losing its context? | [Interrupt the running turn](references/follow-ups.md#interrupt-the-running-turn) |
 | How do I resume a completed run or continue a failed or interrupted one? | [Native session follow-ups](references/resume.md) |
-| How do I redirect a running agent without losing its context? | [Interrupt the running turn](references/cli.md#interrupt-the-running-turn) |
-| How do I set a default model, effort, permission mode or output, or use `taube config`? | [Configure dispatch defaults](references/cli.md#configure-dispatch-defaults) |
-| How do I run jobs on another machine over SSH, or what do `--host` and `taube hosts` do? | [Remote hosts](references/cli.md#remote-hosts) |
+| How do I set a default model, effort, permission mode or output, use `taube config`, or limit parallel sessions? | [Configuration](references/configuration.md) |
+| How do I run jobs on another machine over SSH, or what do `--host` and `taube hosts` do? | [Remote hosts](references/remote-hosts.md) |
+| How do I find launchers, models, and authentication status? | [Surface discovery](references/discovery-notes.md) |
+| How do I test a dispatch without a model or credentials? | [Local test adapter](references/test-adapter.md) |
+| What does an error message or failure code mean, and what fixes it? | [Troubleshooting](references/troubleshooting.md) |
 
 ## Which ID goes where?
 
@@ -33,11 +40,11 @@ Try dispatch, resume, and continue without caller flags. If Taube returns `calle
 
 Use the same pair with `sessions list` or `sessions turns` to query saved work for a specific conversation across dispatchers. See [read sessions by caller](references/cli.md#read-sessions-by-caller).
 
-For a failed or interrupted run, read the saved `error` in `sessions list`, `sessions wait`, or `sessions watch` when present.
+For a failed or interrupted run, read the saved `error` in `sessions list`, `sessions wait`, or `sessions watch` when present. See [Concepts](references/concepts.md) for how these terms relate and [Troubleshooting](references/troubleshooting.md) for failure codes.
 
 ## Which follow-up command applies?
 
-For a new prompt in an existing conversation, see [dispatch by Taube ID or alias](references/cli.md#send-a-prompt-to-an-existing-conversation). Use `sessions turns --alias NAME` to check delivery after an alias follow-up. The `wait`, `watch`, `send`, and `stop` commands also accept `--alias NAME`. A turn is one prompt and its response. A Taube run has its own journal, and a resume starts a new run in the same ACP conversation.
+For a new prompt in an existing conversation, see [dispatch by Taube ID or alias](references/follow-ups.md#send-a-prompt-to-an-existing-conversation). Use `sessions turns --alias NAME` to check delivery after an alias follow-up. The `wait`, `watch`, `send`, and `stop` commands also accept `--alias NAME`. A turn is one prompt and its response. A Taube run has its own journal, and a resume starts a new run in the same ACP conversation.
 
 Use the explicit session commands when the caller wants a specific operation.
 

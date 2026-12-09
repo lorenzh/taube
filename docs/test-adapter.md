@@ -1,0 +1,1 @@
+../plugins/taube/skills/taube-docs/references/test-adapter.md

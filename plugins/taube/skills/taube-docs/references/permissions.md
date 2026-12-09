@@ -1,0 +1,118 @@
+# Authentication and permissions
+
+`taube surfaces` reads the last known `authenticated` value and its UTC timestamp, `checkedAt`. A new target starts with `authenticated: false` and `checkedAt: null`, meaning it still needs a check. To refresh one target explicitly, run:
+
+```sh
+npx @losoft/taube auth check codex
+```
+
+Replace `codex` with any target Taube can dispatch to, such as `claude`. The check launches any resolvable target as dispatch would from the current directory. It uses `auth/status` when advertised and waits up to 5 seconds for a status update if the reply is unknown. If the capability is absent or the status stays unknown, it tries opening an ACP session with no MCP servers. The check never sends a prompt.
+
+The JSON result includes `target`, `authenticated`, `state`, `method`, and `checkedAt`. The check exits 0 for `authenticated` or `not_required`, and 1 for `unauthenticated`. If a session opens and login remains unverified, Taube reports `authenticated: null` and `state: "unknown"`, prints a note on stderr, and exits 0. `surfaces` shows the last observed value and timestamp.
+
+The ACP probe has a 30-second deadline after launcher resolution. On timeout or another check error, Taube reports the reason on stderr, exits 1, and preserves the previous result.
+
+A completed dispatch turn also records `authenticated: true` and refreshes the timestamp. If the adapter returns ACP error `-32000` (authentication required), Taube records `false`. To sign in, use the target CLI.
+
+The resolved registry entry’s `x-taube.envFromPath` maps environment variable names to executable names. Before launching the adapter, Taube fills an unset variable if it finds the executable on `PATH`. The bundled Codex entry uses this hook to set `CODEX_PATH` from `codex`. The bundled Pi entry uses it to set `PI_ACP_PI_COMMAND` from `pi`.
+
+By default, Taube cancels ACP permission requests and fails the dispatch. For a tool permission failure, foreground JSON and the saved record include `failure.code: "permission_required"` and the available tool action or kind. When the adapter supplies a valid tool name, the failure also includes `failure.toolName` (for example, `Bash`). Taube never derives this name from the command or title. A detached worker exposes the same fields through `sessions wait`. For an authorized editing task, pass `--accept-edits` to request the adapter’s advertised `acceptEdits` mode. Taube launches the adapter and opens an ACP session to check the available modes. If the adapter does not advertise `acceptEdits`, the run fails with `mode_unavailable` before sending the prompt. If the adapter cannot confirm the mode switch, the run fails with `mode_unconfirmed`. With `--detach`, the CLI can exit 0 with a registration receipt before the worker checks the mode. Use `sessions wait` to see the run’s outcome. The target controls permissions for its built-in tools. The calling host's Auto mode does not apply to the target. The calling host still controls access to the provider and local session files. Taube supplies no ACP file or terminal operations.
+
+## Allow a tool or command up front
+
+Prefer a narrow command such as `--allow 'execute:node --test test/api.test.js'`. The broader `node --test*` also matches `node --test --require=extra.js`. Quote the pattern so your shell passes the asterisk to Taube. Each `*` matches any characters and the pattern must cover the whole command. Commands containing a newline, semicolon, ampersand, pipe, angle bracket, dollar sign, backtick or parenthesis cannot match a command pattern. For an argument array, Taube requires nonempty words without whitespace or control characters and joins them with single spaces.
+
+The request must report an absolute directory inside the session directory. Taube resolves symlinks in both directories before checking containment. If either path cannot be resolved, the command pattern does not match. Claude Bash can omit the directory and supply a timeout or description. In that case Taube assumes the session directory. It cannot verify the shell’s actual directory after an earlier `cd`. Background and sandbox-override inputs prevent a command match.
+
+Taube remembers open tool identities across queued messages. A completed or failed tool frees its slot. If a new tool needs a slot while 1000 identities are open, only identities already tracked remain eligible for command patterns for the rest of the run. Bare kind allowances still apply.
+
+Accepted kinds are `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `switch_mode` and `other`. A bare kind such as `--allow edit` grants the entire ACP tool kind without a path check. During a prompt, Taube selects the first offered `allow_once` for a match and records the matching allowance in the permission event. All other requests follow the effective permission mode. The adapter’s `--accept-edits` setting grants no Taube allowance.
+
+A new run inherits the source record’s `allowances` list. Supplying any `--allow` options replaces that list for the new run. A queued message can repeat the running session’s list in the same order.
+
+## Answer a live permission request
+
+If its policy permits delegation of permission decisions, the calling harness can select `--permission-mode caller`. The harness applies that policy to each request and obtains any required user consent. Taube reads no host approval setting. If the summary gives too little detail for a decision, cancel the request.
+
+Taube saves the effective mode as `permissionMode` in each run’s session record. Follow-ups with `dispatch --session`, `dispatch --alias`, `sessions resume`, and `sessions continue` inherit the source run’s mode. Older records without the field default to `deny`. To override the mode for the new run, pass `--permission-mode caller` or `--permission-mode deny`. A queued message for a running session uses its current mode, and a conflicting override is rejected.
+
+```sh
+taube dispatch codex --detach --permission-mode caller --prompt "Review the sample project."
+taube sessions permissions "$session_id" --wait
+```
+
+A foreground dispatch prints `taube sessions permissions ID` to stderr once per pending request. Treat the printed command as shorthand. Reuse the original Taube home, caller host, conversation ID and dispatcher for each permission command. Repeat any explicit dispatcher or caller flags from dispatch. The local OS account controls access to the channel credentials. In JSON mode, stdout still carries a single result.
+
+For a detached dispatch, use the Taube `sessionId` from the registration receipt. Watch for `permissionPending: true` with `taube sessions watch --id ID` or poll with `taube sessions permissions ID --wait`.
+
+While a request awaits a decision, the `sessions list`, `sessions watch` and `sessions turns` views show `permissionPending: true`. When no requests remain, Taube omits the field.
+
+Without `--wait`, the list returns immediately. With `--wait`, it returns a pending request list or an empty list after 15 seconds. Each entry contains an opaque `requestId`, the offered option IDs and kinds, `toolTitle`, `toolKind`, and a human-readable `description`. The description includes the tool title and kind, then the command and directory for shell requests, paths for edits, deletes, and moves, the URL for fetches, or a sanitized input summary when structured details are unavailable. Additional shell inputs, including sandbox overrides, appear on an `Input:` line. Unrecognized kinds use `other`. The summary escapes terminal control characters. It redacts values under credential-like field names and values of credential-like long options, either in a `--token=…` string or as the list item after `--token`. Short options such as `-p` and options inside a longer string stay as they are. For a non-empty array of string arguments, the Command line joins arguments with spaces and uses POSIX single quotes where needed. It redacts credential-like long options before quoting. Array commands are display-only, so `--include-action` omits the action and the relay cannot grant them. Empty arrays and arrays with non-string elements use the input summary. The caller sees the exact string command and URL: a secret inside them, such as an `Authorization: Bearer …` header, `--token=…`, `password=…`, or a `?token=…` query parameter, appears unredacted in the description, and the tool title can carry the same text. The caller needs the exact command to decide on the grant. `--include-action` returns it in `action.command`, complete unless `action.truncated` is `true`. Oversized details carry a `[truncated]` marker. If Taube cannot identify a subject, it cancels the request and fails the dispatch with `permission_required`.
+
+A caller can add `--include-action` to receive `action.command` and `action.cwd` for supported Codex and Claude shell requests. A Bash action requires an explicit working directory. Claude Bash requests that omit it remain visible with an unknown directory. They can also include `action.title` and `action.description`. Taube applies the Bash input rules if the resolved entry carries the `claude-shell-input` quirk or the adapter’s ACP `agentInfo.name` matches an overlay entry’s `agentInfoNames` for that quirk. A long command ends in ` [truncated]` and has `action.truncated: true`. For supported edit requests, `action.paths` lists up to eight sanitized paths from ACP locations or the file input. Long paths carry the same marker, and `action.pathsOmitted: true` indicates additional paths. These live details stay in the worker until the request ends and are omitted from turn history. The caller receives edit paths without file contents or diffs.
+
+Submit the ID of the specific option authorized by the caller. An adapter that offers `allow_once` requires an explicit selection. A reject option also goes back to ACP as the selected ID. To return ACP cancellation, use the second command instead.
+
+```sh
+taube sessions permission "$session_id" "$request_id" --option "$option_id"
+taube sessions permission "$session_id" "$request_id" --cancel
+```
+
+Taube supports ACP’s once and always options for both allow and reject. A request can offer up to 12 unique option IDs. Each ID must start with an ASCII letter or digit. The remaining characters can also include dots, colons, underscores and hyphens. The maximum length is 96 characters. Taube cancels unsupported requests.
+
+A successful decision prints `{"accepted":true}`. Each request accepts one decision and expires after 60 seconds. Its pending-list entry includes `expiresAt`, the UTC expiry time in ISO 8601 format. Using `--cancel` or letting the request expire fails the dispatch with `permission_required`. If the caller gets no receipt, delivery is uncertain. Check the pending list and dispatch status before acting again.
+
+If the caller selects a `reject_once` or `reject_always` option and the adapter ends that turn with `cancelled`, Taube records `failed` with exit code 1, `failure.code: "permission_rejected"`, and any available `failure.toolKind`, `failure.toolTitle`, and `failure.toolName`. If the adapter continues the turn, it can finish normally. An explicit `taube sessions stop` records `interrupted` with exit code 130.
+
+The runner keeps pending requests in memory. An aborted or finished dispatch cannot accept a decision. Older runners and dispatches in deny mode have no permission channel.
+
+If a permission descriptor remains after the worker stops, Taube reports that the worker is no longer running when it can confirm this.
+
+Permission commands report invalid session IDs and unavailable channels. They also report unknown or expired requests and options the request did not offer.
+
+If the permission channel is unavailable, `taube sessions permissions ID --report-finished` checks the job record. Taube prints `{"finished":true}` for a finished job in the same caller and dispatcher scope. Claude Code uses this result to tell you the job is finished.
+
+### Review a delegated permission in Claude Code
+
+Use the native Taube plugin in the Claude Code terminal. This workflow uses terminal mods tested with Claude Code 2.1.335. Start an authorized job in caller mode.
+
+```sh
+taube dispatch TARGET --detach --permission-mode caller --prompt "…"
+```
+
+Enter `/taube-permissions SESSION_ID` with the ID from the registration receipt. If you set a custom dispatcher, enter its ID after the session ID. Run both commands in the same calling conversation. They need the same Taube home and a compatible `taube` executable on PATH.
+
+Run the slash command again for the next request. Closing the pane leaves the request pending. The worker refuses late decisions after the request expires or the job stops.
+
+Codex exposes input and elicitation requests to its app-server client. Grok Build renders question and MCP elicitation cards. Their Taube plugins and the standalone skills document the CLI workflow. A custom caller can poll and submit decisions with the CLI under its own host policy.
+
+The plugin runs the permission commands through Claude Code’s Bash tool. It polls `taube sessions permissions` about every 15 seconds and sends each decision with `taube sessions permission`. Without an allow rule, Claude Code asks for approval on every poll. Add both rules to the calling session’s Claude Code settings, for example `.claude/settings.json` in the project. The same applies when a Claude Code session runs these commands itself.
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "Bash(taube sessions permissions *)",
+      "Bash(taube sessions permission *)"
+    ]
+  }
+}
+```
+
+The first rule covers the poll and the second covers the answer. They allow the Taube commands only. A grant through the pane still needs the caller’s Bash policy to allow the delegated command and Claude to authorize `mcp__taube__grant_once`. With the second rule, the calling session can also send a decision from its own Bash tool without a prompt.
+
+The pane shows the request description. For a shell grant, it requires the complete command and its directory. The plugin can grant Codex shell requests. The current Claude adapter omits the directory for Bash requests. You can refuse or cancel those in the pane or answer them through the CLI.
+
+In manual or accept-edits mode, the pane shows the option IDs. Select an offered one-time grant or refuse the request. In Auto mode, a Bash denial refuses the request. An unresolved check opens the pane. An allow can proceed directly when there is exactly one offered one-time grant. Other modes refuse grants.
+
+Claude checks its Bash policy against the exact command without executing it. For example, your policy can allow a specific `git push` and deny `gh pr create` in the same directory. The check consults rules and mod checks. Classic PreToolUse hooks and the Auto classifier run on the delegated grant tool when called for by the host. The plugin refuses a grant if a classic PreToolUse or PermissionRequest hook in the effective settings could match Bash. Policies supplied elsewhere at execution time need to cover the delegated grant tool.
+
+Each grant also needs `mcp__taube__grant_once` authorization for that command, directory, session, request and option. Claude can deny this tool after you select an option. The plugin checks Bash policy again after the grant tool returns. Each grant authorizes one ACP operation.
+
+The delegated shell’s absolute working directory must match the calling Claude session’s current directory. Claude’s native Bash policy check has no directory override. A separate Git worktree or subdirectory receives a refusal even if the caller allows the exact command. Start the caller in the delegated shell directory to use this relay there.
+
+This handoff requires an ACP permission request. A question in the child’s assistant text is part of the conversation. GitHub sign-in and repository permissions are separate requirements for external writes.
+
+After a caller-mode run fails with `permission_required`, use `taube sessions continue SESSION_ID` if the adapter supports loading that run. Review any requests against the new run’s ID.
+
+[CLI reference](cli.md) · [Configuration](configuration.md)

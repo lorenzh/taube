@@ -1,0 +1,166 @@
+# Troubleshooting
+
+This page lists failures you can meet, with the message Taube prints, the cause and the remedy. Taube writes its own errors to stderr with the prefix `taube:`. In the messages below, upper-case words such as `ID`, `NAME`, `TARGET` and `N` stand for your values.
+
+For a failed or interrupted run, read the saved `error` and `failure.code` in `taube sessions list`, `taube sessions wait` or `taube sessions watch`. Set `TAUBE_DEBUG=1` to stream the adapter's stderr during a foreground dispatch or an auth check.
+
+## The command or flag is unknown
+
+**Message:** `taube: Unknown option '--FLAG'`
+
+**Cause:** The local `taube` is older than the guide or the plugin that uses the flag. A development symlink can also come from a different release.
+
+**Remedy:** Run `command -v taube` and `taube --version` to identify the CLI. Check `taube --help` for the command and flags you need. If the feature is missing, check `npx --yes @losoft/taube@latest --help` and use that invocation or update the install. See [Installation](installation.md).
+
+## Caller errors
+
+Caller errors come from `dispatch`, `sessions resume` and `sessions continue`. They exit with code 1 before a session is registered. With `--output json`, the result includes the code as `errorCode`. Run `taube surfaces --caller` to see what Taube detects. See [Identify the calling conversation](cli.md#identify-the-calling-conversation).
+
+| Message | Cause | Remedy |
+| --- | --- | --- |
+| `caller_required: Taube could not detect a caller conversation ID. Retry with --caller-harness NAME and --caller-session-id ID for this conversation.` | Taube runs in a plain shell, a script or a harness that supplies no conversation ID. | Retry with `--caller-harness NAME --caller-session-id ID`. In automation, use a stable ID of the invoking job. |
+| `caller_ambiguous: Caller detection is ambiguous. Retry with --caller-harness NAME and --caller-session-id ID for this conversation.` | Several hosts signal a caller, or Taube cannot read the inherited signal snapshot. | Retry with the same pair. |
+| `caller_conflict: The supplied caller conflicts with the detected caller. Omit --caller-harness and --caller-session-id and retry. Run taube surfaces --caller to see the detected identity.` | You passed the caller flags inside an agent that Taube detects, and the pair differs. | Omit both flags and retry. |
+| `caller_invalid: Supply --caller-harness and --caller-session-id together, exactly once each.` | One flag is missing or repeated. | Supply both flags exactly once. |
+| `caller_invalid: --caller-harness and --caller-session-id both need nonblank values.` | A value is empty. | Supply nonblank values. |
+| `caller_invalid: Start --caller-harness with a letter or digit. Use only ASCII letters, digits, dots, underscores or hyphens.` | The harness label has other characters. | Use a label such as `shell` or `github-actions`. |
+
+## The target is unknown
+
+**Message:** `Unknown target ID. Browse taube surfaces --registry for available IDs.` When a registry entry matches the name, the message ends with `Matches: ID → REGISTRY_ID.` instead.
+
+**Cause:** The name is no registry ID, alias or configured target.
+
+**Remedy:** Run `taube surfaces` for local targets and `taube surfaces --registry` for the catalog. Use the suggested registry ID. See [Targets and launchers](cli.md#targets-and-launchers).
+
+## The instruction is empty
+
+**Message:** `Supply a non-empty instruction with --prompt, --prompt-file or stdin.`
+
+**Cause:** The dispatch received no text.
+
+**Remedy:** Pass `--prompt TEXT` or `--prompt-file FILE`, or send a non-empty brief on stdin.
+
+## The target is not signed in
+
+**Message:** `Authentication required. Sign in to TARGET before dispatching.`
+
+**Cause:** The adapter returned ACP error `-32000`. Taube records `authenticated: false` for the target.
+
+**Remedy:** Sign in with the target's own CLI. Then run `taube auth check TARGET`. See [Authentication and permissions](permissions.md).
+
+## The run fails with a permission error
+
+A permission failure sets status `failed` and exit code 1. The record has `failure.code` and, when known, the tool kind, title and name. See [Authentication and permissions](permissions.md).
+
+| `failure.code` | Message | Cause | Remedy |
+| --- | --- | --- | --- |
+| `permission_required` | `The adapter requested permission during a non-interactive dispatch.` followed by `Use --allow KIND[:PATTERN] or --permission-mode caller.` | The permission mode is `deny`, the default. The target asked for permission and no allowance matched. | Grant the tool up front with `--allow KIND` or `--allow execute:GLOB`, or use `--permission-mode caller` and answer the request. |
+| `permission_required` | `The ACP permission request was cancelled.` followed by the same hint | In caller mode, the caller answered with `--cancel`, the request expired after 60 seconds or Taube could not admit it. | Answer with `taube sessions permission ID REQUEST_ID --option OPTION_ID` before `expiresAt`. Then use `taube sessions continue ID` if the adapter can load the run. |
+| `permission_rejected` | `The caller rejected the ACP permission request.` | The caller selected a reject option and the adapter ended the turn. | None, if the rejection was intended. |
+| `mode_unavailable` | `The adapter does not advertise the acceptEdits mode.` | `--accept-edits` needs a mode this adapter lacks. | Use `--allow` or `--permission-mode caller`. Check `modeIds` in `taube surfaces TARGET --models`. |
+| `mode_unconfirmed` | `The adapter did not confirm the acceptEdits mode.` | The adapter did not confirm the mode switch. | Retry, or use `--allow` or `--permission-mode caller`. |
+
+When the message names a tool, it has `Tool: KIND / TITLE.` between the two parts.
+
+A permission answer can fail too.
+
+| Message | Cause | Remedy |
+| --- | --- | --- |
+| `Permission request is unknown or has expired.` | The request ID is wrong or the 60 seconds have passed. | List the pending requests again with `taube sessions permissions ID`. |
+| `That option was not offered for this permission request.` | The option ID is not in the request's list. | Use an option ID from the pending list. |
+| `{"error":"stale"}` | An interrupt cancelled the turn and its pending requests. | None. The request no longer exists. |
+| `The session worker is no longer running.` | The dispatch ended and left a permission descriptor. | Read the outcome with `taube sessions wait ID`. |
+
+## A name is already taken
+
+| Message | Cause | Remedy |
+| --- | --- | --- |
+| `Request ID NAME already exists for this dispatcher.` | A request ID stays reserved while its session record exists, including after the job finishes. | Choose a new name, use a fresh dispatcher ID for the batch, or prune the old record. |
+| `Group NAME already exists for this dispatcher.` | Group names are unique per dispatcher. A failed registration keeps the name reserved. | Choose another group name. |
+| `Worktree path or branch already exists: NAME.` | `.worktrees/NAME` or the branch `taube/NAME` is in use. | Pass another name with `--worktree NAME`, or [remove the old worktree](cli.md#remove-a-dispatch-worktree). |
+
+## A session or name is not found
+
+| Message | Cause | Remedy |
+| --- | --- | --- |
+| `Session ID was not found in the selected scope.` | The session belongs to another dispatcher or another Taube home. | Select the scope with `--dispatcher ID` or `--all`. Check `taube --print-home`. For a remote run, add `--host NAME`. |
+| `No request ID "NAME". Use --alias "NAME" to select this alias.` | The name is an alias, not a request ID. | Pass `--alias NAME`. |
+
+## The session is queued or the queue times out
+
+| Message | Cause | Remedy |
+| --- | --- | --- |
+| `Queue timeout after N ms.` with `failure.code: "queue_timeout"` and exit code 1 | No slot became free within `queueTimeoutMs` or `--queue-timeout-ms`. | Raise the timeout or the limits, or wait for running sessions to finish. See [Limit concurrent sessions](configuration.md#limit-concurrent-sessions). |
+| `Session ID is queued.` with `Next: taube sessions wait ID or taube sessions stop ID.` | `sessions send` needs a running adapter. | Wait until the session runs, or stop it. |
+
+If a crashed runner keeps a slot, verify that its adapter has stopped and release the slot with `taube sessions stop ID --force`.
+
+## The follow-up target has finished
+
+**Message:** `Session ID is completed.` The status can also be `failed` or `interrupted`. For `sessions send`, a second line names the next command.
+
+**Cause:** A finished dispatch is closed to further messages.
+
+**Remedy:** Use the printed `taube sessions resume` command for a completed run or `taube sessions continue` for a failed or interrupted run. See [Resume a native session](resume.md).
+
+## The run is interrupted with `owner_lost`
+
+**Message:** The record shows `status: "interrupted"`, exit code 130 and `failure.code: "owner_lost"`.
+
+**Cause:** The process that owned the run died before it saved a result, for example after a reboot or a kill.
+
+**Remedy:** Run `taube sessions continue ID`. See [Continue a failed or interrupted run](resume.md#continue-a-failed-or-interrupted-run).
+
+## An interrupt fails
+
+`taube sessions send --interrupt` prints one JSON line with `status: "error"`, a `code` and a `message`, and exits 1. A forced stop exits 2. See [Interrupt the running turn](follow-ups.md#interrupt-the-running-turn).
+
+| Code | Message | Cause | Remedy |
+| --- | --- | --- | --- |
+| `not_owner` | `Session ID belongs to dispatcher NAME. Use --force to interrupt.` or `Session ID has no owning dispatcher. Use --force to interrupt.` | Only the owning dispatcher can interrupt. Taube reads the interrupting dispatcher from the environment, not from `--dispatcher`. | Set `TAUBE_DISPATCHER` to the owning dispatcher, or add `--force`. |
+| `not_owner` | `Could not identify the interrupting dispatcher. Set TAUBE_DISPATCHER or run the command from a detected caller.` | A forced interrupt needs an actor. | Set `TAUBE_DISPATCHER` or run from a detected caller. |
+| `interrupt_pending` | `Another interrupt of this session is pending.` | A second interrupt arrived before the first was settled. | Wait for the first result. |
+| `not_running` | `Session ID is completed.` or another status | The run ended before the redirect. | Use `sessions resume` or `sessions continue`. |
+| `unsupported` | `This session runner does not support interrupts.` or `Session ID has no interrupt channel.` | The runner comes from an older Taube version. Nothing was sent. | Use `taube sessions send` without `--interrupt`, or stop the run and continue it. |
+| `outcome_unknown` | `The interrupt could not be confirmed and saved within N ms.` | The cancel and the handoff were not confirmed within the grace period. | Check the session with `taube sessions turns ID` before you act again. Raise `--interrupt-timeout-ms`. |
+| `outcome_unknown` | `The delivery of the interrupt message is unknown.` or `The runner ended the session but could not save its final journal or session record.` | The runner could not record the outcome. | Check the session record and the turn history. |
+
+A forced stop prints `status: "forced_stop"` and `"next":"taube sessions continue ID"`. The turn ignored the cancel for the whole grace period. The run ended `interrupted` with `failure.code: "interrupt_timeout"`. Run the printed command.
+
+## A remote host fails
+
+See [Remote hosts](remote-hosts.md).
+
+| Message | Cause | Remedy |
+| --- | --- | --- |
+| `auth_required: run taube hosts connect NAME in a terminal`. `taube hosts` shows `auth_required (run: taube hosts connect NAME)`. | SSH denied the login in batch mode. The key has a passphrase that no agent holds, or the host accepts only a password. | Run `taube hosts connect NAME` in a terminal. For lasting access, load the key into an SSH agent or set up key login with `ssh-copy-id`. |
+| `host_key_unknown: run taube hosts connect NAME in a terminal`. `taube hosts` shows `host_key_unknown (run: taube hosts connect NAME to confirm the host key)`. | The host key is not trusted yet. This also applies to each jump host. | Run `taube hosts connect NAME` and confirm the key. |
+| `unreachable:` followed by the SSH error | SSH failed for another reason, such as a wrong name or a network error. | Test the destination with `ssh`. Check the `ssh` value of the host. |
+| `incompatible host protocol` | The `taube` on the host answers with another host protocol version, or with none. | Install a matching Taube version on the host, 0.7.0 or later. Check `taube host-info --json` there. |
+| `maxSessions mismatch for NAME` | The host entry and the receiver set different global limits. | Make both limits agree. |
+| `Unknown host NAME. Add it with: taube config set hosts.NAME '{"ssh":"DESTINATION"}'` | The host is not configured. | Add it with the printed command. |
+| `Remote dispatch requires --permission-mode deny.` | The effective permission mode is `caller`. | Pass `--permission-mode deny`. |
+| `No eligible host has free global and target slots.` | `--host auto` found no reachable, compatible host with a signed-in adapter and a free slot. A group has no positional target, so `auto` finds no host for it. | Run `taube hosts --json`. Run `taube auth check TARGET` on the host. Set `--host-wait-ms`, or name the host. |
+| `--host-label and --host-wait-ms require --host auto` | The flags were used with a named host or without `--host`. | Add `--host auto` or drop the flags. |
+
+## A group does not start
+
+**Message:** `Write-capable group members require --worktree or --shared-cwd.`
+
+**Cause:** The group has caller permissions, write allowances or a requested mode, and all members would share one directory.
+
+**Remedy:** Pass `--worktree` to give each member its own worktree, or `--shared-cwd` to allow concurrent writes.
+
+## The adapter does not start or exits
+
+| Message | Cause | Remedy |
+| --- | --- | --- |
+| `Install uv (including uvx on PATH) to run NAME, or configure literal argv.` | The target is a Python distribution and `uvx` is not on `PATH`. | Install uv, or register a launcher with `taube registry add ID --argv CMD`. |
+| `adapter exited with status N` | The adapter process exited with an error. | Run again with `TAUBE_DEBUG=1` and read the adapter's stderr. Check `PATH` and the [local launcher override](cli.md#local-launcher-override). For a missing Codex or Claude adapter, run `taube install codex npx` or `taube install claude npx`. |
+| `The adapter exited before completing the ACP exchange.` | The adapter closed the connection early. | The same as above. |
+| `taube: warning: adapter exited with status N after the turn completed` | The adapter failed its own shutdown after it answered. | None. The dispatch stays `completed` with exit code 0. |
+
+If the adapter rejects a model or effort value, select a value it advertises. Run `taube surfaces TARGET --models`.
+
+[CLI reference](cli.md) · [Concepts](concepts.md)
