@@ -626,3 +626,7 @@ Run a validated workflow with `taube workflow run FILE [--input NAME=VALUE ...] 
 Run agent steps from a detected caller conversation. Agent steps use local installed launchers and clear configured tool allowances on every turn. By default they require a confirmed safe off mode. With `--accept-edits`, writable steps request the adapter’s edit mode. Codex workspace-write also permits sandboxed shell commands. A `readOnly` step requires safe off even when continuing an editing conversation. An unmapped launcher cannot confirm safe off.
 
 A schema step checks the final JSON value and requests corrections in the same conversation. A spread returns input-ordered `ok` and `errors` lists and requires all elements to succeed unless you set `minOk`. A loop returns `count`, `done`, and the final round’s values in `last`. Inspect the single JSON result for the run ID, status, output and dispatch totals.
+
+The dispatch budget counts every admitted attempt, including retries, corrections and follow-ups. A retry requires a terminal dispatch result reporting an undelivered prompt and a transient launch, exit, transport or queue timeout failure. A dispatch timeout fails its spread element. A run-wide limit stops the run and reports the limit name and step path.
+
+SIGINT, SIGTERM and SIGHUP interrupt the workflow. A second interrupt or a ten-second shutdown deadline forces child termination. The CLI prints one result after cleanup and exits with 0 for completion, 1 for failure, 2 for invalid input or 130 for interruption.

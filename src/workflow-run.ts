@@ -1,13 +1,26 @@
 import { randomUUID } from "node:crypto";
-import { dispatchTurn, type WorkflowTurn } from "./workflow-dispatch.ts";
+import {
+  dispatchTurn,
+  TerminalFailure,
+  type WorkflowTurn,
+} from "./workflow-dispatch.ts";
 import { WorkflowEvaluator } from "./workflow-evaluator.ts";
 import { lines } from "./workflow-expression.ts";
 import { type Fields, fields } from "./workflow-format.ts";
 import { workflowEntries } from "./workflow-json.ts";
+import { RunLifecycle, WorkflowLimit } from "./workflow-lifecycle.ts";
 import { checkedValue, lastReplyValue, stubValue } from "./workflow-schema.ts";
 import { templateParts } from "./workflow-template.ts";
 import type { validateWorkflow } from "./workflow-validate.ts";
-import { asJson, type Boundary, type Json } from "./workflow-value.ts";
+import {
+  asJson,
+  type Boundary,
+  type Json,
+  serialized,
+  spreadBytes,
+  ValueSizeError,
+  valueBytes,
+} from "./workflow-value.ts";
 
 type Program = Awaited<ReturnType<typeof validateWorkflow>>;
 type Values = Record<string, Json>;
@@ -26,13 +39,24 @@ type Options = {
   edits: boolean;
   stub?: Fields;
   dispatch?: typeof dispatchTurn;
+  closeJournal?: () => Promise<void>;
 };
+function checkPrompt(prompt: string) {
+  if (Buffer.byteLength(prompt) > 256 * 1024)
+    throw Error("Rendered prompt exceeds 256 KiB.");
+}
+function checkReply(reply: string) {
+  if (Buffer.byteLength(reply) > valueBytes)
+    throw Error("Reply exceeds 1 MiB.");
+}
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
 class Run {
   id = `wf-${randomUUID()}`;
-  totals = { dispatches: 0, schemaRetries: 0 };
+  totals = { dispatches: 0, retries: 0, schemaRetries: 0 };
+  executions = 0;
+  lifecycle: RunLifecycle;
   depth: number;
   conversations = new Map<string, Conversation>();
   worker: WorkflowEvaluator;
@@ -42,10 +66,11 @@ class Run {
     this.program = program;
     this.options = options;
     this.depth = Number(process.env.TAUBE_WORKFLOW_DEPTH ?? 0) + 1;
+    this.lifecycle = new RunLifecycle(program.result.limits.runTimeout);
     this.worker = new WorkflowEvaluator(
       program.expressions,
       fields(program.raw.define),
-      new AbortController().signal,
+      this.lifecycle.controller.signal,
     );
   }
   evaluate(value: unknown, boundary: Boundary, scope: Scope) {
@@ -62,6 +87,7 @@ class Run {
       const step = fields(raw);
       const at = path ? `${path}.${id}` : id;
       try {
+        this.lifecycle.check(at);
         if (
           step.when !== undefined &&
           !(await this.evaluate(step.when, "when", scope))
@@ -69,14 +95,23 @@ class Run {
           scope.skipped.add(id);
           continue;
         }
+        this.execution(at);
         const value = await this.step(id, step, scope, at);
+        if (step.spread === undefined) serialized(value, valueBytes);
         values[id] = value;
         scope.values[id] = value;
       } catch (error) {
+        if (error instanceof ValueSizeError && error.limit === spreadBytes)
+          this.lifecycle.limit("spreadBytes", at);
+        this.lifecycle.check(at);
         throw Error(`${at}: ${message(error)}`);
       }
     }
     return values;
+  }
+  execution(path: string) {
+    this.lifecycle.check(path);
+    if (++this.executions > 10000) this.lifecycle.limit("maxExecutions", path);
   }
   async step(id: string, s: Fields, scope: Scope, path: string): Promise<Json> {
     if (s.repeat) return this.loop(s, scope, path);
@@ -84,8 +119,8 @@ class Run {
       return this.evaluate(s.transform, "transform", scope);
     if (s.worktree !== undefined)
       throw Error("Workflow worktrees are unavailable.");
-    if (s.spread !== undefined) return this.spread(id, s, scope);
-    return this.agent(id, s, scope);
+    if (s.spread !== undefined) return this.spread(id, s, scope, path);
+    return this.agent(id, s, scope, path);
   }
   async loop(s: Fields, scope: Scope, path: string) {
     const repeat = fields(s.repeat);
@@ -104,8 +139,15 @@ class Run {
     }
     return { count, done, last };
   }
-  async spread(id: string, s: Fields, scope: Scope) {
+  async spread(id: string, s: Fields, scope: Scope, path: string) {
     const items = (await this.evaluate(s.spread, "spread", scope)) as Json[];
+    if (items.length > this.program.result.limits.maxSpread)
+      this.lifecycle.limit("maxSpread", path);
+    let bytes = Buffer.byteLength('{"ok":[],"errors":[]}');
+    const account = (row: Json, comma: boolean) => {
+      bytes += Buffer.byteLength(JSON.stringify(row)) + Number(comma);
+      if (bytes > spreadBytes) this.lifecycle.limit("spreadBytes", path);
+    };
     const ok: { index: number; item: Json; value: Json }[] = [];
     const errors: { index: number; item: Json; error: string }[] = [];
     let next = 0;
@@ -113,18 +155,30 @@ class Run {
       while (next < items.length) {
         const index = next++;
         const item = items[index];
+        const at = `${path}[${index}]`;
+        this.execution(at);
         try {
-          const value = await this.agent(id, s, {
-            ...scope,
-            values: { ...scope.values, index, item },
-          });
+          serialized(item, valueBytes);
+          const value = await this.agent(
+            id,
+            s,
+            {
+              ...scope,
+              values: { ...scope.values, index, item },
+            },
+            at,
+          );
+          account({ index, item, value }, !!ok.length);
           ok.push({ index, item, value });
         } catch (error) {
-          errors.push({ index, item, error: message(error) });
+          this.lifecycle.check(at);
+          const row = { index, item, error: message(error) };
+          account(row, !!errors.length);
+          errors.push(row);
         }
       }
     };
-    await Promise.all(
+    const workers = await Promise.allSettled(
       Array.from(
         {
           length: Math.min(
@@ -135,6 +189,8 @@ class Run {
         consume,
       ),
     );
+    for (const worker of workers)
+      if (worker.status === "rejected") throw worker.reason;
     errors.sort((a, b) => a.index - b.index);
     ok.sort((a, b) => a.index - b.index);
     const min = Number(s.minOk ?? items.length);
@@ -153,9 +209,18 @@ class Run {
       throw Error(`Step ${s.continue} has no conversation.`);
     return conv;
   }
-  async agent(id: string, s: Fields, scope: Scope): Promise<Json> {
+  async agent(
+    id: string,
+    s: Fields,
+    scope: Scope,
+    path: string,
+  ): Promise<Json> {
     const prompt = await this.render(s, scope);
     const schema = s.schema === undefined ? undefined : fields(s.schema);
+    const opening = schema
+      ? `${prompt}\n\nReturn JSON matching this schema:\n${JSON.stringify(schema)}`
+      : prompt;
+    checkPrompt(opening);
     const conv = this.conversation(id, s);
     if (this.options.stub) {
       if (s.spread === undefined)
@@ -168,18 +233,24 @@ class Run {
             cwd: this.options.cwd,
           },
         );
-      return this.stub(id, schema, this.options.stub);
+      const value = this.stub(id, schema, this.options.stub);
+      serialized(value, valueBytes);
+      return value;
     }
-    return this.converse(id, s, schema, prompt, conv);
+    return this.converse(id, s, schema, opening, path, conv);
   }
   async render(s: Fields, scope: Scope) {
-    const parts = [];
-    for (const part of templateParts(lines(s.prompt) as string))
-      parts.push(
+    const parts: string[] = [];
+    let bytes = 0;
+    for (const part of templateParts(lines(s.prompt) as string)) {
+      const text =
         typeof part === "string"
           ? part
-          : await this.evaluate(part.source, "placeholder", scope),
-      );
+          : String(await this.evaluate(part.source, "placeholder", scope));
+      bytes += Buffer.byteLength(text);
+      if (bytes > 256 * 1024) throw Error("Rendered prompt exceeds 256 KiB.");
+      parts.push(text);
+    }
     const prompt = parts.join("");
     if (!prompt.trim()) throw Error("Prompt rendered to empty text.");
     return prompt;
@@ -189,13 +260,18 @@ class Run {
     s: Fields,
     schema: Fields | undefined,
     prompt: string,
+    path: string,
     conv?: Conversation,
   ): Promise<Json> {
-    if (schema)
-      prompt += `\n\nReturn JSON matching this schema:\n${JSON.stringify(schema)}`;
     for (let correction = 0; ; correction++) {
-      const turn = this.turn(s, prompt, conv);
-      const result = await (this.options.dispatch ?? dispatchTurn)(turn);
+      const { turn, result } = await this.attempt(
+        s,
+        prompt,
+        path,
+        correction,
+        conv,
+      );
+      checkReply(result.reply);
       if (conv && conv.native !== result.native)
         throw Error("Follow-up changed native conversation.");
       conv ??= {
@@ -206,14 +282,70 @@ class Run {
       };
       conv.sessionId = result.sessionId;
       if (s.spread === undefined) this.conversations.set(id, conv);
-      if (!schema) return result.reply;
+      if (!schema) {
+        serialized(result.reply, valueBytes);
+        return result.reply;
+      }
       try {
         return checkedValue(schema, lastReplyValue(result.reply));
       } catch (error) {
         if (correction >= this.program.result.limits.schemaRetries) throw error;
-        this.totals.schemaRetries++;
         prompt = `Correct your final JSON value. ${message(error)}`;
       }
+    }
+  }
+  async attempt(
+    s: Fields,
+    prompt: string,
+    path: string,
+    correction: number,
+    conv?: Conversation,
+  ) {
+    checkPrompt(prompt);
+    for (let retry = 0; ; retry++) {
+      const index = this.admit(path, retry, correction);
+      const turn = this.turn(index, s, prompt, conv);
+      try {
+        const result = await this.dispatch(turn, s);
+        return { turn, result };
+      } catch (error) {
+        this.lifecycle.check(path);
+        if (
+          !(
+            error instanceof TerminalFailure &&
+            error.retryable &&
+            retry < this.program.result.limits.retries
+          )
+        )
+          throw error;
+      }
+    }
+  }
+  async dispatch(turn: WorkflowTurn, s: Fields) {
+    const timeout = new AbortController();
+    const ms =
+      Number(s.timeout ?? this.program.result.limits.stepTimeout) * 1000;
+    const timer = setTimeout(
+      () => timeout.abort(Error("Dispatch exceeded step timeout.")),
+      ms,
+    );
+    const signal = AbortSignal.any([
+      timeout.signal,
+      this.lifecycle.controller.signal,
+    ]);
+    try {
+      const result = await (this.options.dispatch ?? dispatchTurn)(
+        turn,
+        this.lifecycle,
+        signal,
+      );
+      signal.throwIfAborted();
+      return result;
+    } catch (error) {
+      signal.throwIfAborted();
+      throw error;
+    } finally {
+      clearTimeout(timer);
     }
   }
   stub(id: string, schema: Fields | undefined, stubs: Fields) {
@@ -221,8 +353,20 @@ class Run {
     const value = asJson(stubs[id]);
     return schema ? checkedValue(schema, value) : value;
   }
-  turn(s: Fields, prompt: string, conv?: Conversation): WorkflowTurn {
-    const index = ++this.totals.dispatches;
+  admit(path: string, retry: number, correction: number) {
+    this.lifecycle.check(path);
+    if (this.totals.dispatches >= this.program.result.limits.maxDispatches)
+      this.lifecycle.limit("maxDispatches", path);
+    if (retry) this.totals.retries++;
+    else if (correction) this.totals.schemaRetries++;
+    return ++this.totals.dispatches;
+  }
+  turn(
+    index: number,
+    s: Fields,
+    prompt: string,
+    conv?: Conversation,
+  ): WorkflowTurn {
     return {
       runId: this.id,
       requestId: `d${String(index).padStart(4, "0")}`,
@@ -239,23 +383,43 @@ class Run {
 }
 export async function runWorkflow(program: Program, options: Options) {
   const run = new Run(program, options);
-  const scope: Scope = {
-    values: bindings({ inputs: asJson(program.inputs) }),
-    skipped: new Set(),
-  };
   const base = { runId: run.id, totals: run.totals };
+  let output: Json = null;
   try {
     if (!Number.isSafeInteger(run.depth) || run.depth < 1 || run.depth > 2)
-      throw Error("Workflow nesting depth exceeded.");
+      run.lifecycle.limit("dynamicDepth", "");
+    const scope = {
+      values: bindings({ inputs: asJson(program.inputs) }),
+      skipped: new Set<string>(),
+    };
     const values = await run.level(fields(program.raw.steps), scope, "");
-    const output =
+    output =
       program.raw.output === undefined
         ? values
         : await run.evaluate(program.raw.output, "output", scope);
-    return { ...base, status: "completed", output, error: null };
+    serialized(output, valueBytes);
+    run.lifecycle.check("output");
   } catch (error) {
-    return { ...base, status: "failed", output: null, error: message(error) };
+    run.lifecycle.stop(error instanceof Error ? error : Error(message(error)));
   } finally {
-    await run.worker.close();
+    try {
+      try {
+        await run.worker.close();
+      } finally {
+        await run.lifecycle.finish(run.id, options.closeJournal);
+      }
+    } catch (error) {
+      run.lifecycle.stop(
+        error instanceof Error ? error : Error(message(error)),
+      );
+    }
   }
+  const cause = run.lifecycle.controller.signal.reason;
+  if (!cause) return { ...base, status: "completed", output, error: null };
+  return {
+    ...base,
+    status: run.lifecycle.interrupted ? "interrupted" : "failed",
+    output: null,
+    error: cause instanceof WorkflowLimit ? cause.toJSON() : message(cause),
+  };
 }

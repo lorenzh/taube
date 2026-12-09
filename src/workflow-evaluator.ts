@@ -2,7 +2,7 @@ import { on } from "node:events";
 import { Worker } from "node:worker_threads";
 import { type compileExpression, lines } from "./workflow-expression.ts";
 import { workflowEntries } from "./workflow-json.ts";
-import type { Boundary, Json } from "./workflow-value.ts";
+import { type Boundary, type Json, ValueSizeError } from "./workflow-value.ts";
 import type { Init, Reply, Request } from "./workflow-worker.ts";
 
 type Expressions = ReadonlyMap<string, ReturnType<typeof compileExpression>>;
@@ -149,7 +149,12 @@ export class WorkflowEvaluator {
     this.draining = false;
   }
   private finish(job: Job, reply: Reply) {
-    if (reply.kind === "error") return job.reject(Error(reply.message));
+    if (reply.kind === "error")
+      return job.reject(
+        reply.byteLimit
+          ? new ValueSizeError(reply.byteLimit)
+          : Error(reply.message),
+      );
     if (reply.kind !== "value") throw Error("Expected evaluation result.");
     const value = JSON.parse(reply.json);
     job.resolve(

@@ -7,6 +7,7 @@ import {
   type Boundary,
   serialized,
   spreadBytes,
+  ValueSizeError,
   valueBytes,
 } from "./workflow-value.ts";
 
@@ -20,7 +21,7 @@ export type Request = {
 export type Reply =
   | { kind: "ready" | "started" }
   | { kind: "value"; json: string }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string; byteLimit?: number };
 
 function chunk(value: unknown, size: number) {
   if (!Number.isInteger(size) || size <= 0)
@@ -95,6 +96,7 @@ async function start(init: Init) {
       const msg = (error as { message?: unknown } | null)?.message;
       port.postMessage({
         kind: "error",
+        byteLimit: error instanceof ValueSizeError ? error.limit : undefined,
         message:
           typeof msg === "string"
             ? msg.slice(0, 2048)

@@ -1,9 +1,20 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const dir = process.argv[2];
+if (existsSync(join(dir, "fail-initialize-once"))) {
+  unlinkSync(join(dir, "fail-initialize-once"));
+  process.exit(23);
+}
 let native = randomUUID() as string;
 let mode = "auto";
 let history: string[] = [];
@@ -57,6 +68,30 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (method === "session/prompt") {
     const prompt = params.prompt[0].text;
+    if (prompt === "hold" || prompt === "fault") {
+      const idle = spawn(
+        process.execPath,
+        ["-e", "setTimeout(() => {}, 25000)"],
+        { detached: true, stdio: "ignore" },
+      );
+      idle.unref();
+      appendFileSync(
+        join(dir, "pids"),
+        `${JSON.stringify({
+          dispatch: process.ppid,
+          adapter: process.pid,
+          descendant: idle.pid,
+          owner: process.env.TAUBE_WORKFLOW_PROCESS_OWNER,
+          session: process.env.TAUBE_PROCESS_OWNER,
+        })}\n`,
+      );
+      if (prompt === "fault") process.exit(1);
+      continue;
+    }
+    if (prompt === "await sibling") {
+      for (let i = 0; i < 200 && !existsSync(join(dir, "pids")); i++)
+        await new Promise((resolve) => setTimeout(resolve, 25));
+    }
     history.push(prompt);
     writeFileSync(join(dir, native), JSON.stringify(history));
     appendFileSync(

@@ -883,6 +883,9 @@ function launchAdapter(
       ...(process.env.TAUBE_WORKFLOW_PROCESS_OWNER && {
         TAUBE_WORKFLOW_PROCESS_OWNER: process.env.TAUBE_WORKFLOW_PROCESS_OWNER,
       }),
+      ...(process.env.TAUBE_WORKFLOW_ATTEMPT_OWNER && {
+        TAUBE_WORKFLOW_ATTEMPT_OWNER: process.env.TAUBE_WORKFLOW_ATTEMPT_OWNER,
+      }),
       TAUBE_DISPATCHER: record.id,
       ...(process.platform === "linux" && { TAUBE_PROCESS_OWNER: record.id }),
       TAUBE_INHERITED_CALLER_SIGNALS: adapterCallerBaseline(adapter.env),
