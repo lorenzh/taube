@@ -299,10 +299,10 @@ async function destination(command: string, p: Parsed, name: string) {
     target ? await defaultsTarget(target) : undefined,
     {
       permissionMode: parsePermissionMode(p.values.get("permission-mode")),
-      allow: parseAllowances(p.values.get("allow")),
+      allow: parseAllowances(p.values.get("allow"), p.values.has("no-allow")),
       model: p.get("model"),
       effort: p.get("effort"),
-      mode: p.values.has("accept-edits") ? "acceptEdits" : p.get("mode"),
+      mode: p.get("mode"),
       output: p.get("output") as "text" | "json" | undefined,
     },
   );

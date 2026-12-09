@@ -175,7 +175,7 @@ export async function dispatchGroup(
     options.worktree === undefined &&
     !options.repository &&
     !sharedCwd &&
-    members.some(({ resolved }) => writable(resolved))
+    (options.acceptEdits || members.some(({ resolved }) => writable(resolved)))
   )
     throw new Error(
       "Write-capable group members require --worktree or --shared-cwd.",

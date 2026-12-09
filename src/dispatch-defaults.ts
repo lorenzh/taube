@@ -219,6 +219,10 @@ export function effectiveDefaults(
       sources.allow.push(source);
     }
   }
+  if (cli.allow?.length === 0) {
+    values.allow = [];
+    sources.allow = ["cli"];
+  }
   values.allow = [...new Set(values.allow)];
   if (!sources.allow.length) sources.allow.push("builtin");
   return { target: target?.typedId ?? target?.id ?? null, values, sources };

@@ -26,7 +26,8 @@ root recorded at invocation. Outside Git, Taube uses the invocation directory.
 Supply a target when the alias is new. Choose either `--alias` or `--session`.
 For a follow-up, Taube keeps the target and working directory of the existing
 conversation and uses its latest linked run. Use `--cwd`, `--model`,
-`--effort`, and `--accept-edits` only when starting a new conversation.
+`--effort`, and `--mode` only when starting a new conversation.
+Use `--accept-edits` or `--no-accept-edits` to switch the mode on a terminal follow-up, including `sessions resume` and `sessions continue`. Omit both to inherit the recorded request. Use `--no-allow` to clear inherited allowances. A running session rejects all three flags before enqueue.
 `--permission-mode` overrides the inherited mode when a follow-up starts a new run.
 
 For a finished run, `taube dispatch --session ID --detach --request-id NAME`
