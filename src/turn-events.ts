@@ -23,6 +23,9 @@ export type Observation =
       toolCallId: string;
       kind: ToolKind;
       title: string;
+      // True when `title` names the call's command or path, not the fallback
+      // tool name. Streaming adapters send the input after the first event.
+      titled?: boolean;
       toolName?: string;
       status?: ToolCallStatus | null;
       initial: boolean;

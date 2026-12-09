@@ -370,13 +370,13 @@ export function journalSubject(
           input,
           kind === "edit" || kind === "delete" || kind === "move",
         );
-  const title = command
-    ? escapeControls(command)
-    : (files?.paths[0] ?? fallback);
+  const subject = command ? escapeControls(command) : files?.paths[0];
   const description =
     permissionSubject(call, kind, { command, files }) ?? fallback;
   return {
-    title: boundedText(title, maxTitleBytes),
+    title: boundedText(subject ?? fallback, maxTitleBytes),
+    // True when a command or path supplied the title, not the fallback.
+    titled: subject !== undefined,
     description: boundedText(description, maxSubjectBytes),
   };
 }

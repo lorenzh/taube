@@ -615,6 +615,108 @@ test.each([true, false])(
   },
 );
 
+// The Claude adapter streams a Bash call: its first event has no input, and
+// each refinement resends only what changed, so it omits the kind and title.
+const [startBash, refineBash, completeBash] = [
+  {
+    sessionUpdate: "tool_call",
+    toolCallId: "bash",
+    kind: "execute",
+    title: "Bash",
+    status: "pending",
+    rawInput: {},
+    _meta: { claudeCode: { toolName: "Bash" } },
+  },
+  {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "bash",
+    rawInput: { command: "bun test" },
+  },
+  {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "bash",
+    status: "completed",
+  },
+];
+// Permission tracking forgets a call at the first prompt, at completion and
+// after 128 other open calls. The journal still knows the call's kind.
+const openReads = Array.from({ length: 128 }, (_, index) => ({
+  sessionUpdate: "tool_call",
+  toolCallId: `read${index}`,
+  kind: "read",
+  title: "Read",
+  status: "pending",
+}));
+
+test.each([
+  ["in a turn", { turn: [startBash, refineBash, completeBash] }],
+  ["before the prompt", { early: [startBash, refineBash, completeBash] }],
+  [
+    "across the first prompt",
+    { early: [startBash], turn: [refineBash, completeBash] },
+  ],
+  ["after completion", { turn: [startBash, completeBash, refineBash] }],
+  [
+    "after 128 other open calls",
+    { turn: [startBash, ...openReads, refineBash, completeBash] },
+  ],
+])(
+  "a streamed tool call refined %s takes its command from the sparse update",
+  async (_, updates) => {
+    await writeFile(join(home, "updates.json"), JSON.stringify(updates));
+    const [code, , err] = await dispatch("updates", "json", barrierPeer);
+    expect(code, err).toBe(0);
+    expect((await snapshot()).turns[0].events?.[0]).toMatchObject({
+      type: "tool",
+      toolCallId: "bash",
+      kind: "execute",
+      toolName: "Bash",
+      title: "bun test",
+      status: "completed",
+    });
+  },
+);
+
+// A later update changes the kind; the path of a sparse update after
+// completion must be read with that kind, not the first one.
+const readKind = {
+  sessionUpdate: "tool_call_update",
+  toolCallId: "bash",
+  kind: "read",
+};
+const readPath = {
+  sessionUpdate: "tool_call_update",
+  toolCallId: "bash",
+  rawInput: { file_path: "README.md" },
+};
+
+test.each([
+  ["in a turn", { turn: [startBash, readKind, completeBash, readPath] }],
+  [
+    "before the prompt",
+    { early: [startBash, readKind, completeBash, readPath] },
+  ],
+  [
+    "across the first prompt",
+    { early: [startBash, readKind], turn: [completeBash, readPath] },
+  ],
+])(
+  "a sparse update %s uses the call's latest explicit kind",
+  async (_, updates) => {
+    await writeFile(join(home, "updates.json"), JSON.stringify(updates));
+    const [code, , err] = await dispatch("updates", "json", barrierPeer);
+    expect(code, err).toBe(0);
+    expect((await snapshot()).turns[0].events).toMatchObject([
+      {
+        toolCallId: "bash",
+        kind: "execute",
+        title: "README.md",
+        status: "completed",
+      },
+    ]);
+  },
+);
+
 const testAllowance = "execute:node --test*";
 async function requestAllowance(
   scenario: object,
