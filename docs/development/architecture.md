@@ -2,7 +2,7 @@
 
 This overview maps the files of `src/` to their concerns, follows the main flows through them and names the constraints a change must keep. `test/architecture.test.ts` fails when a file of `src/` is missing here.
 
-`src/` is one flat directory. `bun run build` bundles three entries into `dist/`: `cli.ts` (the `taube` bin), `taube-test-acp.ts` (the `taube-test-acp` bin) and `test-acp.ts` (the `@losoft/taube/test-acp` export).
+`src/` is one flat directory. `bun run build` bundles the two CLI binaries, the contract and test-ACP exports, and the workflow evaluator and its sibling worker into `dist/`.
 
 ## Processes
 
@@ -28,6 +28,7 @@ No daemon exists. All shared state is in the [Taube home](#taube-home).
 | `workflow-format.ts` | Check workflow structure against the shipped v1 schema. |
 | `workflow-json.ts`, `workflow-input.ts` | Reject duplicate JSON keys and check declared and supplied inputs. |
 | `workflow-expression.ts`, `workflow-template.ts` | Compile JSONata and collect lexical reads from expressions and prompt placeholders. |
+| `workflow-evaluator.ts`, `workflow-worker.ts`, `workflow-value.ts` | Serialize evaluations per run, enforce worker deadlines and check JSON result boundaries. |
 | `config-cli.ts` | The `config` command. |
 | `remote-cli.ts` | The `hosts` and `host-info` commands and every command that carries `--host`, `--repo` or `--ref`. |
 | `worktree-args.ts` | Rewrites a bare `--worktree` flag so that `parseArgs` accepts it. |
