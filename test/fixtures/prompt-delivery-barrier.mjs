@@ -1,8 +1,9 @@
 // Preloaded only into the dispatch process. Exercise the real transport and
 // journal while controlling one pipe write or file sync from the test.
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { Socket } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 
 const mode = readFileSync("delivery-test", "utf8");
 const handle = await open("delivery-test");
@@ -29,6 +30,9 @@ prototype.sync = async function () {
     throw new Error("fixture delivery sync failure");
   await sync.call(this);
   if (phase === "unknown") writeFileSync("unknown-synced", "");
+  if (phase === "unknown" && mode === "mode-change") {
+    while (!existsSync("release")) await delay(10);
+  }
   if (phase === "sending" && mode === "between") {
     writeFileSync("between-turns", "");
     await new Promise(() => {});

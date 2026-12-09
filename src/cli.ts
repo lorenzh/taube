@@ -30,7 +30,7 @@ const readScopeUsage = `[--dispatcher ID | --mine | --all | ${callerPair}]`;
 const waitOptionsUsage =
   "[--any] [--exact] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result] [--result-file PATH | --result-dir DIR]";
 const permissionModeUsage =
-  "[--permission-mode deny|caller] [--allow KIND[:PATTERN]]";
+  "[--permission-mode deny|caller] [--allow KIND[:PATTERN] | --no-allow]";
 const flagHelp = {
   host: "  --host NAME       Run on a configured SSH host. Use auto for placement.",
   repo: "  --repo URL --ref REF   Fetch a committed ref into a fresh worktree.",
@@ -71,8 +71,12 @@ const flagHelp = {
   "permission-mode":
     "  --permission-mode MODE  Cancel ACP permission requests (deny) or wait up to 60s for the caller (caller).\n                   Follow-ups inherit the source run's recorded mode. Defaults to deny without a recorded mode.\n                   Override when starting a new run. Queued prompts use the running session's mode.",
   mode: "  --mode ID       Request an advertised session mode.",
+  "no-allow":
+    "  --no-allow  Clear all configured or inherited tool allowances.",
+  "no-accept-edits":
+    "  --no-accept-edits  Require the trusted adapter’s safe off mode.",
   "accept-edits":
-    "  --accept-edits  Request the agent's advertised acceptEdits mode before sending the prompt.",
+    "  --accept-edits  Require the adapter’s advertised and confirmed editing mode.",
   group: "  --group NAME     Identify a group within its dispatcher.",
   target:
     "  --target SPEC    Add TARGET[,model=ID][,effort=LEVEL][,label=NAME]. Repeat for each participant.",
@@ -369,7 +373,7 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   "sessions resume": {
     usage: [
-      `  taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}`,
+      `  taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}`,
     ],
     flags: [
       "request-id",
@@ -378,6 +382,9 @@ export const commandHelp: Record<string, HelpEntry> = {
       "output",
       "queue-timeout-ms",
       "permission-mode",
+      "no-allow",
+      "no-accept-edits",
+      "accept-edits",
       "allow",
       "dispatcher",
       "mine",
@@ -387,7 +394,7 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   "sessions continue": {
     usage: [
-      `  taube sessions continue (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}`,
+      `  taube sessions continue (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}`,
     ],
     flags: [
       "request-id",
@@ -396,6 +403,9 @@ export const commandHelp: Record<string, HelpEntry> = {
       "output",
       "queue-timeout-ms",
       "permission-mode",
+      "no-allow",
+      "no-accept-edits",
+      "accept-edits",
       "allow",
       "dispatcher",
       "mine",
@@ -436,9 +446,9 @@ export const commandHelp: Record<string, HelpEntry> = {
   dispatch: {
     usage: [
       "  taube dispatch --target SPEC --target SPEC ... --detach [--group NAME] [--worktree | --shared-cwd] [--result-dir DIR]",
-      `  taube dispatch --session ID [--detach] [--result-file PATH] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
-      `  taube dispatch [<target>] --alias NAME [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
-      `  taube dispatch <target> [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--mode ID | --accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
+      `  taube dispatch --session ID [--detach] [--result-file PATH] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
+      `  taube dispatch [<target>] --alias NAME [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
+      `  taube dispatch <target> [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--mode ID | --accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
     ],
     flags: [
       "host",
@@ -455,6 +465,9 @@ export const commandHelp: Record<string, HelpEntry> = {
       "result-file",
       "model",
       "effort",
+      "no-allow",
+      "no-accept-edits",
+      "accept-edits",
       "allow",
       "queue-timeout-ms",
       "permission-mode",
@@ -465,7 +478,6 @@ export const commandHelp: Record<string, HelpEntry> = {
       "worktree",
       "worktree-base",
       "mode",
-      "accept-edits",
       "dispatcher",
       "caller-harness",
       "request-id",
@@ -797,7 +809,6 @@ function parseDispatchArgs(
       effort: { type: "string" },
       ...permissionModeOptions,
       mode: { type: "string" },
-      "accept-edits": { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -828,8 +839,7 @@ function dispatchRequest(
     help: _help,
     ...settings
   } = values;
-  if (settings.mode !== undefined && settings["accept-edits"])
-    throw new Error("--mode cannot be combined with --accept-edits.");
+  const acceptEdits = modules.permission.parseEditMode(settings);
   const source = modules.promptSource(prompt, file);
   if (output !== undefined && output !== "text" && output !== "json")
     throw new Error("--output must be text or json.");
@@ -853,7 +863,11 @@ function dispatchRequest(
     target,
     resultFile: settings["result-file"] && resolve(settings["result-file"]),
     queueTimeoutMs: modules.queueTimeout(settings["queue-timeout-ms"]),
-    allowances: modules.permission.parseAllowances(settings.allow),
+    acceptEdits,
+    allowances: modules.permission.parseAllowances(
+      settings.allow,
+      settings["no-allow"],
+    ),
     permissionMode: modules.permission.parsePermissionMode(
       settings["permission-mode"],
     ),
@@ -958,7 +972,7 @@ async function dispatchGroupCommand(
       ...provenance,
       dispatcher,
       cwd: settings.cwd,
-      acceptEdits: settings["accept-edits"],
+      acceptEdits: request.acceptEdits,
       queueTimeoutMs: request.queueTimeoutMs,
       worktree: settings.worktree,
       worktreeBase: settings["worktree-base"],
@@ -983,11 +997,10 @@ function followUpCommand(
     settings.cwd !== undefined ||
     settings.model !== undefined ||
     settings.effort !== undefined ||
-    settings["accept-edits"] ||
     settings.mode
   )
     throw new Error(
-      "A follow-up accepts --prompt, --prompt-file, --output, --permission-mode, --dispatcher, --detach, --request-id and --allow. --cwd, --model, --effort, --mode and --accept-edits apply only to a new conversation.",
+      "--cwd, --model, --effort and --mode apply only to a new conversation.",
     );
   if (
     known &&
@@ -1014,6 +1027,7 @@ function followUpCommand(
             ? "defaults"
             : "builtin",
       byAlias: known !== undefined,
+      acceptEdits: request.acceptEdits,
       allowances: request.allowances,
       permissionMode: request.permissionMode,
       requestId: settings["request-id"],
@@ -1029,7 +1043,7 @@ function cliSettings(request: DispatchRequest) {
   return {
     model: settings.model,
     effort: settings.effort,
-    mode: settings["accept-edits"] ? "acceptEdits" : settings.mode,
+    mode: settings.mode,
     allow: request.allowances,
     permissionMode: request.permissionMode,
     output: request.output,
@@ -1066,7 +1080,7 @@ async function routeDispatch(context: DispatchContext) {
     worktreeBase: settings["worktree-base"],
     cwd: settings.cwd,
     ...resolvedOptions(context.dispatchDefaults),
-    acceptEdits: settings["accept-edits"],
+    acceptEdits: request.acceptEdits,
     requestId: alias ?? settings["request-id"],
     requestIdScope: alias === undefined ? undefined : "caller-project",
     ...request.source,

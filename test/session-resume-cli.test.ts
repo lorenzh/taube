@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { mappedAdapter } from "../src/adapter-mode.ts";
 import type { SessionRecord } from "../src/contract.ts";
 import { openSessionChannel } from "../src/session-channel.ts";
 import { sessionRecordName } from "../src/sessions.ts";
@@ -868,6 +869,18 @@ test("continue can answer a permission request after a caller-mode failure", asy
     return requests[0].requestId as string;
   }
   const first = await pendingPermission(initialId);
+  for (const flag of ["--accept-edits", "--no-accept-edits", "--no-allow"]) {
+    const refused = await start([
+      "dispatch",
+      "--session",
+      initialId,
+      flag,
+      "--prompt",
+      "queued",
+    ]).result;
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain("running session");
+  }
   const changedAllow = await start([
     "dispatch",
     "--session",
@@ -1908,7 +1921,6 @@ test("follow-ups reject new-conversation options and alias with request ID", asy
       ["--cwd", "."],
       ["--model", "m"],
       ["--effort", "high"],
-      ["--accept-edits"],
       ["--mode", "act"],
     ]) {
       const result = await start([
@@ -1920,7 +1932,7 @@ test("follow-ups reject new-conversation options and alias with request ID", asy
       ]).result;
       expect(result.code).toBe(1);
       expect(result.err.trim()).toBe(
-        "taube: A follow-up accepts --prompt, --prompt-file, --output, --permission-mode, --dispatcher, --detach, --request-id and --allow. --cwd, --model, --effort, --mode and --accept-edits apply only to a new conversation.",
+        "taube: --cwd, --model, --effort and --mode apply only to a new conversation.",
       );
     }
   }
@@ -2157,4 +2169,243 @@ test("unadvertised mode records the confirmed fallback and conflicts with accept
     "--accept-edits",
   ]).result;
   expect(rejected.err).toContain("cannot be combined");
+});
+
+async function registerModePeer(target: string, initialMode: string) {
+  const dir = join(state, "adapters", target);
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    join(dir, "active.json"),
+    JSON.stringify({
+      command: process.execPath,
+      args: [peer, "mode-from-file", target],
+      version: "1.0.0",
+      env: { INITIAL_AGENT_MODE: initialMode },
+    }),
+  );
+}
+
+test.each([
+  [
+    "claude-acp",
+    "auto",
+    "acceptEdits",
+    "default",
+    "native-edit-modes",
+    "session/set_mode",
+  ],
+  [
+    "codex-acp",
+    "agent",
+    "workspace-write",
+    "read-only",
+    "selection-edit-modes",
+    "session/set_config_option",
+  ],
+])(
+  "%s explicitly switches before fresh, resumed and correction prompts",
+  async (target, initial, on, off, scenario, setter) => {
+    await registerModePeer(target, initial);
+    await writeFile(join(workspace, ".acpxrc.json"), "{}");
+    await configure(scenario);
+    await writeFile(
+      join(state, "config.json"),
+      JSON.stringify({
+        defaults: {
+          allow: ["read"],
+          targets: { [target]: { allow: ["edit"], mode: initial } },
+        },
+      }),
+    );
+    const first = await json([
+      "dispatch",
+      target,
+      "--alias",
+      "editing",
+      "--accept-edits",
+      "--no-allow",
+      "--output",
+      "json",
+      "--prompt",
+      "first",
+    ]);
+    expect(first.sessionMode).toEqual({ requested: on, applied: on });
+    expect(first.dispatchDefaults.sources.allow).toEqual(["cli"]);
+    expect(first.dispatchDefaults.values.allow).toEqual([]);
+    const next = await json([
+      "dispatch",
+      "--alias",
+      "editing",
+      "--no-accept-edits",
+      "--allow",
+      "search",
+      "--output",
+      "json",
+      "--prompt",
+      "second",
+    ]);
+    expect(next.sessionMode).toEqual({ requested: off, applied: off });
+    expect(next.dispatchDefaults.values.allow).toEqual(["search"]);
+    const correction = await json(
+      resume(next.sessionId, "--no-allow", "--prompt", "correct"),
+    );
+    expect(correction.sessionMode).toEqual({ requested: off, applied: off });
+    expect(
+      JSON.parse(await record(correction.sessionId)).session,
+    ).toMatchObject({
+      acceptEdits: false,
+      allowances: [],
+      dispatchDefaults: { sources: { mode: "cli", allow: ["cli"] } },
+    });
+    const calls = (await trace()).filter((e) =>
+      [setter, "session/prompt"].includes(e.method),
+    );
+    expect(calls.map((e) => e.method)).toEqual([
+      setter,
+      "session/prompt",
+      setter,
+      "session/prompt",
+      setter,
+      "session/prompt",
+    ]);
+    expect(
+      calls
+        .filter((e) => e.method === setter)
+        .map((e) => e.params.modeId ?? [e.params.configId, e.params.value]),
+    ).toEqual(
+      target === "claude-acp"
+        ? [on, off, off]
+        : [
+            ["mode", on],
+            ["mode", off],
+            ["mode", off],
+          ],
+    );
+    await configure(`${scenario}-unsafe`);
+    const refused = await json([
+      "dispatch",
+      "--session",
+      correction.sessionId,
+      "--no-accept-edits",
+      "--no-allow",
+      "--output",
+      "json",
+      "--prompt",
+      "again",
+    ]);
+    expect(refused.failure.code).toBe("mode_unavailable");
+    expect(refused.sessionMode).toEqual({ requested: off, applied: initial });
+    expect(
+      (await trace()).filter((e) => e.method === "session/prompt"),
+    ).toHaveLength(3);
+  },
+);
+
+test("Codex requires the mode config option and its returned confirmation on continue", async () => {
+  await registerModePeer("codex-acp", "read-only");
+  await configure("native-edit-modes");
+  const failed = await json([
+    "dispatch",
+    "codex",
+    "--no-accept-edits",
+    "--output",
+    "json",
+    "--prompt",
+    "first",
+  ]);
+  expect(failed.failure.code).toBe("mode_unavailable");
+  await configure("selection-bare-mode");
+  const bare = await json(
+    continueRun(failed.sessionId, "--no-accept-edits", "--prompt", "retry"),
+  );
+  expect(bare.failure.code).toBe("mode_unconfirmed");
+  expect((await trace()).map((e) => e.method)).not.toContain("session/prompt");
+  expect((await trace()).map((e) => e.method)).not.toContain(
+    "session/set_mode",
+  );
+  await configure("selection-edit-modes");
+  const corrected = await json(
+    continueRun(
+      bare.sessionId,
+      "--accept-edits",
+      "--no-allow",
+      "--prompt",
+      "correct",
+    ),
+  );
+  expect(corrected.sessionMode).toEqual({
+    requested: "workspace-write",
+    applied: "workspace-write",
+  });
+  expect(corrected.dispatchDefaults.sources.allow).toEqual(["cli"]);
+});
+
+test("resume uses the recorded custom launcher after a trusted install becomes available", async () => {
+  await configure("native-edit-modes");
+  const source = await dispatch("--accept-edits");
+  expect(source.sessionMode.applied).toBe("acceptEdits");
+  await registerModePeer("claude-acp", "auto");
+  await writeFile(join(workspace, ".acpxrc.json"), "{}");
+  const denied = await json(
+    resume(source.sessionId, "--no-accept-edits", "--prompt", "again"),
+  );
+  expect(denied.failure.code).toBe("mode_unavailable");
+  expect(
+    (await trace()).filter((e) => e.method === "session/prompt"),
+  ).toHaveLength(1);
+});
+
+test.each([
+  { flags: ["--accept-edits", "--no-accept-edits"] },
+  { flags: ["--mode", "plan", "--no-accept-edits"] },
+  { flags: ["--no-allow", "--allow", "read"] },
+])("dispatch rejects conflicting flags $flags", async ({ flags }) => {
+  const run = await start(["dispatch", "claude", ...flags, "--prompt", "first"])
+    .result;
+  expect(run.code).toBe(1);
+  expect(run.err).toContain("cannot be combined");
+});
+
+test("only canonical installed adapters qualify for automatic mode mapping", () => {
+  for (const id of ["codex-acp", "claude-acp"]) {
+    for (const source of [
+      "path",
+      "user-config",
+      "worktree-override",
+      "pinned-npx",
+      "npx",
+      "uvx",
+      undefined,
+    ] as const)
+      expect(mappedAdapter(id, source)).toBeUndefined();
+    expect(mappedAdapter(id, "managed")).toBe(id);
+    expect(mappedAdapter(id, "registry-install")).toBe(id);
+  }
+  for (const alias of ["codex", "claude", "custom", undefined])
+    expect(mappedAdapter(alias, "managed")).toBeUndefined();
+});
+
+test("normalizing a legacy target ID cannot confer edit-mode mapping on a later resume", async () => {
+  await registerModePeer("codex-acp", "agent");
+  await configure("selection-edit-modes");
+  const source = await json([
+    "dispatch",
+    "codex",
+    "--output",
+    "json",
+    "--prompt",
+    "first",
+  ]);
+  const path = join(state, "sessions", `${source.sessionId}.json`);
+  const stored = JSON.parse(await record(source.sessionId));
+  delete stored.session.targetId;
+  await writeFile(path, JSON.stringify(stored));
+  const migrated = await json(resume(source.sessionId, "--prompt", "second"));
+  expect(JSON.parse(await record(migrated.sessionId)).session.targetId).toBe(
+    "codex-acp",
+  );
+  const refused = await json(
+    resume(migrated.sessionId, "--no-accept-edits", "--prompt", "again"),
+  );
+  expect(refused.failure.code).toBe("mode_unavailable");
 });

@@ -985,7 +985,11 @@ test.each(["oversized", "capped"])(
   },
 );
 
-async function deliveryFixture(mode: string, prompt = "first") {
+async function deliveryFixture(
+  mode: string,
+  prompt = "first",
+  flags: string[] = [],
+) {
   await writeFile(join(home, "delivery-test"), mode);
   const preload = resolve(
     import.meta.dir,
@@ -995,7 +999,7 @@ async function deliveryFixture(mode: string, prompt = "first") {
     prompt,
     "json",
     barrierPeer,
-    ["--request-id", "opening"],
+    ["--request-id", "opening", ...flags],
     ["--import", preload],
   );
   return { result };
@@ -1076,4 +1080,52 @@ test("a matching peer reply confirms delivery before the pipe callback", async (
     await result;
   }
   expect((await listSessions())[0].promptDelivered).toBe(true);
+});
+
+test("mode drift during the delivery barrier refuses the unwritten prompt", async () => {
+  await writeFile(
+    join(home, "updates.json"),
+    JSON.stringify({
+      modes: {
+        currentModeId: "default",
+        availableModes: ["default", "acceptEdits"].map((id) => ({
+          id,
+          name: id,
+        })),
+      },
+      afterDeliverySync: [
+        { sessionUpdate: "current_mode_update", currentModeId: "default" },
+        { sessionUpdate: "usage_update", used: 1, size: 2 },
+      ],
+    }),
+  );
+  const { result } = await deliveryFixture("mode-change", "first", [
+    "--accept-edits",
+  ]);
+  try {
+    await waitForMarker("unknown-synced");
+    // Seeing the subsequent usage update proves the runner processed the drift.
+    const deadline = Date.now() + 6000;
+    while (!(await listSessions())[0]?.contextWindow && Date.now() < deadline)
+      await Bun.sleep(10);
+    expect((await listSessions())[0].contextWindow).toEqual({
+      used: 1,
+      size: 2,
+    });
+  } finally {
+    await writeFile(join(home, "release"), "");
+  }
+  const [code, out] = await result;
+  expect(code).toBe(1);
+  expect(JSON.parse(out)).toMatchObject({
+    failure: { code: "mode_unconfirmed" },
+    promptDelivered: false,
+  });
+  expect((await listSessions())[0].promptDelivered).toBe(false);
+  expect(existsSync(join(home, "prompt-write"))).toBe(false);
+  expect(
+    entries(await journalText(JSON.parse(out).sessionId))
+      .filter((e) => e.type === "delivery")
+      .map((e) => e.promptDelivered),
+  ).toEqual([false, null, false]);
 });
