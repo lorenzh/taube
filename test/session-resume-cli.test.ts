@@ -405,6 +405,10 @@ test.each(["unsupported", "unconfirmed"])(
       },
     });
     expect(result.selection.confirmedAt).toBeUndefined();
+    expect(result.failure).toEqual({
+      code: "effort_unavailable",
+      effort: savedSelection.effort,
+    });
     expect(result.error).toBe(
       failure === "unsupported"
         ? 'Could not restore the source selection: The adapter does not advertise --effort "deep thought". Advertised efforts: "low".'
@@ -979,6 +983,7 @@ test.each(["resume", "continue"])(
         status: "failed",
         sessionId: null,
         errorCode: code,
+        failure: { code },
         error: expect.stringContaining("--caller-harness"),
       });
     }
@@ -1212,7 +1217,7 @@ test.each(["resume", "continue"])(
   20_000,
 );
 
-test.each(["unsupported", "missing"])(
+test.each(["unsupported", "missing", "method-missing"])(
   "%s load fails before prompting and allows retry",
   async (mode) => {
     const source = await dispatch();
@@ -1224,6 +1229,13 @@ test.each(["unsupported", "missing"])(
       text: "",
       resumedFromSessionId: source.sessionId,
     });
+    expect(failed.failure).toEqual(
+      mode === "unsupported"
+        ? { code: "load_unsupported" }
+        : mode === "method-missing"
+          ? { code: "load_unsupported", acpErrorCode: -32601 }
+          : undefined,
+    );
     expect(await journal(failed.sessionId)).toBe("");
     expect((await trace()).slice(3).map((e) => e.method)).toEqual(
       mode === "unsupported" ? ["initialize"] : ["initialize", "session/load"],

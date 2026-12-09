@@ -38,6 +38,7 @@ import type {
   SessionStatus,
   Worktree,
 } from "./contract.ts";
+import { DispatchError } from "./dispatch-error.ts";
 import { taubeHome } from "./home.ts";
 import { linuxHostId, recordedLocalBoot } from "./linux-boot.ts";
 
@@ -643,8 +644,9 @@ export async function startSession(
     },
     async resolveLatest(model: string | null) {
       if (!model)
-        throw new Error(
+        throw new DispatchError(
           "Cannot resolve latest: the adapter did not advertise a current model ID.",
+          { code: "model_unavailable", model: "latest" },
         );
       await update({
         selection: {

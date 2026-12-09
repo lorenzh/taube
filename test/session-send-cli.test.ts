@@ -661,6 +661,7 @@ test("sessions send rejects inaccessible and terminal sessions and stops after a
     status: "failed",
     exitCode: 1,
     text: `[${initialPrompt}]\n[${failed}]`,
+    failure: { code: "stop_reason", stopReason: "max_tokens" },
     error: expect.stringMatching(/max_tokens/i),
   });
   await expectExchange(session, [initialPrompt, failed]);
@@ -823,6 +824,7 @@ test("dispatch --prompt-file reads the invocation directory and validates input 
       status: "failed",
       exitCode: 1,
       text: "",
+      ...(reply === empty ? { failure: { code: "prompt_empty" } } : {}),
       error: expect.stringMatching(message),
     });
   }

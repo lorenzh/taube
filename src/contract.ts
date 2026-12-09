@@ -150,6 +150,26 @@ export type ToolSummary = {
   toolName?: string;
 };
 export type DispatchFailure =
+  | { code: "prompt_empty" }
+  | { code: "target_unknown" }
+  | { code: "target_not_installed" }
+  | { code: "caller_required" }
+  | { code: "caller_ambiguous" }
+  | { code: "caller_conflict" }
+  | { code: "caller_invalid" }
+  | { code: "auth_required"; acpErrorCode?: number }
+  | { code: "model_unavailable"; model?: string; acpErrorCode?: number }
+  | { code: "effort_unavailable"; effort?: string; acpErrorCode?: number }
+  | { code: "adapter_launch_failed"; errno?: string }
+  | {
+      code: "adapter_exited";
+      exitCode?: number;
+      signal?: string;
+      acpErrorCode?: number;
+    }
+  | { code: "transport_closed" }
+  | { code: "stop_reason"; stopReason?: string }
+  | { code: "load_unsupported"; acpErrorCode?: number }
   | { code: "queue_timeout" }
   | { code: "owner_lost" }
   | { code: "interrupt_timeout" }

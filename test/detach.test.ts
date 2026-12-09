@@ -552,6 +552,7 @@ test("detached stop leaves registration successful and wait reports exit 130", a
       "--timeout-ms",
       "5000",
     ]);
+    expect(waited.sessions[0].failure).toBeUndefined();
     expect(waited.sessions).toMatchObject([
       {
         id: receipt.sessionId,
@@ -881,9 +882,12 @@ test.each(["cancel", "deny_always", "deny"])(
               toolTitle: "Apply patch",
             },
           }
-        : { status: "interrupted", exitCode: 130 },
+        : {
+            status: "interrupted",
+            exitCode: 130,
+            failure: { code: "stop_reason", stopReason: "cancelled" },
+          },
     ]);
-    if (!cancelsSameTurn) expect(sessions[0]).not.toHaveProperty("failure");
   },
   60_000,
 );
@@ -1513,6 +1517,8 @@ test.each(["foreground", "detached"])(
       resultFile: null,
       resultFileSource: null,
     });
+    expect(record.failure).toBeUndefined();
+    expect(envelope.failure).toBeUndefined();
     expect(typeof record.resultFileError).toBe("string");
     expect(
       (await json(["sessions", "list", "--mine"])).sessions[0].resultFileError,

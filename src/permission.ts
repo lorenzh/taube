@@ -4,11 +4,8 @@ import {
   type PermissionPresentation,
   permissionPresentation,
 } from "./caller-permissions.ts";
-import type {
-  DispatchFailure,
-  PermissionMode,
-  ToolSummary,
-} from "./contract.ts";
+import type { PermissionMode, ToolSummary } from "./contract.ts";
+import { DispatchError } from "./dispatch-error.ts";
 import { maxToolsPerScope, validToolCallId } from "./tool-limits.ts";
 
 export const permissionModeOptions = {
@@ -26,8 +23,7 @@ export function parsePermissionMode(
   return mode;
 }
 
-export class ModeError extends Error {
-  readonly failure: DispatchFailure;
+export class ModeError extends DispatchError {
   constructor(
     code: "mode_unavailable" | "mode_unconfirmed",
     acpErrorCode?: number,
@@ -37,13 +33,13 @@ export class ModeError extends Error {
       code === "mode_unavailable"
         ? "The adapter does not advertise the acceptEdits mode."
         : `The adapter did not confirm the ${mode} mode.`,
+      {
+        code,
+        acpErrorCode: Number.isSafeInteger(acpErrorCode)
+          ? acpErrorCode
+          : undefined,
+      },
     );
-    this.failure = {
-      code,
-      acpErrorCode: Number.isSafeInteger(acpErrorCode)
-        ? acpErrorCode
-        : undefined,
-    };
   }
 }
 

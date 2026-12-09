@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { addAbortSignal } from "node:stream";
 import { text } from "node:stream/consumers";
+import { DispatchError } from "./dispatch-error.ts";
 
 type PromptSource = { prompt?: string; promptFile?: string };
 
@@ -34,8 +35,9 @@ export async function readPrompt(
       return defaultPrompt;
   }
   if (!instruction.trim())
-    throw new Error(
+    throw new DispatchError(
       "Supply a non-empty instruction with --prompt, --prompt-file or stdin.",
+      { code: "prompt_empty" },
     );
   return instruction;
 }
