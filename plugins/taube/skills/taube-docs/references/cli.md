@@ -612,3 +612,11 @@ If Taube reports an empty instruction, send a non-empty brief on stdin. If the a
 Configure SSH hosts under `hosts` in `config.json`, list them with `taube hosts` and dispatch with `--host NAME` or `--host auto`. See [Remote hosts](remote-hosts.md).
 
 [Installation](installation.md) · [Getting started](getting-started.md) · [Concepts](concepts.md) · [Troubleshooting](troubleshooting.md)
+
+## Workflow validation
+
+`taube workflow validate (FILE | -) [--input NAME=VALUE ...] [--cwd DIR]` checks a version-1 JSON workflow. Use `-` to read stdin. Relative file paths and launcher overrides use the selected working directory. Supply each input at most once. Validation also checks workflows with missing required inputs.
+
+The npm package ships `schemas/workflow-v1.json`. Write steps in execution order. Use JSONata variables such as `$inputs.issue` and `$review` to read declared inputs and earlier steps. A prompt accepts text or lines with `${expression}` placeholders. Write `$${` for a literal opening delimiter. Move placeholder comments and regular expressions containing quotes or braces into a transform.
+
+Validation prints one JSON document. Exit 0 indicates success. Exit 2 includes problems with a path, rule and suggested correction. The dispatch bound includes spreads, loop maxima, retries and schema corrections. A warning identifies a bound above the dispatch budget. Validation checks installed launchers offline. Read-only steps require an explicitly mapped launcher. Eligibility must be checked again at dispatch in its effective working directory.

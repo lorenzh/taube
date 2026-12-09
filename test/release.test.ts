@@ -20,7 +20,7 @@ import { useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 
-test("the npm package excludes TypeScript test files", () => {
+test("the npm package ships the workflow schema and excludes TypeScript test files", () => {
   const cache = mkdtempSync(join(tmpdir(), "taube-npm-pack-"));
   try {
     const result = Bun.spawnSync(
@@ -39,6 +39,9 @@ test("the npm package excludes TypeScript test files", () => {
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     const [pack]: { files: { path: string }[] }[] = JSON.parse(
       result.stdout.toString(),
+    );
+    expect(pack.files).toContainEqual(
+      expect.objectContaining({ path: "schemas/workflow-v1.json" }),
     );
     expect(
       pack.files

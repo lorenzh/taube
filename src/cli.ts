@@ -141,6 +141,12 @@ const sessionOutputHelp =
   "  --output FORMAT Print JSON (default) or human-readable text.";
 
 export const commandHelp: Record<string, HelpEntry> = {
+  workflow: {
+    usage: [
+      "  taube workflow validate (FILE | -) [--input NAME=VALUE ...] [--cwd DIR]",
+    ],
+    flags: [],
+  },
   hosts: {
     usage: [
       "  taube hosts [--json]",
@@ -1228,6 +1234,15 @@ type Command = (
 ) => Promise<number>;
 
 const commands = new Map<string, Command>([
+  [
+    "workflow",
+    async (_, sub, args) =>
+      (await import("./workflow-cli.ts")).workflowCommand(
+        sub,
+        args,
+        renderHelp([commandHelp.workflow]),
+      ),
+  ],
   ...(["hosts", "host-info"] as const).map((name): [string, Command] => [
     name,
     async (cmd, first, args) =>
@@ -1275,9 +1290,14 @@ async function main([command, targetId, ...args]: string[]): Promise<number> {
   if (wantsHelp(command, targetId)) {
     console.log(
       command &&
-        ["surfaces", "dispatch", "config", "host-info", "hosts"].includes(
-          command,
-        )
+        [
+          "workflow",
+          "surfaces",
+          "dispatch",
+          "config",
+          "host-info",
+          "hosts",
+        ].includes(command)
         ? renderHelp([commandHelp[command]])
         : help,
     );
@@ -1286,7 +1306,7 @@ async function main([command, targetId, ...args]: string[]): Promise<number> {
   const run = commands.get(command);
   if (!run)
     throw new Error(
-      "Expected registry, adapters, install, surfaces, auth, config, sessions or dispatch, or the flag --version or --print-home. See taube --help.",
+      "Expected registry, adapters, install, surfaces, auth, config, sessions, workflow or dispatch, or the flag --version or --print-home. See taube --help.",
     );
   return run(command, targetId, args);
 }

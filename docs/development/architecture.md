@@ -23,6 +23,11 @@ No daemon exists. All shared state is in the [Taube home](#taube-home).
 | --- | --- |
 | `cli.ts` | Entry point. Help texts, the command table, the early flags `--version` and `--print-home`, the internal worker entries, argument parsing for `dispatch` and routing to the other modules. |
 | `session-cli.ts` | The `sessions` subcommands: list, watch, wait, turns, send, compact, stop, resume, continue, permissions, permission and prune. Also `runDispatch` and `dispatchToSession`, which decide between a foreground run, a detached run, a queued follow-up and a resume. |
+| `workflow-cli.ts` | Read a workflow file or stdin, parse validation flags, and print the report. |
+| `workflow-validate.ts` | Validate workflow scopes, offline launcher eligibility, and the dispatch bound. |
+| `workflow-format.ts` | Check workflow structure against the shipped v1 schema. |
+| `workflow-json.ts`, `workflow-input.ts` | Reject duplicate JSON keys and check declared and supplied inputs. |
+| `workflow-expression.ts`, `workflow-template.ts` | Compile JSONata and collect lexical reads from expressions and prompt placeholders. |
 | `config-cli.ts` | The `config` command. |
 | `remote-cli.ts` | The `hosts` and `host-info` commands and every command that carries `--host`, `--repo` or `--ref`. |
 | `worktree-args.ts` | Rewrites a bare `--worktree` flag so that `parseArgs` accepts it. |
