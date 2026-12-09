@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { SessionRecord } from "../src/sessions.ts";
+import type { SessionRecord } from "../src/contract.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 import { useCliTestTimeout } from "./fixtures/timeouts.ts";
 

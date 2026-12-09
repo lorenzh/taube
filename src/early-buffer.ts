@@ -1,5 +1,6 @@
+import type { ToolEvent } from "./contract.ts";
 import { toolChange } from "./tool-scope.ts";
-import type { Observation, ToolEvent } from "./turn-events.ts";
+import type { Observation } from "./turn-events.ts";
 
 type Item = { sessionId: string; event: Observation } | { omitted: number };
 

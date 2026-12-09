@@ -1,4 +1,5 @@
 import { isAbsolute, relative, sep } from "node:path";
+import type { Worktree } from "./contract.ts";
 import { holdsSlot } from "./session-queue.ts";
 import { adapterIsGone, isActive, type StoredSession } from "./sessions.ts";
 import {
@@ -8,7 +9,6 @@ import {
   mainRoot,
   optionalGit,
   ownsWorktree,
-  type Worktree,
   withWorktreeLock,
 } from "./worktree.ts";
 export function usesPath(record: StoredSession, path: string) {

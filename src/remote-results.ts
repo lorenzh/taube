@@ -1,8 +1,8 @@
 import { once } from "node:events";
 import { resolve } from "node:path";
+import type { ResultFileOutcome } from "./contract.ts";
 import { object } from "./dispatch-defaults.ts";
 import {
-  type ResultFileOutcome,
   resultFileFailure,
   resultPaths,
   writeResultFile,

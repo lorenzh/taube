@@ -1,13 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { SessionRecord } from "./sessions.ts";
-
-export type ResultFileOutcome = {
-  resultFile: string | null;
-  resultFileSource: "final" | "transcript" | null;
-  resultFileError?: string;
-};
+import type { ResultFileOutcome, SessionRecord } from "./contract.ts";
 
 export const noResultFile: ResultFileOutcome = {
   resultFile: null,

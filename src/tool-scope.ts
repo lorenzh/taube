@@ -1,5 +1,6 @@
+import type { ToolEvent } from "./contract.ts";
 import { maxToolsPerScope, validToolCallId } from "./tool-limits.ts";
-import type { Observation, ToolEvent } from "./turn-events.ts";
+import type { Observation } from "./turn-events.ts";
 
 export function rememberOmission(ids: Set<string>, id: string) {
   if (ids.size < maxToolsPerScope) ids.add(id);

@@ -1,36 +1,26 @@
-import { isActive, isTerminal } from "./sessions.ts";
-export type MessageStatus = "queued" | "delivered" | "discarded" | "unknown";
-
 import { constants, unwatchFile, watchFile } from "node:fs";
 import { type FileHandle, open } from "node:fs/promises";
 import { join } from "node:path";
+import type {
+  DiscardReason,
+  InterruptedBy,
+  MessageStatus,
+  SessionRecord,
+  Turn,
+  TurnChange,
+  TurnDelta,
+  TurnEvent,
+  TurnMessage,
+  TurnsSnapshot,
+} from "./contract.ts";
 import { taubeHome } from "./home.ts";
 import { uuidPattern } from "./session-channel.ts";
 import {
+  isActive,
+  isTerminal,
   readCurrentSession,
-  type SessionRecord,
   sessionRecordPath,
 } from "./sessions.ts";
-
-import type { TurnEvent } from "./turn-events.ts";
-import type { DiscardReason, InterruptedBy } from "./turn-journal.ts";
-
-type Turn = {
-  firstOutputAt: string | null;
-  omittedEvents: number;
-  events?: TurnEvent[];
-  number: number;
-  messageId?: string;
-  startedAt: string;
-  finishedAt: string | null;
-  status: SessionRecord["status"];
-  stopReason: string | null;
-  prompt: string;
-  response: string;
-  finalResponse?: string;
-  reportedModel?: string;
-  interruptedBy?: InterruptedBy;
-};
 
 function invalidRecord(): never {
   // JSON.parse diagnostics can quote the private prompt or response.
@@ -42,39 +32,6 @@ type TurnResult = {
   source: "final" | "transcript";
   text: string;
 };
-
-type Delta =
-  | {
-      type: "turn";
-      turn: Pick<
-        Turn,
-        "number" | "startedAt" | "prompt" | "messageId" | "status"
-      >;
-    }
-  | {
-      type: "turn_update";
-      turn: number;
-      fields: Partial<Pick<Turn, "firstOutputAt" | "omittedEvents">>;
-    }
-  | { type: "event"; turn: number | null; index: number; event: TurnEvent }
-  | {
-      type: "text";
-      turn: number;
-      index: number | null;
-      at?: string;
-      append?: string;
-      responseAppend: string;
-    }
-  | ({ type: "turn_end"; turn: number } & Pick<
-      Turn,
-      | "status"
-      | "finishedAt"
-      | "stopReason"
-      | "finalResponse"
-      | "reportedModel"
-      | "interruptedBy"
-    >)
-  | { type: "message"; message: ReturnType<TurnJournal["message"]> };
 
 function projectEvent(event: TurnEvent, finishedAt: string | null): TurnEvent {
   return event.type === "permission" && event.outcome === "pending"
@@ -122,7 +79,7 @@ const turnEntryTypes = [
 ];
 
 class TurnJournal {
-  deltas?: Delta[];
+  deltas?: TurnChange[];
   private readonly turns: Turn[] = [];
   private runEvents: TurnEvent[] = [];
   private indices = new Map<string, number>();
@@ -493,7 +450,7 @@ class TurnJournal {
   message(
     messageId: string,
     session: Pick<SessionRecord, "status" | "finishedAt" | "failure">,
-  ) {
+  ): TurnMessage {
     const number = this.messages.get(messageId);
     let status: MessageStatus = "queued";
     if (typeof number === "number") status = "delivered";
@@ -672,7 +629,7 @@ class TurnJournal {
     }
   }
 
-  snapshot(session: SessionRecord) {
+  snapshot(session: SessionRecord): TurnsSnapshot {
     const turns = this.turns.map((turn) => ({ ...turn }));
     const last = turns.at(-1);
     if (last?.status === "running" && isTerminal(session.status)) {
@@ -692,7 +649,9 @@ class TurnJournal {
     );
     return {
       sessionId: session.id,
-      ...(session.permissionPending ? { permissionPending: true } : {}),
+      ...(session.permissionPending
+        ? { permissionPending: true as const }
+        : {}),
       available: this.available,
       turns,
       ...(this.runEvents.length
@@ -853,7 +812,7 @@ type WatchOptions = Parameters<typeof observeHistory>[1];
 export async function* turnHistory(
   selected: SessionRecord,
   options: WatchOptions,
-) {
+): AsyncGenerator<TurnsSnapshot, void> {
   let printed: string | undefined;
   for await (const { journal, session } of observeHistory(selected, options)) {
     const snapshot = journal.snapshot(session);
@@ -882,7 +841,7 @@ function sessionChanged(
 export async function* turnDeltas(
   selected: SessionRecord,
   options: WatchOptions,
-) {
+): AsyncGenerator<TurnDelta, void> {
   let seq = 0;
   let available: boolean | undefined;
   let pending: boolean | undefined;
@@ -903,7 +862,9 @@ export async function* turnDeltas(
         seq: seq++,
         status: session.status,
         available: journal.available,
-        ...(session.permissionPending ? { permissionPending: true } : {}),
+        ...(session.permissionPending
+          ? { permissionPending: true as const }
+          : {}),
       };
     }
     available = journal.available;

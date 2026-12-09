@@ -9,11 +9,11 @@ import {
   probeCaller,
   resolveCaller,
 } from "./caller.ts";
+import type { DispatchDefaults } from "./contract.ts";
 import type { DirectOptions } from "./direct-session.ts";
 import {
   ConfigError,
   type Defaults,
-  type DispatchDefaults,
   effectiveDefaults,
   readConfig,
   resolvedOptions,

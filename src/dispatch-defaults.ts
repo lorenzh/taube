@@ -1,7 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import type {
+  DefaultSource,
+  DispatchDefaults,
+  PermissionMode,
+} from "./contract.ts";
 import { taubeHome } from "./home.ts";
-import { type PermissionMode, parseAllowances } from "./permission.ts";
+import { parseAllowances } from "./permission.ts";
 import type { Target } from "./targets.ts";
 
 export type Settings = {
@@ -161,12 +166,11 @@ export async function readConfig(): Promise<Config> {
     validateValue("hosts", config.hosts, "hosts");
   return config;
 }
-type Source = "cli" | "target" | "defaults" | "builtin";
 export function effectiveDefaults(
   defaults: Defaults = {},
   target?: Pick<Target, "typedId" | "id" | "registryId">,
   cli: Settings = {},
-) {
+): DispatchDefaults {
   const targets = defaults.targets ?? {};
   const id = [target?.typedId, target?.id, target?.registryId].find(
     (id) => id !== undefined && Object.hasOwn(targets, id),
@@ -186,8 +190,8 @@ export function effectiveDefaults(
     mode: null as string | null,
     interruptNote: true,
   };
-  const sources: Record<Exclude<keyof Settings, "allow">, Source> & {
-    allow: Source[];
+  const sources: Record<Exclude<keyof Settings, "allow">, DefaultSource> & {
+    allow: DefaultSource[];
   } = {
     permissionMode: "builtin",
     output: "builtin",
@@ -219,7 +223,6 @@ export function effectiveDefaults(
   if (!sources.allow.length) sources.allow.push("builtin");
   return { target: target?.typedId ?? target?.id ?? null, values, sources };
 }
-export type DispatchDefaults = ReturnType<typeof effectiveDefaults>;
 export function resolvedOptions(dispatchDefaults: DispatchDefaults) {
   const { model, effort, mode, allow, output, permissionMode, interruptNote } =
     dispatchDefaults.values;

@@ -16,28 +16,33 @@ import {
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import type { SessionLauncher } from "./adapter.ts";
-import {
-  type Caller,
-  type CallerIdentity,
-  type ResolvedCaller,
-  unknownCaller,
-} from "./caller.ts";
-import type { DispatchDefaults } from "./dispatch-defaults.ts";
-import type { Group } from "./groups.ts";
+import { unknownCaller } from "./caller.ts";
+import type {
+  Caller,
+  CallerIdentity,
+  ContextWindow,
+  DispatchDefaults,
+  DispatcherLocation,
+  FinishedStatus,
+  Group,
+  InterruptEntry,
+  ModelReport,
+  PermissionMode,
+  ResolvedCaller,
+  ResultFileOutcome,
+  Selection,
+  SelectionConfigIds,
+  SelectionValues,
+  SessionLauncher,
+  SessionRecord,
+  SessionStatus,
+  Worktree,
+} from "./contract.ts";
 import { taubeHome } from "./home.ts";
 import { linuxHostId, recordedLocalBoot } from "./linux-boot.ts";
-import type { DispatchFailure, PermissionMode } from "./permission.ts";
 
-import type { ModelReport } from "./reported-model.ts";
-import type { ResultFileOutcome } from "./result-file.ts";
 import { leasePath, withSessionLock } from "./session-lease.ts";
 
-import type { Worktree } from "./worktree.ts";
-
-export type FinishedStatus = "completed" | "failed" | "interrupted";
-
-export type SessionStatus = FinishedStatus | "queued" | "running";
 export function isActive(
   status: SessionStatus,
 ): status is "queued" | "running" {
@@ -53,25 +58,6 @@ export function isTerminal(status: SessionStatus): status is FinishedStatus {
 // biome-ignore lint/suspicious/noControlCharactersInRegex: Match OSC and its BEL or ST terminators.
 const oscSequence = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c\x9d]*(?:\x07|\x1b\\|\x9c)/gu;
 
-type SelectionValues = { model: string | null; effort: string | null };
-export type SelectionConfigIds = { model?: string; effort?: string };
-export type Selection = {
-  confirmedAt?: string;
-  requested: SelectionValues;
-  confirmed: SelectionValues;
-};
-
-type ContextWindow = { used: number; size: number };
-
-export type InterruptOutcome = "redirected" | "forced_stop";
-export type InterruptEntry = {
-  turn: number;
-  messageId: string;
-  dispatcher: string | null;
-  at: string;
-  outcome: InterruptOutcome;
-};
-
 export function initialSelection({
   model = null,
   effort = null,
@@ -82,61 +68,9 @@ export function initialSelection({
   };
 }
 
-type DispatcherLocation = {
-  dispatcherCwd: string;
-  dispatcherProject: string;
-};
-
 export type DispatchProvenance = DispatcherLocation & {
   caller: ResolvedCaller;
 };
-
-export interface SessionRecord
-  extends Partial<ResultFileOutcome>,
-    Partial<DispatcherLocation>,
-    Partial<ModelReport> {
-  caller?: Caller | (CallerIdentity & { source?: undefined }) | null;
-  id: string;
-  requestId?: string;
-  group?: Group;
-  host?: string;
-  worktree?: Worktree;
-  adapterProcess?: null | "starting" | { pid: number; pgid: number };
-  requestIdScope?: "caller-project";
-  resumedFromSessionId?: string;
-  permissionMode?: PermissionMode;
-  allowances?: string[];
-  permissionPending?: true;
-  acpSessionId: string | null;
-  dispatchDefaults?: DispatchDefaults;
-  interruptNote?: boolean;
-  interrupted?: InterruptEntry[];
-  sessionMode?: { requested: string | null; applied: string | null };
-  warnings?: string[];
-  selection: Selection;
-  selectionConfigIds?: SelectionConfigIds;
-  restoreFailed?: true;
-  contextWindow?: ContextWindow;
-  target: string;
-  targetId?: string;
-  launcher?: SessionLauncher;
-  cwd: string;
-  dispatcher: string | null;
-  status: SessionStatus;
-  queuedAt?: string | null;
-  runStartedAt?: string | null;
-  timing?: {
-    firstOutputAt: string | null;
-    permissionWaitMs: number;
-    queueWaitMs: number;
-    slotWaitMs?: number;
-  };
-  startedAt: string;
-  finishedAt: string | null;
-  exitCode: number | null;
-  error?: string | null;
-  failure?: DispatchFailure;
-}
 
 type Owner = {
   lease?: true;

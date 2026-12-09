@@ -2,11 +2,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import {
-  listSessions,
-  type SessionRecord,
-  startSession,
-} from "../src/sessions.ts";
+import type { SessionRecord } from "../src/contract.ts";
+import { listSessions, startSession } from "../src/sessions.ts";
 import { waitForSessions } from "../src/sessions-wait.ts";
 import { conversationSnapshot } from "../src/wait-conversation.ts";
 import { detectedCallerEnv, noCaller } from "./fixtures/caller-env.ts";

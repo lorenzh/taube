@@ -1,21 +1,19 @@
 import { lstat, mkdir, open } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import type {
+  DiscardReason,
+  InterruptedBy,
+  ToolEvent,
+  TurnEvent,
+} from "./contract.ts";
 import { taubeHome } from "./home.ts";
 
 import { UsageModels } from "./reported-model.ts";
 import { rememberOmission, toolChange } from "./tool-scope.ts";
-import type { Observation, ToolEvent, TurnEvent } from "./turn-events.ts";
+import type { Observation } from "./turn-events.ts";
 
 type Status = "completed" | "failed" | "interrupted";
-export type DiscardReason = "interrupt" | "forced_stop";
-export type InterruptedBy = {
-  messageId: string;
-  dispatcher: string | null;
-  caller?: { host: string; conversationId: string };
-  at: string;
-  outcome: "redirected" | "forced_stop";
-};
 const textFlushMs = 20;
 const highWaterMark = 64 * 1024;
 type Entry =

@@ -368,6 +368,36 @@ npx @losoft/taube-monitor
 
 Add `--demo` to try it with sample sessions. The monitor needs Bun 1.4.2 or later.
 
+## Stream contract
+
+`@losoft/taube/contract` exports the types of the JSON that `taube sessions watch` and `taube sessions turns` print. A program that reads these streams can import the types instead of copying them.
+
+```ts
+import {
+  contractVersion,
+  sessionStatuses,
+  type SessionEvent,
+  type TurnDelta,
+  type TurnsSnapshot,
+} from "@losoft/taube/contract";
+```
+
+| Output | Type of one line |
+|--------|------------------|
+| `taube sessions watch` | `SessionEvent`: a `snapshot` with `SessionRecord[]`, or a `status` with one `SessionRecord` |
+| `taube sessions turns ID`, also with `--watch` | `TurnsSnapshot`, whose turns hold `TurnEvent` entries |
+| `taube sessions turns ID --watch --deltas` | `TurnDelta` |
+
+The module also exports two values. `sessionStatuses` lists every session status. `contractVersion` is a number that rises with every breaking change to the contract. The contract has no parser: parse each line with `JSON.parse` and treat the result as the exported type.
+
+The contract covers these two commands in JSON output. It does not cover text output, the results of `sessions list` and `sessions wait`, or the dispatch receipt.
+
+An older `taube` binary omits fields that a later release introduced, so these fields are optional. Where the first release is known, the type's comment names it, for example `Since 0.7.0.` Treat an absent optional field as unknown, not as empty. Ignore fields that the types do not list, so that a reader keeps working when a later release adds one.
+
+### Stability of the contract
+
+Removing or renaming a field, changing its type, making an optional field required, or removing a value from a union breaks readers. Before 1.0, such a change needs a pull request title with `!` and ships in a minor release, never in a patch release. It also raises `contractVersion`. Adding an optional field, a new line type or a new union value is not a breaking change, so write readers that skip values they do not know.
+
 ## Send a follow-up
 
 `taube sessions send` queues another prompt on a running dispatch. A queued message waits for delivery on the same ACP session. See [Follow-ups and interrupts](follow-ups.md#send-a-follow-up).

@@ -12,29 +12,10 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
+import type { Worktree, WorktreeChanges } from "./contract.ts";
 import { taubeHome } from "./home.ts";
 import { withFileLock } from "./session-lease.ts";
 
-export type Worktree = {
-  path: string;
-  branch: string;
-  base: string;
-  baseRef: string | null;
-  dirtyAtStart: boolean;
-  rootSessionId: string;
-  changes: Changes | null;
-  changesSeq: number;
-  changesError?: string;
-};
-type Changes = {
-  exists: boolean;
-  commits: number | null;
-  merged: boolean | null;
-  files: number | null;
-  added: number | null;
-  removed: number | null;
-  uncommitted: number | null;
-};
 const execute = promisify(execFile);
 export async function git(cwd: string, ...args: string[]) {
   return (
@@ -420,7 +401,7 @@ async function diffChanges(tree: Worktree) {
   }
   return { files, added, removed };
 }
-export async function changes(tree: Worktree): Promise<Changes> {
+export async function changes(tree: Worktree): Promise<WorktreeChanges> {
   const root = mainRoot(tree),
     ref = `refs/heads/${tree.branch}`;
   const exists =
