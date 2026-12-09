@@ -9,6 +9,7 @@ import {
   join,
   resolve,
 } from "node:path";
+import type { SessionLauncher } from "./contract.ts";
 import { taubeChildEnv } from "./home.ts";
 import type { Registration, withAdapterStateLock } from "./install.ts";
 import { latestNpmBins, npmBins } from "./npm-bins.ts";
@@ -112,24 +113,6 @@ async function packageLauncher(spec: string, launcher: string) {
   }
   return { command: process.execPath, args: [entry, ...args] };
 }
-
-export type SessionLauncher = {
-  source:
-    | "user-config"
-    | "worktree-override"
-    | "path"
-    | "registry-install"
-    | "pinned-npx"
-    | "managed"
-    | "npx"
-    | "uvx";
-  command: string;
-  args: string[];
-  version: string | null;
-  spec?: string;
-  defaults?: Record<string, string>;
-  binDirectory?: string;
-};
 
 export type Adapter = {
   launcher: SessionLauncher;

@@ -31,6 +31,7 @@ Run `bun run build`, `bun run check` and `bun test` before proposing a change.
 - Use each host's native plugin format.
 - Use the pinned ACP SDK for dispatch; a new dispatch opens a fresh session. A follow-up to a running session queues a turn on its existing runner.
 - Edit user guides in `plugins/taube/skills/taube-docs/references/`; `docs/cli.md`, `docs/discovery-notes.md`, `docs/installation.md` and `docs/resume.md` are symlinks to those guides.
+- `src/contract.ts` is public API (`@losoft/taube/contract`): it imports no other `src/` module, and a breaking change to its types needs `!` in the PR title.
 - Do not edit versions, plugin versions or `CHANGELOG.md`; the release workflow owns them.
 - Do not push to `release/next`; the release workflow owns it.
 - PR title: `type(scope)!: description`; scope optional; `!` only for breaking changes; it becomes the squash subject.

@@ -1,11 +1,7 @@
+import type { ModelReport } from "./contract.ts";
+
 // Add a key only with a captured usage_update from the adapter that emits it.
 const usageModelKeys = ["_claude/model"];
-
-export type ModelReport = {
-  reportedModelSource: "adapter" | "unavailable" | "ambiguous";
-  reportedModel?: string;
-  reportedModels?: string[];
-};
 
 export class UsageModels {
   private ids = new Set<string>();

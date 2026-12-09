@@ -6,14 +6,15 @@ import {
   RequestError,
   type SessionConfigOption,
 } from "@agentclientprotocol/sdk";
-import type { DispatchDefaults } from "./dispatch-defaults.ts";
-import { ModeError, type PermissionMode } from "./permission.ts";
 import type {
-  DispatchProvenance,
+  DispatchDefaults,
+  PermissionMode,
   Selection,
   SelectionConfigIds,
   SessionRecord,
-} from "./sessions.ts";
+} from "./contract.ts";
+import { ModeError } from "./permission.ts";
+import type { DispatchProvenance } from "./sessions.ts";
 import type { Target } from "./targets.ts";
 
 export type DirectOptions = DispatchProvenance & {

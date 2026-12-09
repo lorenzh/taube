@@ -1,3 +1,10 @@
+import type {
+  Caller,
+  CallerIdentity,
+  ResolvedCaller,
+  UnknownCaller,
+} from "./contract.ts";
+
 // Only these conversation IDs and host markers participate in attribution.
 function signals(env: NodeJS.ProcessEnv) {
   return {
@@ -14,21 +21,11 @@ function signals(env: NodeJS.ProcessEnv) {
 
 const callerHosts = ["codex", "claude", "grok"] as const;
 
-export type CallerIdentity = {
-  host: string;
-  conversationId: string;
-};
-
 export const unknownCaller = {
   source: "unknown",
   host: null,
   conversationId: null,
-} as const;
-
-export type ResolvedCaller = CallerIdentity & {
-  source: "detected" | "provided";
-};
-export type Caller = ResolvedCaller | typeof unknownCaller;
+} as const satisfies UnknownCaller;
 
 const fallback =
   "Retry with --caller-harness NAME and --caller-session-id ID for this conversation.";

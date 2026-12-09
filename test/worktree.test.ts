@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
+import type { Worktree } from "../src/contract.ts";
 import { watchSessions } from "../src/session-watch.ts";
 import {
   currentOwner,
@@ -28,7 +29,6 @@ import {
   createWorktree,
   git,
   planWorktree,
-  type Worktree,
   withWorktreeLock,
 } from "../src/worktree.ts";
 import { rewriteWorktreeArgs } from "../src/worktree-args.ts";

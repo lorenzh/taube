@@ -5,12 +5,9 @@ import {
   permissionAction,
   permissionPresentation,
 } from "../src/caller-permissions.ts";
+import type { PermissionEvent } from "../src/contract.ts";
 
-import {
-  type PermissionEvent,
-  permissionDecision,
-  permissionRequest,
-} from "../src/turn-events.ts";
+import { permissionDecision, permissionRequest } from "../src/turn-events.ts";
 
 const option = {
   kind: "allow_once",

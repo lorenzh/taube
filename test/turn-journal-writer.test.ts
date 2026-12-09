@@ -10,9 +10,10 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { PermissionEvent } from "../src/contract.ts";
 import { EarlyBuffer } from "../src/early-buffer.ts";
 import { listSessions, startSession } from "../src/sessions.ts";
-import type { Observation, PermissionEvent } from "../src/turn-events.ts";
+import type { Observation } from "../src/turn-events.ts";
 import {
   readLatestFinalResponse,
   readLatestResponse,

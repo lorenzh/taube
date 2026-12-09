@@ -6,20 +6,24 @@ import {
   type CallerFlags,
   callerOptions,
   parseCallerFlags,
-  type ResolvedCaller,
   resolveCaller,
 } from "./caller.ts";
+import type {
+  DispatchDefaults,
+  PermissionMode,
+  ResolvedCaller,
+  SessionEvent,
+  SessionRecord,
+} from "./contract.ts";
 import type { DirectOptions } from "./direct-session.ts";
 import {
   type Defaults,
-  type DispatchDefaults,
   effectiveDefaults,
   readConfig,
 } from "./dispatch-defaults.ts";
 import { loadGroup, selectMembers } from "./groups.ts";
 import { taubeChildEnv } from "./home.ts";
 import {
-  type PermissionMode,
   parseAllowances,
   parsePermissionMode,
   permissionModeOptions,
@@ -40,7 +44,7 @@ import {
   stopSession,
 } from "./session-channel.ts";
 import { forceRelease, queueTimeout } from "./session-queue.ts";
-import { type SessionEvent, watchSessions } from "./session-watch.ts";
+import { watchSessions } from "./session-watch.ts";
 import {
   type DispatchProvenance,
   findSessionByRequestId,
@@ -50,7 +54,6 @@ import {
   matchesAliasScope,
   matchesStatus,
   persistOrphan,
-  type SessionRecord,
   sessionRecordPath,
 } from "./sessions.ts";
 import type { Target } from "./targets.ts";

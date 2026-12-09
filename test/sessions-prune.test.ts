@@ -15,11 +15,8 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import {
-  currentOwner,
-  type SessionRecord,
-  sessionRecordName,
-} from "../src/sessions.ts";
+import type { SessionRecord } from "../src/contract.ts";
+import { currentOwner, sessionRecordName } from "../src/sessions.ts";
 import { useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
@@ -370,7 +367,7 @@ test("a killed pruner releases its lock and concurrent retries preserve a reused
     "--input-type=module",
     "-e",
     `
-    import {startSession} from "./src/sessions.ts";
+    import { startSession } from "./src/sessions.ts";
     import {setTimeout as delay} from "node:timers/promises";
     for (;;) {
       try {

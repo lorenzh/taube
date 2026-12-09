@@ -4,9 +4,12 @@ import {
   type PermissionPresentation,
   permissionPresentation,
 } from "./caller-permissions.ts";
+import type {
+  DispatchFailure,
+  PermissionMode,
+  ToolSummary,
+} from "./contract.ts";
 import { maxToolsPerScope, validToolCallId } from "./tool-limits.ts";
-
-export type PermissionMode = "deny" | "caller";
 
 export const permissionModeOptions = {
   allow: { type: "string", multiple: true },
@@ -22,21 +25,6 @@ export function parsePermissionMode(
     throw new Error("Specify --permission-mode once with caller or deny.");
   return mode;
 }
-
-type ToolSummary = {
-  toolKind?: ToolKind;
-  toolTitle?: string;
-  toolName?: string;
-};
-export type DispatchFailure =
-  | { code: "queue_timeout" }
-  | { code: "owner_lost" }
-  | { code: "interrupt_timeout" }
-  | ({
-      code: "permission_required" | "permission_rejected";
-      acpErrorCode?: number;
-    } & ToolSummary)
-  | { code: "mode_unavailable" | "mode_unconfirmed"; acpErrorCode?: number };
 
 export class ModeError extends Error {
   readonly failure: DispatchFailure;

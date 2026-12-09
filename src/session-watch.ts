@@ -1,6 +1,7 @@
 import { createReadStream, type FSWatcher, watch } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import type { SessionEvent, SessionRecord } from "./contract.ts";
 import { taubeHome } from "./home.ts";
 import { uuidPattern } from "./session-channel.ts";
 import {
@@ -8,7 +9,6 @@ import {
   isTerminal,
   listSessions,
   matchesStatus,
-  type SessionRecord,
   sessionsDirectory,
 } from "./sessions.ts";
 
@@ -58,10 +58,6 @@ type WatchOptions = {
   persistOrphans?: boolean;
   status?: string;
 };
-
-export type SessionEvent =
-  | { type: "snapshot"; sessions: SessionRecord[] }
-  | { type: "status"; session: SessionRecord };
 
 type RoundOptions = Pick<WatchOptions, "id" | "once" | "signal" | "status">;
 
