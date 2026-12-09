@@ -15,6 +15,8 @@ bun test
 
 The [development guide](docs/development/README.md) says what a change must test and lists the [conventions](docs/development/README.md#conventions) that `bun run check` and reviews enforce. The [architecture overview](docs/development/architecture.md) shows which module owns which concern. If your change affects a plugin, keep its host's native plugin format and run the [plugin tests](docs/development/README.md#plugin-tests).
 
+When changing session watch or turn stream output, follow the [Taube Monitor compatibility policy](https://github.com/lorenzh/taube-monitor/blob/main/docs/development/README.md#taube-compatibility-policy).
+
 ## Open a pull request
 
 1. Branch from the latest `main` and open a pull request against `main`.
