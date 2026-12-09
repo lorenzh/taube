@@ -571,6 +571,7 @@ test.each(["text", "json"] as const)(
     });
     if (output === "json") {
       expect(JSON.parse(reply.out)).toEqual({
+        promptDelivered: true,
         dispatchDefaults: expect.any(Object),
         resultFile: null,
         resultFileSource: null,
@@ -646,6 +647,7 @@ test("sessions send rejects inaccessible and terminal sessions and stops after a
   const reply = await result(running);
   expect(reply.status).toBe(1);
   expect(JSON.parse(reply.out)).toEqual({
+    promptDelivered: true,
     dispatchDefaults: expect.any(Object),
     resultFile: null,
     resultFileSource: null,
@@ -782,6 +784,7 @@ test("dispatch --prompt-file reads the invocation directory and validates input 
     err: "",
   });
   expect(JSON.parse(success.out)).toEqual({
+    promptDelivered: true,
     dispatchDefaults: expect.any(Object),
     resultFile: null,
     resultFileSource: null,
@@ -813,6 +816,7 @@ test("dispatch --prompt-file reads the invocation directory and validates input 
   ] as const) {
     expect(reply.status).toBe(1);
     expect(JSON.parse(reply.out)).toEqual({
+      promptDelivered: false,
       dispatchDefaults: expect.any(Object),
       resultFile: null,
       resultFileSource: null,

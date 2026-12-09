@@ -207,6 +207,8 @@ export interface SessionRecord
     Partial<DispatcherLocation>,
     Partial<ModelReport> {
   caller?: Caller | (CallerIdentity & { source?: undefined }) | null;
+  /** Delivery of the opening prompt for this attempt. Legacy absence means unknown. */
+  promptDelivered?: boolean | null;
   id: string;
   requestId?: string;
   /** Since 0.6.0. */
@@ -334,6 +336,7 @@ export type InterruptedBy = {
 };
 
 export type Turn = {
+  promptDelivered?: boolean | null;
   firstOutputAt: string | null;
   omittedEvents: number;
   events?: TurnEvent[];
@@ -354,6 +357,7 @@ export type Turn = {
 export type MessageStatus = "queued" | "delivered" | "discarded" | "unknown";
 /** A prompt that was sent to a running session. */
 export type TurnMessage = {
+  promptDelivered?: boolean | null;
   messageId: string;
   status: MessageStatus;
   turnNumber: number | null;
@@ -381,13 +385,20 @@ export type TurnChange =
       type: "turn";
       turn: Pick<
         Turn,
-        "number" | "startedAt" | "prompt" | "messageId" | "status"
+        | "number"
+        | "startedAt"
+        | "prompt"
+        | "messageId"
+        | "status"
+        | "promptDelivered"
       >;
     }
   | {
       type: "turn_update";
       turn: number;
-      fields: Partial<Pick<Turn, "firstOutputAt" | "omittedEvents">>;
+      fields: Partial<
+        Pick<Turn, "firstOutputAt" | "omittedEvents" | "promptDelivered">
+      >;
     }
   /** `turn` is null for a run event. `index` is the position in the event list. */
   | { type: "event"; turn: number | null; index: number; event: TurnEvent }

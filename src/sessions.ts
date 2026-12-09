@@ -401,6 +401,7 @@ export async function startSession(
     group,
     worktree,
     adapterProcess: null,
+    promptDelivered: false,
     resultFile: null,
     resultFileSource: null,
     id,
@@ -560,6 +561,12 @@ export async function startSession(
           slotWaitMs: Math.max(0, now.getTime() - Date.parse(startedAt)),
         },
       });
+    },
+    get promptDelivered() {
+      return session.promptDelivered ?? null;
+    },
+    setPromptDelivered(promptDelivered: boolean | null) {
+      return update({ promptDelivered });
     },
     get worktree() {
       return session.worktree;
@@ -790,6 +797,12 @@ function shortenError(text: string): string {
   );
 }
 
+async function recoverOpeningDelivery(session: SessionRecord) {
+  if (session.promptDelivered !== null) return session.promptDelivered ?? null;
+  const { readOpeningDelivery } = await import("./turn-history.ts");
+  return readOpeningDelivery(session.id);
+}
+
 export async function deriveOrphan(
   { session, owner }: StoredSession,
   forceLegacy = false,
@@ -816,6 +829,7 @@ export async function deriveOrphan(
   ).toISOString();
   return {
     ...session,
+    promptDelivered: await recoverOpeningDelivery(session),
     status: "interrupted",
     reportedModelSource: "unavailable",
     finishedAt,
@@ -827,6 +841,7 @@ export async function deriveOrphan(
 }
 
 function applyReadDefaults(session: SessionRecord) {
+  session.promptDelivered ??= null;
   session.queuedAt ??= null;
   if (session.runStartedAt === undefined)
     session.runStartedAt = session.startedAt;
@@ -870,8 +885,8 @@ export async function persistOrphan(
     const record = await readRecordFile(path);
     if (!record) return;
     if (record.session.id !== selectedId) return;
-    applyReadDefaults(record.session);
     const orphan = await deriveOrphan(record, forceLegacy && write);
+    applyReadDefaults(orphan ?? record.session);
     if (orphan && write)
       await publishJson(path, { ...record, session: orphan });
     return orphan ?? record.session;
@@ -931,8 +946,8 @@ export async function readCurrentSessionState(
   let contents = await readFile(path, "utf8");
   while (true) {
     const record: StoredSession = JSON.parse(contents);
-    applyReadDefaults(record.session);
     const orphan = await deriveOrphan(record);
+    applyReadDefaults(orphan ?? record.session);
     if (!orphan) return record;
     if (typeof persist === "function" ? persist(record.session) : persist) {
       const current = await persistCurrent(path, record.session.id);

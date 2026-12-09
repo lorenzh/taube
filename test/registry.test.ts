@@ -3981,7 +3981,11 @@ test("installed-only refuses unknown and registry-only targets before any networ
     ]);
     expect(run.calls).toEqual(["loaded"]);
     expect(run.status).toBe(1);
-    expect(run.result).toMatchObject({ sessionId: null, failure: { code } });
+    expect(run.result).toMatchObject({
+      sessionId: null,
+      promptDelivered: false,
+      failure: { code },
+    });
     if (id === "codex") expect(run.result.error).toContain("taube install");
   }
   const group = await tracedDispatch([
@@ -4009,6 +4013,7 @@ test.skipIf(process.platform === "win32")(
     const first = await invoke("dispatch", "local", ...installedFlag);
     expect(first).toMatchObject({
       status: "completed",
+      promptDelivered: true,
       text: "offline fixture",
     });
     const [source] = await listSessions();
@@ -4042,7 +4047,10 @@ test.skipIf(process.platform === "win32")(
     ]) {
       const run = await tracedDispatch([...args, ...installedFlag]);
       expect(run.calls).toEqual(["loaded"]);
-      expect(run.result.failure.code).toBe("target_not_installed");
+      expect(run.result).toMatchObject({
+        failure: { code: "target_not_installed" },
+        promptDelivered: false,
+      });
     }
   },
 );

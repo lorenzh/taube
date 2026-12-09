@@ -72,6 +72,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ id: permissionPrompt, result: { stopReason: "end_turn" } });
     continue;
   }
+  if (method === "initialize" && existsSync("exit-initialize"))
+    process.exit(23);
   if (method === "initialize")
     send({
       id,
@@ -108,6 +110,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       id,
       result: {
         sessionId,
+        modes: scripted.modes,
         ...(limits && { configOptions: modelOptions("default") }),
       },
     });
@@ -130,6 +133,14 @@ for await (const line of createInterface({ input: process.stdin })) {
         });
       chunk("agent_message_chunk", "after", sessionId, { messageId: "two" });
     }
+  }
+  if (method === "session/set_mode" && scripted.afterDeliverySync) {
+    sendUpdates([
+      { sessionUpdate: "current_mode_update", currentModeId: params.modeId },
+    ]);
+    send({ id, result: {} });
+    while (!existsSync("unknown-synced")) await Bun.sleep(10);
+    sendUpdates(scripted.afterDeliverySync);
   }
   // The configuration reply is a barrier: these observations precede any prompt.
   if (method === "session/set_config_option" && limits) {

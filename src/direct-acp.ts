@@ -492,8 +492,9 @@ async function admit(
       limits,
       options.reservedQueueSeq,
     );
-  const journal = await openTurnJournal(id);
+  const journal = await openTurnJournal(id, options.requestId);
   run.journal = journal;
+  await journal.delivery(false);
   run.journalReady.resolve(journal);
   if (onRegistered) {
     controller.signal.throwIfAborted();
@@ -748,6 +749,7 @@ function printJson(
       ...record?.times,
       interrupted: record?.interrupted,
       ...outcome,
+      promptDelivered: record ? record.promptDelivered : false,
       ...file,
       text: chunks.join(""),
       ...models,
@@ -1652,6 +1654,7 @@ async function runAdapter(
       !("result" in message || "error" in message)
     )
       return;
+    confirmDelivery?.();
     confirmStart();
     promptRequestId = undefined;
     capture = undefined;
@@ -1697,6 +1700,12 @@ async function runAdapter(
       .then(() => redirected(handoff, turn, discarded));
     persist(redirectWrites);
   }
+  async function publishDelivery(value: boolean | null, messageId?: string) {
+    await journal.delivery(value, messageId);
+    if (!messageId) await record.setPromptDelivered(value);
+  }
+  let confirmDelivery: (() => Promise<void>) | undefined;
+  let deliveryPublication: Promise<void> | undefined;
   // Open the capture when the SDK sends the prompt. A fast adapter can
   // respond before the pipe reports a successful write.
   async function sendPrompt(
@@ -1705,7 +1714,25 @@ async function runAdapter(
   ) {
     if (finished || permissionDenied || signal.aborted)
       throw new Error("Dispatch stopped before issuing the prompt.");
-    if (acceptEdits !== undefined) configuration?.verifyMode(mode);
+    if (prompt.handoff)
+      await interrupts.queueReplacement(prompt.handoff, journal);
+    await publishDelivery(null, prompt.messageId);
+    if (stopped())
+      throw new Error("Dispatch stopped before issuing the prompt.");
+    // Mode updates can arrive while the delivery barrier is syncing.
+    try {
+      if (acceptEdits !== undefined) configuration?.verifyMode(mode);
+    } catch (error) {
+      await publishDelivery(false, prompt.messageId);
+      throw error;
+    }
+    deliveryPublication = undefined;
+    const confirm = () => {
+      deliveryPublication ??= publishDelivery(true, prompt.messageId);
+      persist(deliveryPublication);
+      return deliveryPublication;
+    };
+    confirmDelivery = confirm;
     tools.clear();
     permissionRejected = undefined;
     promptRequestId = message.id;
@@ -1719,7 +1746,9 @@ async function runAdapter(
         startReplacement(prompt, handoff, at, confirmed);
     }
     await outbound.write(message);
+    const published = confirm();
     if (!handoff) startTurn(prompt, new Date().toISOString());
+    await published;
   }
 
   const connection = client()
@@ -1748,6 +1777,7 @@ async function runAdapter(
             if (isSessionOpen(message)) openRequestId = message.id;
             if (message.method === "session/prompt" && pendingPrompt) {
               promptWrite = sendPrompt(message, pendingPrompt);
+              void promptWrite.catch(fail);
               return promptWrite;
             }
           }
@@ -2195,6 +2225,7 @@ async function runAdapter(
       // An ACP error can reach us before the pipe reports a successful write.
       // Settle its delivery evidence before the journal is closed.
       await promptWrite.catch(() => {});
+      await deliveryPublication;
       await redirectWrites.catch(() => interrupts.unpersisted());
       await saving;
     }
