@@ -1695,8 +1695,8 @@ test("limited dispatch receipts, FIFO admission, filters, stop and queue timeout
   expect(instant.err).not.toContain("queued session");
 });
 
-async function pausedRunner(phase: string) {
-  const result = await run([...dispatch, "--prompt", "hold"], "", {
+async function pausedRunner(phase: string, ...flags: string[]) {
+  const result = await run([...dispatch, ...flags, "--prompt", "hold"], "", {
     env: {
       NODE_OPTIONS: `--require="${join(import.meta.dir, "fixtures/slot-barrier.cjs")}"`,
       TAUBE_TEST_SLOT_PHASE: phase,
@@ -1794,6 +1794,34 @@ test
         } catch {}
       }
     }
+  },
+);
+
+test.skipIf(process.platform !== "linux")(
+  "installed-only rechecks the launcher after a detached worker registers",
+  async () => {
+    const command = join(project, "adapter");
+    await symlink(process.execPath, command);
+    await writeFile(
+      join(project, ".acpxrc.json"),
+      JSON.stringify({ agents: { codex: { argv: [command, peer] } } }),
+    );
+    await writeFile(
+      join(home, "config.json"),
+      JSON.stringify({ maxSessions: 1 }),
+    );
+    const paused = await pausedRunner("registered", "--installed-only");
+    try {
+      await rm(command);
+    } finally {
+      await writeFile(`${paused.marker}.go`, "");
+    }
+    await run(["sessions", "wait", paused.id, "--timeout-ms", "10000"]);
+    expect((await Bun.file(paused.path).json()).session).toMatchObject({
+      status: "failed",
+      failure: { code: "target_not_installed" },
+      acpSessionId: null,
+    });
   },
 );
 

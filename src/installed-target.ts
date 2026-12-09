@@ -1,0 +1,106 @@
+import { isAbsolute, resolve } from "node:path";
+import {
+  executableOnPath,
+  readAgentConfig,
+  resolveAdapter,
+} from "./adapter.ts";
+import type { SessionLauncher } from "./contract.ts";
+import { DispatchError } from "./dispatch-error.ts";
+import { targetIdPattern } from "./registry-overlay.ts";
+import { findTarget, type Target } from "./targets.ts";
+
+export async function installedTarget(id: string, cwd: string) {
+  const target = await findTarget(id, { tolerateBrokenReceipt: true });
+  if (target) return target;
+  if (targetIdPattern.test(id)) {
+    const agents = await readAgentConfig(resolve(cwd, ".acpxrc.json"));
+    if (agents && Object.hasOwn(agents, id)) return { id, launcher: id };
+  }
+  throw new DispatchError(`Unknown target ${id}.`, { code: "target_unknown" });
+}
+
+function unavailable(target: Target, detail: string) {
+  const id = target.registryId ?? target.id;
+  const hint = target.manifest?.distribution.npx
+    ? `Run taube install ${id} npx or configure executable argv.`
+    : target.manifest?.distribution.binary
+      ? `Run taube install ${id} binary or configure executable argv.`
+      : "Install a matching adapter or configure executable argv.";
+  return new DispatchError(`${target.id}: ${detail}. ${hint}`, {
+    code: "target_not_installed",
+  });
+}
+
+function checkedLauncher(
+  target: Target,
+  cwd: string,
+  launcher: SessionLauncher,
+) {
+  switch (launcher.source) {
+    case "path":
+      if (
+        !target.detected?.verified ||
+        target.detected.command !== launcher.command
+      )
+        throw unavailable(
+          target,
+          "PATH executable ownership could not be verified",
+        );
+      break;
+    case "worktree-override":
+    case "user-config":
+    case "managed":
+    case "registry-install":
+      break;
+    default:
+      throw unavailable(target, "launcher requires a package runner");
+  }
+  const candidate =
+    !isAbsolute(launcher.command) && /[/\\]/.test(launcher.command)
+      ? resolve(cwd, launcher.command)
+      : launcher.command;
+  const command = executableOnPath(candidate, true);
+  if (
+    !command ||
+    (process.platform === "win32" && /\.(bat|cmd)$/i.test(command))
+  )
+    throw unavailable(target, `missing executable ${launcher.command}`);
+  return { ...launcher, command };
+}
+
+export async function recheckInstalledLauncher(
+  target: Target,
+  cwd: string,
+  launcher: SessionLauncher,
+) {
+  // A queued run may start after the PATH claimant or executable changes.
+  if (launcher.source === "path") {
+    const latest = await findTarget(target.typedId ?? target.id, {
+      tolerateBrokenReceipt: true,
+    });
+    if (!latest) throw unavailable(target, "PATH installation disappeared");
+    target = latest;
+  }
+  checkedLauncher(target, cwd, launcher);
+}
+
+export async function installedAdapter(
+  target: Target,
+  cwd: string,
+  recorded?: SessionLauncher,
+) {
+  try {
+    const adapter = await resolveAdapter(target, cwd, {
+      localOnly: true,
+      recorded,
+    });
+    const launcher = checkedLauncher(target, cwd, adapter.launcher);
+    return { ...adapter, command: launcher.command, launcher };
+  } catch (error) {
+    if (error instanceof DispatchError) throw error;
+    throw unavailable(
+      target,
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+}

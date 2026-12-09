@@ -306,7 +306,7 @@ export async function defaultsTarget(id: string) {
 
 export async function findTarget(
   id: string | undefined,
-  { forListing = false, required = false } = {},
+  { forListing = false, required = false, tolerateBrokenReceipt = false } = {},
 ): Promise<Target | undefined> {
   if (id === undefined) return;
   if (!targetIdPattern.test(id)) {
@@ -318,9 +318,9 @@ export async function findTarget(
   if (local) return local;
   const registryId = resolvedRegistryId(id, index);
   const { registration, registrationForListing } = await import("./install.ts");
-  const selected = await (forListing ? registrationForListing : registration)(
-    registryId,
-  );
+  const selected = await (forListing || tolerateBrokenReceipt
+    ? registrationForListing
+    : registration)(registryId);
   if (
     selected ||
     index.agents.has(registryId) ||
@@ -435,6 +435,7 @@ export async function surfaces({
   if (probe?.target) selected.set(probe.target.id, probe.target);
   else registryWarning = await selectSurfaces(selected, cached);
   const { lastCheck } = await import("./adapter-update.ts");
+  const { installedAdapter } = await import("./installed-target.ts");
   const entries = await Promise.all(
     [...selected.values()].map(async (target) => {
       const { id, launcher, manifest, registryId } = target;
@@ -447,6 +448,10 @@ export async function surfaces({
       const { registryVersion } = target;
       const receiptVersion = target.installation?.version;
       const status = availability(target, source);
+      const installedOnlyEligible = await installedAdapter(target, cwd).then(
+        () => true,
+        () => false,
+      );
       const distributions = manifest?.distribution;
       const binaryInstall =
         status === "install-required" &&
@@ -468,6 +473,7 @@ export async function surfaces({
           }),
         },
         availability: status,
+        installedOnlyEligible,
         ...(target.detectedFrom && {
           detectedFrom: {
             ...target.detectedFrom,
