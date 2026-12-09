@@ -176,7 +176,7 @@ type DispatcherFlags = {
   all?: boolean;
 };
 
-function sessionScope(values: DispatcherFlags, caller?: ResolvedCaller) {
+export function sessionScope(values: DispatcherFlags, caller?: ResolvedCaller) {
   if (
     [values.mine, values.all, values.dispatcher !== undefined].filter(Boolean)
       .length > 1
@@ -1361,7 +1361,7 @@ async function controlSession(
   return 0;
 }
 
-async function stopRecord(session: SessionRecord, force: boolean) {
+export async function stopRecord(session: SessionRecord, force: boolean) {
   try {
     await stopSession(session.id);
   } catch (error) {

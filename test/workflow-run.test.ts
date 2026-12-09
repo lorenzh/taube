@@ -246,8 +246,10 @@ async function readResult(child: ReturnType<typeof startCli>) {
     new Response(child.stderr).text(),
     child.exited,
   ]);
-  expect(err).toBe("");
-  return { code, result: JSON.parse(out) };
+  const result = JSON.parse(out);
+  if (result.runId) expect(err.startsWith(result.runId)).toBe(true);
+  else expect(err).toBe("");
+  return { code, result };
 }
 async function cli(args: string[], source: string) {
   return readResult(startCli(args, source));
@@ -387,6 +389,23 @@ test("CLI loads a stub file, requires inputs and emits one run result", async ()
   const a = await cli(["-", "--input", "n=4", "--stub", "s.json"], src);
   expect(a.result.output).toEqual({ a: [42] });
   expect(a.result.totals.dispatches).toBe(0);
+  const manifest = JSON.parse(
+    await readFile(join(a.result.journal, "run.json"), "utf8"),
+  );
+  expect(manifest).toMatchObject({
+    runId: a.result.runId,
+    dispatcher: a.result.runId,
+    epoch: 1,
+    inputs: { n: 4 },
+    workflow: JSON.parse(src),
+    status: "completed",
+  });
+  const published = JSON.parse(
+    await readFile(join(a.result.journal, manifest.result.file), "utf8"),
+  );
+  expect(published.result).toEqual(a.result);
+  expect(published.terminalSeq).toBe(manifest.lastSeq);
+
   expect(
     (await cli(["-", "--stub", "--input", "n=4"], src)).result.output,
   ).toEqual({ a: [] });
@@ -703,20 +722,20 @@ test("inherited depth two refuses invocation before a dispatch", async () => {
   expect(result.totals.dispatches).toBe(0);
 });
 
-test("journal close precedes completion and propagates the size ceiling", async () => {
+test("journal output reservation failure propagates the size ceiling before completion", async () => {
   const p = await program({ a: promptStep });
-  let closed = false;
+  let attempted = false;
   const r = await runWorkflow(p, {
     cwd,
     edits: false,
     stub: {},
-    closeJournal: async () => {
-      await Bun.sleep(5);
-      closed = true;
+    event: (type) => {
+      if (type !== "run_output") return;
+      attempted = true;
       checkJournalBytes(256 * 1024 * 1024 + 1, "a");
     },
   });
-  expect(closed).toBe(true);
+  expect(attempted).toBe(true);
   expect(r.status).toBe("failed");
   expect(r.error).toEqual({
     code: "limit_reached",
@@ -756,6 +775,39 @@ test.skipIf(process.platform !== "linux")(
       limit: "maxDispatches",
       path: "fan[2]",
     });
+    await expectStopped(row, result.runId);
+  },
+);
+test.skipIf(process.platform !== "linux")(
+  "workflow stop uses the run channel and reaps its fixture dispatch",
+  async () => {
+    const child = await fixtureRun(
+      { a: { agent: "claude", prompt: "hold" } },
+      { runTimeout: 20 },
+    );
+    const [row] = await peerPids();
+    const stop = Bun.spawn(
+      [
+        node,
+        resolve(import.meta.dir, "../src/cli.ts"),
+        "workflow",
+        "stop",
+        row.owner,
+      ],
+      {
+        cwd,
+        env: { ...process.env, LOSOFT_TAUBE_HOME: cwd },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    expect(await stop.exited).toBe(0);
+    expect(JSON.parse(await new Response(stop.stdout).text())).toEqual({
+      stopping: true,
+    });
+    const { code, result } = await readResult(child);
+    expect(code).toBe(130);
+    expect(result.status).toBe("interrupted");
     await expectStopped(row, result.runId);
   },
 );

@@ -630,3 +630,9 @@ A schema step checks the final JSON value and requests corrections in the same c
 The dispatch budget counts every admitted attempt, including retries, corrections and follow-ups. A retry requires a terminal dispatch result reporting an undelivered prompt and a transient launch, exit, transport or queue timeout failure. A dispatch timeout fails its spread element. A run-wide limit stops the run and reports the limit name and step path.
 
 SIGINT, SIGTERM and SIGHUP interrupt the workflow. A second interrupt or a ten-second shutdown deadline forces child termination. The CLI prints one result after cleanup and exits with 0 for completion, 1 for failure, 2 for invalid input or 130 for interruption.
+
+Workflow runs retain the workflow, resolved inputs, prompts, replies and values under `workflows/RUN` in the resolved Taube home. Run directories use mode 0700 and files use mode 0600. The run ID starts stderr progress and running workflows print a heartbeat every 30 seconds.
+
+Use `taube workflow status RUN --values` for step values by path. Without a run ID, status lists the newest 50 runs of the launching dispatcher. Set a positive `--limit N` to change the count. Select one of `--mine`, `--dispatcher ID` and `--all`. An unresolved dispatcher requires an explicit ID or `--all`.
+
+`taube workflow journal RUN --tail N` prints the last N events in sequence order. Omit the tail to read the complete journal. `taube workflow stop RUN` requests interruption through the verified control channel. For a known dead engine, stop cleans up its sessions. An unknown owner prevents stop. Dead-engine detection on non-Linux platforms is unverified.

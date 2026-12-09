@@ -37,9 +37,12 @@ type Conversation = {
 type Options = {
   cwd: string;
   edits: boolean;
+  caller?: WorkflowTurn["caller"];
   stub?: Fields;
   dispatch?: typeof dispatchTurn;
-  closeJournal?: () => Promise<void>;
+  runId?: string;
+  event?: (type: string, path: string | null, data: Fields) => void;
+  onReady?: (stop: () => void) => void;
 };
 function checkPrompt(prompt: string) {
   if (Buffer.byteLength(prompt) > 256 * 1024)
@@ -53,7 +56,7 @@ const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
 class Run {
-  id = `wf-${randomUUID()}`;
+  id: string;
   totals = { dispatches: 0, retries: 0, schemaRetries: 0 };
   executions = 0;
   lifecycle: RunLifecycle;
@@ -63,15 +66,45 @@ class Run {
   program: Program;
   options: Options;
   constructor(program: Program, options: Options) {
+    this.id = options.runId ?? `wf-${randomUUID()}`;
     this.program = program;
     this.options = options;
     this.depth = Number(process.env.TAUBE_WORKFLOW_DEPTH ?? 0) + 1;
     this.lifecycle = new RunLifecycle(program.result.limits.runTimeout);
+    options.onReady?.(() => this.lifecycle.requestStop());
     this.worker = new WorkflowEvaluator(
       program.expressions,
       fields(program.raw.define),
       this.lifecycle.controller.signal,
     );
+  }
+  event(type: string, path: string | null, data: Fields) {
+    try {
+      this.options.event?.(type, path, data);
+    } catch (e) {
+      this.lifecycle.stop(e instanceof Error ? e : Error(String(e)));
+      throw e;
+    }
+  }
+  async measured(path: string, work: () => Promise<Json | undefined>) {
+    const start = Date.now();
+    this.event("step_started", path, {});
+    try {
+      const value = await work();
+      this.event("step_finished", path, {
+        status: value === undefined ? "skipped" : "completed",
+        ms: Date.now() - start,
+        value,
+      });
+      return value;
+    } catch (error) {
+      this.event("step_finished", path, {
+        status: "failed",
+        error: message(error),
+        ms: Date.now() - start,
+      });
+      throw error;
+    }
   }
   evaluate(value: unknown, boundary: Boundary, scope: Scope) {
     return this.worker.evaluate(
@@ -88,18 +121,21 @@ class Run {
       const at = path ? `${path}.${id}` : id;
       try {
         this.lifecycle.check(at);
-        if (
-          step.when !== undefined &&
-          !(await this.evaluate(step.when, "when", scope))
-        ) {
-          scope.skipped.add(id);
-          continue;
-        }
-        this.execution(at);
-        const value = await this.step(id, step, scope, at);
-        if (step.spread === undefined) serialized(value, valueBytes);
-        values[id] = value;
-        scope.values[id] = value;
+        await this.measured(at, async () => {
+          if (
+            step.when !== undefined &&
+            !(await this.evaluate(step.when, "when", scope))
+          ) {
+            scope.skipped.add(id);
+            return undefined;
+          }
+          this.execution(at);
+          const value = await this.step(id, step, scope, at);
+          if (step.spread === undefined) serialized(value, valueBytes);
+          values[id] = value;
+          scope.values[id] = value;
+          return value;
+        });
       } catch (error) {
         if (error instanceof ValueSizeError && error.limit === spreadBytes)
           this.lifecycle.limit("spreadBytes", at);
@@ -136,6 +172,7 @@ class Run {
       done =
         repeat.until !== undefined &&
         !!(await this.evaluate(repeat.until, "until", inner));
+      this.event("state_changed", path, { round: count, done, last });
     }
     return { count, done, last };
   }
@@ -159,15 +196,17 @@ class Run {
         this.execution(at);
         try {
           serialized(item, valueBytes);
-          const value = await this.agent(
-            id,
-            s,
-            {
-              ...scope,
-              values: { ...scope.values, index, item },
-            },
-            at,
-          );
+          const value = (await this.measured(at, () =>
+            this.agent(
+              id,
+              s,
+              {
+                ...scope,
+                values: { ...scope.values, index, item },
+              },
+              at,
+            ),
+          )) as Json;
           account({ index, item, value }, !!ok.length);
           ok.push({ index, item, value });
         } catch (error) {
@@ -193,6 +232,7 @@ class Run {
       if (worker.status === "rejected") throw worker.reason;
     errors.sort((a, b) => a.index - b.index);
     ok.sort((a, b) => a.index - b.index);
+    this.event("spread_joined", path, { ok, errors });
     const min = Number(s.minOk ?? items.length);
     if (!items.length && min > 0)
       throw Error(`Empty spread cannot satisfy minOk ${min}.`);
@@ -305,8 +345,20 @@ class Run {
     for (let retry = 0; ; retry++) {
       const index = this.admit(path, retry, correction);
       const turn = this.turn(index, s, prompt, conv);
+      if (correction && !retry)
+        this.event("schema_retry", path, {
+          requestId: turn.requestId,
+          correction,
+        });
+      this.event("dispatch_started", path, {
+        ...turn,
+        retry,
+        correction,
+        promptDelivered: null,
+      });
+      this.lifecycle.check(path);
       try {
-        const result = await this.dispatch(turn, s);
+        const result = await this.dispatch(turn, s, path);
         return { turn, result };
       } catch (error) {
         this.lifecycle.check(path);
@@ -321,7 +373,7 @@ class Run {
       }
     }
   }
-  async dispatch(turn: WorkflowTurn, s: Fields) {
+  async dispatch(turn: WorkflowTurn, s: Fields, path: string) {
     const timeout = new AbortController();
     const ms =
       Number(s.timeout ?? this.program.result.limits.stepTimeout) * 1000;
@@ -333,15 +385,34 @@ class Run {
       timeout.signal,
       this.lifecycle.controller.signal,
     ]);
+    const start = Date.now();
+    let recorded = false;
+    const evidence = (data: Fields) => {
+      recorded = true;
+      this.event("dispatch_finished", path, {
+        ...data,
+        requestId: turn.requestId,
+        ms: Date.now() - start,
+      });
+    };
     try {
       const result = await (this.options.dispatch ?? dispatchTurn)(
         turn,
         this.lifecycle,
         signal,
+        evidence,
       );
+      if (!recorded)
+        evidence({ status: "completed", promptDelivered: null, ...result });
       signal.throwIfAborted();
       return result;
     } catch (error) {
+      if (!recorded)
+        evidence({
+          status: "unknown",
+          promptDelivered: null,
+          error: message(error),
+        });
       signal.throwIfAborted();
       throw error;
     } finally {
@@ -368,6 +439,7 @@ class Run {
     conv?: Conversation,
   ): WorkflowTurn {
     return {
+      caller: this.options.caller,
       runId: this.id,
       requestId: `d${String(index).padStart(4, "0")}`,
       depth: this.depth,
@@ -399,6 +471,7 @@ export async function runWorkflow(program: Program, options: Options) {
         : await run.evaluate(program.raw.output, "output", scope);
     serialized(output, valueBytes);
     run.lifecycle.check("output");
+    run.event("run_output", null, { output });
   } catch (error) {
     run.lifecycle.stop(error instanceof Error ? error : Error(message(error)));
   } finally {
@@ -406,7 +479,7 @@ export async function runWorkflow(program: Program, options: Options) {
       try {
         await run.worker.close();
       } finally {
-        await run.lifecycle.finish(run.id, options.closeJournal);
+        await run.lifecycle.finish(run.id);
       }
     } catch (error) {
       run.lifecycle.stop(

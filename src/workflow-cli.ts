@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
+import { type CallerFlags, callerOptions } from "./caller.ts";
 import { object } from "./workflow-format.ts";
 import { parseWorkflowJson } from "./workflow-json.ts";
 
@@ -32,6 +33,7 @@ function parseRunArgs(args: string[], run: boolean) {
         input: { type: "string", multiple: true },
         help: { type: "boolean", short: "h" },
         ...(run && {
+          ...callerOptions,
           stub: { type: "string" as const },
           "accept-edits": { type: "boolean" as const },
           "permission-mode": { type: "string" as const },
@@ -44,13 +46,16 @@ function parseRunArgs(args: string[], run: boolean) {
   return result;
 }
 export async function workflowCommand(
-  command: string | undefined,
+  command = "",
   args: string[],
   help: string,
 ) {
   const run = command === "run";
   let result = validationResult();
   try {
+    if (["status", "stop", "journal"].includes(command)) {
+      return await readCommand(command, args, help);
+    }
     if (!run && command !== "validate")
       throw Error("Use workflow run or workflow validate.");
     const { values, positionals } = parseRunArgs(args, run);
@@ -66,14 +71,18 @@ export async function workflowCommand(
         typeof values.stub === "string" ? values.stub : undefined,
         cwd,
       );
-      const { runWorkflow } = await import("./workflow-run.ts");
-      const outcome = await runWorkflow(program, {
-        cwd,
-        edits: !!values["accept-edits"],
-        stub,
-      });
+      const { storedWorkflow } = await import("./workflow-store.ts");
+      const { result: outcome, publicationFailed } = await storedWorkflow(
+        program,
+        {
+          cwd,
+          edits: !!values["accept-edits"],
+          stub,
+        },
+        values as CallerFlags,
+      );
       console.log(JSON.stringify(outcome));
-      return runExit(outcome.status);
+      return publicationFailed ? 1 : runExit(outcome.status);
     }
   } catch (e) {
     result.ok = false;
@@ -90,6 +99,10 @@ export async function workflowCommand(
             runId: null,
             status: "invalid",
             output: null,
+            error: null,
+            journal: null,
+            steps: [],
+            totals: { dispatches: 0, retries: 0, schemaRetries: 0, ms: 0 },
             problems: result.problems,
           }
         : result,
@@ -126,4 +139,14 @@ async function loadProgram(
     cwd,
     program: await validateWorkflow(source, cwd, values.input, run),
   };
+}
+
+async function readCommand(command: string, args: string[], help: string) {
+  if (args.includes("--help")) {
+    console.log(help);
+    return 0;
+  }
+  const { workflowRead } = await import("./workflow-commands.ts");
+  console.log(JSON.stringify(await workflowRead(command, args)));
+  return 0;
 }

@@ -17,8 +17,13 @@ export class WorkflowLimit extends Error {
 }
 
 // The journal writer can check its projected total before appending an event.
-export function checkJournalBytes(bytes: number, path: string) {
-  if (bytes > 256 * 1024 * 1024) throw new WorkflowLimit("journalBytes", path);
+export const journalByteLimit = 256 * 1024 * 1024;
+export function checkJournalBytes(
+  bytes: number,
+  path: string,
+  maximum = journalByteLimit,
+) {
+  if (bytes > maximum) throw new WorkflowLimit("journalBytes", path);
 }
 
 export class DispatchChild {
@@ -87,6 +92,9 @@ export class RunLifecycle {
     this.stop(new WorkflowLimit(name, path));
     throw this.controller.signal.reason;
   }
+  requestStop() {
+    this.interrupt();
+  }
   private interrupt = () => {
     if (this.interrupted) {
       for (const child of this.children) child.force();
@@ -99,11 +107,10 @@ export class RunLifecycle {
     this.controller.abort(reason);
     for (const child of this.children) child.interrupt();
   }
-  async finish(runId: string, closeJournal?: () => Promise<void>) {
+  async finish(runId: string) {
     clearTimeout(this.timer);
     try {
       await reapMarked(`TAUBE_WORKFLOW_PROCESS_OWNER=${runId}`);
-      await closeJournal?.();
     } finally {
       for (const signal of signals) process.off(signal, this.interrupt);
     }
