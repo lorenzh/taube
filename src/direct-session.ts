@@ -52,6 +52,7 @@ export type DirectOptions = DispatchProvenance & {
     worktree?: SessionRecord["worktree"];
     sourceId: string;
     sourceTarget: string;
+    sourceTargetId?: string;
     sourceSelection?: Selection;
     acpSessionId: string;
     selectionConfigIds?: SelectionConfigIds;
@@ -465,6 +466,26 @@ export function sessionConfiguration(
       );
     }
   }
+  async function confirmMode(
+    snapshot: SessionConfigOption[] | null | undefined,
+    modeId: string,
+    configOnly: boolean,
+    report: Report,
+  ) {
+    if (
+      configOnly &&
+      currentValue(modeSelector(snapshot ?? [], "mode")) !== modeId
+    )
+      throw new ModeError("mode_unconfirmed", undefined, modeId);
+    if (snapshot) {
+      const reported = currentValue(modeSelector(snapshot, modeConfigId));
+      if (effectiveMode !== null && effectiveMode !== reported)
+        throw new ModeError("mode_unconfirmed", undefined, modeId);
+      await report(applyOptions(snapshot));
+    }
+    if (effectiveMode !== modeId)
+      throw new ModeError("mode_unconfirmed", undefined, modeId);
+  }
   return {
     get configIds() {
       return configIds;
@@ -480,9 +501,9 @@ export function sessionConfiguration(
     get effectiveMode() {
       return effectiveMode;
     },
-    verifyAcceptEdits() {
-      if (effectiveMode !== "acceptEdits")
-        throw new ModeError("mode_unconfirmed");
+    verifyMode(expected?: string) {
+      if (effectiveMode !== expected)
+        throw new ModeError("mode_unconfirmed", undefined, expected);
     },
     async configureMode(
       agent: ClientContext,
@@ -490,13 +511,18 @@ export function sessionConfiguration(
       modeId: string,
       strict: boolean,
     ) {
-      const selector = modeSelector(options);
-      if (
-        !advertisedModeIds({ ...session, configOptions: options })?.includes(
-          modeId,
-        )
-      ) {
-        if (strict) throw new ModeError("mode_unavailable");
+      const configOnly =
+        strict && (modeId === "workspace-write" || modeId === "read-only");
+      const selector = modeSelector(options, configOnly ? "mode" : undefined);
+      const offered = configOnly
+        ? advertisedModeIds({
+            ...session,
+            modes: null,
+            configOptions: selector ? [selector] : [],
+          })
+        : advertisedModeIds({ ...session, configOptions: options });
+      if (!offered?.includes(modeId)) {
+        if (strict) throw new ModeError("mode_unavailable", undefined, modeId);
         return `The adapter does not advertise mode ${modeId}; keeping the adapter default.`;
       }
       // Only a fresh effective value from the setter or a session update
@@ -504,14 +530,7 @@ export function sessionConfiguration(
       effectiveMode = null;
       modeConfigId = selector?.id;
       const snapshot = await setMode(agent, selector, modeId);
-      if (snapshot) {
-        const reported = currentValue(modeSelector(snapshot, modeConfigId));
-        if (effectiveMode !== null && effectiveMode !== reported)
-          throw new ModeError("mode_unconfirmed", undefined, modeId);
-        await report(applyOptions(snapshot));
-      }
-      if (effectiveMode !== modeId)
-        throw new ModeError("mode_unconfirmed", undefined, modeId);
+      await confirmMode(snapshot, modeId, configOnly, report);
     },
     async configure(
       agent: ClientContext,

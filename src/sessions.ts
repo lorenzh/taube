@@ -352,6 +352,7 @@ export async function startSession(
     dispatchDefaults,
     interruptNote = true,
     requestedMode,
+    acceptEdits,
     caller = unknownCaller,
     dispatcherCwd,
     dispatcherProject,
@@ -376,6 +377,7 @@ export async function startSession(
     dispatchDefaults?: DispatchDefaults;
     interruptNote?: boolean;
     requestedMode?: string;
+    acceptEdits?: boolean;
   } = {},
 ) {
   const directory = sessionsDirectory();
@@ -407,6 +409,7 @@ export async function startSession(
     resumedFromSessionId,
     permissionMode,
     allowances,
+    acceptEdits,
     acpSessionId: null,
     dispatchDefaults,
     interruptNote,

@@ -58,8 +58,8 @@ A permission failure sets status `failed` and exit code 1. The record has `failu
 | `permission_required` | `The adapter requested permission during a non-interactive dispatch.` followed by `Use --allow KIND[:PATTERN] or --permission-mode caller.` | The permission mode is `deny`, the default. The target asked for permission and no allowance matched. | Grant the tool up front with `--allow KIND` or `--allow execute:GLOB`, or use `--permission-mode caller` and answer the request. |
 | `permission_required` | `The ACP permission request was cancelled.` followed by the same hint | In caller mode, the caller answered with `--cancel`, the request expired after 60 seconds or Taube could not admit it. | Answer with `taube sessions permission ID REQUEST_ID --option OPTION_ID` before `expiresAt`. Then use `taube sessions continue ID` if the adapter can load the run. |
 | `permission_rejected` | `The caller rejected the ACP permission request.` | The caller selected a reject option and the adapter ended the turn. | None, if the rejection was intended. |
-| `mode_unavailable` | `The adapter does not advertise the acceptEdits mode.` | `--accept-edits` needs a mode this adapter lacks. | Use `--allow` or `--permission-mode caller`. Check `modeIds` in `taube surfaces TARGET --models`. |
-| `mode_unconfirmed` | `The adapter did not confirm the acceptEdits mode.` | The adapter did not confirm the mode switch. | Retry, or use `--allow` or `--permission-mode caller`. |
+| `mode_unavailable` | `The adapter does not advertise the MODE mode.` | `--accept-edits` needs a mode this adapter lacks. | Use `--allow` or `--permission-mode caller`. Check `modeIds` in `taube surfaces TARGET --models`. |
+| `mode_unconfirmed` | `The adapter did not confirm the MODE mode.` | The adapter did not confirm the mode switch. | Retry, or use `--allow` or `--permission-mode caller`. |
 
 When the message names a tool, it has `Tool: KIND / TITLE.` between the two parts.
 

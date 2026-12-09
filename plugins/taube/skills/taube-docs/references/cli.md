@@ -73,7 +73,8 @@ Set `maxSessions`, `maxSessionsPerTarget` and `queueTimeoutMs` in `config.json`,
 | `--prompt-file FILE` | Read stdin to EOF | Read the entire UTF-8 file as the instruction. Relative paths start in the calling shell’s directory, including when you set `--cwd`. Choose one input flag. |
 | `--allow KIND` or `--allow execute:GLOB` | Recorded allowances for follow-ups, otherwise the [configured](configuration.md#configure-dispatch-defaults) allowances | Repeat to grant multiple allowances on dispatch, resume or continue. On a new dispatch they add to the configured allowances. On a follow-up that starts a new run they replace the inherited list. A follow-up queued on a running session keeps its allowances; a different list fails. |
 | `--permission-mode deny\|caller` | Recorded mode for follow-ups, otherwise the configured mode or `deny` | Choose who answers ACP permission requests for the new run. Also available on `sessions resume` and `sessions continue`. |
-| `--accept-edits` | Off | Ask the adapter to use its advertised native `acceptEdits` mode and require confirmation before sending the prompt. Shell commands can still require approval. |
+| `--accept-edits` or `--no-accept-edits` | Recorded request on resume, otherwise the configured or adapter mode | Require the adapter to confirm the corresponding mode before sending the prompt. See [Permissions](permissions.md). Running sessions reject both flags. |
+| `--no-allow` | Omitted | Clear configured or inherited allowances. Conflicts with `--allow`. Running sessions reject this flag. |
 | `--detach` | Off | Return a JSON registration receipt and continue the dispatch in a local background worker. |
 | `--request-id NAME` | Unset | Give this dispatch a caller-chosen handle in its dispatcher scope. Choose a new name for each job. |
 | `--output FORMAT` | Configured output or `text` | Stream the assistant’s text, or use `json` for one structured result on completion. |
@@ -81,7 +82,7 @@ Set `maxSessions`, `maxSessionsPerTarget` and `queueTimeoutMs` in `config.json`,
 | `--model ID` | Configured target model, otherwise the target session default | A model ID advertised by the target adapter. |
 | `--effort LEVEL` | Configured target effort, otherwise the target session default | A value from the adapter’s `thought_level` setting. Taube also recognizes the uncategorized legacy IDs `reasoning_effort` and `effort`. |
 | `--dispatcher ID` | Dispatcher from the environment, when available | Group dispatches and scope request IDs and session lookups. |
-| `--mode ID` | Configured target mode, otherwise the adapter default | Request an advertised session mode. Choose `--mode` or `--accept-edits`. |
+| `--mode ID` | Configured target mode, otherwise the adapter default | Request an advertised session mode. Choose one mode flag. |
 | `--result-file PATH` | Unset | Save the latest turn’s answer to PATH. See [Wait and collect results](parallel-jobs.md#wait-and-collect-results). |
 | `--worktree [NAME]` | Off | Run the new conversation in its own Git worktree. See [Dispatch in a git worktree](#dispatch-in-a-git-worktree). |
 | `--host NAME\|auto` | Local | Run on a configured SSH host, or let Taube pick one with `auto`. See [Remote hosts](remote-hosts.md). |
