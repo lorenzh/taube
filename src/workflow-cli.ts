@@ -73,7 +73,7 @@ export async function workflowCommand(
         stub,
       });
       console.log(JSON.stringify(outcome));
-      return outcome.status === "completed" ? 0 : 1;
+      return runExit(outcome.status);
     }
   } catch (e) {
     result.ok = false;
@@ -96,6 +96,11 @@ export async function workflowCommand(
     ),
   );
   return result.ok ? 0 : 2;
+}
+
+function runExit(status: string) {
+  if (status === "interrupted") return 130;
+  return status === "completed" ? 0 : 1;
 }
 
 function checkPermissionMode(mode: unknown) {

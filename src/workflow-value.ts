@@ -85,9 +85,16 @@ export function asJson(value: unknown): Json {
   return value as Json;
 }
 
+export class ValueSizeError extends Error {
+  limit: number;
+  constructor(limit: number) {
+    super(`Expression result exceeds ${limit} serialized bytes.`);
+    this.limit = limit;
+  }
+}
+
 export function serialized(value: Json, limit: number) {
   const text = JSON.stringify(value);
-  if (Buffer.byteLength(text) > limit)
-    throw Error(`Expression result exceeds ${limit} serialized bytes.`);
+  if (Buffer.byteLength(text) > limit) throw new ValueSizeError(limit);
   return text;
 }
