@@ -1,0 +1,230 @@
+# Architecture
+
+This overview maps the files of `src/` to their concerns, follows the main flows through them and names the constraints a change must keep. `test/architecture.test.ts` fails when a file of `src/` is missing here.
+
+`src/` is one flat directory. `bun run build` bundles three entries into `dist/`: `cli.ts` (the `taube` bin), `taube-test-acp.ts` (the `taube-test-acp` bin) and `test-acp.ts` (the `@losoft/taube/test-acp` export).
+
+## Processes
+
+A dispatch involves up to four kinds of process.
+
+- **The CLI** is the `taube` command that a user or a host plugin starts. It parses arguments and either does the work itself or hands it to a runner.
+- **The runner** owns one session. It starts the adapter, speaks ACP with it and writes the session record and the turn journal. A foreground dispatch is its own runner. A detached dispatch forks a runner and exits.
+- **The adapter** is the ACP agent of the target, for example the Codex or Claude Code bridge. The runner starts it as a child process and talks to it over stdin and stdout.
+- **Other CLI calls** (`sessions send`, `sessions wait`, `sessions permissions` and so on) reach a live runner through files in the Taube home and through loopback sockets that the runner opens.
+
+No daemon exists. All shared state is in the [Taube home](#taube-home).
+
+## Modules by concern
+
+### Command line
+
+| File | Owns |
+| --- | --- |
+| `cli.ts` | Entry point. Help texts, the command table, the early flags `--version` and `--print-home`, the internal worker entries, argument parsing for `dispatch` and routing to the other modules. |
+| `session-cli.ts` | The `sessions` subcommands: list, watch, wait, turns, send, compact, stop, resume, continue, permissions, permission and prune. Also `runDispatch` and `dispatchToSession`, which decide between a foreground run, a detached run, a queued follow-up and a resume. |
+| `config-cli.ts` | The `config` command. |
+| `remote-cli.ts` | The `hosts` and `host-info` commands and every command that carries `--host`, `--repo` or `--ref`. |
+| `worktree-args.ts` | Rewrites a bare `--worktree` flag so that `parseArgs` accepts it. |
+| `prompt.ts` | Reads the prompt from `--prompt`, `--prompt-file` or stdin. |
+| `home.ts` | Resolves the Taube home and builds the environment for child processes. |
+
+### Configuration and caller identity
+
+| File | Owns |
+| --- | --- |
+| `dispatch-defaults.ts` | Reads and validates `config.json`. Merges built-in defaults, configured defaults and command-line settings into the effective dispatch options. |
+| `caller.ts` | Detects the calling host and its conversation from the environment and from the caller flags. |
+| `permission.ts` | Permission mode, `--allow` allowances and the failure codes of a dispatch. |
+| `tool-limits.ts` | Limits for tool call IDs and for the number of tools tracked per scope. |
+
+### Targets, registry and installation
+
+| File | Owns |
+| --- | --- |
+| `targets.ts` | Finds a target by name or alias and builds the `surfaces` listing. |
+| `registry.ts` | Fetches, validates and caches the ACP registry index. Picks the distribution for the current platform. |
+| `registry-snapshot.ts`, `registry-snapshot.json` | The bundled registry index for offline use. `bun run registry:snapshot` refreshes the JSON. |
+| `registry-overlay.ts`, `registry-overlay.json` | Taube's own additions to registry entries and the user overlay in `registry.json` (`registry add` and `registry remove`). |
+| `npm-bins.ts`, `npm-bins.json` | Bin maps of the pinned npm packages, bundled and cached. |
+| `path-adapter.ts` | Detects adapters and their prerequisites on `PATH` without running them. |
+| `adapter.ts` | Resolves the launcher of a target: configured `argv`, the worktree's `.acpxrc.json`, an active install, `PATH` or a registry distribution. |
+| `install.ts` | `taube install`: downloads and verifies binaries, installs npm packages into private directories and records the active installation. |
+| `adapter-update.ts` | Background update check for installed adapters and the update hint of a foreground dispatch. |
+| `auth-check.ts` | `taube auth`: probes an adapter for its authentication state. |
+| `auth-state.ts` | The cached result of that probe. |
+| `model-discovery.ts` | `surfaces --models`: opens an ACP session without a prompt and reads the advertised models and modes. |
+
+### Dispatch and ACP
+
+| File | Owns |
+| --- | --- |
+| `direct-acp.ts` | The runner. `runDirectAcp` registers the session, waits for a slot, starts the adapter, runs turns, answers permission requests, accepts follow-ups and interrupts, and finishes the record. |
+| `direct-session.ts` | The `DirectOptions` type of a dispatch and the ACP client steps before the first prompt: initialize, open or load a session, set model, effort and mode and verify them. |
+| `acp-process.ts` | Starts and stops the adapter process and keeps the tail of its stderr. |
+| `detach.ts` | Detached dispatch: forks the runner, exchanges the registration over IPC and prints the receipt. Also group dispatch with several targets. |
+| `groups.ts` | Plans and registers the members of a dispatch group and loads a group for the session commands. |
+| `interrupt.ts` | The runner's interrupt state: one reserved interrupt at a time, its timeout and its journal entry. |
+| `early-buffer.ts` | Holds ACP events that arrive before the session is established. |
+| `final-response.ts` | Picks the final agent message of a turn from the message chunks. |
+| `reported-model.ts` | Collects the model IDs that an adapter reports in usage updates. |
+| `tool-scope.ts` | Decides which tool call updates a scope keeps and which it counts as omitted. |
+| `result-file.ts` | Writes the result of a turn to `--result-file`. |
+
+### Session store
+
+| File | Owns |
+| --- | --- |
+| `sessions.ts` | The session record: its type, its file name, `startSession` with the owner lease and heartbeat, status updates, orphan detection and `listSessions`. |
+| `session-lease.ts` | File locks. `withFileLock` takes a SQLite lock on a file; `withSessionLock` uses it for one session. |
+| `sqlite.ts` | Loads `node:sqlite` once and hides its experimental warning. |
+| `linux-boot.ts` | A host ID and boot history on Linux, used to tell whether a recorded runner can still be alive. |
+| `session-queue.ts` | Session limits from `config.json`, slots and queue tickets. |
+| `session-resume.ts` | The lock that allows one resume per native ACP session. |
+| `sessions-prune.ts` | `sessions prune`: removes expired records and everything that belongs to them. |
+
+### Turns and observation
+
+| File | Owns |
+| --- | --- |
+| `turn-events.ts` | The event types of a turn: text, tool, selection and permission. |
+| `turn-journal.ts` | Writes the turn journal of a runner. |
+| `turn-history.ts` | Reads turn journals for `sessions turns`, for results and for permission lookups. |
+| `session-watch.ts` | `sessions watch`: turns changes of session records and worktree change samples into an event stream. |
+| `sessions-wait.ts` | `sessions wait` for sessions, groups and one exact turn. |
+| `wait-conversation.ts` | Links runs that continue the same native session, so that a wait follows the latest one. |
+
+### Channels to a live runner
+
+| File | Owns |
+| --- | --- |
+| `session-channel.ts` | The session channel. The runner listens on a loopback TCP port; `sendSessionMessage`, `compactSession`, `stopSession` and `interruptSession` are the client side. |
+| `permission-channel.ts` | The permission channel for caller mode. The runner listens on a loopback UDP port; `permissionCommand` is the client side. |
+| `caller-permissions.ts` | The broker of pending permission requests in the runner (`CallerPermissions`) and the presentation of a request to the caller. |
+
+### Worktrees
+
+| File | Owns |
+| --- | --- |
+| `worktree.ts` | Plans and creates a Git worktree for a dispatch, locks it and counts its changes. |
+| `worktree-prune.ts` | Decides whether a worktree is still in use and removes it during prune. |
+
+### Remote hosts
+
+| File | Owns |
+| --- | --- |
+| `ssh.ts` | Builds the `ssh` command line, relays a remote command and manages the control connections of `hosts connect`. |
+| `host-status.ts` | The status of a host: slots, adapters, repositories and disk. `host-info` prints it for the local machine; `describe` reads it from a remote host. |
+| `placement.ts` | `--host auto`: chooses a host and holds a reservation for it. |
+| `remote-results.ts` | Receives the result that a remote run relays and writes the local result file. |
+
+### Synthetic adapter
+
+| File | Owns |
+| --- | --- |
+| `test-acp.ts` | `createTestAgent`: an ACP agent that replays a scenario. It is a public export for tests of Taube and of its consumers. |
+| `taube-test-acp.ts` | The `taube-test-acp` bin. It connects that agent to stdin and stdout. |
+
+## Flows
+
+### Foreground dispatch
+
+1. `cli.ts` `main` checks for remote flags, runs the early entries and looks the command up in its table. `dispatchCommand` finds the target (`targets.ts`), parses the arguments, computes the effective defaults (`dispatch-defaults.ts`) and resolves the caller (`caller.ts`).
+2. `routeDispatch` builds the `DirectOptions` and calls `runDispatch` in `session-cli.ts`. Without `--detach` this imports `direct-acp.ts` and calls `runDirectAcp` in the same process.
+3. `runDirectAcp` reads the prompt, opens the session channel and plans the worktree if one is requested. It resolves the launcher (`adapter.ts`) and publishes the session record (`sessions.ts`).
+4. If `config.json` sets a session limit, the run takes a queue ticket and waits for a slot (`session-queue.ts`). The record has the status `queued` until then and `running` afterwards.
+5. The runner opens the turn journal (`turn-journal.ts`), starts the adapter (`acp-process.ts`), opens an ACP session and applies model, effort and mode (`direct-session.ts`).
+6. It sends `session/prompt`. Session updates become journal entries, and a foreground run prints the text. When the turn ends, the runner takes the next queued follow-up or finishes.
+7. `finish` closes the journal, writes the result file, publishes the terminal status (`completed`, `failed` or `interrupted`) and releases the slot. The exit status of the CLI is the outcome's exit code.
+
+A new dispatch always opens a fresh ACP session.
+
+### Detached dispatch
+
+1. With `--detach`, `runDispatch` calls `dispatchDetached` in `detach.ts`.
+2. It reads the prompt and forks the CLI entry as a detached child with the argument `_dispatch-worker` and an IPC channel. It sends the target and the options over IPC.
+3. In the child, `runEarly` in `cli.ts` sees `_dispatch-worker` and calls `runDetachedWorker`, which calls `runDirectAcp` with a registration callback.
+4. The runner registers the session as in a foreground dispatch. When the record, the queue position and the journal exist, it sends the session ID, the worktree and the queue position to the parent.
+5. The parent prints the JSON receipt with `status: "registered"`, sends `start` and exits. The runner disconnects from IPC and continues alone.
+
+A group dispatch (`--target` several times) follows the same steps once per member. `groups.ts` claims the group first, and all members register before the parent prints one receipt.
+
+### Follow-up to a running session
+
+1. `dispatch --session ID` and `dispatch --alias NAME` reach `dispatchToSession` in `session-cli.ts`. It finds the latest run of the conversation among the session records.
+2. If that run is active, `sendSessionMessage` in `session-channel.ts` reads the runner's descriptor from `channels/`, connects to its loopback port and sends the encrypted prompt. `sessions send` calls `sendSessionMessage` directly and only accepts a running session.
+3. In the runner, `acceptFollowUp` puts the message into its `FollowUpQueue` and writes a `queued` entry to the journal. The queue holds at most 16 messages. The caller receives `status: "queued"` and a message ID.
+4. When the current turn ends, the runner sends the next queued message as a new `session/prompt` on the same ACP session.
+5. If the run has already ended, a `dispatch` follow-up becomes a resume: `runResumedSession` starts a new run with a new session record that points to its source in `resumedFromSessionId`. The runner takes the resume lock (`session-resume.ts`) and loads the native session with `session/load` or `session/resume`.
+
+`sessions stop`, `sessions compact` and `sessions send --interrupt` use the same channel. An interrupt cancels the running turn and continues the run with the interrupt's message (`interrupt.ts`).
+
+### Permission request
+
+The adapter asks with the ACP request `session/request_permission`. `onPermissionRequest` in `direct-acp.ts` answers it in this order.
+
+1. If an `--allow` allowance matches the tool call and the adapter offers an `allow_once` option, the runner selects that option (`permission.ts`).
+2. In permission mode `deny`, the default, the runner cancels every other request. The run fails with `permission_required`.
+3. In permission mode `caller`, the runner hands the request to `CallerPermissions`, sets `permissionPending` in the session record and writes a permission event with its expiry to the journal. A request waits 60 seconds by default.
+4. The caller lists pending requests and answers one with `taube sessions permissions`. `permissionCommand` in `permission-channel.ts` reads the descriptor from `permissions/` and sends the sealed command to the runner's UDP port. The descriptor name depends on the session, the caller and the dispatcher, so another conversation cannot answer.
+5. The runner returns the selected option to the adapter and records the decision in the journal.
+
+### Dispatch to a remote host
+
+1. `main` in `cli.ts` sees `--host`, `--repo` or `--ref` on `dispatch`, `surfaces` or `sessions` and calls `remoteCommand` in `remote-cli.ts`.
+2. `--host local` without a repository runs the command locally. Otherwise `remote-cli.ts` reads the hosts from `config.json` and refuses permission mode `caller`, which cannot cross SSH.
+3. With `--host auto`, `place` in `placement.ts` reads the status of each host (`host-status.ts`), picks one with a free slot and an authenticated adapter and records a reservation in `placement.json`.
+4. `relay` in `ssh.ts` runs `taube` with the forwarded arguments on the host over `ssh` in batch mode. The environment variable `TAUBE_REMOTE_REQUEST` carries the resolved defaults, the repository and the reservation.
+5. On the host, `cli.ts` reads `TAUBE_REMOTE_REQUEST` and dispatches as usual. For `--repo`, `planRemoteWorktree` in `worktree.ts` fetches the ref into a bare repository under `repositories/` and creates a worktree with the branch `taube/run-ID`. After a completed run the runner pushes that branch to `origin`.
+6. The local process copies the remote output. `remote-results.ts` turns a relayed result into the local result file.
+
+The session record, the journal and the worktree of a remote run live in the Taube home of the remote host.
+
+## Taube home
+
+`home.ts` resolves the home: `LOSOFT_TAUBE_HOME` if set, otherwise `~/.taube`. `taube --print-home` prints it. The home holds these entries.
+
+| Path | Content | Module |
+| --- | --- | --- |
+| `config.json` | Defaults, hosts and session limits. | `dispatch-defaults.ts` |
+| `sessions/` | One JSON file per run: the session record with its owner. The name is `ID.json`, or `request-HASH.json` for a run with a request ID or alias. | `sessions.ts` |
+| `leases/` | Per run a lease file that the runner touches every 15 seconds, and its lock file. | `sessions.ts`, `session-lease.ts` |
+| `turns/` | `ID.ndjson`, the turn journal of a run. | `turn-journal.ts` |
+| `worktree-changes/` | `ID.ndjson`, the change samples of a run's worktree. | `sessions.ts` |
+| `channels/` | `ID.json`, the descriptor of a live session channel. | `session-channel.ts` |
+| `permissions/` | The descriptors of live permission channels. | `permission-channel.ts` |
+| `groups/` | The claims of dispatch groups. | `groups.ts` |
+| `slots/local/`, `queue/local/` | Held slots and queue tickets. | `session-queue.ts` |
+| `resume-locks/`, `worktree-locks/`, `adapter-locks/` | Lock files. | `session-resume.ts`, `worktree.ts`, `install.ts` |
+| `repositories/` | Bare repositories and worktrees of `--repo` dispatches. | `worktree.ts` |
+| `adapters/` | Private adapter installations with `active.json` and `update.json`. | `install.ts`, `adapter-update.ts` |
+| `auth/` | Cached authentication checks per target. | `auth-state.ts` |
+| `registry-v1.json`, `registry.json`, `cache/npm-bins.json` | The cached registry index, the user overlay and the cached npm bin maps. | `registry.ts`, `registry-overlay.ts`, `npm-bins.ts` |
+| `ssh/` | Control sockets of remote hosts. | `ssh.ts` |
+| `placement.json`, `host-status.json` | Reservations of `--host auto` and cached host status. | `placement.ts`, `host-status.ts` |
+
+A worktree of a local dispatch is not in the home. `worktree.ts` creates it under `.worktrees/` in the repository root.
+
+### Session records
+
+A record stores the status (`queued`, `running`, `completed`, `failed` or `interrupted`), the target, the working directory, the dispatcher and caller, the selection of model and effort, the worktree and the ACP session ID. Every update replaces the file by a rename (`publishJson`), so a reader never sees a partial record. A runner that lost its lease stops writing. `sessions.ts` derives the state of a record whose runner died from the lease, the process and the boot history.
+
+### Turn journals
+
+The journal is an append-only NDJSON file that only the runner of the session writes. Its entries are `start` and `end` of a turn, `text`, tool and permission events, `omitted` counts and the `queued`, `sending` and `discarded` states of follow-up messages. `sessions turns`, `sessions wait --include-result` and result files read the journal through `turn-history.ts`.
+
+### Worktree change samples
+
+For a run with a worktree, the runner appends a sample to `worktree-changes/ID.ndjson` after a turn and at the end of the run. A sample has a sequence number, the turn, the status, a timestamp and the counts from `changes` in `worktree.ts`, such as commits, files, added and removed lines. The session record keeps the latest counts. `session-watch.ts` reads the samples for `sessions watch`.
+
+## Constraints
+
+- **Startup paths.** `--version`, `--print-home`, help and `sessions list`, `watch` and `wait` must not load the ACP SDK, Zod, installation or model discovery. `cli.ts` imports only `caller.ts`, `dispatch-defaults.ts`, `home.ts` and `worktree-args.ts` statically; it loads every command module with a dynamic `import()`. Only `direct-acp.ts`, `direct-session.ts`, `auth-check.ts`, `model-discovery.ts`, `test-acp.ts` and `taube-test-acp.ts` import the SDK at run time. Other modules import them with `import type` or dynamically. `test/startup.test.ts` walks the static imports of the built bin and fails when they reach the SDK or Zod. Measure a startup change as described in the [development guide](README.md#measuring-cli-startup).
+- **Node only.** The published bin runs under Node. `src/` does not use Bun APIs.
+- **One writer per session.** Only the runner that holds the lease writes the session record, the journal and the change samples. Other processes send a request through a channel.
+- **Public contracts.** Other tools read the output of `sessions watch` and `sessions turns`, and the CLI reads records that an older version wrote. The [release checklist](releasing.md#release-checklist) requires a check of downstream consumers when a public contract changes.
+- **Private files.** Session data, channel descriptors and journals contain prompts and keys. Their directories have mode `0o700` and their files `0o600`. The channels check this before use.
+- **Loopback only.** The channels listen on `127.0.0.1` and encrypt every message with a key from the descriptor file.
+- **ACP.** Dispatch uses the pinned ACP SDK. A new dispatch opens a fresh session. A follow-up to a running session queues a turn on its existing runner.
+
+[Development guide](README.md) · [Releasing](releasing.md) · [Taube README](../../README.md)

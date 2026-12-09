@@ -155,7 +155,7 @@ test("body edits re-evaluate the release checklist on the same head", () => {
 
 test("the release guide lists the generated checklist in order", async () => {
   const guide = await Bun.file(
-    new URL("../docs/releasing.md", import.meta.url),
+    new URL("../docs/development/releasing.md", import.meta.url),
   ).text();
   expect(guide.split("\n").filter((line) => line.startsWith("- [ ] "))).toEqual(
     checklist.map((item) => `- [ ] ${item}`),
