@@ -18,6 +18,8 @@ Ask once in Codex, Claude Code or Grok Build. Your agent sends parts of the work
 - **Parallel work.** Split a task among several agents, each in its own Git worktree.
 - **In plain sight.** Watch every job live in [Taube Monitor](#watch-your-agents-in-taube-monitor).
 
+**Website:** [taube.losoft.dev](https://taube.losoft.dev) has the manual, use cases and best practices.
+
 **Jump to:** [Install](#install-in-your-agent) · [What to ask](#what-to-ask-your-agent) · [Taube Monitor](#watch-your-agents-in-taube-monitor) · [Supported agents](#supported-agents) · [Documentation](#documentation)
 
 ## Install in your agent
@@ -181,6 +183,8 @@ npx --yes @losoft/taube dispatch TARGET --prompt 'Summarize this repository.' \
 Taube streams the reply in your terminal. See the [CLI reference](plugins/taube/skills/taube-docs/references/cli.md) for all commands, [dispatch defaults](plugins/taube/skills/taube-docs/references/configuration.md#configure-dispatch-defaults) and the [caller guide](plugins/taube/skills/taube-docs/references/cli.md#identify-the-calling-conversation).
 
 ## Documentation
+
+Read the manual online at [taube.losoft.dev](https://taube.losoft.dev), together with use cases and best practices for Taube and Taube Monitor.
 
 | Guide | What it covers |
 | --- | --- |
