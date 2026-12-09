@@ -160,7 +160,7 @@ Checked in review:
 - `src/` is one flat directory. File names are lower case with hyphens. A test file is `test/<name>.test.ts`.
 - Import local modules with their `.ts` extension and Node built-ins with the `node:` prefix. Import JSON with `with { type: "json" }`. Use named exports.
 - `src/` uses Node APIs only, no Bun APIs. The published bin runs under Node (`engines` in `package.json`). Tests and scripts may use Bun.
-- The ACP SDK is the only runtime dependency and its version is exact. Pin development dependencies to exact versions too.
+- The ACP SDK and JSONata are exact runtime dependencies. Pin development dependencies to exact versions too.
 - Keep the startup paths free of heavy modules. See [Constraints](architecture.md#constraints).
 - A command function returns its exit status. Throw an `Error` for a failure; `cli.ts` prints it as `taube: MESSAGE` on stderr and exits with 1. Do not call `process.exit`.
 - Session data in the Taube home is private. Create its directories with mode `0o700` and its files with `0o600`. Replace a JSON record by writing a temporary file and renaming it (`publishJson` in `src/sessions.ts`).

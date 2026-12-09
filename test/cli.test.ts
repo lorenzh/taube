@@ -276,7 +276,7 @@ test("an unknown command lists every command and global flag", async () => {
   expect(await runCli(["bogus"])).toEqual({
     status: 1,
     out: "",
-    err: "taube: Expected registry, adapters, install, surfaces, auth, config, sessions or dispatch, or the flag --version or --print-home. See taube --help.\n",
+    err: "taube: Expected registry, adapters, install, surfaces, auth, config, sessions, workflow or dispatch, or the flag --version or --print-home. See taube --help.\n",
   });
 });
 
