@@ -2191,7 +2191,12 @@ async function runAdapter(
   );
   if (failure && adapter.source === "path" && !acp.initialized) {
     const diagnostic = new PathInitializationError(adapter, target, failure);
-    return { ...outcome, exitCode: 1, error: diagnostic.message };
+    return {
+      ...outcome,
+      status: "failed",
+      exitCode: 1,
+      error: diagnostic.message,
+    };
   }
   return outcome;
 }

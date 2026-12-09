@@ -3186,6 +3186,58 @@ test.skipIf(process.platform === "win32")(
   scaled(30000),
 );
 
+test.skipIf(process.platform === "win32").each([
+  {
+    stage: "SIGKILL before initialize",
+    launcher: "#!/bin/sh\nkill -KILL $$\n",
+    status: "failed",
+    exitCode: 1,
+    failure: { code: "adapter_exited", signal: "SIGKILL" },
+  },
+  {
+    stage: "exit 3 before initialize",
+    launcher: "#!/bin/sh\nexit 3\n",
+    status: "failed",
+    exitCode: 1,
+    failure: { code: "adapter_exited", exitCode: 3 },
+  },
+  {
+    stage: "SIGKILL after initialize",
+    launcher: `#!${process.execPath}
+const { createInterface } = require("node:readline");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (method === "session/new") process.kill(process.pid, "SIGKILL");
+  const result = { protocolVersion: 1, agentCapabilities: {} };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+});
+`,
+    status: "interrupted",
+    exitCode: 137,
+    failure: { code: "adapter_exited", signal: "SIGKILL" },
+  },
+])(
+  "dispatch reports PATH adapter termination: $stage",
+  async ({ launcher, status, exitCode, failure }) => {
+    await index({
+      ...fixture,
+      distribution: { binary: { [platformKey()]: { cmd: fixture.id } } },
+    });
+    process.env.PATH = dir;
+    await writeFile(join(dir, fixture.id), launcher, { mode: 0o755 });
+    const result = await runCli(
+      "dispatch",
+      fixture.id,
+      "--prompt",
+      "hi",
+      "--output",
+      "json",
+    );
+    expect(result.status).toBe(exitCode);
+    expect(JSON.parse(result.out)).toMatchObject({ status, exitCode, failure });
+  },
+);
+
 async function waitForUpdate(predicate: () => Promise<boolean>) {
   const end = Date.now() + scaled(12000);
   while (!(await predicate())) {
