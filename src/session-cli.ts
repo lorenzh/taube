@@ -27,6 +27,7 @@ import { loadGroup, selectMembers } from "./groups.ts";
 import { taubeChildEnv } from "./home.ts";
 import {
   parseAllowances,
+  parseEditMode,
   parsePermissionMode,
   permissionModeOptions,
 } from "./permission.ts";
@@ -266,6 +267,7 @@ type FollowUpOptions = {
   resultFile?: string;
   target?: Target;
   permissionMode?: PermissionMode;
+  acceptEdits?: boolean;
   allowances?: string[];
   requestId?: string;
   detachedEntry?: string;
@@ -347,6 +349,7 @@ async function runResumedSession(
   provenance: DispatchProvenance,
   {
     permissionMode,
+    acceptEdits,
     allowances,
     outputSource,
     queueTimeoutMs,
@@ -388,6 +391,7 @@ async function runResumedSession(
       resultFile,
       relayResult,
       output,
+      acceptEdits: acceptEdits ?? source.acceptEdits,
       mode: source.sessionMode?.requested ?? undefined,
       dispatchDefaults,
       group: source.group,
@@ -403,6 +407,10 @@ async function runResumedSession(
         worktree: source.worktree,
         sourceId: source.id,
         sourceTarget: source.target,
+        sourceTargetId:
+          source.launcher?.registryId === null
+            ? undefined
+            : (source.launcher?.registryId ?? source.targetId),
         sourceSelection: source.selection,
         selectionConfigIds: source.selectionConfigIds,
         acpSessionId: source.acpSessionId,
@@ -633,11 +641,16 @@ function checkQueuedFollowUp(
   {
     resultFile,
     relayResult,
+    acceptEdits,
     allowances,
     requestId,
     permissionMode,
   }: FollowUpOptions & { byAlias: boolean },
 ) {
+  if (acceptEdits !== undefined || allowances?.length === 0)
+    throw new Error(
+      "Cannot change edit mode or reset allowances for a running session.",
+    );
   if (resultFile || relayResult)
     throw new Error(
       `Use sessions wait ${source.id} --result-file PATH for a queued follow-up.`,
@@ -828,7 +841,8 @@ async function resumeSession(
         queueTimeoutMs: queueTimeout(values["queue-timeout-ms"]),
         permissionMode,
         remote: !!invokingDefaults,
-        allowances: parseAllowances(values.allow),
+        acceptEdits: parseEditMode(values),
+        allowances: parseAllowances(values.allow, values["no-allow"]),
         outputSource: outputSource(values.output, defaults?.output),
       },
     );

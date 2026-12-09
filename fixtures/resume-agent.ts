@@ -2,10 +2,11 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-const mode =
+const scenario =
   process.argv[2] === "mode-from-file"
     ? readFileSync(".fixture-mode", "utf8")
     : process.argv[2];
+const mode = scenario?.replace(/-unsafe$/, "");
 if (mode === "noisy") console.error("fixture adapter diagnostic");
 if (mode === "broken-config") {
   await new Promise<void>((done) =>
@@ -40,7 +41,24 @@ const options = [
 const selectionFixture = mode?.startsWith("selection");
 let model = "fixture/default";
 let effort = "low";
-let sessionMode = "plan";
+const editScenario =
+  mode === "native-edit-modes" ||
+  mode === "selection-edit-modes" ||
+  mode === "selection-bare-mode";
+let sessionMode = (editScenario && process.env.INITIAL_AGENT_MODE) || "plan";
+const modeIds = scenario?.endsWith("-unsafe")
+  ? [sessionMode]
+  : process.argv[3] !== "codex-acp"
+    ? ["auto", "acceptEdits", "default", "bypassPermissions"]
+    : ["agent", "workspace-write", "read-only", "agent-full-access"];
+function nativeModes() {
+  return {
+    modes: {
+      currentModeId: sessionMode,
+      availableModes: modeIds.map((id) => ({ id, name: id })),
+    },
+  };
+}
 function selectionOptions() {
   const effortValues =
     model === "fixture/v1" && mode !== "selection-unsupported"
@@ -55,7 +73,9 @@ function selectionOptions() {
         ...options[0].options,
       ],
     },
-    ...(mode === "selection-modes"
+    ...(mode === "selection-modes" ||
+    mode === "selection-edit-modes" ||
+    mode === "selection-bare-mode"
       ? [
           {
             id: "mode",
@@ -63,7 +83,10 @@ function selectionOptions() {
             category: "mode",
             type: "select",
             currentValue: sessionMode,
-            options: ["plan", "act"].map((value) => ({ value, name: value })),
+            options: (mode === "selection-modes"
+              ? ["plan", "act"]
+              : modeIds
+            ).map((value) => ({ value, name: value })),
           },
         ]
       : []),
@@ -108,7 +131,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       },
     });
   } else if (method === "session/new") {
-    if (selectionFixture) {
+    if (mode === "native-edit-modes")
+      send({ id, result: { sessionId: native, ...nativeModes() } });
+    else if (selectionFixture) {
       send({
         id,
         result: { sessionId: native, configOptions: selectionOptions() },
@@ -132,6 +157,19 @@ for await (const line of createInterface({ input: process.stdin })) {
       });
       send({ id, result: { sessionId: native, configOptions: options } });
     } else send({ id, result: { sessionId: native } });
+  } else if (method === "session/set_mode" && mode === "native-edit-modes") {
+    sessionMode = params.modeId;
+    send({
+      method: "session/update",
+      params: {
+        sessionId: native,
+        update: {
+          sessionUpdate: "current_mode_update",
+          currentModeId: sessionMode,
+        },
+      },
+    });
+    send({ id, result: {} });
   } else if (method === "session/set_config_option" && selectionFixture) {
     if (mode === "selection-early-text" && params.configId === "engine") {
       chunk("one", "setup");
@@ -160,9 +198,21 @@ for await (const line of createInterface({ input: process.stdin })) {
       effort = params.value;
       if (mode === "selection-model-drift") model = "fixture/default";
     }
+    if (mode === "selection-bare-mode")
+      send({
+        method: "session/update",
+        params: {
+          sessionId: native,
+          update: {
+            sessionUpdate: "current_mode_update",
+            currentModeId: sessionMode,
+          },
+        },
+      });
     send({
       id,
       result:
+        mode === "selection-bare-mode" ||
         mode === "selection-no-metadata" ||
         (mode === "selection-unconfirmed" && params.configId === "depth")
           ? {}
@@ -200,7 +250,8 @@ for await (const line of createInterface({ input: process.stdin })) {
           },
         },
       });
-      if (mode === "selection-retained") {
+      if (mode === "native-edit-modes") send({ id, result: nativeModes() });
+      else if (mode === "selection-retained") {
         model = "fixture/v1";
         effort = "deep thought";
         send({

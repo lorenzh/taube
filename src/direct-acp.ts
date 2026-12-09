@@ -25,6 +25,7 @@ import {
   PathInitializationError,
   resolveAdapter,
 } from "./adapter.ts";
+import { editModeId, mappedAdapter } from "./adapter-mode.ts";
 import { showUpdateHint, startUpdate } from "./adapter-update.ts";
 import { recordAuth } from "./auth-state.ts";
 import { adapterCallerBaseline } from "./caller.ts";
@@ -371,6 +372,18 @@ async function dispatchAdapter(
   );
 }
 
+// A legacy record can gain a normalized targetId when resumed. Keep that
+// migration independent of the identity available for its recorded launcher.
+function recordedLauncher(
+  { resume }: DirectOptions,
+  adapter: Adapter,
+  target: Target,
+) {
+  if (resume?.launcher && resume.sourceTargetId !== target.registryId)
+    return { ...adapter.launcher, registryId: resume.sourceTargetId ?? null };
+  return adapter.launcher;
+}
+
 function publishSession(
   { target, options, controller, ownerLost, selection }: Dispatch,
   { id, cwd, tree, limits }: Placement,
@@ -380,7 +393,7 @@ function publishSession(
     group: options.group,
     queued: !!limits,
     worktree: tree,
-    launcher: adapter.launcher,
+    launcher: recordedLauncher(options, adapter, target),
     targetId: target.registryId,
     requestId: options.requestId,
     requestIdScope: options.requestIdScope,
@@ -389,8 +402,8 @@ function publishSession(
     allowances: options.allowances,
     dispatchDefaults: options.dispatchDefaults,
     interruptNote: options.interruptNote,
-    requestedMode:
-      options.mode ?? (options.acceptEdits ? "acceptEdits" : undefined),
+    requestedMode: options.mode,
+    acceptEdits: options.acceptEdits,
     selection,
     caller: options.caller,
     dispatcherCwd: options.dispatcherCwd,
@@ -399,11 +412,25 @@ function publishSession(
   });
 }
 
+function resolveEditMode({ target, options }: Dispatch, adapter: Adapter) {
+  if (options.acceptEdits === undefined) return;
+  const { resume } = options;
+  const eligible = resume
+    ? mappedAdapter(resume.sourceTargetId, resume.launcher?.source)
+    : mappedAdapter(target.registryId, adapter.launcher.source);
+  options.mode = editModeId(eligible, options.acceptEdits);
+  if (options.dispatchDefaults) {
+    options.dispatchDefaults.values.mode = options.mode ?? null;
+    options.dispatchDefaults.sources.mode = "cli";
+  }
+}
+
 async function prepare(run: Dispatch, placement: Placement) {
   const { options, controller } = run;
   await lockResume(run, placement);
   const adapter = await dispatchAdapter(run, placement);
   controller.signal.throwIfAborted();
+  resolveEditMode(run, adapter);
   const publish = () => publishSession(run, placement, adapter);
   const handle =
     options.memberId && options.group
@@ -1115,7 +1142,7 @@ async function runAdapter(
     installedOnly,
     model: requestedModel,
     acceptEdits,
-    mode = acceptEdits ? "acceptEdits" : undefined,
+    mode,
     resume,
     allowances = [],
     relayResult,
@@ -1678,7 +1705,7 @@ async function runAdapter(
   ) {
     if (finished || permissionDenied || signal.aborted)
       throw new Error("Dispatch stopped before issuing the prompt.");
-    if (acceptEdits) configuration?.verifyAcceptEdits();
+    if (acceptEdits !== undefined) configuration?.verifyMode(mode);
     tools.clear();
     permissionRejected = undefined;
     promptRequestId = message.id;
@@ -1817,12 +1844,17 @@ async function runAdapter(
     record.restoringSelection = false;
     let warning: string | undefined;
     try {
+      if (acceptEdits === false && !mode)
+        throw new DispatchError(
+          "The recorded launcher has no trusted mapping for --no-accept-edits.",
+          { code: "mode_unavailable" },
+        );
       if (mode && !stopped())
         warning = await config.configureMode(
           agent,
           report,
           mode,
-          !!acceptEdits,
+          acceptEdits !== undefined,
         );
       if (warning) console.error(`taube: warning: ${warning}`);
     } finally {
@@ -1954,7 +1986,7 @@ async function runAdapter(
     messageId: string | undefined,
     handoff?: Reservation,
   ): Promise<TurnResult> {
-    if (acceptEdits) config.verifyAcceptEdits();
+    if (acceptEdits !== undefined) config.verifyMode(mode);
     const turnCapture = new FinalResponseCapture();
     journal.usageModels.clear();
     cancelSent = false;

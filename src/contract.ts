@@ -127,6 +127,8 @@ export type Selection = {
 export type ContextWindow = { used: number; size: number };
 
 export type SessionLauncher = {
+  /** Null if the original registry identity of a restored launcher is unknown. */
+  registryId?: string | null;
   source:
     | "user-config"
     | "worktree-override"
@@ -219,6 +221,8 @@ export interface SessionRecord
   resumedFromSessionId?: string;
   permissionMode?: PermissionMode;
   allowances?: string[];
+  /** Explicit edit-mode policy inherited by terminal follow-ups. */
+  acceptEdits?: boolean;
   permissionPending?: true;
   acpSessionId: string | null;
   /** Since 0.7.0. */

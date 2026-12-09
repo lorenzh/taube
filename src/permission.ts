@@ -9,9 +9,27 @@ import { DispatchError } from "./dispatch-error.ts";
 import { maxToolsPerScope, validToolCallId } from "./tool-limits.ts";
 
 export const permissionModeOptions = {
+  "accept-edits": { type: "boolean" },
+  "no-accept-edits": { type: "boolean" },
+  "no-allow": { type: "boolean" },
   allow: { type: "string", multiple: true },
   "permission-mode": { type: "string", multiple: true },
 } as const;
+
+export function parseEditMode(flags: {
+  "accept-edits"?: boolean;
+  "no-accept-edits"?: boolean;
+  mode?: string;
+}) {
+  if (flags["accept-edits"] && flags["no-accept-edits"])
+    throw new Error(
+      "--accept-edits cannot be combined with --no-accept-edits.",
+    );
+  const value = flags["no-accept-edits"] ? false : flags["accept-edits"];
+  if (value !== undefined && flags.mode !== undefined)
+    throw new Error("--mode cannot be combined with an accept-edits flag.");
+  return value;
+}
 
 export function parsePermissionMode(
   modes?: string[],
@@ -31,7 +49,7 @@ export class ModeError extends DispatchError {
   ) {
     super(
       code === "mode_unavailable"
-        ? "The adapter does not advertise the acceptEdits mode."
+        ? `The adapter does not advertise the ${mode} mode.`
         : `The adapter did not confirm the ${mode} mode.`,
       {
         code,
@@ -56,7 +74,11 @@ const kinds = new Set<ToolKind>([
   "other",
 ]);
 
-export function parseAllowances(values?: string[]) {
+export function parseAllowances(values?: string[], reset = false) {
+  if (reset) {
+    if (values) throw new Error("--allow cannot be combined with --no-allow.");
+    return [];
+  }
   for (const spec of values ?? [])
     if (
       !kinds.has(spec as ToolKind) &&

@@ -95,7 +95,7 @@ Wait follows the newest run from any run or request ID, including a failed follo
 
 Use `--mode ID` to request an advertised session mode independently of `--permission-mode`.
 
-Reserve `--mode`, `--model`, `--effort`, `--cwd` and `--accept-edits` for new conversations. A session follow-up keeps the recorded target. For an alias, omit `--request-id`. For a running adapter, omit `--request-id` as well. It queues the message in the current run even with `--detach`. Check its delivery with `taube sessions turns ID` before retrying.
+Reserve `--mode`, `--model`, `--effort`, and `--cwd` for new conversations. A session follow-up keeps the recorded target. For an alias, omit `--request-id`. For a running adapter, omit `--request-id` as well. It queues the message in the current run even with `--detach`. Check its delivery with `taube sessions turns ID` before retrying.
 
 To stop a running dispatch, use `taube sessions stop ID` or `taube sessions stop --request-id NAME` in the same dispatcher scope. An accepted stop prints `status: "stopping"`. The interrupted foreground dispatch exits 130.
 
@@ -103,7 +103,7 @@ To redirect a running agent instead, use `taube sessions send ID --interrupt --p
 
 If an interrupt returns `outcome_unknown` at the deadline, the replacement can still run. If it confirms later, Taube records the redirect and applies `--discard-queued` to the original backlog.
 
-Use `--allow KIND` or `--allow execute:GLOB` to grant authorized requests up front. A bare kind such as `--allow edit` grants the whole kind without a path check. Prefer an exact command such as `--allow 'execute:node --test test/api.test.js'`. A pattern like `node --test*` also matches `node --test --require=extra.js`. Follow-ups inherit allowances. Supplying allowances for a new run replaces its list.
+Use `--allow KIND` or `--allow execute:GLOB` to grant authorized requests up front. A bare kind such as `--allow edit` grants the whole kind without a path check. Prefer an exact command such as `--allow 'execute:node --test test/api.test.js'`. A pattern like `node --test*` also matches `node --test --require=extra.js`. Follow-ups inherit allowances. Supplying allowances for a resumed run replaces its list. Use `--no-allow` to clear inherited or configured allowances.
 
 By default, Taube cancels unmatched ACP permission requests unless the config sets `permissionMode` to `caller`. If the calling harness is allowed to answer them, start the dispatch with `--permission-mode caller`. List pending requests with `taube sessions permissions ID` and answer one with `taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel`. In a Claude Code terminal with the native Taube plugin, `/taube-permissions SESSION_ID` reviews a request. See [Answer a live permission request](https://github.com/lorenzh/taube/blob/main/plugins/taube/skills/taube-docs/references/cli.md#answer-a-live-permission-request).
 
@@ -113,7 +113,7 @@ When a running session needs context space, use `taube sessions compact ID`. Che
 
 Use `taube sessions wait ID --include-result` to collect the result. For live metadata, run the continuous `taube sessions watch --id ID` in the same dispatcher scope. It streams updates including `acpSessionId` and `permissionPending` and exits when that run finishes.
 
-For an authorized editing task in Claude, `--accept-edits` requests Claude’s native edit mode. Commands may still need separate permission. If the job fails, inspect `failure.code`, `failure.toolKind`, `failure.toolName`, and `failure.toolTitle` where present.
+For an authorized editing task in Claude, `--accept-edits` requests Claude’s native edit mode. Bash still requires permission. For a registered or managed Codex adapter, on selects `workspace-write`, including sandboxed shell commands. Taube can deny only ACP permission requests. Switch off with `--no-accept-edits` for Claude `default` or Codex `read-only`. Codex still permits sandboxed read commands. On terminal follow-ups either switch applies before the prompt. Running sessions reject both switches and `--no-allow`. PATH and custom launchers lack a trusted off mapping. If the job fails, inspect `failure.code`, `failure.toolKind`, `failure.toolName`, and `failure.toolTitle` where present.
 
 When the calling host’s policy permits delegated permission decisions, use `--permission-mode caller`. In a Claude Code terminal with the native Taube plugin, review a live request with `/taube-permissions SESSION_ID [DISPATCHER]`. Follow-ups inherit the source run’s mode. Use `--permission-mode caller` or `--permission-mode deny` to change it when starting a new run. Review any new requests using that run’s Taube ID.
 
