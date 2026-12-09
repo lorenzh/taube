@@ -49,6 +49,14 @@ A bug fix adds a test that fails without the fix. A feature adds tests for each 
 
 A change to a Markdown guide that a test reads must keep that test green. `test/plugins.test.ts` checks the shipped skills and guides, and `test/architecture.test.ts` checks that the [architecture overview](architecture.md) names every file of `src/`.
 
+### Workflow expression workers
+
+The evaluator accepts the expression map from successful workflow validation, the ordered defines, and the run's abort signal. Call `evaluate` with the validated source, its boundary, in-scope bindings and skipped step names. Call `close` when the run finishes.
+
+The worker checks the UTF-8 size of each serialized result before returning it. The limit is 1 MiB (1,048,576 bytes), or 8 MiB (8,388,608 bytes) for a normalized spread list. Node limits each worker's V8 old generation to 256 MiB. Startup fails if Node flags raise the effective heap above the worker budget. Total process RSS includes other allocations.
+
+After building, run the packed worker test with the minimum and CI Node executables. Set `TAUBE_TEST_NODE` to each executable in turn and run `bun test test/workflow-worker-packed.test.ts`. The test uses Node for the worker heap-pressure check.
+
 ### Synthetic adapters
 
 No test in `bun test` starts a real coding agent. A test points a target at a local ACP peer instead. It writes an `.acpxrc.json` into its temporary workspace that sets the target's `argv`, and passes that workspace with `--cwd`.
