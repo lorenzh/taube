@@ -21,6 +21,7 @@ import {
   effectiveDefaults,
   readConfig,
 } from "./dispatch-defaults.ts";
+import { DispatchError } from "./dispatch-error.ts";
 import { loadGroup, selectMembers } from "./groups.ts";
 import { taubeChildEnv } from "./home.ts";
 import {
@@ -115,6 +116,12 @@ export function printPreflightFailure(error: unknown, errorCode?: string) {
       status: "failed",
       exitCode: 1,
       error: error instanceof Error ? error.message : String(error),
+      failure:
+        error instanceof CallerError
+          ? { code: error.code }
+          : error instanceof DispatchError
+            ? error.failure
+            : undefined,
       errorCode: error instanceof CallerError ? error.code : errorCode,
       text: "",
     }),

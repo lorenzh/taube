@@ -13,6 +13,7 @@ import type {
   SelectionConfigIds,
   SessionRecord,
 } from "./contract.ts";
+import { DispatchError } from "./dispatch-error.ts";
 import { ModeError } from "./permission.ts";
 import type { DispatchProvenance } from "./sessions.ts";
 import type { Target } from "./targets.ts";
@@ -111,14 +112,24 @@ export class GenericAcpClient implements AcpClient {
         method === "session/resume" &&
         !capabilities?.sessionCapabilities?.resume
       )
-        throw new Error(
+        throw new DispatchError(
           "The adapter does not support session/load or session/resume.",
+          { code: "load_unsupported" },
         );
-      const loaded = await this.agent.request(method, {
-        cwd,
-        mcpServers: [],
-        sessionId: acpSessionId,
-      });
+      const loaded = await this.agent
+        .request(method, {
+          cwd,
+          mcpServers: [],
+          sessionId: acpSessionId,
+        })
+        .catch((error: unknown) => {
+          if (error instanceof RequestError && error.code === -32601)
+            throw new DispatchError(error.message, {
+              code: "load_unsupported",
+              acpErrorCode: error.code,
+            });
+          throw error;
+        });
       return {
         ...loaded,
         sessionId: acpSessionId,
@@ -223,6 +234,30 @@ export function advertisedModeIds(session: NewSessionResponse) {
   }
 }
 
+function selectionError(
+  flag: "model" | "effort",
+  value: string,
+  message: string,
+  acpErrorCode?: number,
+) {
+  return new DispatchError(
+    message,
+    flag === "model"
+      ? { code: "model_unavailable", model: value, acpErrorCode }
+      : { code: "effort_unavailable", effort: value, acpErrorCode },
+  );
+}
+
+function setterFailure(
+  error: unknown,
+  flag: "model" | "effort",
+  value: string,
+): never {
+  if (error instanceof RequestError && error.code !== -32000)
+    throw selectionError(flag, value, error.message, error.code);
+  throw error;
+}
+
 function verifyValue(
   flag: "model" | "effort",
   requested: string | null,
@@ -234,12 +269,16 @@ function verifyValue(
       confirmed === null
         ? "did not confirm a value"
         : `confirmed ${JSON.stringify(confirmed)}`;
-    throw new Error(
+    throw selectionError(
+      flag,
+      requested,
       `The adapter ${observed} while restoring the source ${flag} ${JSON.stringify(requested)}.`,
     );
   }
   if (requested !== null && confirmed !== null && confirmed !== requested)
-    throw new Error(
+    throw selectionError(
+      flag,
+      requested,
       `Requested --${flag} ${requested}, but the adapter confirmed ${confirmed}.`,
     );
 }
@@ -268,7 +307,9 @@ function unadvertisedModel(
   const hint = ids?.length
     ? `Advertised models: ${ids.map((id) => JSON.stringify(id)).join(", ")}.`
     : `Run taube surfaces ${target.id} --models in the dispatch working directory.`;
-  return new Error(
+  return selectionError(
+    "model",
+    model,
     `The adapter does not advertise --model ${JSON.stringify(model)}. ${hint}`,
   );
 }
@@ -285,7 +326,9 @@ function unadvertisedEffort(
   } else if (ids?.length) {
     hint = `Advertised efforts: ${ids.map((id) => JSON.stringify(id)).join(", ")}.`;
   }
-  return new Error(
+  return selectionError(
+    "effort",
+    effort,
     `The adapter does not advertise --effort ${JSON.stringify(effort)}. ${hint}`,
   );
 }
@@ -370,9 +413,10 @@ export function sessionConfiguration(
     if (!ids?.includes(model) && !remembered)
       throw unadvertisedModel(model, ids, target);
     const configId = modelSelector(options)?.id ?? remembered;
-    const confirmed = configId
-      ? await selectOption(agent, configId, model)
-      : await selectLegacyModel(agent, model);
+    const confirmed = await (configId
+      ? selectOption(agent, configId, model)
+      : selectLegacyModel(agent, model)
+    ).catch((error) => setterFailure(error, "model", model));
     await report(confirmed);
     verifyValue("model", model, confirmed.model, restore);
     return confirmed;
@@ -388,7 +432,9 @@ export function sessionConfiguration(
     const ids = selector ? optionValues(selector) : null;
     if (!configId || (selector && !ids?.includes(effort)))
       throw unadvertisedEffort(effort, selector, ids, target);
-    const confirmed = await selectOption(agent, configId, effort);
+    const confirmed = await selectOption(agent, configId, effort).catch(
+      (error) => setterFailure(error, "effort", effort),
+    );
     await report(confirmed);
     if (restore) verifyValue("effort", effort, confirmed.effort, restore);
   }

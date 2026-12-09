@@ -174,6 +174,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       throw new Error("unexpected selection");
     send({ id, result: { configOptions: options } });
   } else if (method === "session/load" || method === "session/resume") {
+    if (mode === "method-missing") {
+      send({ id, error: { code: -32601, message: "Method not found" } });
+      continue;
+    }
     if (
       mode === "missing" ||
       (mode === "unique"

@@ -165,7 +165,7 @@ Try `dispatch`, `sessions resume`, or `sessions continue` without caller flags f
 | `caller_conflict` | Omit both flags and retry. The pair differs from the detected caller. |
 | `caller_invalid` | Supply both flags exactly once with valid values. |
 
-Caller errors exit with code 1 before registration. With `--output json`, the result includes `errorCode` and `sessionId: null`. The stderr diagnostic includes the same code. Use `taube surfaces --caller` to inspect detection. If the probe cannot detect a caller, it returns `unknown`.
+Caller errors exit with code 1 before registration. With `--output json`, the result includes matching `failure.code` and `errorCode` values and `sessionId: null`. The stderr diagnostic includes the same code. Use `taube surfaces --caller` to inspect detection. If the probe cannot detect a caller, it returns `unknown`.
 
 A manual harness label starts with an ASCII letter or digit. It can also contain dots, underscores or hyphens. Use a label such as `opencode` or `github-actions` regardless of the ACP target. Supply a nonblank ID from the calling harness. For automation without conversations, use a stable identifier for the invoking job. If detection fails, Taube records the pair as `provided`. A pair that matches a detected caller keeps `detected`.
 
@@ -564,6 +564,25 @@ taube dispatch claude --prompt 'List the changed files.' --output json
 With `--output json`, stdout contains one JSON object when the dispatch ends. For a registered run it includes `target`, `sessionId` (the Taube ID), `acpSessionId`, `status`, `exitCode`, `text`, `error`, `requestId`, and `selection`. Unnamed dispatches omit `requestId`. `text` contains the assistant’s streamed text. A completed run can also include `finalResponse`, the final assistant message. A failed or interrupted dispatch can include partial text. IDs are null until assigned, and `error` is null on success.
 
 A caller error before registration returns `sessionId: null`, `status: "failed"`, `exitCode: 1`, empty `text`, an `error` message and an `errorCode` (see [caller errors](#identify-the-calling-conversation)). A CLI usage error, such as an unknown target or output format, is reported on stderr before a dispatch starts.
+
+A classified dispatch failure includes `failure.code`. Taube also keeps the human-readable diagnostic. Older records and failures without a known class can omit `failure`.
+
+| Code | Cause and optional details |
+| --- | --- |
+| `caller_required`, `caller_ambiguous`, `caller_conflict`, `caller_invalid` | Caller identification failed before registration. The legacy `errorCode` has the same value. |
+| `prompt_empty` | The supplied instruction was blank. |
+| `auth_required` | The ACP agent requires sign-in. SSH host preflight reports its own top-level `errorCode`. |
+| `model_unavailable`, `effort_unavailable` | The adapter could not apply the requested `model` or `effort`. |
+| `load_unsupported` | The adapter lacks native load or resume support for this continuation. |
+| `adapter_launch_failed` | Taube could not start the adapter process. `errno` can identify the system error. |
+| `adapter_exited` | The adapter exited abnormally. `exitCode` or `signal` identifies how it exited. |
+| `transport_closed` | The ACP connection closed before the exchange finished. |
+| `stop_reason` | The adapter ended the prompt early. `stopReason` gives the native reason, such as `cancelled` or `max_tokens`. |
+| `permission_required`, `permission_rejected` | A tool request lacked permission or the caller rejected it. Tool details accompany the failure when available. |
+| `mode_unavailable`, `mode_unconfirmed` | The requested mode was unavailable or the adapter did not confirm it. |
+| `queue_timeout`, `owner_lost`, `interrupt_timeout` | Queue admission timed out, the runner lost its record, or an interrupt required a forced stop. |
+
+An ACP request failure can include its numeric `acpErrorCode`.
 
 Some adapters put provider errors in the answer and report a complete turn.
 

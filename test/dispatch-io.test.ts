@@ -216,13 +216,24 @@ test("dispatch --output json reports runtime failures and preserves partial assi
     reportedModelSource: "unavailable",
     exitCode: 130,
     text: "partial",
+    failure: { code: "stop_reason", stopReason: "cancelled" },
     error: expect.stringMatching(/cancel/i),
   });
-  for (const [run, sessionId, message] of [
-    [signedOut, expect.any(String), /auth|sign in/i],
-    [setup, expect.any(String), /spawn .*missing-launcher ENOENT/i],
-    [empty, null, /instruction|prompt/i],
-    [blankPrompt, null, /instruction|prompt/i],
+  for (const [run, sessionId, message, failure] of [
+    [
+      signedOut,
+      expect.any(String),
+      /auth|sign in/i,
+      { code: "auth_required", acpErrorCode: -32000 },
+    ],
+    [
+      setup,
+      expect.any(String),
+      /spawn .*missing-launcher ENOENT/i,
+      { code: "adapter_launch_failed", errno: "ENOENT" },
+    ],
+    [empty, null, /instruction|prompt/i, { code: "prompt_empty" }],
+    [blankPrompt, null, /instruction|prompt/i, { code: "prompt_empty" }],
   ] as const) {
     expect(run.status).toBe(1);
     expect(JSON.parse(run.out)).toEqual({
@@ -248,10 +259,52 @@ test("dispatch --output json reports runtime failures and preserves partial assi
       reportedModelSource: "unavailable",
       exitCode: 1,
       text: "",
+      failure,
       error: expect.stringMatching(message),
     });
   }
 }, 12_000);
+
+test.each([
+  ["close stdout during a turn", { code: "transport_closed" }],
+  ["exit before completion", { code: "transport_closed" }],
+  ["max_tokens", { code: "stop_reason", stopReason: "max_tokens" }],
+  ["reject after usage", undefined],
+] as const)("dispatch classifies %s", async (prompt, failure) => {
+  const { status, out } = await result(
+    await startCli([...jsonDispatch, "--prompt", prompt]),
+  );
+  expect(status).toBe(1);
+  expect(JSON.parse(out).failure).toEqual(failure);
+});
+
+test.skipIf(process.platform === "win32")(
+  "dispatch reports the signal that ended the adapter",
+  async () => {
+    await writeFile(
+      join(workspace, ".acpxrc.json"),
+      JSON.stringify({
+        agents: {
+          codex: {
+            argv: [
+              process.execPath,
+              "-e",
+              'process.kill(process.pid, "SIGTERM")',
+            ],
+          },
+        },
+      }),
+    );
+    const { status, out } = await result(
+      await startCli([...jsonDispatch, "--prompt", "test"]),
+    );
+    expect(status).toBe(143);
+    expect(JSON.parse(out)).toMatchObject({
+      status: "interrupted",
+      failure: { code: "adapter_exited", signal: "SIGTERM" },
+    });
+  },
+);
 
 test.each([0, 1, 4])(
   "dispatch keeps the sign-in hint when the adapter exits with status %i",
@@ -274,6 +327,7 @@ test.each([0, 1, 4])(
     expect(JSON.parse(out)).toMatchObject({
       status: "failed",
       exitCode: status,
+      failure: { code: "auth_required", acpErrorCode: -32000 },
       error: "Authentication required. Sign in to codex before dispatching.",
     });
     expect(
@@ -313,6 +367,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(JSON.parse(out)).toMatchObject({
       status: "failed",
       exitCode: 3,
+      failure: { code: "adapter_exited", exitCode: 3 },
       error: "adapter exited with status 3",
     });
   },
@@ -367,6 +422,7 @@ createInterface({ input: process.stdin })
       error: null,
       text: "finished answer",
     });
+    expect(envelope.failure).toBeUndefined();
     expect(err).toContain(
       "taube: warning: adapter exited with status 1 after the turn completed",
     );
@@ -441,6 +497,7 @@ test.each([
     methods: [],
     requested: { model: "unknown", effort: null },
     confirmed: { model: "standard", effort: null },
+    failure: { code: "model_unavailable", model: "unknown" },
     error: /--model "unknown".*Advertised models: "fast"/,
   },
   {
@@ -450,6 +507,7 @@ test.each([
     methods: [],
     requested: { model: "unknown", effort: null },
     confirmed: { model: null, effort: null },
+    failure: { code: "model_unavailable", model: "unknown" },
     error: /taube surfaces codex --models/,
   },
   {
@@ -476,6 +534,7 @@ test.each([
     methods: [],
     requested: { model: null, effort: "max" },
     confirmed: { model: "standard", effort: "low" },
+    failure: { code: "effort_unavailable", effort: "max" },
     error:
       'The adapter does not advertise --effort "max". Advertised efforts: "low", "high".',
   },
@@ -486,6 +545,7 @@ test.each([
     methods: [],
     requested: { model: null, effort: "max" },
     confirmed: { model: "standard", effort: null },
+    failure: { code: "effort_unavailable", effort: "max" },
     error:
       'The adapter does not advertise --effort "max". The adapter advertises no effort option. Run taube surfaces codex --models in the dispatch working directory.',
   },
@@ -504,6 +564,7 @@ test.each([
     methods: [],
     requested: { model: null, effort: "max" },
     confirmed: { model: "standard", effort: "low" },
+    failure: { code: "effort_unavailable", effort: "max" },
     error:
       'The adapter does not advertise --effort "max". The effort option advertises no values.',
   },
@@ -590,6 +651,7 @@ test.each([
     methods: ["session/set_config_option"],
     requested: { model: "fast", effort: "high" },
     confirmed: { model: "standard", effort: "low" },
+    failure: { code: "model_unavailable", model: "fast" },
     error: /--model fast.*standard/,
   },
   {
@@ -599,6 +661,7 @@ test.each([
     methods: ["session/set_config_option"],
     requested: { model: null, effort: "high" },
     confirmed: { model: "standard", effort: "low" },
+    failure: { code: "effort_unavailable", effort: "high" },
     error: /--effort high.*low/,
   },
   {
@@ -612,6 +675,7 @@ test.each([
     methods: ["session/set_config_option", "session/set_config_option"],
     requested: { model: "fast", effort: "high" },
     confirmed: { model: "standard", effort: "high" },
+    failure: { code: "model_unavailable", model: "fast" },
     error: /--model fast.*standard/,
   },
   {
@@ -672,6 +736,7 @@ test.each([
     methods: ["session/set_model"],
     requested: { model: "fast", effort: null },
     confirmed: { model: "standard", effort: null },
+    failure: { code: "model_unavailable", model: "fast" },
     error: /--model fast.*standard/,
   },
   {
@@ -682,6 +747,7 @@ test.each([
     requested: { model: "fast", effort: null },
     confirmed: { model: "standard", effort: null },
     adapterExitCode: 1,
+    failure: { code: "model_unavailable", model: "fast" },
     error: /^Requested --model fast, but the adapter confirmed standard\.$/,
   },
   {
@@ -695,6 +761,7 @@ test.each([
     requested: { model: "fast", effort: null },
     confirmed: { model: "standard", effort: null },
     adapterExitCode: 4,
+    failure: { code: "model_unavailable", model: "fast", acpErrorCode: -32603 },
     error: /^ACP connection closed$/,
   },
 ])(
@@ -705,6 +772,7 @@ test.each([
     methods,
     requested,
     confirmed,
+    failure,
     error,
     adapterExitCode = 0,
   }) => {
@@ -729,6 +797,8 @@ test.each([
       join(home, "state", "sessions", `${envelope.sessionId}.json`),
     ).json();
     expect(stored.session.selection).toEqual(envelope.selection);
+    expect(envelope.failure).toEqual(failure);
+    expect(stored.session.failure).toEqual(failure);
     const trace = await Bun.file(join(workspace, "methods")).text();
     expect(trace.trimEnd().split("\n")).toEqual([
       "initialize",

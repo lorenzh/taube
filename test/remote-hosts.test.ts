@@ -212,6 +212,7 @@ test("parallel probes, protocol, authentication, cache, deadlines and private co
     false,
   );
   expect(failure).toContain('"errorCode":"auth_required"');
+  expect(failure).not.toContain('"failure":');
   home = join(dir, "x".repeat(110));
   await mkdir(home);
   await localConfig({ a: host("pi5") });

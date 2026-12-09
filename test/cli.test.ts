@@ -103,6 +103,7 @@ test("caller preflight uses the effective dispatch output", async () => {
       expect(JSON.parse(out)).toMatchObject({
         status: "failed",
         errorCode: "caller_required",
+        failure: { code: "caller_required" },
         sessionId: null,
       });
   }

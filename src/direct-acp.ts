@@ -46,6 +46,7 @@ import {
   sessionConfiguration,
   verifySelection,
 } from "./direct-session.ts";
+import { DispatchError } from "./dispatch-error.ts";
 import { EarlyBuffer } from "./early-buffer.ts";
 import {
   FinalResponseCapture,
@@ -63,7 +64,7 @@ import {
   notRunning,
   type Reservation,
 } from "./interrupt.ts";
-import { ModeError, PermissionTools } from "./permission.ts";
+import { PermissionTools } from "./permission.ts";
 import { openPermissionChannel } from "./permission-channel.ts";
 import { readPrompt } from "./prompt.ts";
 import { agentInfoHasQuirk, targetTaubeFields } from "./registry-overlay.ts";
@@ -261,7 +262,7 @@ function failureOutcome(error: unknown): Outcome {
     failure:
       error instanceof QueueTimeout
         ? { code: "queue_timeout" }
-        : error instanceof ModeError
+        : error instanceof DispatchError
           ? error.failure
           : undefined,
     error: errorText(error) || "Dispatch failed.",
@@ -821,23 +822,35 @@ type TurnStep =
   | { end: true; stopReason: StopReason | undefined }
   | { end: false; text: string; messageId: string; handoff?: Reservation };
 
+function launchFailure(error: unknown) {
+  return new DispatchError(errorText(error), {
+    code: "adapter_launch_failed",
+    errno: (error as NodeJS.ErrnoException)?.code,
+  });
+}
+
 function launchAdapter(
   adapter: Adapter,
   cwd: string,
   record: SessionHandle,
   fail: (error: unknown) => void,
 ) {
-  const spawned = spawnAdapter(adapter, cwd, {
-    ...adapter.env,
-    TAUBE_DISPATCHER: record.id,
-    ...(process.platform === "linux" && { TAUBE_PROCESS_OWNER: record.id }),
-    TAUBE_INHERITED_CALLER_SIGNALS: adapterCallerBaseline(adapter.env),
-  });
+  let spawned: ReturnType<typeof spawnAdapter>;
+  try {
+    spawned = spawnAdapter(adapter, cwd, {
+      ...adapter.env,
+      TAUBE_DISPATCHER: record.id,
+      ...(process.platform === "linux" && { TAUBE_PROCESS_OWNER: record.id }),
+      TAUBE_INHERITED_CALLER_SIGNALS: adapterCallerBaseline(adapter.env),
+    });
+  } catch (error) {
+    throw launchFailure(error);
+  }
   const { child } = spawned;
   const exited = new Promise<void>((done) => {
     child.once("exit", () => done());
     child.once("error", (error) => {
-      fail(error);
+      fail(launchFailure(error));
       done();
     });
   });
@@ -943,6 +956,11 @@ function isSessionOpen(message: AnyMessage) {
 function restoreError(error: unknown, restore: boolean) {
   if (!restore || (error instanceof RequestError && error.code === -32000))
     return error;
+  if (error instanceof DispatchError)
+    return new DispatchError(
+      `Could not restore the source selection: ${error.message}`,
+      error.failure,
+    );
   return new Error(
     `Could not restore the source selection: ${errorText(error)}`,
     { cause: error },
@@ -983,20 +1001,25 @@ function permissionOutcome(
 function exitFailure(
   failure: unknown,
   failedExitCode: number,
-  disconnected: (cause: unknown) => boolean,
+  disconnected: boolean,
 ): Outcome {
-  // Restore errors wrap the original cause. The SDK's EOF error is also
-  // stored on its signal, so an RPC reply with the same text still counts.
-  const cause = failure instanceof Error ? (failure.cause ?? failure) : failure;
   const message =
     failure instanceof Error ? failure.message : String(failure ?? "");
   return {
     status: "failed",
     exitCode: failedExitCode,
     error:
-      (!disconnected(cause) && message) ||
+      (!disconnected && message) ||
       `adapter exited with status ${failedExitCode}`,
-    failure: failure instanceof ModeError ? failure.failure : undefined,
+    failure:
+      failure instanceof DispatchError
+        ? failure.failure
+        : {
+            code: "adapter_exited",
+            exitCode: failedExitCode,
+            acpErrorCode:
+              failure instanceof RequestError ? failure.code : undefined,
+          },
   };
 }
 
@@ -1010,6 +1033,7 @@ function stopOutcome(stopReason: StopReason | undefined): Outcome {
     status: cancelled ? "interrupted" : "failed",
     exitCode: cancelled ? 130 : 1,
     error: `target stopped with ${stopReason}`,
+    failure: { code: "stop_reason", stopReason },
   };
 }
 
@@ -1027,6 +1051,7 @@ async function turnOutcome(
     return {
       status: "failed",
       exitCode: failedExitCode ?? 1,
+      failure: { code: "auth_required", acpErrorCode: failure.code },
       error: `Authentication required. Sign in to ${target.id} before dispatching.`,
     };
   }
@@ -1038,10 +1063,19 @@ async function turnOutcome(
       `taube: warning: adapter exited with status ${failedExitCode} after the turn completed`,
     );
   if (failedExitCode !== undefined && !completed)
-    return exitFailure(failure, failedExitCode, disconnected);
-  if (failure instanceof ModeError) throw failure;
-  if (exitSignal) return signalOutcome(exitSignal);
-  if (failure) throw failure;
+    return exitFailure(failure, failedExitCode, disconnected(failure));
+  if (failure instanceof DispatchError) return failureOutcome(failure);
+  if (exitSignal)
+    return {
+      ...signalOutcome(exitSignal),
+      failure: { code: "adapter_exited", signal: exitSignal },
+    };
+  if (disconnected(failure))
+    return {
+      ...failureOutcome(failure),
+      failure: { code: "transport_closed" },
+    };
+  if (failure) return failureOutcome(failure);
   return stopOutcome(stopReason);
 }
 
@@ -2138,12 +2172,26 @@ async function runAdapter(
       permissionError,
       failure,
     );
-  if (failure && adapter.source === "path" && !acp.initialized)
-    throw new PathInitializationError(adapter, target, failure);
-  const disconnected = (cause: unknown) =>
-    cause instanceof Error &&
-    (adapterTransportErrors.has(cause) ||
-      (cause === connection.signal.reason &&
-        cause.message === "ACP connection closed"));
-  return turnOutcome(target, stopReason, failure, exit, disconnected);
+  const disconnected = (error: unknown) => {
+    // Restore diagnostics wrap the SDK or pipe error. Match that error by identity.
+    const cause = error instanceof Error ? (error.cause ?? error) : error;
+    return (
+      cause instanceof Error &&
+      (adapterTransportErrors.has(cause) ||
+        (cause === connection.signal.reason &&
+          cause.message === "ACP connection closed"))
+    );
+  };
+  const outcome = await turnOutcome(
+    target,
+    stopReason,
+    failure,
+    exit,
+    disconnected,
+  );
+  if (failure && adapter.source === "path" && !acp.initialized) {
+    const diagnostic = new PathInitializationError(adapter, target, failure);
+    return { ...outcome, exitCode: 1, error: diagnostic.message };
+  }
+  return outcome;
 }
