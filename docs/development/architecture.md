@@ -48,6 +48,7 @@ No daemon exists. All shared state is in the [Taube home](#taube-home).
 | `registry-overlay.ts`, `registry-overlay.json` | Taube's own additions to registry entries and the user overlay in `registry.json` (`registry add` and `registry remove`). |
 | `npm-bins.ts`, `npm-bins.json` | Bin maps of the pinned npm packages, bundled and cached. |
 | `path-adapter.ts` | Detects adapters and their prerequisites on `PATH` without running them. |
+| `installed-target.ts` | Resolves installed-only eligibility and verifies recorded launchers using local files. |
 | `adapter-mode.ts` | Maps explicit edit permissions for trusted adapter launchers. |
 | `adapter.ts` | Resolves the launcher of a target: configured `argv`, the worktree's `.acpxrc.json`, an active install, `PATH` or a registry distribution. |
 | `install.ts` | `taube install`: downloads and verifies binaries, installs npm packages into private directories and records the active installation. |

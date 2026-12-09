@@ -260,12 +260,14 @@ export async function resolveAdapter(
   cwd: string,
   {
     signal,
-    materialize = true,
+    localOnly = false,
+    materialize = !localOnly,
     recorded,
     lock,
   }: {
     signal?: AbortSignal;
     materialize?: boolean;
+    localOnly?: boolean;
     recorded?: SessionLauncher;
     lock?: typeof withAdapterStateLock;
   } = {},
@@ -275,7 +277,7 @@ export async function resolveAdapter(
   const fields = targetTaubeFields(target);
   const launch = adapterLauncher(fields);
   async function restoreManaged(command: string, version: string | null) {
-    if (executableOnPath(command, true) || !materialize) return;
+    if (!materialize || localOnly || executableOnPath(command, true)) return;
     const { repairManagedNpm } = await import("./install.ts");
     await repairManagedNpm(installId, command, version, signal, lock);
   }
@@ -344,6 +346,7 @@ export async function resolveAdapter(
     throw new Error(
       `Another registry entry claims the PATH executable for ${target.id}. Check taube surfaces for the matching registry ID or configure literal argv.`,
     );
+  if (localOnly) throw new Error("No eligible local launcher");
   return registryAdapter();
   async function registryAdapter() {
     const { manifest } = target;

@@ -71,6 +71,10 @@ Set `maxSessions`, `maxSessionsPerTarget` and `queueTimeoutMs` in `config.json`,
 
 ## Dispatch options
 
+Use `taube dispatch TARGET --installed-only` to require an executable configured for the working directory or user, a verified matching adapter on PATH, or an existing managed or registered installation. Taube checks local files before starting a new runner and rechecks the launcher when it starts. This also applies to recorded launchers on follow-up, resume, and continue. A configured command controls its own behavior after launch.
+
+With this flag, Taube skips adapter downloads, repairs, and background update checks. In JSON output, `failure.code` is `target_unknown` for an unrecognized target or `target_not_installed` for a known target without an eligible launcher. Each entry in `taube surfaces` includes the boolean `installedOnlyEligible` for the working directory.
+
 | Option | Default | What it sets |
 | --- | --- | --- |
 | `--prompt TEXT` | Read stdin to EOF | Send this argument as the full instruction. |

@@ -1631,12 +1631,16 @@ test.skipIf(process.platform === "win32")(
       onPath: true,
       verified: true,
     });
+    expect(local.targets[0].installedOnlyEligible).toBe(true);
     for (const path of ["invoked", "wrong-launch", "adapters"])
       expect(await readdir(dir)).not.toContain(path);
     expect(
       (await invoke("surfaces", "opencode", "--models")).targets[0].modelIds,
     ).toEqual(["fixture/v1"]);
     expect(await readFile(join(dir, "invoked"), "utf8")).toBe('["acp"]');
+    expect(
+      (await invoke("dispatch", "opencode", ...installedFlag)).status,
+    ).toBe("completed");
     await writeFile(
       join(dir, "config.json"),
       JSON.stringify({
@@ -2835,6 +2839,7 @@ test.skipIf(process.platform === "win32")(
       ).toMatchObject({
         availability: "installed",
         registryVersion: entry.version,
+        installedOnlyEligible: false,
         launcher: {
           command: "published-bin",
           onPath: true,
@@ -2858,6 +2863,13 @@ test.skipIf(process.platform === "win32")(
         args: ["--acp", "$literal"],
         verified: false,
       });
+      const rejected = await tracedDispatch([
+        "dispatch",
+        entry.id,
+        ...installedFlag,
+      ]);
+      expect(rejected.calls).toEqual(["loaded"]);
+      expect(rejected.result.failure.code).toBe("target_not_installed");
       const root = join(dir, "lib", "node_modules", "@fixture", "different");
       const bin = join(dir, "bin");
       await mkdir(root, { recursive: true });
@@ -3913,4 +3925,175 @@ needsLoopback(
     }
   },
   scaled(60000),
+);
+
+const installedFlag = [
+  "--installed-only",
+  "--prompt",
+  "offline fixture",
+  "--output",
+  "json",
+];
+
+async function tracedDispatch(args: string[], refuse = true) {
+  const log = join(dir, "calls");
+  await writeFile(log, "");
+  const hook = resolve(import.meta.dir, "fixtures/installed-only-hooks.cjs");
+  const child = Bun.spawn([node, "--require", hook, cli, ...args], {
+    cwd: dir,
+    env: {
+      ...process.env,
+      ...detectedCallerEnv,
+      TAUBE_DISPATCHER: "fixture",
+      TAUBE_OFFLINE: "",
+      TAUBE_TEST_CALL_LOG: log,
+      TAUBE_TEST_REFUSE_CALLS: refuse ? "1" : "",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [out, err, status] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  return {
+    result: JSON.parse(out),
+    err,
+    status,
+    calls: (await readFile(log, "utf8")).trim().split("\n"),
+  };
+}
+
+test("installed-only refuses unknown and registry-only targets before any network or process call", async () => {
+  process.env.PATH = dir;
+  // Exercise an uncached catalog, using the shipped snapshot.
+  delete process.env.TAUBE_REGISTRY_FILE;
+  for (const [id, code] of [
+    ["unknown-fixture", "target_unknown"],
+    ["codex", "target_not_installed"],
+  ]) {
+    const run = await tracedDispatch([
+      "dispatch",
+      id,
+      "--detach",
+      ...installedFlag,
+    ]);
+    expect(run.calls).toEqual(["loaded"]);
+    expect(run.status).toBe(1);
+    expect(run.result).toMatchObject({
+      sessionId: null,
+      promptDelivered: false,
+      failure: { code },
+    });
+    if (id === "codex") expect(run.result.error).toContain("taube install");
+  }
+  const group = await tracedDispatch([
+    "dispatch",
+    "--target",
+    "codex",
+    "--target",
+    "claude",
+    "--detach",
+    ...installedFlag,
+  ]);
+  expect(group.calls).toEqual(["loaded"]);
+  expect(group.result.failure.code).toBe("target_not_installed");
+});
+
+test.skipIf(process.platform === "win32")(
+  "installed-only accepts configured argv and refuses missing recorded executables on resume",
+  async () => {
+    const command = join(dir, "fixture");
+    await symlink(process.execPath, command);
+    await writeFile(
+      join(dir, ".acpxrc.json"),
+      JSON.stringify({ agents: { local: { argv: ["./fixture", peer] } } }),
+    );
+    const first = await invoke("dispatch", "local", ...installedFlag);
+    expect(first).toMatchObject({
+      status: "completed",
+      promptDelivered: true,
+      text: "offline fixture",
+    });
+    const [source] = await listSessions();
+    const record = sessionRecordPath(source);
+    const original = JSON.parse(await readFile(record, "utf8"));
+    for (const fallback of ["pinned-npx", "npx", "uvx"]) {
+      await writeFile(
+        record,
+        JSON.stringify({
+          ...original,
+          session: {
+            ...original.session,
+            launcher: { ...original.session.launcher, source: fallback },
+          },
+        }),
+      );
+      const rejected = await tracedDispatch([
+        "dispatch",
+        "--session",
+        first.sessionId,
+        ...installedFlag,
+      ]);
+      expect(rejected.calls).toEqual(["loaded"]);
+      expect(rejected.result.failure.code).toBe("target_not_installed");
+    }
+    await writeFile(record, JSON.stringify(original));
+    await rm(command);
+    for (const args of [
+      ["dispatch", "--session", first.sessionId],
+      ["sessions", "resume", first.sessionId],
+    ]) {
+      const run = await tracedDispatch([...args, ...installedFlag]);
+      expect(run.calls).toEqual(["loaded"]);
+      expect(run.result).toMatchObject({
+        failure: { code: "target_not_installed" },
+        promptDelivered: false,
+      });
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "registered and managed installs dispatch installed-only without an update worker; normal fallback still installs",
+  async () => {
+    const calls = await stubNpm();
+    const normal = await invoke(
+      "dispatch",
+      fixture.id,
+      "--prompt",
+      "offline fixture",
+      "--output",
+      "json",
+    );
+    expect(normal.status).toBe("completed");
+    const receipt = join(dir, "adapters", fixture.id, "active.json");
+    const record = JSON.parse(await readFile(receipt, "utf8"));
+    for (const managed of [true, false]) {
+      await rm(join(dir, "adapters", fixture.id, "update.json"), {
+        force: true,
+      });
+      if (!managed) {
+        delete record.installation.managed;
+        await writeFile(receipt, JSON.stringify(record));
+      }
+      const run = await tracedDispatch(
+        ["dispatch", fixture.id, ...installedFlag],
+        false,
+      );
+      expect(run.status, run.err).toBe(0);
+      expect(run.result.text).toBe("offline fixture");
+      expect(run.calls).not.toContain("fork");
+    }
+    expect(await calls()).toHaveLength(1);
+    await rm(record.installation.command);
+    const stale = await tracedDispatch([
+      "dispatch",
+      fixture.id,
+      ...installedFlag,
+    ]);
+    expect(stale.calls).toEqual(["loaded"]);
+    expect(stale.result.failure.code).toBe("target_not_installed");
+  },
 );

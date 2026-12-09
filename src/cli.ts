@@ -32,6 +32,8 @@ const waitOptionsUsage =
 const permissionModeUsage =
   "[--permission-mode deny|caller] [--allow KIND[:PATTERN] | --no-allow]";
 const flagHelp = {
+  "installed-only":
+    "  --installed-only  Require a verified local launcher. Skip downloads and updates.",
   host: "  --host NAME       Run on a configured SSH host. Use auto for placement.",
   repo: "  --repo URL --ref REF   Fetch a committed ref into a fresh worktree.",
   "host-label":
@@ -376,6 +378,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       `  taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}`,
     ],
     flags: [
+      "installed-only",
       "request-id",
       "prompt",
       "prompt-file",
@@ -397,6 +400,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       `  taube sessions continue (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}`,
     ],
     flags: [
+      "installed-only",
       "request-id",
       "prompt",
       "prompt-file",
@@ -448,10 +452,11 @@ export const commandHelp: Record<string, HelpEntry> = {
       "  taube dispatch --target SPEC --target SPEC ... --detach [--group NAME] [--worktree | --shared-cwd] [--result-dir DIR]",
       `  taube dispatch --session ID [--detach] [--result-file PATH] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
       `  taube dispatch [<target>] --alias NAME [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
-      `  taube dispatch <target> [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--mode ID | --accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
+      `  taube dispatch <target> [--installed-only] [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--mode ID | --accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
     ],
     flags: [
       "host",
+      "installed-only",
       "host-label",
       "host-wait-ms",
       "repo",
@@ -788,6 +793,7 @@ function parseDispatchArgs(
     tokens: true,
     options: {
       ...callerOptions,
+      "installed-only": { type: "boolean" },
       target: { type: "string", multiple: true },
       group: { type: "string" },
       "result-dir": { type: "string" },
@@ -967,6 +973,7 @@ async function dispatchGroupCommand(
     settings.group,
     {
       ...request.source,
+      installedOnly: settings["installed-only"],
       repository: remoteRequest?.repository,
       remote: !!remoteRequest,
       ...provenance,
@@ -1017,6 +1024,7 @@ function followUpCommand(
     known ? known.dispatcher : dispatcher,
     provenance,
     {
+      installedOnly: settings["installed-only"],
       target: request.target,
       remote: !!remoteRequest,
       queueTimeoutMs: request.queueTimeoutMs,
@@ -1050,6 +1058,24 @@ function cliSettings(request: DispatchRequest) {
   };
 }
 
+async function newDispatchProvenance(
+  { request, dispatchDefaults, sessionCli, provenance }: DispatchContext,
+  target: Target,
+) {
+  if (request.settings["installed-only"] && request.alias) {
+    const { installedAdapter } = await import("./installed-target.ts");
+    try {
+      await installedAdapter(target, resolve(request.settings.cwd ?? "."));
+      return await sessionCli.confirmedProject(provenance, true);
+    } catch (error) {
+      if (dispatchDefaults.values.output === "json")
+        sessionCli.printPreflightFailure(error);
+      throw error;
+    }
+  }
+  return provenance;
+}
+
 async function routeDispatch(context: DispatchContext) {
   const { request, dispatcher, provenance, sessionCli } = context;
   const { settings, alias } = request;
@@ -1071,6 +1097,7 @@ async function routeDispatch(context: DispatchContext) {
       `Alias ${alias} does not exist in this caller conversation and project. Supply a target to start it.`,
     );
   const dispatch: DirectOptions = {
+    installedOnly: settings["installed-only"],
     relayResult: remoteRequest?.relayResult,
     resultFile: request.resultFile,
     repository: remoteRequest?.repository,
@@ -1085,9 +1112,44 @@ async function routeDispatch(context: DispatchContext) {
     requestIdScope: alias === undefined ? undefined : "caller-project",
     ...request.source,
     dispatcher,
-    ...provenance,
+    ...(await newDispatchProvenance(context, request.target)),
   };
   return sessionCli.runDispatch(request.target, dispatch, detachedEntry);
+}
+
+async function offlineDispatchTarget(
+  values: DispatchArgs["values"],
+  id: string | undefined,
+  defaults: Defaults | undefined,
+  sessionCli: SessionCli,
+) {
+  const { installedAdapter, installedTarget } = await import(
+    "./installed-target.ts"
+  );
+  const cwd = resolve(values.cwd ?? ".");
+  let target: Target | undefined;
+  try {
+    if (id) {
+      target = await installedTarget(id, cwd);
+      if (!values.alias) await installedAdapter(target, cwd);
+    }
+    for (const spec of values.target ?? []) {
+      const member = await installedTarget(spec.split(",")[0], cwd);
+      await installedAdapter(member, cwd);
+    }
+    return target;
+  } catch (error) {
+    if (
+      effectiveDefaults(defaults, target, {
+        output:
+          values.output === "json" || values.output === "text"
+            ? values.output
+            : undefined,
+      }).values.output === "json"
+    )
+      sessionCli.printPreflightFailure(error);
+    throw error;
+  }
 }
 
 async function dispatchCommand(
@@ -1101,7 +1163,6 @@ async function dispatchCommand(
   const { queueTimeout } = await import("./session-queue.ts");
   const { promptSource } = await import("./prompt.ts");
   const targetArg = targetId?.startsWith("-") ? undefined : targetId;
-  const target = await findTarget(targetArg, { required: true });
   const parsed = parseDispatchArgs(
     targetArg === undefined && targetId !== undefined
       ? [targetId, ...args]
@@ -1112,12 +1173,20 @@ async function dispatchCommand(
     console.log(renderHelp([commandHelp.dispatch]));
     return 0;
   }
+  const defaults = remoteRequest?.defaults ?? (await readConfig()).defaults;
+  const target = parsed.values["installed-only"]
+    ? await offlineDispatchTarget(
+        parsed.values,
+        targetArg,
+        defaults,
+        sessionCli,
+      )
+    : await findTarget(targetArg, { required: true });
   const request = dispatchRequest(parsed, targetArg, target, {
     permission,
     queueTimeout,
     promptSource,
   });
-  const defaults = remoteRequest?.defaults ?? (await readConfig()).defaults;
   const dispatchDefaults =
     remoteRequest?.resolved ??
     effectiveDefaults(defaults, target, cliSettings(request));
@@ -1138,7 +1207,10 @@ async function dispatchCommand(
     request.settings.dispatcher,
     caller,
   );
-  const provenance = await sessionCli.dispatchProvenance(caller);
+  const provenance = await sessionCli.dispatchProvenance(
+    caller,
+    parsed.values["installed-only"] && !!(request.session || request.alias),
+  );
   return routeDispatch({
     dispatchDefaults,
     defaults,

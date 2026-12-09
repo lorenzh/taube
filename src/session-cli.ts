@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { isAbsolute, resolve } from "node:path";
+import { stat } from "node:fs/promises";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   CallerError,
@@ -80,13 +81,45 @@ function findDispatcherProject(cwd: string): Promise<string> {
   });
 }
 
-export async function dispatchProvenance(caller: ResolvedCaller) {
+async function localProject(cwd: string) {
+  for (let path = cwd; ; path = dirname(path)) {
+    if (
+      await stat(join(path, ".git")).then(
+        (s) => s.isFile() || s.isDirectory(),
+        () => false,
+      )
+    )
+      return path;
+    if (dirname(path) === path) return cwd;
+  }
+}
+
+export async function dispatchProvenance(
+  caller: ResolvedCaller,
+  offline = false,
+) {
   const dispatcherCwd = process.cwd();
   return {
     caller,
     dispatcherCwd,
-    dispatcherProject: await findDispatcherProject(dispatcherCwd),
+    dispatcherProject: await (offline ? localProject : findDispatcherProject)(
+      dispatcherCwd,
+    ),
   };
+}
+
+// Offline alias lookup is provisional. Use Git's actual project boundary
+// before writing a session or sending a prompt to an existing alias.
+export async function confirmedProject(
+  provisional: DispatchProvenance,
+  byAlias: boolean,
+) {
+  const actual = await dispatchProvenance(provisional.caller);
+  if (byAlias && actual.dispatcherProject !== provisional.dispatcherProject)
+    throw new Error(
+      "Cannot verify the installed-only alias in the selected Git project. Use a session ID.",
+    );
+  return actual;
 }
 
 export function currentDispatcher(
@@ -227,6 +260,8 @@ export async function runDispatch(
 }
 
 type FollowUpOptions = {
+  installedOnly?: boolean;
+  byAlias?: boolean;
   relayResult?: boolean;
   remote?: boolean;
   outputSource?: "cli" | "defaults" | "builtin";
@@ -243,11 +278,12 @@ type FollowUpOptions = {
 async function resumeTarget(
   source: SessionRecord,
   selectedTarget: Target | undefined,
+  installedOnly?: boolean,
 ): Promise<Target> {
   const { findTarget, sessionTargetAliases } = await import("./targets.ts");
   async function sourceTarget(id: string) {
     try {
-      return await findTarget(id);
+      return await findTarget(id, { tolerateBrokenReceipt: installedOnly });
     } catch (error) {
       if (!source.launcher) throw error;
     }
@@ -271,6 +307,10 @@ async function resumeTarget(
         canonical(source.target, await sessionTargetAliases()),
       launcher: source.launcher.command,
     };
+  }
+  if (!target && installedOnly) {
+    const { installedTarget } = await import("./installed-target.ts");
+    return installedTarget(source.targetId ?? source.target, source.cwd);
   }
   if (!target) throw new Error(`Unknown source target: ${source.target}.`);
   return target;
@@ -318,6 +358,8 @@ async function runResumedSession(
     remote,
     relayResult,
     target: selectedTarget,
+    byAlias = false,
+    installedOnly,
     resultFile,
     requestId,
     detachedEntry,
@@ -329,7 +371,12 @@ async function runResumedSession(
     throw new Error("The source has no ACP session ID.");
   if (!isAbsolute(source.cwd))
     throw new Error("The source has no absolute working directory.");
-  const target = await resumeTarget(source, selectedTarget);
+  const target = await resumeTarget(source, selectedTarget, installedOnly);
+  if (installedOnly) {
+    const { installedAdapter } = await import("./installed-target.ts");
+    await installedAdapter(target, source.cwd, source.launcher);
+    provenance = await confirmedProject(provenance, byAlias);
+  }
   const dispatchDefaults = inheritedDefaults(source, target, output, {
     allowances,
     permissionMode,
@@ -340,6 +387,7 @@ async function runResumedSession(
     target,
     {
       requestId,
+      installedOnly,
       queueTimeoutMs,
       ...prompt,
       resultFile,
@@ -686,6 +734,8 @@ export async function dispatchToSession(
     source = await latest(source.id);
     if (source.status === "queued") throw queuedHint(source);
     if (isActive(source.status)) {
+      if (options.installedOnly && byAlias)
+        await confirmedProject(provenance, true);
       const queued = await queueFollowUp(source, prompt, options, latest);
       if (queued === 0) return 0;
       source = queued;
@@ -745,6 +795,7 @@ async function resumeSession(
       output: { type: "string" },
       "queue-timeout-ms": { type: "string" },
       ...permissionModeOptions,
+      "installed-only": { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -786,8 +837,9 @@ async function resumeSession(
       prompt,
       output,
       dispatcher,
-      await dispatchProvenance(caller),
+      await dispatchProvenance(caller, values["installed-only"]),
       {
+        installedOnly: values["installed-only"],
         queueTimeoutMs: queueTimeout(values["queue-timeout-ms"]),
         permissionMode,
         remote: !!invokingDefaults,
