@@ -109,6 +109,32 @@ export function replay(runId: string) {
 }
 
 const reserve = 64 * 1024;
+// Charge the envelope and newline before measuring the JSON string contents.
+// Walk code points so the retained prefix never splits a surrogate pair.
+function fitTerminalError(event: WorkflowEvent, available: number) {
+  const error = event.data.error;
+  if (event.type !== "run_finished" || typeof error !== "string") return;
+  const envelope = { ...event, data: { ...event.data, error: "" } };
+  const overhead = Buffer.byteLength(JSON.stringify(envelope)) + 1;
+  // Even a JSON Unicode escape costs at most six bytes per UTF-16 code unit.
+  const messageBudget = available - overhead;
+  if (error.length * 6 <= messageBudget) return;
+  const notice = " … [terminal diagnostic truncated]";
+  const prefixBudget =
+    Math.min(available, reserve) - overhead - Buffer.byteLength(notice);
+  let bytes = 0;
+  let end = 0;
+  for (const point of error) {
+    // Subtract the opening and closing JSON quotes around this code point.
+    bytes += Buffer.byteLength(JSON.stringify(point)) - 2;
+    if (bytes <= prefixBudget) end += point.length;
+    if (bytes > messageBudget) {
+      event.data = { ...event.data, error: error.slice(0, end) + notice };
+      return;
+    }
+  }
+}
+
 export type WorkflowJournal = JournalWriter;
 class JournalWriter {
   readonly dir: string;
@@ -147,6 +173,7 @@ class JournalWriter {
     };
     if (!validRecord(event, this.manifest.runId) || !follows(this.last, event))
       throw Error("Invalid workflow epoch transition.");
+    fitTerminalError(event, this.maximum - this.bytes);
     const line = `${JSON.stringify(event)}\n`;
     const bytes = this.bytes + Buffer.byteLength(line);
     const terminal = type === "limit_reached" || type === "run_finished";

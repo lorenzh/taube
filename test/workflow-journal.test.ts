@@ -411,3 +411,59 @@ test("an older terminal epoch cannot replace a newer manifest", async () => {
   await expect(recoverResult(id)).rejects.toThrow("ahead");
   expect((await readManifest(id)).epoch).toBe(2);
 });
+
+test.each([
+  ["small control", "E".repeat(30000), false],
+  ["large diagnostic", "E".repeat(100000), true],
+  ["escaped and multibyte diagnostic", "\u0000😀".repeat(10000), true],
+] as const)("near-limit publication: %s", async (_label, error, shortened) => {
+  const { commitOutcome } = await import("../src/workflow-store.ts");
+  const maximum = 1024 * 1024;
+  const result = await createRun(
+    id,
+    launch,
+    async (writer) => {
+      writer.append("state_changed", "setup", {
+        value: "x".repeat(maximum - 190 * 1024),
+      });
+      writer.append("step_started", "step", {});
+      writer.append("step_finished", "step", {
+        status: "failed",
+        error,
+        ms: 1,
+      });
+      return commitOutcome(writer, { status: "failed", error, totals });
+    },
+    maximum,
+  );
+  const { events, bytes } = replay(id);
+  expect(bytes).toBeLessThanOrEqual(maximum);
+  expect(events.at(-2)?.data.error === error).toBe(true);
+  expect(events.at(-1)).toMatchObject({
+    type: "run_finished",
+    seq: 5,
+    data: { status: "failed", error: result.error },
+  });
+  if (shortened) {
+    expect(
+      Buffer.byteLength(JSON.stringify(events.at(-1))) + 1,
+    ).toBeLessThanOrEqual(64 * 1024);
+    expect(String(result.error)).toContain("truncated");
+    expect(String(result.error).startsWith(error.slice(0, 3))).toBe(true);
+  } else {
+    expect(result.error === error).toBe(true);
+  }
+  expect(await workflowRead("status", [id])).toMatchObject({
+    status: "failed",
+  });
+  const manifest = await readManifest(id);
+  expect(manifest.result).toEqual({
+    epoch: 1,
+    terminalSeq: 5,
+    file: "result-1.json",
+  });
+  const file = join(runDirectory(id), "result-1.json");
+  expect(JSON.parse(await readFile(file, "utf8")).result).toEqual(result);
+  await rm(file);
+  expect(await recoverResult(id)).toEqual(result);
+});
