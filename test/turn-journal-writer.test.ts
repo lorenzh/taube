@@ -623,15 +623,72 @@ test("early buffering coalesces only consecutive title refinements", async () =>
   ).toEqual(["alpha", "beta"]);
 });
 
-test("the journal reports the kind of each call the turn admitted", async () => {
+test("the journal reports the latest kind of each call the turn admitted", async () => {
   const session = await startSession("claude", home, null);
   const writer = await openTurnJournal(session.id);
   writer.start("p");
   writer.observe({ ...initial("s1"), kind: "execute" });
   expect(writer.toolKind("s1")).toBe("execute");
+  // A kind change without a status or title change writes nothing.
+  expect(
+    writer.observe({ ...initial("s1"), initial: false, kind: "read" }),
+  ).toBeUndefined();
+  expect(writer.toolKind("s1")).toBe("read");
+  writer.rememberKind("s1", "edit");
+  writer.rememberKind("s2", "edit");
+  expect(writer.toolKind("s1")).toBe("edit");
+  expect(writer.toolKind("s2")).toBeUndefined();
+  writer.observe({ ...initial("s2"), initial: false, kind: "edit" });
   expect(writer.toolKind("s2")).toBeUndefined();
   writer.end("completed");
   writer.start("next");
   expect(writer.toolKind("s1")).toBeUndefined();
   await writer.close("completed");
+});
+
+test("early buffering replays interleaved title refinements in update order", async () => {
+  const early = new EarlyBuffer();
+  const call = (toolCallId: string) => ({
+    ...initial(toolCallId),
+    kind: "execute" as const,
+    title: "Bash",
+  });
+  const refine = (toolCallId: string, title: string) => ({
+    ...call(toolCallId),
+    initial: false,
+    title,
+    titled: true,
+  });
+  early.push("s", call("a"));
+  early.push("s", call("b"));
+  early.push("s", refine("a", "A1"));
+  early.push("s", refine("b", "B1"));
+  early.push("s", refine("a", "A2"));
+  expect(early.length).toBe(4);
+  // A kind change without a title or status change is kept for the journal.
+  early.push("s", { ...call("b"), initial: false, kind: "read" });
+  expect(early.toolKind("b")).toBe("read");
+  expect(early.length).toBe(4);
+  const session = await startSession("claude", home, null);
+  const writer = await openTurnJournal(session.id);
+  writer.start("p");
+  early.flush(
+    "s",
+    writer.observe,
+    writer.omit,
+    writer.rememberOmission,
+    writer.rememberKind,
+  );
+  expect(writer.toolKind("a")).toBe("execute");
+  expect(writer.toolKind("b")).toBe("read");
+  await writer.close("completed");
+  const lines = (
+    await readFile(join(home, "turns", `${session.id}.ndjson`), "utf8")
+  )
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .filter((entry) => entry.type === "tool")
+    .map((entry) => `${entry.toolCallId}:${entry.title}`);
+  expect(lines).toEqual(["a:Bash", "b:Bash", "b:B1", "a:A2"]);
 });

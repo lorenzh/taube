@@ -1168,6 +1168,7 @@ async function runAdapter(
       },
       (count) => persist(journal.omit(count)),
       journal.rememberOmission,
+      journal.rememberKind,
     );
   }
   let pendingSince: number | undefined;
@@ -1241,7 +1242,8 @@ async function runAdapter(
     const known = tools.update(id, update, initial);
     if (sessionId === undefined) return;
     // A refinement resends only changed fields. Permission tracking can forget
-    // a call before the journal does, so fall back to the journal's own record.
+    // a call before the journal does, so fall back to the latest kind the
+    // early buffer or the journal recorded for it.
     const { toolTitle } = known.summary;
     const toolKind =
       known.summary.toolKind ??

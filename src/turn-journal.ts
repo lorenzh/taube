@@ -114,6 +114,8 @@ export async function openTurnJournal(id: string) {
   const file = await open(join(directory, `${id}.ndjson`), "ax", 0o600);
   let number = 0;
   const calls = new Map<string, ToolEvent>();
+  // The latest kind an admitted call reported. `calls` keeps the first one.
+  const kinds = new Map<string, ToolEvent["kind"]>();
   const omitted = new Set<string>();
   let active = false;
   let closed = false;
@@ -244,6 +246,7 @@ export async function openTurnJournal(id: string) {
       active = true;
       number++;
       calls.clear();
+      kinds.clear();
       omitted.clear();
       stopReason = null;
       finalResponse = undefined;
@@ -267,9 +270,13 @@ export async function openTurnJournal(id: string) {
       rememberOmission(omitted, id);
     },
     omit,
-    // The kind of a call this turn admitted, for refinements that omit it.
+    // The latest kind of a call this turn admitted, for refinements that
+    // omit it.
     toolKind(toolCallId: string) {
-      return calls.get(toolCallId)?.kind;
+      return kinds.get(toolCallId);
+    },
+    rememberKind(toolCallId: string, kind: ToolEvent["kind"]) {
+      if (calls.has(toolCallId)) kinds.set(toolCallId, kind);
     },
     observe(event: Observation) {
       checkScope();
@@ -281,8 +288,9 @@ export async function openTurnJournal(id: string) {
       const previous = calls.get(event.toolCallId);
       const change = toolChange(event, previous?.status, calls.size, omitted);
       const title = toolRetitle(event, previous?.title);
-      if (change === undefined && title === undefined) return;
       if (change === "omitted") return { write: omit(1), firstOutput: false };
+      if (previous || change) kinds.set(event.toolCallId, event.kind);
+      if (change === undefined && title === undefined) return;
       const status = change ?? previous?.status ?? "pending";
       const tool: ToolEvent = {
         ...(previous ?? {

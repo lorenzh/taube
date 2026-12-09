@@ -4,6 +4,7 @@ import type { Observation } from "./turn-events.ts";
 
 type Entry = { sessionId: string; event: Observation };
 type Item = Entry | { omitted: number };
+// `kind` is the latest kind the call reported, not its first.
 type Call = Pick<ToolEvent, "status" | "title" | "kind">;
 
 // Only tools from the established session reach this buffer. Permissions can
@@ -12,21 +13,26 @@ export class EarlyBuffer {
   private items: Item[] = [];
   private calls = new Map<string, Call>();
   private omittedIds = new Set<string>();
-  // Title-only refinements at the end of the buffer, by call. A refinement
-  // replaces its call's entry here, so it never moves across another event.
+  // Title-only refinements after the last other item, one per call in order
+  // of each call's latest refinement. A refinement never passes another item.
   private refinements = new Map<string, Entry>();
 
   get length() {
-    return this.items.length;
+    return this.items.length + this.refinements.size;
   }
 
-  // The kind of an admitted call, for refinements that omit it.
+  // The latest kind of an admitted call, for refinements that omit it.
   toolKind(toolCallId: string) {
     return this.calls.get(toolCallId)?.kind;
   }
 
-  private append(item: Item) {
+  private commit() {
+    for (const entry of this.refinements.values()) this.items.push(entry);
     this.refinements.clear();
+  }
+
+  private append(item: Item) {
+    this.commit();
     this.items.push(item);
   }
 
@@ -44,29 +50,27 @@ export class EarlyBuffer {
     );
     const title = toolRetitle(event, call?.title);
     if (status === "omitted") {
+      this.commit();
       const last = this.items.at(-1);
       if (last && "omitted" in last) last.omitted++;
-      else this.append({ omitted: 1 });
+      else this.items.push({ omitted: 1 });
       return;
     }
     if (status === undefined) {
-      // Only admitted calls have a title. Consecutive refinements share one
-      // entry per call, so they cannot grow the buffer.
-      if (title === undefined || !call) return;
+      // Only admitted calls have a record.
+      if (!call) return;
+      call.kind = event.kind;
+      if (title === undefined) return;
       call.title = title;
-      const entry = this.refinements.get(event.toolCallId);
-      if (entry) entry.event = event;
-      else {
-        const added = { sessionId, event };
-        this.items.push(added);
-        this.refinements.set(event.toolCallId, added);
-      }
+      // Move the call's refinement to the end of the run.
+      this.refinements.delete(event.toolCallId);
+      this.refinements.set(event.toolCallId, { sessionId, event });
       return;
     }
     this.calls.set(event.toolCallId, {
       status,
       title: title ?? call?.title ?? event.title,
-      kind: call?.kind ?? event.kind,
+      kind: event.kind,
     });
     this.append({ sessionId, event });
   }
@@ -76,15 +80,20 @@ export class EarlyBuffer {
     write: (event: Observation) => void,
     omit: (count: number) => void,
     remember: (id: string) => void,
+    rememberKind?: (id: string, kind: ToolEvent["kind"]) => void,
   ) {
+    this.commit();
     for (const item of this.items) {
       if ("omitted" in item) omit(item.omitted);
       else if (item.sessionId === sessionId) write(item.event);
     }
     for (const id of this.omittedIds) remember(id);
+    // A replayed event carries the kind it was observed with. A kind change
+    // without a title or status change has no event, so pass it on here.
+    if (rememberKind)
+      for (const [id, call] of this.calls) rememberKind(id, call.kind);
     this.items.length = 0;
     this.calls.clear();
     this.omittedIds.clear();
-    this.refinements.clear();
   }
 }

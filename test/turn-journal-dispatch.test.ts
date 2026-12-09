@@ -677,6 +677,46 @@ test.each([
   },
 );
 
+// A later update changes the kind; the path of a sparse update after
+// completion must be read with that kind, not the first one.
+const readKind = {
+  sessionUpdate: "tool_call_update",
+  toolCallId: "bash",
+  kind: "read",
+};
+const readPath = {
+  sessionUpdate: "tool_call_update",
+  toolCallId: "bash",
+  rawInput: { file_path: "README.md" },
+};
+
+test.each([
+  ["in a turn", { turn: [startBash, readKind, completeBash, readPath] }],
+  [
+    "before the prompt",
+    { early: [startBash, readKind, completeBash, readPath] },
+  ],
+  [
+    "across the first prompt",
+    { early: [startBash, readKind], turn: [completeBash, readPath] },
+  ],
+])(
+  "a sparse update %s uses the call's latest explicit kind",
+  async (_, updates) => {
+    await writeFile(join(home, "updates.json"), JSON.stringify(updates));
+    const [code, , err] = await dispatch("updates", "json", barrierPeer);
+    expect(code, err).toBe(0);
+    expect((await snapshot()).turns[0].events).toMatchObject([
+      {
+        toolCallId: "bash",
+        kind: "execute",
+        title: "README.md",
+        status: "completed",
+      },
+    ]);
+  },
+);
+
 const testAllowance = "execute:node --test*";
 async function requestAllowance(
   scenario: object,
