@@ -91,6 +91,7 @@ No daemon exists. All shared state is in the [Taube home](#taube-home).
 | `turn-journal.ts` | Writes the turn journal of a runner. |
 | `turn-history.ts` | Reads turn journals for `sessions turns`, for results and for permission lookups. |
 | `session-watch.ts` | `sessions watch`: turns changes of session records and worktree change samples into an event stream. |
+| `contract.ts` | The wire types of `sessions watch` and `sessions turns`, published as `@losoft/taube/contract`. It imports no other module. |
 | `sessions-wait.ts` | `sessions wait` for sessions, groups and one exact turn. |
 | `wait-conversation.ts` | Links runs that continue the same native session, so that a wait follows the latest one. |
 
@@ -222,7 +223,7 @@ For a run with a worktree, the runner appends a sample to `worktree-changes/ID.n
 - **Startup paths.** `--version`, `--print-home`, help and `sessions list`, `watch` and `wait` must not load the ACP SDK, Zod, installation or model discovery. `cli.ts` imports only `caller.ts`, `dispatch-defaults.ts`, `home.ts` and `worktree-args.ts` statically; it loads every command module with a dynamic `import()`. Only `direct-acp.ts`, `direct-session.ts`, `auth-check.ts`, `model-discovery.ts`, `test-acp.ts` and `taube-test-acp.ts` import the SDK at run time. Other modules import them with `import type` or dynamically. `test/startup.test.ts` walks the static imports of the built bin and fails when they reach the SDK or Zod. Measure a startup change as described in the [development guide](README.md#measuring-cli-startup).
 - **Node only.** The published bin runs under Node. `src/` does not use Bun APIs.
 - **One writer per session.** Only the runner that holds the lease writes the session record, the journal and the change samples. Other processes send a request through a channel.
-- **Public contracts.** Other tools read the output of `sessions watch` and `sessions turns`, and the CLI reads records that an older version wrote. The [release checklist](releasing.md#release-checklist) requires a check of downstream consumers when a public contract changes.
+- **Public contracts.** Other tools read the output of `sessions watch` and `sessions turns`, and the CLI reads records that an older version wrote. `contract.ts` holds the types of both streams and is published as `@losoft/taube/contract`; the producers are typed against it, and `test/contract.test.ts` checks real output against it. The [release checklist](releasing.md#release-checklist) requires a check of downstream consumers when a public contract changes.
 - **Private files.** Session data, channel descriptors and journals contain prompts and keys. Their directories have mode `0o700` and their files `0o600`. The channels check this before use.
 - **Loopback only.** The channels listen on `127.0.0.1` and encrypt every message with a key from the descriptor file.
 - **ACP.** Dispatch uses the pinned ACP SDK. A new dispatch opens a fresh session. A follow-up to a running session queues a turn on its existing runner.
