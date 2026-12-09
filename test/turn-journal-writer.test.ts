@@ -552,3 +552,86 @@ test("early buffering keeps title refinements of admitted calls only", async () 
     { toolCallId: "s1", title: "bun test --watch", status: "in_progress" },
   ]);
 });
+
+test("early buffering coalesces only consecutive title refinements", async () => {
+  const early = new EarlyBuffer();
+  const call = (toolCallId: string) => ({
+    ...initial(toolCallId),
+    kind: "execute" as const,
+    title: "Bash",
+  });
+  const refine = (toolCallId: string, title: string) => ({
+    ...call(toolCallId),
+    initial: false,
+    title,
+    titled: true,
+  });
+  const text = (value: string): Observation => ({
+    type: "text",
+    at: "now",
+    text: value,
+    messageKey: "m",
+  });
+  early.push("s", call("a"));
+  early.push("s", call("b"));
+  early.push("s", refine("a", "one"));
+  early.push("s", text("alpha"));
+  early.push("s", refine("a", "two"));
+  early.push("s", { ...call("b"), initial: false, status: "completed" });
+  early.push("s", refine("a", "three"));
+  early.push("s", text("beta"));
+  // A run of refinements keeps one entry per call.
+  for (let i = 0; i < 10000; i++) {
+    early.push("s", refine("a", `a${i}`));
+    early.push("s", refine("b", `b${i}`));
+  }
+  expect(early.length).toBe(10);
+  early.push("s", { ...call("a"), initial: false, status: "completed" });
+  const session = await startSession("claude", home, null);
+  const writer = await openTurnJournal(session.id);
+  writer.start("p");
+  early.flush("s", writer.observe, writer.omit, writer.rememberOmission);
+  await writer.close("completed");
+  const lines = (
+    await readFile(join(home, "turns", `${session.id}.ndjson`), "utf8")
+  )
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .filter((entry) => entry.type === "tool" || entry.type === "text")
+    .map((entry) =>
+      entry.type === "text"
+        ? entry.text
+        : `${entry.toolCallId}:${entry.title}:${entry.status}`,
+    );
+  expect(lines).toEqual([
+    "a:Bash:pending",
+    "b:Bash:pending",
+    "a:one:pending",
+    "alpha",
+    "a:two:pending",
+    "b:Bash:completed",
+    "a:three:pending",
+    "beta",
+    "a:a9999:pending",
+    "b:b9999:completed",
+    "a:a9999:completed",
+  ]);
+  const [turn] = (await snapshot()).turns;
+  expect(
+    turn.events?.filter((event) => event.type === "text").map((e) => e.text),
+  ).toEqual(["alpha", "beta"]);
+});
+
+test("the journal reports the kind of each call the turn admitted", async () => {
+  const session = await startSession("claude", home, null);
+  const writer = await openTurnJournal(session.id);
+  writer.start("p");
+  writer.observe({ ...initial("s1"), kind: "execute" });
+  expect(writer.toolKind("s1")).toBe("execute");
+  expect(writer.toolKind("s2")).toBeUndefined();
+  writer.end("completed");
+  writer.start("next");
+  expect(writer.toolKind("s1")).toBeUndefined();
+  await writer.close("completed");
+});

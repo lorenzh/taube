@@ -267,6 +267,10 @@ export async function openTurnJournal(id: string) {
       rememberOmission(omitted, id);
     },
     omit,
+    // The kind of a call this turn admitted, for refinements that omit it.
+    toolKind(toolCallId: string) {
+      return calls.get(toolCallId)?.kind;
+    },
     observe(event: Observation) {
       checkScope();
       if (event.type !== "tool")

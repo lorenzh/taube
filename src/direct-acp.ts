@@ -1238,10 +1238,16 @@ async function runAdapter(
     update: UpdateOf<"tool_call" | "tool_call_update">,
   ) {
     const initial = update.sessionUpdate === "tool_call";
-    // A refinement resends only changed fields; keep the call's known kind.
     const known = tools.update(id, update, initial);
     if (sessionId === undefined) return;
-    const { toolKind = "other", toolTitle } = known.summary;
+    // A refinement resends only changed fields. Permission tracking can forget
+    // a call before the journal does, so fall back to the journal's own record.
+    const { toolTitle } = known.summary;
+    const toolKind =
+      known.summary.toolKind ??
+      early.toolKind(update.toolCallId) ??
+      journal.toolKind(update.toolCallId) ??
+      "other";
     const name = known.toolName ?? undefined;
     const fallback = name ?? toolTitle ?? toolKind;
     const { title, titled } = journalSubject(update, toolKind, fallback);

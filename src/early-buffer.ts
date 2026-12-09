@@ -4,8 +4,7 @@ import type { Observation } from "./turn-events.ts";
 
 type Entry = { sessionId: string; event: Observation };
 type Item = Entry | { omitted: number };
-// `retitle` is the call's title-only refinement since its last status change.
-type Call = { status: ToolEvent["status"]; title: string; retitle?: Entry };
+type Call = Pick<ToolEvent, "status" | "title" | "kind">;
 
 // Only tools from the established session reach this buffer. Permissions can
 // arrive before session/new completes and still need their session filter.
@@ -13,14 +12,27 @@ export class EarlyBuffer {
   private items: Item[] = [];
   private calls = new Map<string, Call>();
   private omittedIds = new Set<string>();
+  // Title-only refinements at the end of the buffer, by call. A refinement
+  // replaces its call's entry here, so it never moves across another event.
+  private refinements = new Map<string, Entry>();
 
   get length() {
     return this.items.length;
   }
 
+  // The kind of an admitted call, for refinements that omit it.
+  toolKind(toolCallId: string) {
+    return this.calls.get(toolCallId)?.kind;
+  }
+
+  private append(item: Item) {
+    this.refinements.clear();
+    this.items.push(item);
+  }
+
   push(sessionId: string, event: Observation) {
     if (event.type !== "tool") {
-      this.items.push({ sessionId, event });
+      this.append({ sessionId, event });
       return;
     }
     const call = this.calls.get(event.toolCallId);
@@ -34,26 +46,29 @@ export class EarlyBuffer {
     if (status === "omitted") {
       const last = this.items.at(-1);
       if (last && "omitted" in last) last.omitted++;
-      else this.items.push({ omitted: 1 });
+      else this.append({ omitted: 1 });
       return;
     }
     if (status === undefined) {
-      // Only admitted calls have a title. Refinements between two status
-      // changes share one item, so they cannot grow the buffer.
+      // Only admitted calls have a title. Consecutive refinements share one
+      // entry per call, so they cannot grow the buffer.
       if (title === undefined || !call) return;
       call.title = title;
-      if (call.retitle) call.retitle.event = event;
+      const entry = this.refinements.get(event.toolCallId);
+      if (entry) entry.event = event;
       else {
-        call.retitle = { sessionId, event };
-        this.items.push(call.retitle);
+        const added = { sessionId, event };
+        this.items.push(added);
+        this.refinements.set(event.toolCallId, added);
       }
       return;
     }
     this.calls.set(event.toolCallId, {
       status,
       title: title ?? call?.title ?? event.title,
+      kind: call?.kind ?? event.kind,
     });
-    this.items.push({ sessionId, event });
+    this.append({ sessionId, event });
   }
 
   flush(
@@ -70,5 +85,6 @@ export class EarlyBuffer {
     this.items.length = 0;
     this.calls.clear();
     this.omittedIds.clear();
+    this.refinements.clear();
   }
 }

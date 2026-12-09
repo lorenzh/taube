@@ -617,7 +617,7 @@ test.each([true, false])(
 
 // The Claude adapter streams a Bash call: its first event has no input, and
 // each refinement resends only what changed, so it omits the kind and title.
-const streamedBash = [
+const [startBash, refineBash, completeBash] = [
   {
     sessionUpdate: "tool_call",
     toolCallId: "bash",
@@ -638,26 +638,42 @@ const streamedBash = [
     status: "completed",
   },
 ];
+// Permission tracking forgets a call at the first prompt, at completion and
+// after 128 other open calls. The journal still knows the call's kind.
+const openReads = Array.from({ length: 128 }, (_, index) => ({
+  sessionUpdate: "tool_call",
+  toolCallId: `read${index}`,
+  kind: "read",
+  title: "Read",
+  status: "pending",
+}));
 
-test.each(["turn", "early"])(
-  "a streamed %s tool call takes its command from a sparse refinement",
-  async (phase) => {
-    await writeFile(
-      join(home, "updates.json"),
-      JSON.stringify({ [phase]: streamedBash }),
-    );
+test.each([
+  ["in a turn", { turn: [startBash, refineBash, completeBash] }],
+  ["before the prompt", { early: [startBash, refineBash, completeBash] }],
+  [
+    "across the first prompt",
+    { early: [startBash], turn: [refineBash, completeBash] },
+  ],
+  ["after completion", { turn: [startBash, completeBash, refineBash] }],
+  [
+    "after 128 other open calls",
+    { turn: [startBash, ...openReads, refineBash, completeBash] },
+  ],
+])(
+  "a streamed tool call refined %s takes its command from the sparse update",
+  async (_, updates) => {
+    await writeFile(join(home, "updates.json"), JSON.stringify(updates));
     const [code, , err] = await dispatch("updates", "json", barrierPeer);
     expect(code, err).toBe(0);
-    expect((await snapshot()).turns[0].events).toMatchObject([
-      {
-        type: "tool",
-        toolCallId: "bash",
-        kind: "execute",
-        toolName: "Bash",
-        title: "bun test",
-        status: "completed",
-      },
-    ]);
+    expect((await snapshot()).turns[0].events?.[0]).toMatchObject({
+      type: "tool",
+      toolCallId: "bash",
+      kind: "execute",
+      toolName: "Bash",
+      title: "bun test",
+      status: "completed",
+    });
   },
 );
 
