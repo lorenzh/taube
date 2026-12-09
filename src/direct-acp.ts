@@ -877,6 +877,12 @@ function launchAdapter(
   try {
     spawned = spawnAdapter(adapter, cwd, {
       ...adapter.env,
+      ...(process.env.TAUBE_WORKFLOW_DEPTH && {
+        TAUBE_WORKFLOW_DEPTH: process.env.TAUBE_WORKFLOW_DEPTH,
+      }),
+      ...(process.env.TAUBE_WORKFLOW_PROCESS_OWNER && {
+        TAUBE_WORKFLOW_PROCESS_OWNER: process.env.TAUBE_WORKFLOW_PROCESS_OWNER,
+      }),
       TAUBE_DISPATCHER: record.id,
       ...(process.platform === "linux" && { TAUBE_PROCESS_OWNER: record.id }),
       TAUBE_INHERITED_CALLER_SIGNALS: adapterCallerBaseline(adapter.env),

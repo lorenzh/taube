@@ -1,0 +1,104 @@
+import { randomUUID } from "node:crypto";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+
+const dir = process.argv[2];
+let native = randomUUID() as string;
+let mode = "auto";
+let history: string[] = [];
+let pending: number | undefined;
+const send = (data: object) =>
+  console.log(JSON.stringify({ jsonrpc: "2.0", ...data }));
+const modes = () => ({
+  currentModeId: mode,
+  availableModes: ["default", "auto", "acceptEdits"].map((id) => ({
+    id,
+    name: id,
+  })),
+});
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line);
+  if (id === "permission") {
+    appendFileSync(
+      join(dir, "decisions"),
+      `${JSON.stringify(JSON.parse(line).result)}\n`,
+    );
+    send({ id: pending, result: { stopReason: "end_turn" } });
+  }
+  if (method === "initialize")
+    send({
+      id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { resume: {} },
+        },
+      },
+    });
+  if (method === "session/new")
+    send({ id, result: { sessionId: native, modes: modes() } });
+  if (method === "session/load" || method === "session/resume") {
+    native = params.sessionId;
+    history = JSON.parse(readFileSync(join(dir, native), "utf8"));
+    send({ id, result: { modes: modes() } });
+  }
+  if (method === "session/set_mode") {
+    mode = params.modeId;
+    send({
+      method: "session/update",
+      params: {
+        sessionId: native,
+        update: { sessionUpdate: "current_mode_update", currentModeId: mode },
+      },
+    });
+    send({ id, result: {} });
+  }
+  if (method === "session/prompt") {
+    const prompt = params.prompt[0].text;
+    history.push(prompt);
+    writeFileSync(join(dir, native), JSON.stringify(history));
+    appendFileSync(
+      join(dir, "trace"),
+      `${JSON.stringify({
+        pid: process.pid,
+        native,
+        mode,
+        history,
+        depth: process.env.TAUBE_WORKFLOW_DEPTH,
+        owner: process.env.TAUBE_WORKFLOW_PROCESS_OWNER,
+        session: process.env.TAUBE_PROCESS_OWNER,
+      })}\n`,
+    );
+    if (prompt === "request permission") {
+      pending = id;
+      send({
+        id: "permission",
+        method: "session/request_permission",
+        params: {
+          sessionId: native,
+          toolCall: { toolCallId: "edit", kind: "edit", title: "Edit fixture" },
+          options: [
+            { optionId: "edit", kind: "allow_once", name: "Allow edit" },
+          ],
+        },
+      });
+      continue;
+    }
+    const text = prompt.startsWith("Correct")
+      ? JSON.stringify({ count: history.length })
+      : "fixture text";
+    send({
+      method: "session/update",
+      params: {
+        sessionId: native,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text },
+        },
+      },
+    });
+    send({ id, result: { stopReason: "end_turn" } });
+  }
+}
