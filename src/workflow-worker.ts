@@ -25,6 +25,7 @@ export type Reply =
 function chunk(value: unknown, size: number) {
   if (!Number.isInteger(size) || size <= 0)
     throw Error("$chunk needs a positive integer size.");
+  if (value === undefined) return [];
   const list = Array.isArray(value) ? value : [value];
   const result = [];
   for (let i = 0; i < list.length; i += size)

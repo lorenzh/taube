@@ -73,17 +73,9 @@ function checkRecord(value: object, ancestors: Set<object>) {
   const proto = Object.getPrototypeOf(value);
   if (proto !== null && proto !== Object.prototype) invalid();
   for (const key of Reflect.ownKeys(value)) {
-    if (
-      typeof key !== "string" ||
-      [
-        "__proto__",
-        "constructor",
-        "prototype",
-        "_jsonata_function",
-        "_jsonata_lambda",
-      ].includes(key)
-    )
-      invalid();
+    if (typeof key !== "string") invalid();
+    // JSONata functions contain callable members. The marker names alone are
+    // valid JSON keys, so inspect their values just like any other property.
     check(dataValue(value, key), ancestors);
   }
 }

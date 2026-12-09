@@ -147,6 +147,66 @@ test("helper and placeholder results retain JSON semantics", async () => {
       /positive integer/,
     );
 });
+test.each([
+  "kind",
+  "constructor",
+  "prototype",
+  "__proto__",
+  "_jsonata_function",
+  "_jsonata_lambda",
+])(
+  "preserves the own JSON data field %s in transforms and outputs",
+  async (key) => {
+    const source = "$x";
+    const flow = await validateWorkflow(
+      JSON.stringify({
+        version: 1,
+        steps: { x: { transform: "null" }, y: { transform: source } },
+        output: source,
+      }),
+      ".",
+    );
+    expect(flow.result.ok).toBe(true);
+    run = new WorkflowEvaluator(
+      flow.expressions,
+      {},
+      new AbortController().signal,
+    );
+    const x = JSON.parse(
+      JSON.stringify({
+        [key]: key.startsWith("_jsonata_") ? true : "plain data",
+      }),
+    );
+    expect(Object.getPrototypeOf(x)).toBe(Object.prototype);
+    for (const boundary of ["output", "transform"] as const) {
+      const result = await run.evaluate(source, boundary, { x });
+      assert.deepStrictEqual(result, x);
+    }
+  },
+);
+
+test.each([
+  ["$chunk([$x[a=1]],2)", []],
+  ["$chunk($x[a=1],2)", []],
+  ["$count($chunk($x[a=1],2))", 0],
+] satisfies [string, number | number[]][])(
+  "empty-filter helper %s",
+  async (source, expected) => {
+    const e = evaluator(source);
+    expect(await e.evaluate(source, "output", { x: [{ a: 2 }] })).toEqual(
+      expected,
+    );
+  },
+);
+
+test("empty-filter helper still rejects an invalid chunk size", async () => {
+  const source = "$chunk($x[a=1],0)";
+  await assert.rejects(
+    evaluator(source).evaluate(source, "output", { x: [{ a: 2 }] }),
+    /positive integer/,
+  );
+});
+
 test("rejects nested non-JSON and prototype shapes without invoking them", async () => {
   const sources = [
     '{"nested": [$sum]}',
@@ -157,6 +217,8 @@ test("rejects nested non-JSON and prototype shapes without invoking them", async
   const e = evaluator(...sources);
   for (const source of sources.slice(0, 3))
     await expect(e.evaluate(source, "when", {})).rejects.toThrow("non-JSON");
+  const cyclic: unknown[] = [];
+  cyclic.push(cyclic);
   for (const x of [
     Object.create({ sentinel: 1 }),
     {
@@ -167,7 +229,10 @@ test("rejects nested non-JSON and prototype shapes without invoking them", async
     { nested: [undefined] },
     new Date(),
     { nested: [Infinity] },
-    JSON.parse('{"__proto__":"sentinel"}'),
+    cyclic,
+    Array(1),
+    Object.assign([], { extra: "sentinel" }),
+    { nested: [Math.abs] },
   ])
     expect(() => asJson(x)).toThrow("non-JSON");
   await expect(
