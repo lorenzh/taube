@@ -244,7 +244,12 @@ test("an interrupt cancels the running turn and continues the same run with the 
       status: "interrupted",
       interruptedBy: { outcome: "redirected" },
     },
-    { number: 2, messageId: receipt.messageId, status: "completed" },
+    {
+      number: 2,
+      messageId: receipt.messageId,
+      promptDelivered: true,
+      status: "completed",
+    },
     { number: 3, messageId: queued.messageId, status: "completed" },
   ]);
 

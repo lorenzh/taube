@@ -476,6 +476,7 @@ test("a detached follow-up uses the model and effort reported by the first turn"
       {
         messageId,
         prompt: "Reply OK",
+        promptDelivered: true,
         queuedAt: expect.any(String),
         status: "delivered",
         turnNumber: 2,
@@ -1820,6 +1821,7 @@ test.skipIf(process.platform !== "linux")(
     expect((await Bun.file(paused.path).json()).session).toMatchObject({
       status: "failed",
       failure: { code: "target_not_installed" },
+      promptDelivered: false,
       acpSessionId: null,
     });
   },

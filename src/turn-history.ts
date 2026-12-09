@@ -86,9 +86,15 @@ class TurnJournal {
   private continuingText = false;
   private messageInfo = new Map<
     string,
-    { prompt?: string; queuedAt?: string; reason?: DiscardReason }
+    {
+      prompt?: string;
+      queuedAt?: string;
+      reason?: DiscardReason;
+      promptDelivered?: boolean | null;
+    }
   >();
   private messageKey?: string;
+  private openingDelivery: boolean | null = null;
   private lastTurn?: Turn;
   // Insertion order is queue order. Only an observed turn start assigns a number.
   private readonly messages = new Map<string, number | null | "discarded">();
@@ -113,6 +119,7 @@ class TurnJournal {
       invalidRecord();
     }
     if (entry?.type === "queued") return this.applyQueued(entry);
+    if (entry?.type === "delivery") return this.applyDelivery(entry);
     if (entry?.type === "sending") return this.applySending(entry);
     if (entry?.type === "discarded") return this.applyDiscarded(entry);
     if (entry?.type === "start") return this.applyStart(entry);
@@ -138,6 +145,35 @@ class TurnJournal {
     return this.applyEnd(entry, last);
   }
 
+  private applyDelivery({ messageId, promptDelivered }: JournalEntry) {
+    if (typeof promptDelivered !== "boolean" && promptDelivered !== null)
+      invalidRecord();
+    if (messageId === undefined) {
+      this.openingDelivery = promptDelivered;
+      return true;
+    }
+    if (typeof messageId !== "string" || !this.messages.has(messageId))
+      invalidRecord();
+    this.messageInfo.set(messageId, {
+      ...this.messageInfo.get(messageId),
+      promptDelivered,
+    });
+    if (this.lastTurn?.messageId === messageId) {
+      this.lastTurn.promptDelivered = promptDelivered;
+      this.deltas?.push({
+        type: "turn_update",
+        turn: this.lastTurn.number,
+        fields: { promptDelivered },
+      });
+    }
+    this.emitMessage(messageId);
+    return true;
+  }
+
+  get openingPromptDelivered() {
+    return this.openingDelivery;
+  }
+
   private applyQueued(entry: JournalEntry) {
     const { messageId } = entry;
     if (
@@ -152,7 +188,11 @@ class TurnJournal {
       (queuedAt !== undefined && typeof queuedAt !== "string")
     )
       invalidRecord();
-    this.messageInfo.set(messageId, { prompt, queuedAt });
+    this.messageInfo.set(messageId, {
+      prompt,
+      queuedAt,
+      promptDelivered: entry.promptDelivered === false ? false : null,
+    });
     this.messages.set(messageId, null);
     this.emitMessage(messageId);
     return true;
@@ -206,7 +246,12 @@ class TurnJournal {
     this.messageKey = undefined;
     this.indices.clear();
     this.continuingText = false;
+    const promptDelivered =
+      messageId === undefined
+        ? this.openingDelivery
+        : (this.messageInfo.get(messageId)?.promptDelivered ?? null);
     this.lastTurn = {
+      promptDelivered,
       firstOutputAt: null,
       omittedEvents: 0,
       number: entry.number,
@@ -222,6 +267,7 @@ class TurnJournal {
     this.deltas?.push({
       type: "turn",
       turn: {
+        promptDelivered,
         number: entry.number,
         startedAt: entry.startedAt,
         prompt: entry.prompt,
@@ -669,6 +715,13 @@ class TurnJournal {
 function journalPath(id: string) {
   if (!uuidPattern.test(id)) throw new Error("Expected a Taube session ID.");
   return join(taubeHome(), "turns", `${id}.ndjson`);
+}
+
+export async function readOpeningDelivery(id: string) {
+  if (!uuidPattern.test(id)) return null;
+  const journal = new TurnJournal("finalResponse");
+  await journal.drain(journalPath(id));
+  return journal.openingPromptDelivered;
 }
 
 export async function readLatestTurnText(

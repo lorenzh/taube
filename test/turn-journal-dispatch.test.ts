@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -256,6 +257,10 @@ test.each(["text", "json"])(
     const id = await waitForText("α");
     const live = await journalText(id);
     expect(entries(live)).toEqual([
+      ...[false, null, true].map((promptDelivered) => ({
+        type: "delivery",
+        promptDelivered,
+      })),
       {
         type: "start",
         number: 1,
@@ -275,6 +280,7 @@ test.each(["text", "json"])(
       prompt: i === 0 ? second : "abandoned",
       queuedAt: expect.any(String),
       type: "queued",
+      promptDelivered: false,
       messageId,
     }));
     expect(entries(await journalText(id))).toEqual([
@@ -296,7 +302,7 @@ test.each(["text", "json"])(
     expect(JSON.stringify(session)).not.toContain("initial");
     const lines = entries(await journalText(id));
     expect(
-      lines.filter((line) => line.type !== "text" && line.type !== "tool"),
+      lines.filter((line) => !["text", "tool", "delivery"].includes(line.type)),
     ).toEqual([
       {
         type: "start",
@@ -383,7 +389,11 @@ test.each([
     });
     expect(await Bun.file(envelope.resultFile).text()).toBe(text);
     const lines = entries(await journalText(envelope.sessionId));
-    expect(lines[0]).toMatchObject({ type: "start", number: 1, prompt });
+    expect(lines.find((entry) => entry.type === "start")).toMatchObject({
+      type: "start",
+      number: 1,
+      prompt,
+    });
     expect(
       lines
         .slice(1, -1)
@@ -399,7 +409,7 @@ test.each([
   },
 );
 
-test("pre-prompt failure leaves an available empty journal", async () => {
+test("pre-prompt failure records only the undelivered opening prompt", async () => {
   await Bun.write(join(home, "answer"), "keep");
   const [code, out, err] = await dispatch("never delivered", "json", peer, [
     "--result-file",
@@ -409,7 +419,10 @@ test("pre-prompt failure leaves an available empty journal", async () => {
   ]);
   expect(code).toBe(1);
   if (!out) throw new Error(err || "CLI exited with empty stdout and stderr");
-  expect(await journalText(JSON.parse(out).sessionId)).toBe("");
+  expect(entries(await journalText(JSON.parse(out).sessionId))).toEqual([
+    { type: "delivery", promptDelivered: false },
+  ]);
+  expect(JSON.parse(out).promptDelivered).toBe(false);
   expect(JSON.parse(out).resultFile).toBeNull();
   expect(await Bun.file(join(home, "answer")).text()).toBe("keep");
 });
@@ -427,6 +440,7 @@ test("permission denial during setup discards a follow-up queued before any turn
       {
         messageId,
         prompt: "early follow-up",
+        promptDelivered: false,
         queuedAt: expect.any(String),
         status: "queued",
         turnNumber: null,
@@ -455,6 +469,7 @@ test("permission denial during setup discards a follow-up queued before any turn
       {
         messageId,
         prompt: "early follow-up",
+        promptDelivered: false,
         queuedAt: expect.any(String),
         status: "discarded",
         turnNumber: null,
@@ -474,8 +489,13 @@ test("a queued prompt that cannot be written to the adapter has no turn", async 
   expect(
     lines.filter((line) => line.type === "start").map((line) => line.prompt),
   ).toEqual(["close input"]);
-  expect(lines.at(-1)).toEqual({ type: "sending", messageId });
-  expect(lines.at(-2)).toMatchObject({
+  expect(lines.at(-1)).toEqual({
+    type: "delivery",
+    messageId,
+    promptDelivered: null,
+  });
+  expect(lines.at(-2)).toEqual({ type: "sending", messageId });
+  expect(lines.at(-3)).toMatchObject({
     type: "end",
     number: 1,
     stopReason: "end_turn",
@@ -484,6 +504,7 @@ test("a queued prompt that cannot be written to the adapter has no turn", async 
     {
       messageId,
       prompt: "undeliverable",
+      promptDelivered: null,
       queuedAt: expect.any(String),
       status: "discarded",
       turnNumber: null,
@@ -498,7 +519,10 @@ test.each(["SIGTERM", "SIGKILL"] as const)(
     const id = await waitForText('"ready"');
     child?.kill(signal);
     await result;
-    const lines = entries(await journalText(id));
+    expect((await listSessions())[0].promptDelivered).toBe(true);
+    const lines = entries(await journalText(id)).filter(
+      (entry) => entry.type !== "delivery",
+    );
     expect(lines[1]).toEqual({
       type: "text",
       at: expect.any(String),
@@ -960,3 +984,148 @@ test.each(["oversized", "capped"])(
     else expect(permission?.toolCallId).toBe(toolCallId);
   },
 );
+
+async function deliveryFixture(
+  mode: string,
+  prompt = "first",
+  flags: string[] = [],
+) {
+  await writeFile(join(home, "delivery-test"), mode);
+  const preload = resolve(
+    import.meta.dir,
+    "fixtures/prompt-delivery-barrier.mjs",
+  );
+  const result = dispatch(
+    prompt,
+    "json",
+    barrierPeer,
+    ["--request-id", "opening", ...flags],
+    ["--import", preload],
+  );
+  return { result };
+}
+
+async function waitForMarker(name: string) {
+  const marker = join(home, name);
+  const deadline = Date.now() + 6000;
+  while (!existsSync(marker) && Date.now() < deadline) await Bun.sleep(10);
+  expect(existsSync(marker), (await readdir(home)).join(", ")).toBe(true);
+}
+
+test("a failed delivery sync aborts before any outbound prompt bytes", async () => {
+  const { result } = await deliveryFixture("fail-sync");
+  const [code, out, err] = await result;
+  expect(code, err).toBe(1);
+  expect(JSON.parse(out).error).toContain("fixture delivery sync failure");
+  expect(await Bun.file(join(home, "prompt-write")).exists()).toBe(false);
+});
+
+test("a failed partial pipe write reports unknown in terminal JSON", async () => {
+  const { result } = await deliveryFixture("reject-write");
+  const [code, out, err] = await result;
+  expect(code, err).toBe(1);
+  expect(JSON.parse(out)).toMatchObject({
+    promptDelivered: null,
+    requestId: "opening",
+  });
+  expect((await listSessions())[0].promptDelivered).toBeNull();
+});
+
+test("SIGKILL during a partial pipe write preserves the synced unknown", async () => {
+  const { result } = await deliveryFixture("partial");
+  await waitForMarker("partial-write");
+  child?.kill("SIGKILL");
+  await result;
+  const [session] = await listSessions();
+  expect(session.promptDelivered).toBeNull();
+  expect(entries(await journalText(session.id)).at(-1)).toEqual({
+    type: "delivery",
+    requestId: "opening",
+    promptDelivered: null,
+  });
+});
+
+test("SIGKILL between turns keeps the accepted message separate from the opening prompt", async () => {
+  const { result } = await deliveryFixture("between");
+  const id = await waitForText("α");
+  const messageId = await sendTracked(id, "second");
+  await writeFile(join(home, "release"), "");
+  await waitForMarker("between-turns");
+  child?.kill("SIGKILL");
+  await result;
+  expect((await listSessions())[0].promptDelivered).toBe(true);
+  expect(await snapshot()).toMatchObject({
+    turns: [{ number: 1, promptDelivered: true }],
+    messages: [{ messageId, promptDelivered: false, turnNumber: null }],
+  });
+});
+
+test("a peer that exits during initialize leaves an undelivered attempt", async () => {
+  await writeFile(join(home, "exit-initialize"), "");
+  const [code, out] = await dispatch("never sent", "json", barrierPeer);
+  expect(code).toBe(23);
+  expect(JSON.parse(out)).toMatchObject({
+    promptDelivered: false,
+    failure: { code: "adapter_exited", exitCode: 23 },
+  });
+  expect((await listSessions())[0].promptDelivered).toBe(false);
+});
+
+test("a matching peer reply confirms delivery before the pipe callback", async () => {
+  const { result } = await deliveryFixture("peer-reply", "updates");
+  try {
+    await waitForText('"promptDelivered":true');
+  } finally {
+    child?.kill("SIGKILL");
+    await result;
+  }
+  expect((await listSessions())[0].promptDelivered).toBe(true);
+});
+
+test("mode drift during the delivery barrier refuses the unwritten prompt", async () => {
+  await writeFile(
+    join(home, "updates.json"),
+    JSON.stringify({
+      modes: {
+        currentModeId: "default",
+        availableModes: ["default", "acceptEdits"].map((id) => ({
+          id,
+          name: id,
+        })),
+      },
+      afterDeliverySync: [
+        { sessionUpdate: "current_mode_update", currentModeId: "default" },
+        { sessionUpdate: "usage_update", used: 1, size: 2 },
+      ],
+    }),
+  );
+  const { result } = await deliveryFixture("mode-change", "first", [
+    "--accept-edits",
+  ]);
+  try {
+    await waitForMarker("unknown-synced");
+    // Seeing the subsequent usage update proves the runner processed the drift.
+    const deadline = Date.now() + 6000;
+    while (!(await listSessions())[0]?.contextWindow && Date.now() < deadline)
+      await Bun.sleep(10);
+    expect((await listSessions())[0].contextWindow).toEqual({
+      used: 1,
+      size: 2,
+    });
+  } finally {
+    await writeFile(join(home, "release"), "");
+  }
+  const [code, out] = await result;
+  expect(code).toBe(1);
+  expect(JSON.parse(out)).toMatchObject({
+    failure: { code: "mode_unconfirmed" },
+    promptDelivered: false,
+  });
+  expect((await listSessions())[0].promptDelivered).toBe(false);
+  expect(existsSync(join(home, "prompt-write"))).toBe(false);
+  expect(
+    entries(await journalText(JSON.parse(out).sessionId))
+      .filter((e) => e.type === "delivery")
+      .map((e) => e.promptDelivered),
+  ).toEqual([false, null, false]);
+});
