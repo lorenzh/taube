@@ -48,7 +48,7 @@ Locations are lines in the corresponding test files. R = [workflow-run](../../te
 
 ## Phase 2 authoring evidence
 
-The [authoring evidence](workflow-authoring-evidence.md) records four independent V3 task passes across both families. The native start counts were 1/2/1/1 in audit Claude, audit Codex, loop Claude, loop Codex order. V1 remains 3/4 and V2 remains 2/4. The 78 accepted replies across those cohorts came from real providers. Synthetic replies from the phase 1 evaluation are counted separately. The measurements support retaining the shared default of two schema corrections and leave its optimal value open.
+The [authoring evidence](workflow-authoring-evidence.md) records four independent V3 task passes across both families. The native start counts were 1/2/1/1 in audit Claude, audit Codex, loop Claude, loop Codex order. V1 remains 3/4 and V2 remains 2/4. The 78 accepted replies across those cohorts came from real providers. Synthetic replies from the phase 1 evaluation are counted separately. The cohorts had zero live schema corrections. The shared default of two remains an explicit decision; the measurements do not establish its optimal value.
 
 ## Independent blind evaluation
 
