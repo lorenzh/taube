@@ -84,7 +84,11 @@ export class WorkflowNodes {
   execution(path: string): WorkflowNode | undefined {
     const existing = this.nodes.get(path);
     if (existing) return existing;
-    const staticPath = path.replace(/#\d+|\[\d+\]/g, "");
+    // Checked definitions retain the full invoking path. Strip execution
+    // indices only within the workflow that owns this definition.
+    const start = path.lastIndexOf("/") + 1;
+    const staticPath =
+      path.slice(0, start) + path.slice(start).replace(/#\d+|\[\d+\]/g, "");
     const definition = this.nodes.get(staticPath);
     if (!definition) return;
     const parent = path.replace(/(?:#\d+\.[\w]+|\[\d+\]|[./][\w]+)$/, "");

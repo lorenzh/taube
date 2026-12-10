@@ -187,6 +187,80 @@ test("list tracks updates and directory removal, scoped by launching dispatcher"
   });
   await stream.return(undefined);
 });
+
+test("checked spread elements belong to their concrete workflow invocation", async () => {
+  const dynamic = { workflow: "{}" };
+  const workflow = {
+    steps: {
+      make: dynamic,
+      loop: {
+        repeat: { max: 2 },
+        steps: { generate: dynamic, sibling: dynamic },
+      },
+    },
+  };
+  const invocations = [
+    "make",
+    "loop#1.generate",
+    "loop#1.sibling",
+    "loop#2.generate",
+  ];
+  await createRun(id, { ...launch, workflow }, async (writer) => {
+    for (const [index, path] of invocations.entries()) {
+      writer.append("structure_checked", path, {
+        steps: {
+          fan: {
+            agent: "fixture",
+            prompt: "x",
+            spread: "[1,2,3,4]",
+            minOk: index + 1,
+          },
+        },
+      });
+      const element = `${path}/fan[${index}]`;
+      writer.append("step_started", element, {});
+      writer.append("step_finished", element, {
+        status: "completed",
+        value: index,
+      });
+    }
+    return writer.append("run_finished", null, end);
+  });
+  const [tree] = await collect(watchDetail(id, "shared"));
+  if (tree?.type !== "tree") throw Error("missing tree");
+  const [control, loop] = tree.nodes;
+  for (const [index, path] of invocations.entries()) {
+    const invocation =
+      path === "make"
+        ? control
+        : loop.children.find((node) => node.path === path);
+    const fan = `${path}/fan`;
+    expect(invocation?.children).toMatchObject([
+      {
+        path: fan,
+        parent: path,
+        kind: "spread",
+        minOk: index + 1,
+        children: [
+          {
+            path: `${fan}[${index}]`,
+            parent: fan,
+            staticPath: fan,
+            kind: "agent",
+            status: "completed",
+            minOk: index + 1,
+          },
+        ],
+      },
+    ]);
+  }
+  for (const path of ["loop.generate", "loop.sibling"]) {
+    expect(loop.children.find((node) => node.path === path)).toMatchObject({
+      status: "pending",
+      children: [],
+    });
+  }
+});
 test("CLI selects the launching dispatcher across callers, refuses mixed flags and excludes other dispatchers from detail", async () => {
   for (const [ownerDispatcher, conversationId] of [
     ["shared", "one"],
