@@ -26,6 +26,8 @@ No daemon exists. All shared state is in the [Taube home](#taube-home).
 | `workflow-cli.ts` | Read a workflow file or stdin, parse validation flags, and print the report. |
 | `workflow-watch.ts`, `workflow-projection.ts`, `workflow-nodes.ts`, `workflow-public-event.ts` | Stream scoped summaries, step trees and public journal metadata. |
 | `workflow-journal.ts`, `workflow-store.ts`, `workflow-result.ts`, `workflow-commands.ts`, `workflow-trees.ts` (owned run checkouts and spread placement), `workflow-claims.ts` | Persist workflow events, bind worktree claims, publish epoch results and implement run inspection and stop. |
+| `workflow-detach.ts` | Start an independent workflow owner and collect its registration receipt. |
+| `workflow-permissions.ts` | Authorize the initiating caller and list pending requests across a run’s step sessions. |
 | `workflow-run.ts`, `workflow-dispatch.ts`, `workflow-lifecycle.ts` | Schedule workflow steps and dispatch local conversation turns. |
 | `workflow-replay.ts` | Restore workflow checkpoints and reconcile failed attempts before continuation. |
 | `workflow-stubs.ts` | Resolve stub replies against checked step definitions and execution paths. |

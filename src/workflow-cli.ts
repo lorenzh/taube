@@ -53,6 +53,7 @@ function parseRunArgs(args: string[], run: boolean) {
         "permission-mode": { type: "string" },
         ...(run && {
           ...callerOptions,
+          detach: { type: "boolean" as const },
           stub: { type: "string" as const },
         }),
       },
@@ -66,6 +67,7 @@ export async function workflowCommand(
   command = "",
   args: string[],
   help: string,
+  detachedWorker = false,
 ) {
   if (command === "continue") return continueCommand(args, help);
   if (command === "watch") return readCommand(command, args, help);
@@ -73,7 +75,9 @@ export async function workflowCommand(
   let result = validationResult();
   try {
     if (command === "eval") return await evalCommand(args, help);
-    if (["status", "stop", "journal"].includes(command)) {
+    if (
+      ["status", "stop", "journal", "permissions", "wait"].includes(command)
+    ) {
       return await readCommand(command, args, help);
     }
     if (!run && command !== "validate")
@@ -83,31 +87,15 @@ export async function workflowCommand(
       console.log(help);
       return 0;
     }
-    checkPermissionMode(values["permission-mode"], run);
-    const { cwd, name, file, program } = await loadProgram(
-      values,
-      positionals,
-      run,
-    );
-    result = program.result;
-    if (run && result.ok) {
-      const stub = await readStubs(values.stub, cwd, program);
-      const { storedWorkflow } = await import("./workflow-store.ts");
-      const { result: outcome, publicationFailed } = await storedWorkflow(
-        program,
-        {
-          cwd,
-          name,
-          file,
-          worktree: !!values.worktree,
-          edits: !!values["accept-edits"],
-          stub,
-        },
-        values as CallerFlags,
-      );
-      console.log(JSON.stringify(outcome));
-      return publicationFailed ? 1 : runExit(outcome.status);
+    checkPermissionMode(values["permission-mode"], run && !values.detach);
+    if (run && values.detach && !detachedWorker) {
+      const { detachWorkflow } = await import("./workflow-detach.ts");
+      return await detachWorkflow(args, positionals[0] === "-");
     }
+    const loaded = await loadProgram(values, positionals, run);
+    result = loaded.program.result;
+    if (run && result.ok)
+      return await executeRun(loaded, values, detachedWorker);
   } catch (e) {
     result.ok = false;
     result.problems.push({
@@ -117,6 +105,37 @@ export async function workflowCommand(
     });
   }
   return printValidationResult(result, run);
+}
+
+async function executeRun(
+  { cwd, name, file, program }: Awaited<ReturnType<typeof loadProgram>>,
+  values: ReturnType<typeof parseRunArgs>["values"],
+  detachedWorker = false,
+) {
+  const stub = await readStubs(values.stub, cwd, program);
+  const { storedWorkflow } = await import("./workflow-store.ts");
+  let acknowledged = false;
+  const { result: outcome, publicationFailed } = await storedWorkflow(
+    program,
+    {
+      cwd,
+      name,
+      file,
+      worktree: !!values.worktree,
+      edits: !!values["accept-edits"],
+      stub,
+      callerPermissions: values["permission-mode"] === "caller",
+      registered: detachedWorker
+        ? (receipt) => {
+            process.send?.(receipt);
+            acknowledged = true;
+          }
+        : undefined,
+    },
+    values as CallerFlags,
+  );
+  if (!acknowledged) console.log(JSON.stringify(outcome));
+  return publicationFailed ? 1 : runExit(outcome.status);
 }
 
 function printValidationResult(
@@ -151,7 +170,7 @@ function checkPermissionMode(mode: unknown, run: boolean) {
   if (!run && mode === "caller") return;
   if (mode !== undefined && mode !== "deny")
     throw Error(
-      "Workflow run requires deny permissions. Use --accept-edits to permit edit mode.",
+      "Use --permission-mode deny or start caller mode with --detach. Use --accept-edits to permit edit mode.",
     );
 }
 
@@ -257,6 +276,19 @@ async function readCommand(command: string, args: string[], help: string) {
     await workflowWatch(args);
     return 0;
   }
+  if (command === "wait") {
+    if (args.length !== 1) throw Error("Supply one workflow run ID.");
+    const { recoverResult } = await import("./workflow-result.ts");
+    const result = await recoverResult(args[0], Infinity);
+    if (!result) throw Error("Workflow has no terminal result.");
+    console.log(JSON.stringify(result));
+    return runExit(result.status);
+  }
+  if (command === "permissions") {
+    const { workflowPermissions } = await import("./workflow-permissions.ts");
+    console.log(JSON.stringify(await workflowPermissions(args)));
+    return 0;
+  }
   const { workflowRead } = await import("./workflow-commands.ts");
   console.log(JSON.stringify(await workflowRead(command, args)));
   return 0;
@@ -268,9 +300,14 @@ async function continueCommand(args: string[], help: string) {
     return 0;
   }
   try {
-    if (args.length !== 1) throw Error("Supply one workflow run ID.");
+    const { values, positionals } = parseArgs({
+      args,
+      allowPositionals: true,
+      options: callerOptions,
+    });
+    if (positionals.length !== 1) throw Error("Supply one workflow run ID.");
     const { continueWorkflow } = await import("./workflow-store.ts");
-    const outcome = await continueWorkflow(args[0]);
+    const outcome = await continueWorkflow(positionals[0], values);
     console.log(JSON.stringify(outcome));
     return runExit(outcome.status);
   } catch (error) {

@@ -35,7 +35,22 @@ for await (const line of createInterface({ input: process.stdin })) {
       join(dir, "decisions"),
       `${JSON.stringify(JSON.parse(line).result)}\n`,
     );
-    send({ id: pending, result: { stopReason: "end_turn" } });
+    const approved = JSON.parse(line).result?.outcome?.optionId === "edit";
+    if (approved)
+      send({
+        method: "session/update",
+        params: {
+          sessionId: native,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "fixture approved" },
+          },
+        },
+      });
+    send({
+      id: pending,
+      result: { stopReason: approved ? "end_turn" : "cancelled" },
+    });
   }
   if (method === "initialize")
     send({
@@ -122,16 +137,26 @@ for await (const line of createInterface({ input: process.stdin })) {
       send({ id, result: { stopReason: "max_tokens" } });
       continue;
     }
-    if (prompt === "request permission") {
+    if (
+      prompt === "request permission" ||
+      (prompt.startsWith("Finish") &&
+        history[0] === "unfinished element permission")
+    ) {
       pending = id;
       send({
         id: "permission",
         method: "session/request_permission",
         params: {
           sessionId: native,
-          toolCall: { toolCallId: "edit", kind: "edit", title: "Edit fixture" },
+          toolCall: {
+            toolCallId: "edit",
+            kind: "edit",
+            title: "Edit fixture",
+            locations: [{ path: join(dir, "example.txt") }],
+          },
           options: [
             { optionId: "edit", kind: "allow_once", name: "Allow edit" },
+            { optionId: "reject", kind: "reject_once", name: "Reject edit" },
           ],
         },
       });

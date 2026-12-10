@@ -87,14 +87,18 @@ export async function publishTerminal(
   });
 }
 // A reader repairs the projection only under the same lock as the epoch writer.
-export async function recoverResult(id: string) {
-  return lockedRun(id, async () => {
-    const manifest = await readManifest(id);
-    const {
-      history: { events },
-    } = checkedHistory(manifest);
-    return recoverLockedResult(manifest, events);
-  });
+export async function recoverResult(id: string, timeout = 0) {
+  return lockedRun(
+    id,
+    async () => {
+      const manifest = await readManifest(id);
+      const {
+        history: { events },
+      } = checkedHistory(manifest);
+      return recoverLockedResult(manifest, events);
+    },
+    timeout,
+  );
 }
 export async function recoverLockedResult(
   manifest: Manifest,

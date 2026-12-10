@@ -38,12 +38,18 @@ type Scope = {
   conversations: Map<string, Conversation>;
   loopDepth: number;
   dynamicDepth: number;
-  edits: boolean;
+  grants: boolean;
 };
 function bindings(...sources: Values[]): Values {
   return Object.assign(Object.create(null), ...sources);
 }
 type Options = {
+  callerPermissions?: boolean;
+  registered?: (receipt: {
+    runId: string;
+    status: "running";
+    journal: string;
+  }) => void;
   replay?: WorkflowReplay;
   cwd: string;
   edits: boolean;
@@ -225,18 +231,18 @@ class Run {
   async subworkflow(s: Fields, scope: Scope, path: string): Promise<Json> {
     if (scope.dynamicDepth >= 2) this.lifecycle.limit("dynamicDepth", path);
     const raw = await this.evaluate(s.workflow, "workflow", scope);
-    const edits = scope.edits && s.readOnly === false;
+    const grants = scope.grants && s.readOnly === false;
     const child = await validateSubworkflow(
       raw,
       this.program,
       new Set([...Object.keys(scope.values), ...scope.skipped]),
       scope.loopDepth,
       this.options.cwd,
-      { writes: edits, worktree: this.options.worktree },
+      { writes: grants, worktree: this.options.worktree },
     );
     const inner: Scope = {
       ...scope,
-      edits,
+      grants,
       values: bindings(scope.values),
       skipped: new Set(scope.skipped),
       conversations: this.options.replay?.namespace(`${path}/`) ?? new Map(),
@@ -450,7 +456,7 @@ class Run {
       return value;
     }
     const effective =
-      scope.dynamicDepth && !scope.edits ? { ...s, readOnly: true } : s;
+      scope.dynamicDepth && !scope.grants ? { ...s, readOnly: true } : s;
     return this.converse(
       id,
       effective,
@@ -649,6 +655,7 @@ class Run {
         this.lifecycle,
         signal,
         evidence,
+        (requestId) => this.event("permission_pending", path, { requestId }),
       );
       if (!recorded)
         evidence({ status: "completed", promptDelivered: null, ...result });
@@ -699,9 +706,13 @@ class Run {
       model: s.model as string | undefined,
       effort: s.effort as string | undefined,
       prompt,
+      callerPermissions: this.options.callerPermissions && s.readOnly !== true,
       edits: this.options.edits && s.readOnly !== true,
     };
   }
+}
+function rootGrants(options: Options) {
+  return options.edits || !!options.callerPermissions;
 }
 export async function runWorkflow(program: Program, options: Options) {
   const run = new Run(program, options);
@@ -711,7 +722,7 @@ export async function runWorkflow(program: Program, options: Options) {
     if (!Number.isSafeInteger(run.depth) || run.depth < 1 || run.depth > 2)
       run.lifecycle.limit("dynamicDepth", "");
     const scope = {
-      edits: options.edits,
+      grants: rootGrants(options),
       loopDepth: 0,
       dynamicDepth: 0,
       conversations:

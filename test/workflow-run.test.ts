@@ -228,7 +228,12 @@ test("stubs exercise spread, exhausted rounds and skipped conversations without 
   ).toContain("no conversation");
 });
 
-function startCli(args: string[], source: string, depth?: string) {
+function startCli(
+  args: string[],
+  source: string,
+  depth?: string,
+  caller: string | null = "fixture-caller",
+) {
   return Bun.spawn(
     [
       node,
@@ -242,7 +247,8 @@ function startCli(args: string[], source: string, depth?: string) {
       env: {
         ...process.env,
         ...noCaller,
-        CODEX_THREAD_ID: "fixture-caller",
+        CODEX_THREAD_ID: caller ?? undefined,
+        TAUBE_DISPATCHER: "codex:fixture-caller",
         TAUBE_WORKFLOW_DEPTH: depth,
         HOME: cwd,
         LOSOFT_TAUBE_HOME: cwd,
@@ -1982,5 +1988,313 @@ test("legacy stub reply keys remain ordinary and envelope errors identify invali
     const invalid = await invoke(stub);
     expect(invalid.code).toBe(2);
     expect(invalid.result.runId).toBeNull();
+  }
+});
+
+function workflowClient(
+  args: string[],
+  caller: string | null = "fixture-caller",
+  dispatcher = "codex:fixture-caller",
+) {
+  return Bun.spawn([node, resolve(import.meta.dir, "../src/cli.ts"), ...args], {
+    cwd,
+    env: {
+      ...process.env,
+      ...noCaller,
+      CODEX_THREAD_ID: caller ?? undefined,
+      TAUBE_DISPATCHER: dispatcher,
+      HOME: cwd,
+      LOSOFT_TAUBE_HOME: cwd,
+      TAUBE_OFFLINE: "1",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+}
+async function clientResult(
+  proc: Pick<ReturnType<typeof workflowClient>, "stdout" | "stderr" | "exited">,
+) {
+  const [out, err, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { code, err, doc: out ? JSON.parse(out) : undefined };
+}
+async function detachedPeer(steps: object, timeout = 30) {
+  await installPeer();
+  await writeFile(join(cwd, "capture.cjs"), "");
+  const source = JSON.stringify({
+    version: 1,
+    limits: { runTimeout: timeout },
+    steps,
+  });
+  const { code, result } = await cli(
+    ["-", "--detach", "--permission-mode", "caller"],
+    source,
+  );
+  expect(code, JSON.stringify(result)).toBe(0);
+  expect(result).toEqual({
+    runId: expect.stringMatching(/^wf-/),
+    status: "running",
+    journal: join(cwd, "workflows", result.runId),
+  });
+  const manifest = await Bun.file(join(result.journal, "run.json")).json();
+  expect(manifest.caller).toEqual({
+    host: "codex",
+    conversationId: "fixture-caller",
+    source: "detected",
+  });
+  return result.runId as string;
+}
+const askingStep = { agent: "claude", prompt: "request permission" };
+async function requestsFor(id: string) {
+  const result = await clientResult(
+    workflowClient(["workflow", "permissions", id, "--wait"]),
+  );
+  expect(result.code, JSON.stringify(result.doc) + result.err).toBe(0);
+  return result;
+}
+function answerArgs(
+  id: string,
+  request: { sessionId: string; requestId: string },
+  option = "edit",
+) {
+  return [
+    "sessions",
+    "permission",
+    request.sessionId,
+    request.requestId,
+    "--dispatcher",
+    id,
+    "--option",
+    option,
+  ];
+}
+
+test("detached owner survives parent exit and authorizes live requests across steps", async () => {
+  const id = await detachedPeer({
+    fan: {
+      ...askingStep,
+      spread: '["one","two"]',
+      worktree: "shared",
+      maxItems: 2,
+    },
+  });
+  let requests = (await requestsFor(id)).doc.requests;
+  for (let i = 0; requests.length !== 2 && i < 15; i++) {
+    await Bun.sleep(50);
+    requests = (await requestsFor(id)).doc.requests;
+  }
+  expect(requests.map((r: { step: string }) => r.step).sort()).toEqual([
+    "fan[0]",
+    "fan[1]",
+  ]);
+  expect(
+    new Set(requests.map((r: { sessionId: string }) => r.sessionId)).size,
+  ).toBe(2);
+  const watch = await localCommand(
+    "workflow",
+    "watch",
+    "--id",
+    id,
+    "--once",
+    "--all",
+  );
+  const pending = watch.filter(
+    (line) => line.event?.type === "permission_pending",
+  );
+  expect(pending.map((p) => p.event.data)).toEqual(
+    expect.arrayContaining(
+      requests.map((r: { requestId: string }) => ({ requestId: r.requestId })),
+    ),
+  );
+  for (const request of requests) {
+    expect(request.options).toContainEqual({
+      optionId: "edit",
+      kind: "allow_once",
+    });
+    expect(
+      (await clientResult(workflowClient(answerArgs(id, request), "other")))
+        .code,
+    ).not.toBe(0);
+    const wrong = answerArgs("other", request);
+    expect((await clientResult(workflowClient(wrong))).code).not.toBe(0);
+  }
+  const listing = ["workflow", "permissions", id];
+  expect((await clientResult(workflowClient(listing, "other"))).code).not.toBe(
+    0,
+  );
+  expect(
+    (await clientResult(workflowClient(listing, "fixture-caller", "other")))
+      .code,
+  ).not.toBe(0);
+  for (const request of requests)
+    expect(
+      (await clientResult(workflowClient(answerArgs(id, request)))).code,
+    ).toBe(0);
+  const result = await clientResult(workflowClient(["workflow", "wait", id]));
+  expect(result.code, JSON.stringify(result.doc)).toBe(0);
+  expect(result.doc).toEqual(
+    (await Bun.file(join(cwd, "workflows", id, "result-1.json")).json()).result,
+  );
+  expect(result.doc.output.fan.ok).toHaveLength(2);
+});
+
+test.each(["reject", "stop", "expire"])(
+  "detached pending request handles %s",
+  async (action) => {
+    const id = await detachedPeer({ ask: askingStep }, 85);
+    const [request] = (await requestsFor(id)).doc.requests;
+    expect(request.step).toBe("ask");
+    if (action === "stop")
+      expect(
+        (await clientResult(workflowClient(["workflow", "stop", id]))).doc,
+      ).toEqual({ stopping: true });
+    if (action === "reject")
+      expect(
+        (await clientResult(workflowClient(answerArgs(id, request, "reject"))))
+          .code,
+      ).toBe(0);
+    const result = await clientResult(workflowClient(["workflow", "wait", id]));
+    expect(result.code).toBe(action === "stop" ? 130 : 1);
+    expect(
+      (await clientResult(workflowClient(answerArgs(id, request)))).code,
+    ).not.toBe(0);
+    if (action !== "stop") {
+      const [journal] = await localCommand("workflow", "journal", id);
+      expect(
+        journal.events.find(
+          (e: { type: string }) => e.type === "dispatch_finished",
+        ).data.failure.code,
+      ).toBe(
+        action === "reject" ? "permission_rejected" : "permission_required",
+      );
+    }
+  },
+  95000,
+);
+
+test("wait during a real continuation returns only the new epoch foreground result", async () => {
+  const id = await detachedPeer({
+    ask: { ...askingStep, prompt: "unfinished element permission" },
+  });
+  expect(
+    (await clientResult(workflowClient(["workflow", "wait", id]))).doc.status,
+  ).toBe("failed");
+  const continued = clientResult(workflowClient(["workflow", "continue", id]));
+  const manifest = Bun.file(join(cwd, "workflows", id, "run.json"));
+  for (let i = 0; i < 100 && (await manifest.json()).epoch === 1; i++)
+    await Bun.sleep(50);
+  expect((await manifest.json()).epoch).toBe(2);
+  const wait = workflowClient(["workflow", "wait", id]);
+  const [request] = (await requestsFor(id)).doc.requests;
+  expect(
+    await Promise.race([wait.exited, Bun.sleep(250).then(() => "waiting")]),
+  ).toBe("waiting");
+  expect(
+    (await clientResult(workflowClient(answerArgs(id, request)))).code,
+  ).toBe(0);
+  const foreground = await continued;
+  expect(foreground.code, JSON.stringify(foreground.doc)).toBe(0);
+  expect((await clientResult(wait)).doc).toEqual(foreground.doc);
+});
+
+test("foreground caller mode and a failed detached registration produce no running receipt", async () => {
+  await writeFile(join(cwd, "capture.cjs"), "");
+  const source = JSON.stringify({
+    version: 1,
+    steps: { value: { transform: "1" } },
+  });
+  const foreground = await cli(["-", "--permission-mode", "caller"], source);
+  expect(foreground.code).toBe(2);
+  expect(foreground.result.problems[0].message).toContain("--detach");
+  await writeFile(join(cwd, "workflows"), "fixture registration obstruction");
+  const worker = await clientResult(startCli(["-", "--detach"], source));
+  expect(worker.code).toBe(1);
+  expect(worker.doc.status).toBe("failed");
+  expect(worker.doc.error).toMatch(/EEXIST|ENOTDIR/);
+});
+
+test("provided caller provenance reaches a nested granted step while read-only ancestors narrow it", async () => {
+  await installPeer();
+  await writeFile(join(cwd, "capture.cjs"), "");
+  const identity = [
+    "--caller-harness",
+    "fixture-host",
+    "--caller-session-id",
+    "fixture-id",
+  ];
+  const child = JSON.stringify({ steps: { ask: askingStep } });
+  const steps = {
+    declared: { ...askingStep, when: "false" },
+    permitted: { workflow: child, readOnly: false },
+    restricted: {
+      workflow: JSON.stringify({
+        steps: { deeper: { workflow: child, readOnly: false } },
+      }),
+    },
+  };
+  const detached = await clientResult(
+    startCli(
+      ["-", "--detach", "--permission-mode", "caller", ...identity],
+      JSON.stringify({ version: 1, steps, limits: { runTimeout: 30 } }),
+      undefined,
+      null,
+    ),
+  );
+  const id = detached.doc.runId;
+  expect(detached.code, JSON.stringify(detached.doc)).toBe(0);
+  const listed = await clientResult(
+    workflowClient(
+      ["workflow", "permissions", id, "--wait", ...identity],
+      null,
+    ),
+  );
+  const [request] = listed.doc.requests;
+  expect(request.step).toBe("permitted/ask");
+  expect(
+    (
+      await clientResult(
+        workflowClient([...answerArgs(id, request), ...identity], null),
+      )
+    ).code,
+  ).toBe(0);
+  expect(
+    (await clientResult(workflowClient(["workflow", "wait", id]))).code,
+  ).toBe(1);
+  const [snapshot] = await localCommand(
+    "sessions",
+    "list",
+    "--output",
+    "json",
+    "--dispatcher",
+    id,
+  );
+  for (const session of snapshot.sessions) {
+    expect(session.caller).toEqual({
+      host: "fixture-host",
+      conversationId: "fixture-id",
+      source: "provided",
+    });
+    expect(session.permissionMode).toBe(
+      session.workflow.step === "permitted/ask" ? "caller" : "deny",
+    );
+    expect(session.dispatcher).toBe(id);
+  }
+  expect(snapshot.sessions).toHaveLength(2);
+});
+
+test("permission listing returns an empty list after its 15-second wait on an active run", async () => {
+  const id = await detachedPeer({ held: { agent: "claude", prompt: "hold" } });
+  try {
+    const start = performance.now();
+    const listing = await requestsFor(id);
+    expect(listing.doc).toEqual({ requests: [] });
+    expect(performance.now() - start).toBeGreaterThanOrEqual(14800);
+    expect(performance.now() - start).toBeLessThan(20000);
+  } finally {
+    await clientResult(workflowClient(["workflow", "stop", id]));
+    await clientResult(workflowClient(["workflow", "wait", id]));
   }
 });
