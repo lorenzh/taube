@@ -2,7 +2,7 @@
 
 This overview maps the files of `src/` to their concerns, follows the main flows through them and names the constraints a change must keep. `test/architecture.test.ts` fails when a file of `src/` is missing here.
 
-`src/` is one flat directory. `bun run build` bundles the two CLI binaries, the contract and test-ACP exports, and the workflow evaluator and its sibling worker into `dist/`.
+New modules go into folders of `src/` (see [Code structure](code-structure.md)); older modules still sit directly in `src/` and move into folders step by step. `bun run build` bundles the two CLI binaries, the contract and test-ACP exports, and the workflow evaluator and its sibling worker into `dist/`.
 
 ## Processes
 
@@ -16,6 +16,12 @@ A dispatch involves up to four kinds of process.
 No daemon exists. All shared state is in the [Taube home](#taube-home).
 
 ## Modules by concern
+
+### Shared building blocks
+
+| File | Owns |
+| --- | --- |
+| `shared/errors.ts` | `errorMessage`, the message of a caught value. |
 
 ### Command line
 

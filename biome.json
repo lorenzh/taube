@@ -12,16 +12,582 @@
       "*.json"
     ]
   },
-  "formatter": { "enabled": true, "indentStyle": "space" },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space"
+  },
   "linter": {
     "enabled": true,
     "rules": {
       "complexity": {
         "noExcessiveCognitiveComplexity": {
           "level": "error",
-          "options": { "maxAllowedComplexity": 15 }
+          "options": {
+            "maxAllowedComplexity": 15
+          }
         }
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["src/**"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noExcessiveLinesPerFunction": {
+              "level": "error",
+              "options": {
+                "maxLines": 80,
+                "skipBlankLines": true
+              }
+            },
+            "useMaxParams": {
+              "level": "error",
+              "options": {
+                "max": 4
+              }
+            }
+          },
+          "style": {
+            "noExcessiveLinesPerFile": {
+              "level": "error",
+              "options": {
+                "maxLines": 500,
+                "skipBlankLines": true
+              }
+            },
+            "noNestedTernary": "error",
+            "noParameterAssign": "error"
+          },
+          "suspicious": {
+            "noImportCycles": "error",
+            "noConsole": "error"
+          },
+          "performance": {
+            "noBarrelFile": "error"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/cli.ts",
+        "src/taube-test-acp.ts",
+        "src/*-cli.ts",
+        "src/commands/**"
+      ],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noConsole": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/shared/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../**",
+                      "!../*.ts",
+                      "../cli.ts",
+                      "../test-acp.ts",
+                      "../taube-test-acp.ts",
+                      "../workflow-worker.ts",
+                      "../workflow-evaluator.ts"
+                    ],
+                    "message": "src/shared/ imports only from no other folder, its own folder and the files directly in src/ (docs/development/code-structure.md)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/config/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../**",
+                      "!../shared/**",
+                      "!../*.ts",
+                      "../cli.ts",
+                      "../test-acp.ts",
+                      "../taube-test-acp.ts",
+                      "../workflow-worker.ts",
+                      "../workflow-evaluator.ts"
+                    ],
+                    "message": "src/config/ imports only from src/shared/, its own folder and the files directly in src/ (docs/development/code-structure.md)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/targets/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../**",
+                      "!../shared/**",
+                      "!../config/**",
+                      "!../*.ts",
+                      "../cli.ts",
+                      "../test-acp.ts",
+                      "../taube-test-acp.ts",
+                      "../workflow-worker.ts",
+                      "../workflow-evaluator.ts"
+                    ],
+                    "message": "src/targets/ imports only from src/shared/, src/config/, its own folder and the files directly in src/ (docs/development/code-structure.md)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/worktrees/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../**",
+                      "!../shared/**",
+                      "!../config/**",
+                      "!../*.ts",
+                      "../cli.ts",
+                      "../test-acp.ts",
+                      "../taube-test-acp.ts",
+                      "../workflow-worker.ts",
+                      "../workflow-evaluator.ts"
+                    ],
+                    "message": "src/worktrees/ imports only from src/shared/, src/config/, its own folder and the files directly in src/ (docs/development/code-structure.md)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/sessions/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../**",
+                      "!../shared/**",
+                      "!../config/**",
+                      "!../targets/**",
+                      "!../worktrees/**",
+                      "!../*.ts",
+                      "../cli.ts",
+                      "../test-acp.ts",
+                      "../taube-test-acp.ts",
+                      "../workflow-worker.ts",
+                      "../workflow-evaluator.ts"
+                    ],
+                    "message": "src/sessions/ imports only from src/shared/, src/config/, src/targets/, src/worktrees/, its own folder and the files directly in src/ (docs/development/code-structure.md)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/dispatch/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../**",
+                      "!../shared/**",
+                      "!../config/**",
+                      "!../targets/**",
+                      "!../worktrees/**",
+                      "!../sessions/**",
+                      "!../*.ts",
+                      "../cli.ts",
+                      "../test-acp.ts",
+                      "../taube-test-acp.ts",
+                      "../workflow-worker.ts",
+                      "../workflow-evaluator.ts"
+                    ],
+                    "message": "src/dispatch/ imports only from src/shared/, src/config/, src/targets/, src/worktrees/, src/sessions/, its own folder and the files directly in src/ (docs/development/code-structure.md)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/remote/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../**",
+                      "!../shared/**",
+                      "!../config/**",
+                      "!../targets/**",
+                      "!../worktrees/**",
+                      "!../sessions/**",
+                      "!../dispatch/**",
+                      "!../*.ts",
+                      "../cli.ts",
+                      "../test-acp.ts",
+                      "../taube-test-acp.ts",
+                      "../workflow-worker.ts",
+                      "../workflow-evaluator.ts"
+                    ],
+                    "message": "src/remote/ imports only from src/shared/, src/config/, src/targets/, src/worktrees/, src/sessions/, src/dispatch/, its own folder and the files directly in src/ (docs/development/code-structure.md)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/workflow/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../**",
+                      "!../shared/**",
+                      "!../config/**",
+                      "!../targets/**",
+                      "!../sessions/**",
+                      "!../dispatch/**",
+                      "!../*.ts",
+                      "../cli.ts",
+                      "../test-acp.ts",
+                      "../taube-test-acp.ts",
+                      "../workflow-worker.ts",
+                      "../workflow-evaluator.ts"
+                    ],
+                    "message": "src/workflow/ imports only from src/shared/, src/config/, src/targets/, src/sessions/, src/dispatch/, its own folder and the files directly in src/ (docs/development/code-structure.md)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/commands/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../**",
+                      "!../shared/**",
+                      "!../config/**",
+                      "!../targets/**",
+                      "!../worktrees/**",
+                      "!../sessions/**",
+                      "!../dispatch/**",
+                      "!../remote/**",
+                      "!../workflow/**",
+                      "!../*.ts",
+                      "../cli.ts",
+                      "../test-acp.ts",
+                      "../taube-test-acp.ts",
+                      "../workflow-worker.ts",
+                      "../workflow-evaluator.ts"
+                    ],
+                    "message": "src/commands/ imports only from src/shared/, src/config/, src/targets/, src/worktrees/, src/sessions/, src/dispatch/, src/remote/, src/workflow/, its own folder and the files directly in src/ (docs/development/code-structure.md)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/auth-check.ts",
+        "src/direct-acp.ts",
+        "src/direct-session.ts",
+        "src/session-channel.ts",
+        "src/sessions.ts",
+        "src/turn-journal.ts"
+      ],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noExcessiveLinesPerFunction": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/caller-permissions.ts",
+        "src/config-cli.ts",
+        "src/detach.ts",
+        "src/direct-acp.ts",
+        "src/direct-session.ts",
+        "src/early-buffer.ts",
+        "src/install.ts",
+        "src/interrupt.ts",
+        "src/path-adapter.ts",
+        "src/permission.ts",
+        "src/placement.ts",
+        "src/remote-cli.ts",
+        "src/session-cli.ts",
+        "src/session-lease.ts",
+        "src/session-watch.ts",
+        "src/sessions.ts",
+        "src/ssh.ts",
+        "src/test-acp.ts",
+        "src/workflow-dispatch.ts",
+        "src/workflow-replay.ts",
+        "src/workflow-run.ts",
+        "src/workflow-stubs.ts",
+        "src/workflow-validate.ts",
+        "src/worktree-prune.ts",
+        "src/worktree.ts"
+      ],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "useMaxParams": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/registry-snapshot.ts"],
+      "linter": {
+        "rules": {
+          "performance": {
+            "noBarrelFile": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/caller-permissions.ts",
+        "src/cli.ts",
+        "src/direct-acp.ts",
+        "src/direct-session.ts",
+        "src/install.ts",
+        "src/registry-overlay.ts",
+        "src/session-channel.ts",
+        "src/session-cli.ts",
+        "src/sessions-prune.ts",
+        "src/sessions.ts",
+        "src/targets.ts",
+        "src/turn-history.ts",
+        "src/workflow-replay.ts",
+        "src/workflow-run.ts",
+        "src/workflow-validate.ts",
+        "src/worktree.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noExcessiveLinesPerFile": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/caller-permissions.ts",
+        "src/cli.ts",
+        "src/direct-acp.ts",
+        "src/installed-target.ts",
+        "src/placement.ts",
+        "src/registry-overlay.ts",
+        "src/registry.ts",
+        "src/remote-cli.ts",
+        "src/session-channel.ts",
+        "src/session-cli.ts",
+        "src/workflow-public-event.ts",
+        "src/worktree.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noNestedTernary": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/caller-permissions.ts",
+        "src/installed-target.ts",
+        "src/session-cli.ts",
+        "src/turn-journal.ts",
+        "src/workflow-replay.ts",
+        "src/workflow-run.ts",
+        "src/workflow-schema.ts",
+        "src/workflow-stubs.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noParameterAssign": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/adapter-update.ts",
+        "src/direct-acp.ts",
+        "src/install.ts",
+        "src/result-file.ts",
+        "src/sessions-prune.ts",
+        "src/sessions.ts",
+        "src/ssh.ts",
+        "src/workflow-detach.ts",
+        "src/workflow-prune.ts",
+        "src/workflow-store.ts"
+      ],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noConsole": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/adapter-update.ts",
+        "src/adapter.ts",
+        "src/install.ts",
+        "src/installed-target.ts",
+        "src/model-discovery.ts",
+        "src/npm-bins.ts",
+        "src/path-adapter.ts",
+        "src/registry-overlay.ts",
+        "src/registry.ts",
+        "src/session-cli.ts",
+        "src/sessions-prune.ts",
+        "src/sessions.ts",
+        "src/targets.ts",
+        "src/turn-history.ts",
+        "src/workflow-commands.ts",
+        "src/workflow-prune.ts"
+      ],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noImportCycles": "off"
+          }
+        }
+      }
+    }
+  ],
+  "plugins": [
+    {
+      "path": "./biome-plugins/no-terminal-write.grit",
+      "includes": [
+        "src/**",
+        "!src/cli.ts",
+        "!src/taube-test-acp.ts",
+        "!src/*-cli.ts",
+        "!src/commands/**",
+        "!src/acp-process.ts",
+        "!src/detach.ts",
+        "!src/direct-acp.ts",
+        "!src/remote-results.ts",
+        "!src/ssh.ts",
+        "!src/workflow-detach.ts",
+        "!src/workflow-watch.ts"
+      ]
+    },
+    {
+      "path": "./biome-plugins/no-inline-error-message.grit",
+      "includes": [
+        "src/**",
+        "!src/shared/**",
+        "!src/adapter-update.ts",
+        "!src/adapter.ts",
+        "!src/cli.ts",
+        "!src/detach.ts",
+        "!src/direct-acp.ts",
+        "!src/installed-target.ts",
+        "!src/result-file.ts",
+        "!src/session-cli.ts",
+        "!src/sessions-prune.ts",
+        "!src/sessions.ts",
+        "!src/taube-test-acp.ts",
+        "!src/workflow-cli.ts",
+        "!src/workflow-run.ts"
+      ]
+    }
+  ]
 }
