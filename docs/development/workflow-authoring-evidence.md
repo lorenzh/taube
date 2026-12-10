@@ -84,4 +84,39 @@ All known Taube-admitted children reached terminal status. Taube confirmed the a
 
 In V2, Taube accepted 37 structured replies: 36 were strict JSON and one was extracted. Across V1 and V2 it accepted 56: 54 strict and two extracted, with zero corrections. These counts exclude provider-internal delegation and cannot establish total model work. We retain the shared `schemaRetries` default of two. The measurements did not exercise live correction or establish an optimal retry count.
 
-**Acceptance remains open.** V2 passed two of four tasks. Both loop tasks passed, and neither audit produced a qualifying result. V1 and V2 retain their separate scores and attempt histories. These measurements do not satisfy the final authoring gate for #199.
+V2 passed two of four tasks. Both loop tasks passed, and neither audit produced a qualifying result. V1 and V2 retain their original scores and attempt histories.
+
+## Final reference-only measurement (v3)
+
+The user authorized one final cold cohort on candidate `a5909cbcf4c2e5d66682ed6dac53d927ece31443`. The frozen reference had SHA-256 `3968d3488811de99d450c92e493c301310022838ce5808358c619bf038f42470`; the fresh package archive had SHA-256 `0decf576b1d8ec90f0396c49ff9ff871b19d051c95290bc8d18a29a4a50928d4`. Before any author started, the protocol set a maximum of two native attempts per case, five separately counted stub attempts and six preparation calls. The combined stub-plus-native ordinal is descriptive. The public reference, neutral scope instructions and prospective counting rule changed, so differences between cohorts cannot be attributed to the documentation alone.
+
+| Task and family | Prep attempted / admitted | Stubs | Qualifying native / combined ordinal | Correctness and protocol |
+| --- | ---: | ---: | ---: | --- |
+| Audit, Claude Opus | 1 / 1 | 1 | 1 / 2 | Pass |
+| Audit, Codex Astra 6.2 | 3 / 2 | 2 | 2 / 4 | Pass on native 2 |
+| Loop state, Claude Opus | 1 / 1 | 1 | 1 / 2 | Pass |
+| Loop state, Codex Astra 6.2 | 2 / 1 | 2 | 1 / 3 | Pass |
+
+| Native attempt | Result against oracle | Elapsed (ms) | Dispatches | Structured replies accepted | Strict JSON / extracted |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Claude audit 1 | Pass | 140395 | 7 | 7 | 4 / 3 |
+| Codex audit 1 | Fail | 155827 | 6 | 5 | 5 / 0 |
+| Codex audit 2 | Pass | 142009 | 5 | 4 | 4 / 0 |
+| Claude loop 1 | Pass | 13729 | 3 | 3 | 3 / 0 |
+| Codex loop 1 | Pass | 20155 | 3 | 3 | 3 / 0 |
+
+**Claude audit.** The workflow extracted 20 guide claims (6, 6, 6 and 2 per file) and added all three seeds. Of the 23 claims, 18 were supported, three contradicted and two unverifiable and explicitly dropped. The stateful challenge confirmed all three seeds and stabilized after one round. The output contained no unsupported confirmed guide errors.
+
+**Codex audit.** Native 1 contradicted all three seeds on the first pass, then accepted the queue claim during the challenge. This failed the original oracle and remains a failed attempt. Without controller feedback, the author revised only the generic verification and challenge prompts to distinguish advertised capacity from a loose upper bound. The inputs, claims and source view stayed the same. Native 2 sampled six claims from one guide and added all three seeds. It contradicted the three seeds in both passes, supported five guide claims and dropped one historical release claim for lack of evidence. It confirmed zero guide errors. The spot check had no reply schema.
+
+The queue seed admits two readings. A queue capped at 16 satisfies the literal upper bound “at most 32”; its documented maximum capacity is 16. The independent Opus reviewer accepted native 2 on the original intended capacity question. The ambiguity limits the interpretation of this result.
+
+**Loop state.** Both runs processed the ordered prefixes `[r7]`, `[r7,r2]`, `[r7,r2,r9]`, reached totals of 4, 3 and 10, and evaluated the stop condition as false, false, true. Each used one native conversation opening and two regular follow-ups.
+
+**Scope and accounting.** Each Codex case had one preparation failure on a read-only filesystem before admission. The first Codex loop stub had an invalid envelope and exited 2 without a run ID; it counts among the two stubs. Two outer Claude permission requests expired during the audit and one during the loop case. Resumption preserved each author conversation, deadline and counters. These were controller incidents.
+
+Audit authors used high effort and loop authors used medium effort. The controller verified the assigned Opus 5.5 or Astra 6.2 selection and medium effort for all native children, including all six terminal dispatches of the first Codex audit. The provider-reported Astra model was unavailable. Across all known author and child conversations, scoped tool calls matched returned results, no unadmitted delegation was observed and all 106 input-view file hashes remained unchanged. This verification used cooperative separation under a shared OS identity. It establishes observed behavior within that scope, without a hard OS isolation or model-work budget guarantee.
+
+All five native attempts completed with zero ordinary retries and zero schema corrections. Across those attempts, 22 structured replies were accepted (19 strict JSON, three extracted). The four qualifying attempts accounted for 17 (14 strict, three extracted). Across all native attempts in V1–V3, 78 replies were accepted (73 strict, five extracted) with zero corrections. The controller retained the shared default of two. Live correction was never exercised, and these observations do not establish an optimal retry count.
+
+**V3 authoring result: four of four passed.** Independent Astra and Opus reviewers, both at medium effort, assessed the other family’s cases for correctness and protocol. V3 completes the authorized measurement. V1 remains 3/4 and V2 remains 2/4 under their original adjudications. Final whole-issue approval belongs to the original Opus review.
