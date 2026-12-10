@@ -131,3 +131,81 @@ test("named run and validate share the invocation project even with a different 
     await rm(dir, { recursive: true, force: true });
   }
 }, 30000);
+
+test("bundled workflows execute review rounds and verify spread elements with stubs", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "workflow-examples-"));
+  try {
+    const cli = await packed(dir);
+    const adapter = join(dir, "adapters", "claude-acp");
+    await mkdir(adapter, { recursive: true });
+    await writeFile(
+      join(adapter, "active.json"),
+      JSON.stringify({
+        manifest: {
+          id: "claude-acp",
+          name: "Claude",
+          version: "1.0.0",
+          description: "fixture",
+          distribution: {
+            npx: { package: "@agentclientprotocol/claude-agent-acp@1.0.0" },
+          },
+        },
+        installation: {
+          version: "1.0.0",
+          command: process.execPath,
+          args: [],
+          env: {},
+        },
+      }),
+    );
+    const examples = resolve(
+      import.meta.dir,
+      "../plugins/taube/skills/taube-docs/references/examples",
+    );
+    const cases = [
+      {
+        file: "review-fix.json",
+        flags: ["--accept-edits"],
+        replies: {
+          byStep: { review: { ready: false, instruction: "repair link" } },
+          byPath: { "rounds#2.review": { ready: true, instruction: "" } },
+        },
+        output: {
+          count: 2,
+          done: true,
+          last: { review: { ready: true, instruction: "" } },
+        },
+      },
+      {
+        file: "verify-sections.json",
+        flags: [],
+        replies: {
+          byStep: { verify: { accurate: true } },
+          byPath: { "verify[1]": { accurate: false } },
+        },
+        output: [
+          { section: "Installation", accurate: true },
+          { section: "Usage", accurate: false },
+        ],
+      },
+    ];
+    for (const example of cases) {
+      const file = join(examples, example.file);
+      const args = [file, "--cwd", dir, ...example.flags];
+      const checked = cli(dir, ["validate", ...args]);
+      expect(checked.value.problems).toEqual([]);
+      const stub = join(dir, "replies.json");
+      await writeFile(
+        stub,
+        JSON.stringify({ $stubVersion: 1, ...example.replies }),
+      );
+      const run = cli(dir, ["run", ...args, "--stub", stub]);
+      expect(run.value.error).toBeNull();
+      expect(run.code).toBe(0);
+      expect(run.value.totals.dispatches).toBe(0);
+      expect(run.value.output).toEqual(example.output);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 30000);

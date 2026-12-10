@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "steps": {
+    "rounds": {
+      "repeat": { "max": 3, "until": "$review.ready" },
+      "steps": {
+        "review": {
+          "agent": "claude",
+          "continue": "review",
+          "readOnly": true,
+          "prompt": "Review the current README for broken local links. Return ready and a repair instruction.",
+          "schema": {
+            "type": "object",
+            "required": ["ready", "instruction"],
+            "properties": { "ready": { "type": "boolean" }, "instruction": { "type": "string" } }
+          }
+        },
+        "repair": {
+          "when": "$not($review.ready)",
+          "agent": "claude",
+          "prompt": "Repair this local README link: ${$review.instruction}"
+        }
+      }
+    }
+  },
+  "output": "$rounds"
+}

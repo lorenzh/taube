@@ -23,6 +23,7 @@ const skillNames = [
   "taube-collect",
   "taube-dispatch",
   "taube-docs",
+  "taube-workflow",
   ...workflows,
 ].sort();
 const marketplace = "taube@taube-plugins";
@@ -303,8 +304,16 @@ test("standalone docs contain the repository guides and resolve links offline", 
     "configuration.md",
     "remote-hosts.md",
     "test-adapter.md",
+    "workflow.md",
     "troubleshooting.md",
   ];
+  const workflowGuide = join(references, "workflow.md");
+  expect(lstatSync(join(repo, "docs/workflow.md")).isSymbolicLink()).toBe(true);
+  const author = join(plugin, "skills/taube-workflow");
+  const link = readFileSync(join(author, "SKILL.md"), "utf8").match(
+    /\[workflow reference\]\(([^)]+)\)/,
+  );
+  expect(realpathSync(resolve(author, link?.[1] ?? ""))).toBe(workflowGuide);
   const files = [index];
   for (const guide of guides) {
     const file = join(references, guide);
