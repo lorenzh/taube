@@ -80,6 +80,7 @@ function pathTarget(
 }
 
 export class WorkflowStubs {
+  readonly raw: Fields;
   private byStep: Fields;
   private byPath: Fields;
   private missing: Set<string>;
@@ -87,6 +88,7 @@ export class WorkflowStubs {
   private maxSpread: number;
 
   constructor(raw: Fields, steps: Fields, limits: Record<string, number>) {
+    this.raw = raw;
     const { byStep, byPath } = maps(raw);
     this.byStep = byStep;
     this.byPath = byPath;

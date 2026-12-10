@@ -30,6 +30,7 @@ import {
   sessionsDirectory,
   sessionWorkerIsGone,
 } from "./sessions.ts";
+import { neededByWorkflow, pruneWorkflows } from "./workflow-prune.ts";
 import { ownsWorktree, withWorktreeLock } from "./worktree.ts";
 import {
   active,
@@ -317,6 +318,7 @@ function removeJournal(id: string) {
 
 type PruneOptions = {
   olderThan?: string;
+  maxBytes?: string;
   removeWorktree?: string;
   discardCommits?: boolean;
   dispatcher: string | null;
@@ -475,6 +477,7 @@ async function selectCandidates(
     }
     if (!expired(session, run.cutoff)) continue;
     if (await keptSession(run, id, record, session)) continue;
+    if (await neededByWorkflow(session)) continue;
     candidates.set(id, name);
   }
   return candidates;
@@ -517,6 +520,7 @@ async function deleteSession(
   if (
     current?.session.id !== id ||
     (await holdsSlot(id)) ||
+    (await neededByWorkflow(current.session)) ||
     !finishedStatuses.includes(current.session.status)
   )
     return false;
@@ -568,7 +572,7 @@ async function runPrune(run: PruneRun) {
   return result;
 }
 
-export async function pruneSessions(options: PruneOptions) {
+function selectionBounds(options: PruneOptions) {
   const days =
     options.olderThan && /^([1-9]\d*)d$/.exec(options.olderThan)?.[1];
   const age = Number(days) * day;
@@ -576,13 +580,30 @@ export async function pruneSessions(options: PruneOptions) {
   if (options.discardCommits && !explicit)
     throw new Error("--discard-commits requires --remove-worktree.");
   if (
-    (!explicit || options.olderThan !== undefined) &&
+    ((!explicit && options.maxBytes === undefined) ||
+      options.olderThan !== undefined) &&
     (!days || !Number.isSafeInteger(age))
   )
     throw new Error(
       "--older-than requires a positive whole number of days, for example 30d.",
     );
-  const cutoff = Date.now() - age;
+  const maxBytes =
+    options.maxBytes === undefined ? Infinity : Number(options.maxBytes);
+  if (
+    options.maxBytes !== undefined &&
+    (explicit ||
+      !/^\d+$/.test(options.maxBytes) ||
+      !Number.isSafeInteger(maxBytes))
+  )
+    throw Error(
+      "--max-bytes requires a nonnegative byte count for workflow selection.",
+    );
+  const cutoff = days ? Date.now() - age : -Infinity;
+  return { cutoff, maxBytes, explicit, days };
+}
+
+export async function pruneSessions(options: PruneOptions) {
+  const { cutoff, maxBytes, explicit, days } = selectionBounds(options);
   const turns = join(taubeHome(), "turns");
   const result: PruneResult = {
     mode: options.apply ? "applied" : "preview",
@@ -595,7 +616,8 @@ export async function pruneSessions(options: PruneOptions) {
   const directory = storeDirectory(sessionsDirectory());
   if (!directory && explicit)
     throw new Error("No worktree for the selected session.");
-  if (!directory) return result;
+  if (!explicit) await pruneWorkflows(options, cutoff, maxBytes, result);
+  if (!directory || (!days && !explicit)) return result;
   const run = { directory, options, result, cutoff, leasesPath, turns };
   return options.apply
     ? withPruneLock(directory, () => runPrune(run))

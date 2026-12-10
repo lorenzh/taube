@@ -67,6 +67,7 @@ async function command(args: string[], success = true) {
       ...process.env,
       ...noCaller,
       CODEX_THREAD_ID: "test-thread",
+      HOME: tmp,
       TAUBE_DISPATCHER: "fixture",
       GIT_CEILING_DIRECTORIES: tmp,
     },
@@ -1068,6 +1069,7 @@ function barrierCli(args: string[], phase: string) {
         ...process.env,
         ...noCaller,
         CODEX_THREAD_ID: "fixture",
+        HOME: tmp,
         LOSOFT_TAUBE_HOME: home,
         TAUBE_TEST_TREE_PHASE: phase,
         TAUBE_OFFLINE: "1",
@@ -1319,3 +1321,108 @@ test("a resumed creator cannot register against a subdirectory redirected into a
   expect(error).toContain("cwd no longer belongs to its worktree");
   expect(await readdir(join(home, "sessions"))).toEqual(records);
 });
+
+async function terminalWorkflowTree() {
+  await writeFile(
+    join(sub, ".acpxrc.json"),
+    JSON.stringify({
+      agents: { fixture: { argv: [process.execPath, peer, "unique"] } },
+    }),
+  );
+  await git(root, "add", "sub/.acpxrc.json");
+  await git(root, "commit", "-m", "fixture adapter");
+  const file = join(tmp, "workflow.json");
+  await writeFile(
+    file,
+    JSON.stringify({ version: 1, steps: { value: { transform: "1" } } }),
+  );
+  const run = await command([
+    "workflow",
+    "run",
+    file,
+    "--cwd",
+    sub,
+    "--worktree",
+    "--stub",
+  ]);
+  return { id: run.runId as string, path: run.worktree.path as string };
+}
+
+for (const first of ["registered", "removing"]) {
+  test.skipIf(process.platform !== "linux")(
+    `workflow prune races a foreign cwd-only dispatch, first ${first}`,
+    async () => {
+      const tree = await terminalWorkflowTree();
+      const open = [
+        "dispatch",
+        "fixture",
+        "--installed-only",
+        "--dispatcher",
+        "foreign",
+        "--request-id",
+        "opening",
+        "--prompt",
+        "hold-prompt",
+        "--cwd",
+        join(tree.path, "sub"),
+        "--output",
+        "json",
+      ];
+      const prune = [
+        "sessions",
+        "prune",
+        "--dispatcher",
+        "fixture",
+        "--apply",
+        "--max-bytes",
+        "0",
+      ];
+      const admitting = first === "registered";
+      const leader = barrierCli(admitting ? open : prune, first);
+      let follower: ReturnType<typeof barrierCli> | undefined;
+      try {
+        const ready = await atBarrier(first, leader);
+        follower = barrierCli(admitting ? prune : open, "waiting");
+        await atBarrier("waiting", follower);
+        await writeFile(`${ready}.go`, "");
+        expect(await follower.exited).toBe(admitting ? 0 : 1);
+        const cleanup = admitting ? follower : leader;
+        const result = JSON.parse(await new Response(cleanup.stdout).text());
+        expect(result.deletedRunIds ?? []).toEqual(admitting ? [] : [tree.id]);
+        expect(await Bun.file(join(tree.path, ".git")).exists()).toBe(
+          admitting,
+        );
+      } finally {
+        await writeFile(join(home, `${first}.ready.go`), "");
+        if (leader.exitCode === null) leader.kill("SIGINT");
+        if (follower && follower.exitCode === null) follower.kill("SIGINT");
+        await Promise.all([leader.exited, follower?.exited]);
+      }
+    },
+  );
+}
+test.skipIf(process.platform !== "linux")(
+  "workflow prune keeps dirty then advanced checkout and its run journal",
+  async () => {
+    const tree = await terminalWorkflowTree();
+    const file = join(tree.path, "sub", "tracked");
+    await writeFile(file, "owned fixture edit");
+    const prune = [
+      "sessions",
+      "prune",
+      "--dispatcher",
+      "fixture",
+      "--apply",
+      "--max-bytes",
+      "0",
+    ];
+    expect((await command(prune)).deletedRunIds ?? []).toEqual([]);
+    await git(tree.path, "add", "sub/tracked");
+    await commit(tree.path);
+    expect((await command(prune)).deletedRunIds ?? []).toEqual([]);
+    expect(
+      await Bun.file(join(home, "workflows", tree.id, "run.json")).exists(),
+    ).toBe(true);
+    expect(await readFile(file, "utf8")).toBe("owned fixture edit");
+  },
+);

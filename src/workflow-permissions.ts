@@ -30,7 +30,7 @@ export function authorizedCaller(
   return caller;
 }
 
-async function liveRequests(
+export async function liveRequests(
   session: SessionRecord,
   runId: string,
   caller: ResolvedCaller,
