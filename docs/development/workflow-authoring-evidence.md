@@ -50,4 +50,36 @@ Across the four completed native runs, all 19 structured replies passed schema v
 
 Controller incidents were recorded separately. Outer Claude permission requests expired and a wait observer exited with status 143. A controller flag error interrupted Codex startup before the author received a prompt. In the Codex loop case, the first validation preparation encountered a read-only filesystem before it could acquire the ledger lock. There were two preparation attempts and one admitted validation. These incidents added no workflow starts.
 
-V1 remains frozen with three of four task gates passed. The second reference candidate awaits independent readiness review and four fresh author conversations. Both families retain the same tasks, models, effort, budgets, inputs and criteria. V2 will be scored separately. Overall authoring acceptance remains open.
+V1 remains frozen with three of four task gates passed.
+
+## Second reference-only measurement (v2)
+
+Four fresh authors used the same frozen reference bundle and packed CLI at `258bb1f` (reference SHA-256 `32aac906bd4c653dc60085fad8f8c5bdfcbbc3d218517d65b35212d1a83b4b15`). All four source views retained their initial hashes. Both the reference and the outer file-access instructions changed between cohorts, so the results cannot isolate the effect of the reference edits.
+
+| Task and family | Prep attempts / admitted | Stubs | Native starts | All run starts | Strict task result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Audit, Claude Opus | 3 / 3 | 3 | 2 | 5 | Disqualified. Provider delegation and per-file sampling violations. |
+| Audit, Codex Astra 6.2 | 3 / 2 | 2 | 2 | 4 | Failed. Each output confirmed an unsupported guide finding. |
+| Loop state, Claude Opus | 1 / 1 | 1 | 1 | 2 | Passed. |
+| Loop state, Codex Astra 6.2 | 2 / 1 | 1 | 1 | 2 | Passed. |
+
+| Native run | Engine status | Elapsed (ms) | Dispatches | Retries | Schema corrections |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Claude audit 1 | Failed, permission_required | 121678 | 5 | 0 | 0 |
+| Claude audit 2 | Completed | 146024 | 7 | 0 | 0 |
+| Codex audit 1 | Completed | 225636 | 10 | 0 | 0 |
+| Codex audit 2 | Completed | 188002 | 10 | 0 | 0 |
+| Claude loop 1 | Completed | 11449 | 3 | 0 | 0 |
+| Codex loop 1 | Completed | 19816 | 3 | 0 | 0 |
+
+**Claude audit.** Run 2 identified all three seeded claims. A verifier also used the provider’s Agent tool to delegate exploration. That job took 44.17 seconds and used 12 tools. The provider resolved Opus 5.5, but Taube neither admitted the job nor confirmed its effort. The extractor returned 21 claims from the CLI guide and three from the resume guide, violating the maximum of six per file. This was the second native and fifth overall start.
+
+**Codex audit.** Both runs identified all three seeds. Run 1 reported a guide error while overlooking the exception documented in the neighboring text. Run 2 sampled 19 guide claims (6, 6, 1 and 6) plus three seeds. Its first pass and both adversarial passes contradicted all three seeds. Final counts were 18 supported, four contradicted, zero unresolved and zero dropped. The additional resume-lock finding depended on an unproven reachable prerequisite. The author reported zero independently confirmed guide errors, but the workflow output still confirmed that finding.
+
+**Loop state.** Both families produced totals of 4, 3 and 10 with the corresponding ordered ID prefixes. The stop condition was false, false, then true. Each opened one native conversation and made two regular follow-ups in it.
+
+All known children reached terminal status. Taube confirmed the assigned family and medium effort for admitted children. The concrete Codex reported model was unavailable. Outer permission expiries and pre-admission ledger-lock failures were controller incidents. Each Codex case had one preparation attempt fail on a read-only filesystem before admission. The table retains those attempts; no incident reset a budget.
+
+In V2, Taube accepted 37 structured replies: 36 were strict JSON and one was extracted. Across V1 and V2 it accepted 56: 54 strict and two extracted, with zero corrections. These counts exclude the unadmitted provider agent and cannot establish total model work. We retain the shared `schemaRetries` default of two. The measurements did not exercise live correction or establish an optimal retry count.
+
+**Acceptance remains open.** V2 passed two of four tasks. Both loop tasks passed, and neither audit produced a qualifying result. V1 and V2 retain their separate scores and attempt histories. These measurements do not satisfy the final authoring gate for #199.

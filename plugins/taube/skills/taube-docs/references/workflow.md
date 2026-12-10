@@ -39,7 +39,7 @@ taube workflow run FILE --cwd DIR
 
 Put the workflow argument first and --stub last for generated replies, or follow --stub directly with the reply filename.
 
-Validation reports problems with path, rule and message, plus steps, targets, limits, dispatchBound and warnings. Use limits.maxDispatches to cap admitted openings, retries and corrections. For each prompt, count (1 + retries), multiplied by (1 + schemaRetries) only for schema prompts, by each enclosing loop maximum and by the declared maxItems or effective maxSpread for a spread. Sum across steps including guarded branches. A bound above maxDispatches produces a warning. Dynamic cost is unknown.
+Validation reports problems with path, rule and message, plus steps, targets, limits, dispatchBound and warnings. `limits.maxDispatches` caps the workflow dispatches Taube admits, including follow-ups, retries and schema corrections. `dispatchBound` estimates those same dispatches. Provider-internal tools and nested agents run outside this accounting. `readOnly` sets the adapter’s edit and permission modes; the provider may still delegate internally. If every model job must count toward a budget, explicitly prohibit provider-native delegation and independently verify provider activity. A prompt alone cannot enforce that limit. For each prompt, count (1 + retries), multiplied by (1 + schemaRetries) only for schema prompts, by each enclosing loop maximum and by the declared maxItems or effective maxSpread for a spread. Sum across steps including guarded branches. A bound above maxDispatches produces a warning. Dynamic cost is unknown.
 
 | Limit | Default | Maximum |
 | --- | ---: | ---: |
