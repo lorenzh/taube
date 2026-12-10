@@ -10,6 +10,8 @@ The main author of a workflow is a coding agent, not a person. An agent that rec
 
 ## Evidence
 
+The [phase gates](../workflow-phase-gates.md) map the historical findings to current regression tests and independent acceptance evidence.
+
 The prototype was measured in four ways. The numbers are from the prototype branch on 2026-12-06, with Claude as the only logged-in target.
 
 | Evaluation | Result |
@@ -448,6 +450,8 @@ Every command is a subcommand of `taube workflow`. The names follow `taube sessi
 | `taube workflow journal RUN [--tail N]` | Print the events of a run, oldest first, as one JSON document. | 1 |
 | `taube workflow continue RUN` | Recover a failed or interrupted run, including a verified dead engine. | 2 |
 | `taube workflow run ... --detach`, `taube workflow wait RUN` | Run in the background and collect the result. | 2 |
+| `taube workflow watch [--once] [--dispatcher ID \| --mine \| --all] [--id RUN]` | Stream a version-1 list or run detail. Use --once for a snapshot. | 3 |
+| `taube workflow eval EXPRESSION [--values FILE]` | Evaluate a transform with optional JSON bindings. | 2 |
 | `taube workflow permissions RUN [--wait]` | List pending permission requests of all steps of a run. | 2 |
 
 For validation output (including warnings and dispatchBound), input coercion, NAME resolution, eval and path-specific stubs, see the [workflow reference](../../workflow.md#validate-and-run).

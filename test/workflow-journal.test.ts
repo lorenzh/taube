@@ -19,11 +19,13 @@ import {
   replay,
   runDirectory,
 } from "../src/workflow-journal.ts";
+import { WorkflowLimit } from "../src/workflow-lifecycle.ts";
 import {
   publishTerminal,
   recoverResult,
   terminalResult,
 } from "../src/workflow-result.ts";
+import { commitOutcome } from "../src/workflow-store.ts";
 
 let home: string;
 let id: string;
@@ -96,17 +98,31 @@ test("journal ceiling leaves room for limit and terminal events", async () => {
     id,
     launch,
     async (writer) => {
-      expect(() =>
-        writer.append("step_finished", "x", { value: "x".repeat(2048) }),
-      ).toThrow("journalBytes");
-      const error = { code: "limit_reached", limit: "journalBytes", path: "x" };
-      writer.append("limit_reached", null, error);
-      writer.append("run_finished", null, { status: "failed", error, totals });
+      try {
+        writer.append("step_finished", "x", { value: "x".repeat(2048) });
+        throw Error("Expected the journal ceiling to reject the append.");
+      } catch (error) {
+        if (!(error instanceof WorkflowLimit)) throw error;
+        await commitOutcome(writer, {
+          status: "failed",
+          error: error.toJSON(),
+          totals,
+        });
+      }
       return true;
     },
     65536 + 1024,
   );
-  expect(replay(id).events.map((e) => e.type)).toEqual([
+  const events = replay(id).events;
+  expect(events[1]).toMatchObject({
+    epoch: 1,
+    data: { limit: "journalBytes", path: "x" },
+  });
+  expect(events[2]).toMatchObject({
+    epoch: 1,
+    data: { status: "failed", error: events[1].data },
+  });
+  expect(events.map((e) => e.type)).toEqual([
     "run_started",
     "limit_reached",
     "run_finished",

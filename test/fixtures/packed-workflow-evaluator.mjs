@@ -26,7 +26,14 @@ function submit(source, n) {
 const generations = () =>
   readFileSync("generations", "utf8").trim().split("\n").length;
 try {
-  if (mode === "dynamic-restart") {
+  if (mode === "stale-start") {
+    const first = submit(normal, 0);
+    const queued = submit(normal, 7);
+    await assert.rejects(first, /exceeded 1 second/);
+    assert.equal(await queued, 8);
+    assert.equal(readFileSync("late-start", "utf8"), "sent\n");
+    assert.equal(generations(), 2);
+  } else if (mode === "dynamic-restart") {
     assert.equal(await submit(normal, 0), 1);
     const dynamic = "$inc($n) * 2";
     const registered = new Map([[dynamic, { refs: ["inc", "n"] }]]);

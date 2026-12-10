@@ -8,6 +8,23 @@ const {
 } = require("node:worker_threads");
 const assert = require("node:assert/strict");
 
+// Deliver a late start notification on the retired worker only after the
+// replacement is accepting a queued request.
+if (isMainThread && process.env.WORKER_FIXTURE_MODE === "stale-start") {
+  const threads = require("node:worker_threads");
+  let retired;
+  threads.Worker = class extends threads.Worker {
+    postMessage(request) {
+      if (!retired) retired = this;
+      if (retired !== this) {
+        retired.emit("message", { kind: "started" });
+        appendFileSync("late-start", "sent\n");
+      }
+      super.postMessage(request);
+    }
+  };
+  require("node:module").syncBuiltinESMExports();
+}
 if (!isMainThread) {
   assert.equal(resourceLimits.maxOldGenerationSizeMb, 256);
   assert.equal(process.env.WORKER_FIXTURE_MODE, undefined);
@@ -32,6 +49,7 @@ if (!isMainThread) {
     post(reply);
     if (reply.kind !== "started") return;
     if (first && mode === "dynamic-restart" && ++started === 3) pause();
+    if (first && mode === "stale-start") pause();
     if (mode === "signal") process.kill(process.pid, "SIGINT");
     if (mode === "heap" && first) {
       const retained = [];

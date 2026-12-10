@@ -16,6 +16,7 @@ test("packed Node worker enforces startup, execution, cancellation and V8 heap b
     const fixtures = join(import.meta.dir, "fixtures");
     for (const mode of [
       "dynamic-restart",
+      "stale-start",
       "queue",
       "heap",
       "heap-override",

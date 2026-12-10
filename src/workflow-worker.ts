@@ -22,6 +22,7 @@ export type Request = {
 };
 export type Reply =
   | { kind: "ready" | "started" }
+  | { kind: "empty" }
   | { kind: "value"; json: string }
   | { kind: "error"; message: string; byteLimit?: number };
 
@@ -39,10 +40,7 @@ function chunk(value: unknown, size: number) {
 function emptyResult(req: Request, guard: boolean) {
   if (guard) return "false";
   if (req.boundary === "spread" && !req.skipped.length) return "[]";
-  const names = req.skipped.length
-    ? `; skipped: ${req.skipped.join(", ")}`
-    : "";
-  throw Error(`Empty ${req.boundary} result${names}.`);
+  return undefined;
 }
 
 function compile(source: string) {
@@ -110,10 +108,12 @@ async function start(init: Init) {
   port.on("message", async (req: Request) => {
     port.postMessage({ kind: "started" } satisfies Reply);
     try {
-      port.postMessage({
-        kind: "value",
-        json: await evaluate(req),
-      } satisfies Reply);
+      const json = await evaluate(req);
+      port.postMessage(
+        (json === undefined
+          ? { kind: "empty" }
+          : { kind: "value", json }) satisfies Reply,
+      );
     } catch (error) {
       const msg = (error as { message?: unknown } | null)?.message;
       port.postMessage({

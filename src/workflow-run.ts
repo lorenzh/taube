@@ -5,7 +5,7 @@ import {
   TerminalFailure,
   type WorkflowTurn,
 } from "./workflow-dispatch.ts";
-import { WorkflowEvaluator } from "./workflow-evaluator.ts";
+import { EmptyResult, WorkflowEvaluator } from "./workflow-evaluator.ts";
 import { lines } from "./workflow-expression.ts";
 import { type Fields, fields, object } from "./workflow-format.ts";
 import { workflowEntries } from "./workflow-json.ts";
@@ -473,11 +473,26 @@ class Run {
   async render(s: Fields, scope: Scope) {
     const parts: string[] = [];
     let bytes = 0;
+    let occurrence = 0;
     for (const part of templateParts(lines(s.prompt) as string)) {
-      const text =
-        typeof part === "string"
-          ? part
-          : String(await this.evaluate(part.source, "placeholder", scope));
+      let text: string;
+      if (typeof part === "string") text = part;
+      else {
+        occurrence++;
+        try {
+          text = String(await this.evaluate(part.source, "placeholder", scope));
+        } catch (error) {
+          // Expression errors can include input values. Identify the location
+          // without copying those values or the rendered prompt.
+          const detail =
+            error instanceof EmptyResult
+              ? `empty result${error.skippedDetail}`
+              : "evaluation failed";
+          throw Error(`Placeholder ${occurrence}: ${detail}.`, {
+            cause: error,
+          });
+        }
+      }
       bytes += Buffer.byteLength(text);
       if (bytes > 256 * 1024) throw Error("Rendered prompt exceeds 256 KiB.");
       parts.push(text);

@@ -1243,20 +1243,35 @@ test.each(["resume", "continue"])(
   20_000,
 );
 
-test.each(["unsupported", "missing", "method-missing"])(
+test.each(["unsupported", "missing", "method-missing", "dispatch-unsupported"])(
   "%s load fails before prompting and allows retry",
   async (mode) => {
     const source = await dispatch();
-    await configure(mode);
-    const call = resume(source.sessionId, "--prompt", "second");
-    const failed = await json(call);
+    await configure(mode === "dispatch-unsupported" ? "unsupported" : mode);
+    const call =
+      mode === "dispatch-unsupported"
+        ? [
+            "dispatch",
+            "--session",
+            source.sessionId,
+            "--output",
+            "json",
+            "--prompt",
+            "second",
+          ]
+        : resume(source.sessionId, "--prompt", "second");
+    const byRequest = mode === "dispatch-unsupported";
+    const requestId = "unsupported-opening";
+    const failed = await json(
+      byRequest ? [...call, "--request-id", requestId] : call,
+    );
     expect(failed).toMatchObject({
       status: "failed",
       text: "",
       resumedFromSessionId: source.sessionId,
     });
     expect(failed.failure).toEqual(
-      mode === "unsupported"
+      mode.endsWith("unsupported")
         ? { code: "load_unsupported" }
         : mode === "method-missing"
           ? { code: "load_unsupported", acpErrorCode: -32601 }
@@ -1265,10 +1280,23 @@ test.each(["unsupported", "missing", "method-missing"])(
     expect(JSON.parse(await journal(failed.sessionId))).toMatchObject({
       type: "delivery",
       promptDelivered: false,
+      ...(byRequest ? { requestId } : {}),
     });
+    if (byRequest) {
+      const stored = JSON.parse(
+        await recordByRequest("owner", requestId),
+      ).session;
+      expect(stored).toMatchObject({
+        id: failed.sessionId,
+        resumedFromSessionId: source.sessionId,
+        status: "failed",
+      });
+    }
     expect(failed.promptDelivered).toBe(false);
     expect((await trace()).slice(3).map((e) => e.method)).toEqual(
-      mode === "unsupported" ? ["initialize"] : ["initialize", "session/load"],
+      mode.endsWith("unsupported")
+        ? ["initialize"]
+        : ["initialize", "session/load"],
     );
     await configure();
     expect((await json(call)).status).toBe("completed");
@@ -1401,7 +1429,9 @@ test.each(["unsupported", "missing"])(
       acpSessionId: null,
     });
     expect((await trace()).slice(3).map((e) => e.method)).toEqual(
-      mode === "unsupported" ? ["initialize"] : ["initialize", "session/load"],
+      mode.endsWith("unsupported")
+        ? ["initialize"]
+        : ["initialize", "session/load"],
     );
     await configure();
     const prompt = "  inspect partial changes\nthen finish 🌿\n";

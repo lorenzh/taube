@@ -1,8 +1,9 @@
-import { readFile, realpath } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import { type CallerFlags, callerOptions } from "./caller.ts";
+import { errorMessage } from "./shared/errors.ts";
 import { WorkflowEvaluator } from "./workflow-evaluator.ts";
 import { fields, object } from "./workflow-format.ts";
 import { parseWorkflowJson } from "./workflow-json.ts";
@@ -20,10 +21,15 @@ async function readStubs(
   program: Awaited<ReturnType<typeof validateWorkflow>>,
 ) {
   if (typeof stub !== "string") return;
-  const data =
-    stub === ""
-      ? {}
-      : parseWorkflowJson(await readFile(resolve(cwd, stub), "utf8"));
+  let data: unknown = {};
+  if (stub !== "") {
+    const source = await readFile(resolve(cwd, stub), "utf8");
+    try {
+      data = parseWorkflowJson(source);
+    } catch (error) {
+      throw Error(`Stub ${stub}: ${errorMessage(error)}`, { cause: error });
+    }
+  }
   if (!object(data)) throw Error("Supply a stub object keyed by step ID.");
   return new WorkflowStubs(
     data,
@@ -250,6 +256,8 @@ async function loadProgram(
   if (positionals.length !== 1)
     throw Error("Supply one workflow name, file or - for stdin.");
   const cwd = resolve(values.cwd ?? ".");
+  if (values.cwd !== undefined && !(await stat(cwd)).isDirectory())
+    throw Error(`Expected a directory for --cwd: ${cwd}`);
   const { name, file } = await workflowSource(positionals[0], cwd);
   const source = file
     ? await readFile(file, "utf8")
