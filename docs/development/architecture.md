@@ -24,6 +24,7 @@ No daemon exists. All shared state is in the [Taube home](#taube-home).
 | `cli.ts` | Entry point. Help texts, the command table, the early flags `--version` and `--print-home`, the internal worker entries, argument parsing for `dispatch` and routing to the other modules. |
 | `session-cli.ts` | The `sessions` subcommands: list, watch, wait, turns, send, compact, stop, resume, continue, permissions, permission and prune. Also `runDispatch` and `dispatchToSession`, which decide between a foreground run, a detached run, a queued follow-up and a resume. |
 | `workflow-cli.ts` | Read a workflow file or stdin, parse validation flags, and print the report. |
+| `workflow-watch.ts`, `workflow-projection.ts`, `workflow-nodes.ts`, `workflow-public-event.ts` | Stream scoped summaries, step trees and public journal metadata. |
 | `workflow-journal.ts`, `workflow-store.ts`, `workflow-result.ts`, `workflow-commands.ts`, `workflow-trees.ts` (owned run checkouts and spread placement), `workflow-claims.ts` | Persist workflow events, bind worktree claims, publish epoch results and implement run inspection and stop. |
 | `workflow-run.ts`, `workflow-dispatch.ts`, `workflow-lifecycle.ts` | Schedule workflow steps and dispatch local conversation turns. |
 | `workflow-schema.ts` | Extract and check structured replies and construct schema stubs. |

@@ -165,6 +165,7 @@ export async function storedWorkflow(
         cwd: options.cwd,
         limits: program.result.limits,
         settings: {
+          file: options.file ?? null,
           ...(options.worktree && { worktree: true }),
           edits: options.edits,
           stub: options.stub !== undefined,

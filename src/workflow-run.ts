@@ -38,6 +38,7 @@ type Conversation = {
 type Options = {
   cwd: string;
   edits: boolean;
+  file?: string;
   worktree?: boolean;
   trees?: WorkflowTrees;
   caller?: WorkflowTurn["caller"];
@@ -171,10 +172,12 @@ class Run {
         values: bindings(scope.values, { round: ++count }),
         skipped: new Set(scope.skipped),
       };
+      this.event("round_started", path, { round: count, max: repeat.max });
       last = await this.level(fields(s.steps), inner, `${path}#${count}`);
       done =
         repeat.until !== undefined &&
         !!(await this.evaluate(repeat.until, "until", inner));
+      this.event("round_finished", path, { round: count, until: done });
       this.event("state_changed", path, { round: count, done, last });
     }
     return { count, done, last };
@@ -183,6 +186,7 @@ class Run {
     const items = (await this.evaluate(s.spread, "spread", scope)) as Json[];
     if (items.length > this.program.result.limits.maxSpread)
       this.lifecycle.limit("maxSpread", path);
+    this.event("spread_started", path, { total: items.length });
     const trees = this.options.trees;
     if (s.worktree === true) {
       if (!trees) throw Error("Isolated spread requires --worktree.");
@@ -204,6 +208,7 @@ class Run {
         const item = items[index];
         const at = `${path}[${index}]`;
         this.execution(at);
+        this.event("spread_element_started", at, { index, item });
         const worktree = trees?.value(at) ?? null;
         try {
           serialized(item, valueBytes);
@@ -227,6 +232,10 @@ class Run {
           account(row, !!errors.length);
           errors.push(row);
         }
+        this.event("spread_element_finished", at, {
+          index,
+          done: ok.length + errors.length,
+        });
       }
     };
     const workers = await Promise.allSettled(
@@ -346,6 +355,35 @@ class Run {
       }
     }
   }
+  recordAttempt(
+    path: string,
+    s: Fields,
+    turn: WorkflowTurn,
+    retry: number,
+    correction: number,
+    conv?: Conversation,
+  ) {
+    if (correction && !retry)
+      this.event("schema_retry", path, {
+        requestId: turn.requestId,
+        correction,
+      });
+    if (retry) this.event("retry", path, { requestId: turn.requestId, retry });
+    if (conv)
+      this.event("follow_up", path, {
+        requestId: turn.requestId,
+        sessionId: conv.sessionId,
+        acpSessionId: conv.native,
+      });
+    this.event("dispatch_started", path, {
+      readOnly: s.readOnly === true,
+      schemaType: fields(s.schema).type,
+      ...turn,
+      retry,
+      correction,
+      promptDelivered: null,
+    });
+  }
   async attempt(
     s: Fields,
     prompt: string,
@@ -356,20 +394,10 @@ class Run {
     checkPrompt(prompt);
     for (let retry = 0; ; retry++) {
       this.lifecycle.check(path);
-      const turn = this.turn(++this.nextRequest, s, prompt, conv);
+      const turn = this.turn(++this.nextRequest, path, s, prompt, conv);
       if (this.options.trees) await this.options.trees.place(path, turn);
       this.admit(path, retry, correction);
-      if (correction && !retry)
-        this.event("schema_retry", path, {
-          requestId: turn.requestId,
-          correction,
-        });
-      this.event("dispatch_started", path, {
-        ...turn,
-        retry,
-        correction,
-        promptDelivered: null,
-      });
+      this.recordAttempt(path, s, turn, retry, correction, conv);
       this.lifecycle.check(path);
       let completed = false;
       try {
@@ -453,6 +481,7 @@ class Run {
   }
   turn(
     index: number,
+    step: string,
     s: Fields,
     prompt: string,
     conv?: Conversation,
@@ -460,6 +489,7 @@ class Run {
     return {
       caller: this.options.caller,
       runId: this.id,
+      step,
       requestId: `d${String(index).padStart(4, "0")}`,
       depth: this.depth,
       cwd: conv?.cwd ?? this.options.cwd,

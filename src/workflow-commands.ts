@@ -91,10 +91,7 @@ async function stop(id: string) {
   });
 }
 
-export async function listWorkflowRuns(
-  dispatcher: string | null,
-  limit: number,
-) {
+export async function scopedManifests(dispatcher: string | null) {
   const names = await readdir(runsDirectory(), { withFileTypes: true }).catch(
     (e) => {
       if (e.code === "ENOENT") return [];
@@ -116,6 +113,13 @@ export async function listWorkflowRuns(
     (a, b) =>
       b.startedAt.localeCompare(a.startedAt) || a.runId.localeCompare(b.runId),
   );
+  return rows;
+}
+export async function listWorkflowRuns(
+  dispatcher: string | null,
+  limit: number,
+) {
+  const rows = await scopedManifests(dispatcher);
   const selected = [];
   for (const manifest of rows.slice(0, limit))
     selected.push(await status(manifest.runId));

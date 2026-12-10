@@ -107,6 +107,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         mode,
         history,
         cwd: process.cwd(),
+        inheritedStep: Object.hasOwn(process.env, "TAUBE_WORKFLOW_STEP"),
         depth: process.env.TAUBE_WORKFLOW_DEPTH,
         owner: process.env.TAUBE_WORKFLOW_PROCESS_OWNER,
         session: process.env.TAUBE_PROCESS_OWNER,

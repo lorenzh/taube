@@ -9,6 +9,7 @@ export type WorkflowTurn = {
   claim?: WorktreeClaim;
   runId: string;
   requestId: string;
+  step: string;
   depth: number;
   cwd: string;
   worktree?: string;
@@ -66,6 +67,7 @@ export async function dispatchTurn(
     stdio: "pipe",
     env: {
       ...taubeChildEnv(),
+      TAUBE_WORKFLOW_STEP: turn.step,
       ...(turn.claim && { TAUBE_WORKFLOW_CLAIM: JSON.stringify(turn.claim) }),
       ...(turn.expectedTree && {
         TAUBE_WORKFLOW_CHECKOUT: JSON.stringify(turn.expectedTree),
@@ -178,6 +180,7 @@ function projectReceipt(
   exitCode: number | null,
   r: Partial<{
     status: string;
+    target: string;
     exitCode: number;
     interrupted: unknown;
     error: string;
@@ -200,6 +203,7 @@ function projectReceipt(
   const reply = r?.finalResponse ?? r?.text;
   return {
     status: r?.status ?? "unknown",
+    harness: r?.target,
     exitCode,
     sessionId: r?.sessionId,
     acpSessionId: r?.acpSessionId,

@@ -358,11 +358,13 @@ export async function startSession(
     dispatcherProject,
     group,
     worktree,
+    workflow,
     queued = false,
     onFenced,
   }: Partial<DispatcherLocation> & {
     group?: Group;
     worktree?: Worktree;
+    workflow?: SessionRecord["workflow"];
     queued?: boolean;
     onFenced?: () => void;
     caller?: Caller;
@@ -398,6 +400,7 @@ export async function startSession(
   };
   const startedAt = new Date().toISOString();
   let session: SessionRecord = {
+    workflow,
     group,
     worktree,
     adapterProcess: null,

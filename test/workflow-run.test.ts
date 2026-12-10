@@ -290,6 +290,87 @@ async function installPeer() {
     }),
   );
 }
+async function localCommand(...args: string[]) {
+  const proc = Bun.spawn(
+    [node, resolve(import.meta.dir, "../src/cli.ts"), ...args],
+    {
+      cwd,
+      env: {
+        ...process.env,
+        ...noCaller,
+        CODEX_THREAD_ID: "fixture-caller",
+        HOME: cwd,
+        LOSOFT_TAUBE_HOME: cwd,
+        TAUBE_OFFLINE: "1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  const [out, err, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  expect(code, err).toBe(0);
+  if (args[0] === "sessions" && args[1] === "list") return [JSON.parse(out)];
+  return out
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+}
+async function checkWorkflowBindings(runId: string) {
+  const [snapshot] = await localCommand(
+    "sessions",
+    "list",
+    "--output",
+    "json",
+    "--dispatcher",
+    runId,
+  );
+  const steps = ["a", "b", "b", "c"];
+  const records = snapshot.sessions.sort(
+    (a: { requestId: string }, b: { requestId: string }) =>
+      a.requestId.localeCompare(b.requestId),
+  );
+  expect(records.map((s: { workflow: unknown }) => s.workflow)).toEqual(
+    steps.map((step) => ({ runId, step })),
+  );
+  const [watched] = await localCommand(
+    "sessions",
+    "watch",
+    "--id",
+    records[3].id,
+    "--dispatcher",
+    runId,
+  );
+  expect(watched.sessions[0].workflow).toEqual({ runId, step: "c" });
+  await localCommand(
+    "sessions",
+    "resume",
+    records[3].id,
+    "--dispatcher",
+    runId,
+    "--prompt",
+    "manual",
+    "--output",
+    "json",
+  );
+  const [after] = await localCommand(
+    "sessions",
+    "list",
+    "--output",
+    "json",
+    "--dispatcher",
+    runId,
+  );
+  expect(
+    after.sessions.find(
+      (s: { resumedFromSessionId: string }) =>
+        s.resumedFromSessionId === records[3].id,
+    )?.workflow,
+  ).toEqual({ runId, step: "c" });
+}
 test("CLI restores durable history, resets configured edit allowances and confirms each turn's mode", async () => {
   await installPeer();
   await writeFile(
@@ -333,6 +414,8 @@ test("CLI restores durable history, resets configured edit allowances and confir
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
+    expect(rows.every((r) => !r.inheritedStep)).toBe(true);
+    await checkWorkflowBindings(result.runId);
     expect(result.totals.dispatches).toBe(rows.length);
     expect(new Set(rows.map((r) => r.pid)).size).toBe(4);
     expect(new Set(rows.map((r) => r.native)).size).toBe(1);
@@ -942,6 +1025,36 @@ test("queue timeout after creation retries in the claimed cwd with a fresh ordin
     const creator = rows.find((s) => s.requestId === "d0001");
     const retry = rows.find((s) => s.requestId === "d0002");
     expect(creator?.failure?.code).toBe("queue_timeout");
+    expect(retry?.workflow).toEqual({ runId: result.runId, step: "fan[0]" });
+    const [tree] = await localCommand(
+      "workflow",
+      "watch",
+      "--all",
+      "--id",
+      result.runId,
+    );
+    expect(tree.nodes[0].children[0].worktree).toEqual(
+      result.output.fan.ok[0].worktree,
+    );
+    const admin = (
+      await git(
+        result.output.fan.ok[0].worktree.path,
+        "rev-parse",
+        "--absolute-git-dir",
+      )
+    ).trim();
+    await writeFile(
+      join(admin, "taube.json"),
+      JSON.stringify({ rootSessionId: "different-fixture" }),
+    );
+    const [reconnected] = await localCommand(
+      "workflow",
+      "watch",
+      "--all",
+      "--id",
+      result.runId,
+    );
+    expect(reconnected.nodes[0].children[0].worktree).toBeNull();
     expect(retry?.worktree).toBeUndefined();
     expect(retry?.cwd).toBe(join(String(creator?.worktree?.path), "sub"));
     expect(result.output.fan.ok[0].worktree).toEqual({

@@ -206,6 +206,8 @@ export interface SessionRecord
   extends Partial<ResultFileOutcome>,
     Partial<DispatcherLocation>,
     Partial<ModelReport> {
+  /** Since 0.8.0. Execution that issued this workflow turn. */
+  workflow?: { runId: string; step: string };
   caller?: Caller | (CallerIdentity & { source?: undefined }) | null;
   /** Delivery of the opening prompt for this attempt. Legacy absence means unknown. */
   promptDelivered?: boolean | null;
@@ -271,6 +273,132 @@ export interface SessionRecord
 export type SessionEvent =
   | { type: "snapshot"; sessions: SessionRecord[] }
   | { type: "status"; session: SessionRecord };
+
+/** Version of the separate workflow NDJSON protocol. */
+export const workflowStreamVersion = 1;
+export type WorkflowCheckout = { path: string; branch: string };
+export type WorkflowStatus = "running" | "completed" | "failed" | "interrupted";
+export type WorkflowNodeStatus = WorkflowStatus | "pending" | "skipped";
+export type WorkflowTotals = {
+  dispatches: number;
+  retries: number;
+  schemaRetries: number;
+  ms: number;
+};
+export type RunSummary = {
+  runId: string;
+  dispatcher: string;
+  ownerDispatcher: string | null;
+  caller: Caller;
+  workflow: { name: string | null; file: string | null };
+  status: WorkflowStatus;
+  stub: boolean;
+  startedAt: string;
+  finishedAt: string | null;
+  totals: WorkflowTotals;
+  current: {
+    path: string;
+    round: { n: number; max: number } | null;
+    spread: { done: number; total: number } | null;
+  } | null;
+  limit: string | null;
+  error: { path: string | null; code: string; message: string } | null;
+  worktree: WorkflowCheckout | null;
+};
+export type WorkflowNode = {
+  path: string;
+  staticPath: string;
+  parent: string | null;
+  kind: "agent" | "transform" | "loop" | "workflow" | "spread";
+  when: string | null;
+  continues: string | null;
+  reads: string[];
+  until: string | null;
+  max: number | null;
+  minOk: number | null;
+  itemCount: number | null;
+  status: WorkflowNodeStatus;
+  valueBytes: number | null;
+  worktree: WorkflowCheckout | null;
+  children: WorkflowNode[];
+};
+export type WorkflowValueDescriptor = {
+  type: string;
+  bytes: number;
+  count?: number;
+};
+export type WorkflowEventData = {
+  run_started: { inputs: { name: string; type: string }[] };
+  run_continued: Record<string, never>;
+  step_started: Record<string, never>;
+  step_finished: {
+    status: WorkflowNodeStatus;
+    ms: number;
+    result: WorkflowValueDescriptor | null;
+  };
+  dispatch_started: {
+    requestId: string | null;
+    target: string | null;
+    readOnly: boolean;
+    schema: { type: string } | null;
+    promptBytes: number | null;
+  };
+  dispatch_finished: {
+    harness: string | null;
+    requestId: string | null;
+    sessionId: string | null;
+    acpSessionId: string | null;
+    status: string;
+    promptDelivered: boolean | null;
+    failure: string | null;
+    ms: number;
+    reply: WorkflowValueDescriptor | null;
+  };
+  follow_up: {
+    requestId: string | null;
+    sessionId: string | null;
+    acpSessionId: string | null;
+  };
+  retry: { requestId: string | null; retry: number };
+  schema_retry: { requestId: string | null; correction: number };
+  round_started: { round: number; max: number };
+  round_finished: { round: number; until: boolean };
+  state_changed: { round: number; state: WorkflowValueDescriptor | null };
+  structure_checked: { nodes: WorkflowNode[] };
+  spread_started: { total: number };
+  spread_element_started: {
+    index: number;
+    item: WorkflowValueDescriptor | null;
+  };
+  spread_element_finished: { index: number; done: number };
+  spread_joined: { ok: number; errors: number };
+  permission_pending: { requestId: string | null };
+  limit_reached: { limit: string | null };
+  run_output: { result: WorkflowValueDescriptor | null };
+  run_finished: { status: WorkflowStatus; totals: WorkflowTotals };
+  worktree_bound: { worktree: WorkflowCheckout | null };
+  run_worktree: { worktree: WorkflowCheckout | null };
+};
+export type WorkflowPublicEvent = {
+  [K in keyof WorkflowEventData]: {
+    v: 1;
+    runId: string;
+    epoch: number;
+    seq: number;
+    at: string;
+    path: string | null;
+    type: K;
+    data: WorkflowEventData[K];
+  };
+}[keyof WorkflowEventData];
+export type WorkflowStreamLine = { version: 1 } & (
+  | { type: "snapshot"; runs: RunSummary[] }
+  | { type: "run"; run: RunSummary }
+  | { type: "removed"; runId: string }
+  | { type: "tree"; runId: string; throughSeq: number; nodes: WorkflowNode[] }
+  | { type: "event"; event: WorkflowPublicEvent }
+  | { type: "end"; runId: string; status: WorkflowStatus }
+);
 
 // Turn events
 

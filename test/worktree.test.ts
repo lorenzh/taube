@@ -1173,6 +1173,7 @@ for (const phase of ["registered", "marked"]) {
     await git(root, "commit", "-m", "fixture adapter");
     const step = "loop#1.fan[0]";
     const opening = {
+      step,
       runId,
       requestId: "d0001",
       depth: 1,

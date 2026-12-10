@@ -393,6 +393,7 @@ function publishSession(
   adapter: Adapter,
 ) {
   return startSession(target.id, cwd, options.dispatcher ?? null, id, {
+    workflow: options.workflow,
     group: options.group,
     queued: !!limits,
     worktree: tree,
@@ -828,6 +829,16 @@ export async function runDirectAcp(
   options: DirectOptions,
   onRegistered?: OnRegistered,
 ): Promise<number> {
+  const step = process.env.TAUBE_WORKFLOW_STEP;
+  delete process.env.TAUBE_WORKFLOW_STEP;
+  if (
+    step &&
+    options.dispatcher &&
+    process.env.TAUBE_WORKFLOW_ATTEMPT_OWNER ===
+      `${options.dispatcher}/${options.requestId}`
+  ) {
+    options.workflow = { runId: options.dispatcher, step };
+  }
   const controller = new AbortController();
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   const onSignal = (signal: NodeJS.Signals) => controller.abort(signal);

@@ -8,8 +8,8 @@ import { parseWorkflowJson } from "./workflow-json.ts";
 
 import { validateWorkflow, validationResult } from "./workflow-validate.ts";
 
-async function readStubs(stub: string | undefined, cwd: string) {
-  if (stub === undefined) return;
+async function readStubs(stub: unknown, cwd: string) {
+  if (typeof stub !== "string") return;
   if (stub === "") return {};
   const data = parseWorkflowJson(await readFile(resolve(cwd, stub), "utf8"));
   if (!object(data)) throw Error("Supply a stub object keyed by step ID.");
@@ -51,6 +51,7 @@ export async function workflowCommand(
   args: string[],
   help: string,
 ) {
+  if (command === "watch") return readCommand(command, args, help);
   const run = command === "run";
   let result = validationResult();
   try {
@@ -65,18 +66,16 @@ export async function workflowCommand(
       return 0;
     }
     checkPermissionMode(values["permission-mode"], run);
-    const { cwd, program } = await loadProgram(values, positionals, run);
+    const { cwd, file, program } = await loadProgram(values, positionals, run);
     result = program.result;
     if (run && result.ok) {
-      const stub = await readStubs(
-        typeof values.stub === "string" ? values.stub : undefined,
-        cwd,
-      );
+      const stub = await readStubs(values.stub, cwd);
       const { storedWorkflow } = await import("./workflow-store.ts");
       const { result: outcome, publicationFailed } = await storedWorkflow(
         program,
         {
           cwd,
+          file,
           worktree: !!values.worktree,
           edits: !!values["accept-edits"],
           stub,
@@ -140,6 +139,7 @@ async function loadProgram(
       : await readFile(resolve(cwd, positionals[0]), "utf8");
   return {
     cwd,
+    file: positionals[0] === "-" ? undefined : resolve(cwd, positionals[0]),
     program: await validateWorkflow(source, cwd, values.input, run, {
       worktree: !!values.worktree,
       writes:
@@ -151,6 +151,11 @@ async function loadProgram(
 async function readCommand(command: string, args: string[], help: string) {
   if (args.includes("--help")) {
     console.log(help);
+    return 0;
+  }
+  if (command === "watch") {
+    const { workflowWatch } = await import("./workflow-watch.ts");
+    await workflowWatch(args);
     return 0;
   }
   const { workflowRead } = await import("./workflow-commands.ts");
