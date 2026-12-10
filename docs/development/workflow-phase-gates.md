@@ -1,6 +1,6 @@
 # Workflow phase gates
 
-The [concept](concepts/workflow-engine.md) records the decisions for #199. The historical IDs below come from normalized excerpts of two evaluations. The original build and working-tree state are unknown. A regression checks the agreed current behavior. A fresh, independently preregistered black-box evaluation is a separate acceptance gate.
+The [concept](concepts/workflow-engine.md) records the decisions for #199. The historical IDs below come from normalized excerpts of two evaluations. The original build and working-tree state are unknown. Independent review accepted the functional gates for phases 0–3 on `0f880e756366218e6438b2fdc176da7f36b15288`. The regression index covers all 55 historical IDs. The fresh blind evaluation covered a subset.
 
 ## Dispatch and recovery
 
@@ -46,8 +46,31 @@ Locations are lines in the corresponding test files. R = [workflow-run](../../te
 | D-5, D-6 | A safe project NAME resolves from the invocation project even with a separate execution cwd. Explicit file and stdin retain their meanings. | A81 |
 | D-7 | Validation checks offline eligibility. Dispatch confirms selection with its adapter. | V offline resolver case, dispatch-io selection cases |
 
-## Phase 2 and independent acceptance
+## Phase 2 authoring evidence
 
-The [authoring evidence](workflow-authoring-evidence.md) records four independent V3 task passes across both families. The native start counts were 1/2/1/1 in audit Claude, audit Codex, loop Claude, loop Codex order. V1 remains 3/4 and V2 remains 2/4. The retained default of two schema corrections has no measured optimality claim.
+The [authoring evidence](workflow-authoring-evidence.md) records four independent V3 task passes across both families. The native start counts were 1/2/1/1 in audit Claude, audit Codex, loop Claude, loop Codex order. V1 remains 3/4 and V2 remains 2/4. The 78 accepted replies across those cohorts came from real providers. Synthetic replies from the phase 1 evaluation are counted separately. The measurements support retaining the shared default of two schema corrections and leave its optimal value open.
 
-The independent phase 1 evaluator receives the final packed CLI, public reference with its two examples, and ordinary owned data and a local scripted peer. Freeze the evaluator's finite plan before its first experiment. Seal observations before comparing them to this index. Record unobserved, source-only and unsupported cases separately. The umbrella remains open for that evaluation and independent review.
+## Independent blind evaluation
+
+A fresh evaluator preregistered 32 cases using the packed CLI, public reference, its two examples, ordinary data and an offline scripted ACP peer. The peer matched complete prompts exactly and otherwise echoed them. It advertised no persistent session load. Four outer controller permission requests expired before the first CLI invocation. All four incidents stayed on record. The same conversation kept its original deadline and counters and executed the frozen plan once, with no replacement cases or revised expectations.
+
+The 46 CLI invocations had zero timeouts. Review of all 19 scoped tool calls and their results found no access to product source, history or controller files and no delegation. The wrapper denied worktree operations before execution. The evaluator and controller shared an OS user, so the access evidence describes observed behavior under cooperative restrictions.
+
+| Frozen case | Sealed outcome | Independent finding from the saved evidence |
+| --- | --- | --- |
+| P02 | Expectation mismatch | The engine appended the schema to the prompt, so the exact-text rule missed and the peer echoed it. Validation rejected the reply. The engine charged one correction, but loading the conversation returned `load_unsupported` before delivery. The reference did not specify the appended prompt text. |
+| P03 | Expectation mismatch | The echoed prompt ended with an object. The broad object schema accepted that final candidate as specified. The intended correction path was unexercised. |
+| P07 | Expectation mismatch | The opening turn completed. The next round selected the same conversation, but the peer lacked persistent LOAD support. The follow-up prompt was undelivered. |
+| S02 | PASS-WITH-NOTE | The stub envelope omitted the required path map. Validation rejected its shape before reaching the unknown-step-ID check. |
+
+The sealed case verdicts total **28 PASS, one PASS-WITH-NOTE and three expectation mismatches**. The evaluator’s prose reported 27/2/3 and 11 admissions. Independent reconciliation retained both original records and used the case verdicts, journal events and run totals for the counts. The engine admitted **12 dispatch attempts** and the synthetic peer received **10 prompts**. The two LOAD failures account for the difference. All 17 journaled runs reached terminal status (11 completed and six failed), with zero active peers at cleanup. Review found no engine defect in the three mismatches.
+
+Blind observations included non-delivery classification, charging a correction attempt, final-object extraction, offline validation and terminal status. Most of the 55 rows rely on regression tests, source inspection or a contract decision. The intended schema-success case, delivery of a correction, a successful same-conversation follow-up and unknown stub IDs remain uncovered by the blind run. Timeout and signal handling, recovery, permissions, worktrees, watch, prune and real providers likewise rely on other evidence. The Linux SIGKILL and journal I/O tests above supply separate recovery and cleanup evidence.
+
+## Source and consumer verification
+
+On the accepted source commit, Linux with Node 24.19.0 and Bun 1.4.2 passed `bun run build` and `bun run check`. The complete `bun test` run yielded **947 passed, 11 skipped and zero failures**. Independent review confirmed that empty-placeholder diagnostics identify referenced skipped steps without exposing expression error text. Packet preflight also confirmed that the launcher, peer and run state used a neutral location outside the source repository.
+
+The taube-monitor consumer check passed at `165f74f`, with **431 tests passed and zero failures**. All 114 installed candidate archive members matched the tested package byte for byte.
+
+During source review, the packed-worker heap test failed under higher load on both the prior commit (one of three attempts) and the accepted source (three of three). At lower load it passed twice in the review checkout and four times in a clean checkout of the accepted source. The green full-suite result is specific to its recorded environment. Node 22.13 SQLite URI-lock compatibility remains tracked separately in #319.
