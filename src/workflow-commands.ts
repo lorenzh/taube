@@ -49,7 +49,7 @@ async function status(id: string, values = false) {
     totals,
     lastSeq: last?.seq ?? 0,
     ...(values && {
-      values: projection(events.filter((e) => e.epoch === epoch)).values,
+      values: projection(events).values,
     }),
   };
 }

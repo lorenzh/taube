@@ -181,6 +181,7 @@ function projectReceipt(
   r: Partial<{
     status: string;
     target: string;
+    messageId: string;
     exitCode: number;
     interrupted: unknown;
     error: string;
@@ -204,6 +205,7 @@ function projectReceipt(
   return {
     status: r?.status ?? "unknown",
     harness: r?.target,
+    ...(r?.messageId && { messageId: r.messageId }),
     exitCode,
     sessionId: r?.sessionId,
     acpSessionId: r?.acpSessionId,

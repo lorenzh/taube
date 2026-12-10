@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   dispatchTurn,
   TerminalFailure,
@@ -9,6 +10,7 @@ import { lines } from "./workflow-expression.ts";
 import { type Fields, fields, object } from "./workflow-format.ts";
 import { workflowEntries } from "./workflow-json.ts";
 import { RunLifecycle, WorkflowLimit } from "./workflow-lifecycle.ts";
+import type { Conversation, WorkflowReplay } from "./workflow-replay.ts";
 import { checkedValue, lastReplyValue, stubValue } from "./workflow-schema.ts";
 import { templateParts } from "./workflow-template.ts";
 import type { WorkflowTrees } from "./workflow-trees.ts";
@@ -39,13 +41,8 @@ type Scope = {
 function bindings(...sources: Values[]): Values {
   return Object.assign(Object.create(null), ...sources);
 }
-type Conversation = {
-  target: string;
-  native: string;
-  sessionId: string;
-  cwd: string;
-};
 type Options = {
+  replay?: WorkflowReplay;
   cwd: string;
   edits: boolean;
   file?: string;
@@ -69,6 +66,16 @@ function checkReply(reply: string) {
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
+function adoptConversation(
+  conversations: Map<string, Conversation>,
+  recovered: Conversation,
+) {
+  const prior = [...conversations.values()].find(
+    (c) => c.native === recovered.native && c.cwd === recovered.cwd,
+  );
+  return prior ? Object.assign(prior, recovered) : recovered;
+}
+
 class Run {
   id: string;
   totals = { dispatches: 0, retries: 0, schemaRetries: 0 };
@@ -84,7 +91,17 @@ class Run {
     this.program = program;
     this.options = options;
     this.depth = Number(process.env.TAUBE_WORKFLOW_DEPTH ?? 0) + 1;
-    this.lifecycle = new RunLifecycle(program.result.limits.runTimeout);
+    const replay = options.replay;
+    if (replay) {
+      this.nextRequest = replay.nextRequest;
+      this.executions = replay.executions;
+      const { dispatches, retries, schemaRetries } = replay.manifest.totals;
+      this.totals = { dispatches, retries, schemaRetries };
+    }
+    this.lifecycle = new RunLifecycle(
+      program.result.limits.runTimeout -
+        (replay?.manifest.totals.ms ?? 0) / 1000,
+    );
     options.onReady?.(() => this.lifecycle.requestStop());
     this.worker = new WorkflowEvaluator(
       program.expressions,
@@ -141,8 +158,19 @@ class Run {
       const at = path ? `${path}${separator}${id}` : id;
       try {
         this.lifecycle.check(at);
+        const saved = this.options.replay?.steps.get(at);
+        if (saved?.status === "skipped") {
+          scope.skipped.add(id);
+          continue;
+        }
+        if (saved?.status === "completed") {
+          values[id] = asJson(saved.value);
+          scope.values[id] = values[id];
+          continue;
+        }
         await this.measured(at, async () => {
           if (
+            !this.options.replay?.executed.has(at) &&
             step.when !== undefined &&
             !(await this.evaluate(step.when, "when", scope))
           ) {
@@ -167,6 +195,8 @@ class Run {
   }
   execution(path: string) {
     this.lifecycle.check(path);
+    if (this.options.replay?.executed.has(path)) return;
+    this.event("execution", path, {});
     if (++this.executions > 10000) this.lifecycle.limit("maxExecutions", path);
   }
   async step(id: string, s: Fields, scope: Scope, path: string): Promise<Json> {
@@ -194,11 +224,17 @@ class Run {
       edits,
       values: bindings(scope.values),
       skipped: new Set(scope.skipped),
-      conversations: new Map(),
+      conversations: this.options.replay?.namespace(`${path}/`) ?? new Map(),
       dynamicDepth: scope.dynamicDepth + 1,
     };
     return this.worker.withExpressions(child.expressions, async () => {
-      this.event("structure_checked", path, { steps: child.steps });
+      const saved = this.options.replay?.structures.get(path);
+      if (
+        saved &&
+        !isDeepStrictEqual(JSON.parse(JSON.stringify(child.steps)), saved)
+      )
+        throw Error("Checked workflow definition changed during replay.");
+      if (!saved) this.event("structure_checked", path, { steps: child.steps });
       const values = await this.level(child.steps, inner, path, "/");
       return child.output === undefined
         ? values
@@ -229,6 +265,13 @@ class Run {
     let last: Values = {};
     let count = 0;
     let done = false;
+    const saved = this.options.replay?.states.get(path);
+    if (saved) {
+      count = Number(saved.round);
+      done = saved.done === true;
+      last = fields(saved.last) as Values;
+      if (saved.state !== undefined) state = asJson(saved.state);
+    }
     while (count < Number(repeat.max) && !done) {
       const inner = {
         ...scope,
@@ -281,6 +324,18 @@ class Run {
         const index = next++;
         const item = items[index];
         const at = `${path}[${index}]`;
+        const saved = this.options.replay?.steps.get(at);
+        if (saved?.status === "completed") {
+          const row = {
+            index,
+            item,
+            value: asJson(saved.value),
+            worktree: trees?.value(at) ?? null,
+          };
+          account(row, !!ok.length);
+          ok.push(row);
+          continue;
+        }
         this.execution(at);
         this.event("spread_element_started", at, { index, item });
         const worktree = trees?.value(at) ?? null;
@@ -409,13 +464,50 @@ class Run {
     conversations: Map<string, Conversation>,
     conv?: Conversation,
   ): Promise<Json> {
-    for (let correction = 0; ; correction++) {
+    const pending = this.options.replay?.pending.get(path);
+    if (pending) {
+      conv = pending.conv
+        ? adoptConversation(conversations, pending.conv)
+        : conv;
+      prompt = pending.prompt;
+      if (pending.reply !== undefined) {
+        if (conv && s.spread === undefined) conversations.set(id, conv);
+        return schema
+          ? checkedValue(schema, lastReplyValue(pending.reply))
+          : pending.reply;
+      }
+    }
+    return this.promptTurns(
+      id,
+      s,
+      schema,
+      prompt,
+      path,
+      conversations,
+      conv,
+      pending?.correction ?? 0,
+      pending?.retry ?? 0,
+    );
+  }
+  private async promptTurns(
+    id: string,
+    s: Fields,
+    schema: Fields | undefined,
+    prompt: string,
+    path: string,
+    conversations: Map<string, Conversation>,
+    conv: Conversation | undefined,
+    first: number,
+    initialRetry: number,
+  ): Promise<Json> {
+    for (let correction = first; ; correction++) {
       const { turn, result } = await this.attempt(
         s,
         prompt,
         path,
         correction,
         conv,
+        correction === first ? initialRetry : 0,
       );
       checkReply(result.reply);
       if (conv && conv.native !== result.native)
@@ -475,11 +567,13 @@ class Run {
     path: string,
     correction: number,
     conv?: Conversation,
+    initialRetry = 0,
   ) {
     checkPrompt(prompt);
-    for (let retry = 0; ; retry++) {
+    for (let retry = initialRetry; ; retry++) {
       this.lifecycle.check(path);
       const turn = this.turn(++this.nextRequest, path, s, prompt, conv);
+      this.event("request_reserved", path, { requestId: turn.requestId });
       if (this.options.trees) await this.options.trees.place(path, turn);
       this.admit(path, retry, correction);
       this.recordAttempt(path, s, turn, retry, correction, conv);
@@ -598,7 +692,8 @@ export async function runWorkflow(program: Program, options: Options) {
       edits: options.edits,
       loopDepth: 0,
       dynamicDepth: 0,
-      conversations: new Map<string, Conversation>(),
+      conversations:
+        options.replay?.namespace("") ?? new Map<string, Conversation>(),
       values: bindings({ inputs: asJson(program.inputs) }),
       skipped: new Set<string>(),
     };

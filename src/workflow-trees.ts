@@ -29,7 +29,11 @@ import {
 } from "./worktree.ts";
 
 type Placement = Omit<WorktreeClaim, "requestId">;
-type Checkout = Awaited<ReturnType<typeof planCheckout>>;
+type Checkout = {
+  tree: Pick<WorktreeClaim, "base" | "path" | "branch">;
+  cwd: string;
+  common: string;
+};
 export class WorkflowTrees {
   readonly journal: WorkflowJournal;
   readonly checkout: Checkout;
@@ -76,6 +80,33 @@ export class WorkflowTrees {
       });
     });
     return new WorkflowTrees(journal, checkout);
+  }
+  static async reopen(journal: WorkflowJournal) {
+    const { runId } = journal.manifest;
+    const saved = replay(runId).events.find(
+      (e) => e.type === "run_worktree",
+    )?.data;
+    if (!saved) throw Error("Missing run worktree identity.");
+    const tree = {
+      path: String(saved.path),
+      branch: String(saved.branch),
+      base: String(saved.base),
+    };
+    if (tree.branch !== `taube/${runId}` || basename(tree.path) !== runId)
+      throw Error("Run checkout identity changed.");
+    return withWorktreeLock(tree.path, async () => {
+      const cwd = join(tree.path, String(saved.relativeCwd));
+      await verifyCheckout(cwd, { ...tree, owner: { kind: "run", runId } });
+      const common = (
+        await git(
+          cwd,
+          "rev-parse",
+          "--path-format=absolute",
+          "--git-common-dir",
+        )
+      ).trimEnd();
+      return new WorkflowTrees(journal, { tree, cwd, common });
+    });
   }
   runIdentity() {
     const { path, base, branch } = this.checkout.tree;
@@ -128,7 +159,12 @@ export class WorkflowTrees {
     const p = this.placements.get(step);
     return p ? { path: p.path, branch: p.branch } : null;
   }
-  async place(step: string, turn: WorkflowTurn) {
+  async checkPending(pending: Map<string, { conv?: { sessionId: string } }>) {
+    for (const [path, action] of pending) {
+      await this.place(path, { sessionId: action.conv?.sessionId }, true);
+    }
+  }
+  async place(step: string, turn: Partial<WorkflowTurn>, inspect = false) {
     const p = this.placements.get(step);
     if (!p) {
       turn.expectedTree = this.runIdentity();
@@ -142,7 +178,12 @@ export class WorkflowTrees {
       if (old) {
         const claim = { ...p, requestId: String(old.data.requestId) };
         const sessions = await listSessions();
-        const binding = await reconcileClaim(this.journal, claim, sessions);
+        const binding = await reconcileClaim(
+          this.journal,
+          claim,
+          sessions,
+          inspect,
+        );
         const session = findSessionByRequestId(
           sessions,
           claim.requestId,
@@ -187,23 +228,32 @@ export class WorkflowTrees {
         )
           throw Error("Worktree opening attempt is active or unknown.");
       }
-      // #152 rejects every existing path, Git registration or branch.
-      const planned = await planCheckout(
-        this.checkout.cwd,
-        basename(p.path),
-        p.base,
-      );
-      if (
-        planned.tree.path !== p.path ||
-        planned.cwd !== join(p.path, p.relativeCwd)
-      )
-        throw Error("Workflow checkout no longer matches its placement.");
-      if (turn.sessionId) throw Error("Correction worktree is missing.");
-      turn.claim = { ...p, requestId: turn.requestId };
-      recordClaim(this.journal, turn.claim);
-      turn.worktree = basename(p.path);
-      turn.base = p.base;
+      await this.newPlacement(p, turn, inspect);
     });
+  }
+  private async newPlacement(
+    p: Placement,
+    turn: Partial<WorkflowTurn>,
+    inspect: boolean,
+  ) {
+    // #152 rejects every existing path, Git registration or branch.
+    const planned = await planCheckout(
+      this.checkout.cwd,
+      basename(p.path),
+      p.base,
+    );
+    if (
+      planned.tree.path !== p.path ||
+      planned.cwd !== join(p.path, p.relativeCwd)
+    )
+      throw Error("Workflow checkout no longer matches its placement.");
+    if (turn.sessionId) throw Error("Correction worktree is missing.");
+    if (inspect) return;
+    if (!turn.requestId) throw Error("Missing worktree request ID.");
+    turn.claim = { ...p, requestId: turn.requestId };
+    recordClaim(this.journal, turn.claim);
+    turn.worktree = basename(p.path);
+    turn.base = p.base;
   }
   async confirm(step: string, turn: WorkflowTurn, required: boolean) {
     const p = this.placements.get(step);

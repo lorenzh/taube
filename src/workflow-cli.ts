@@ -51,6 +51,7 @@ export async function workflowCommand(
   args: string[],
   help: string,
 ) {
+  if (command === "continue") return continueCommand(args, help);
   if (command === "watch") return readCommand(command, args, help);
   const run = command === "run";
   let result = validationResult();
@@ -161,4 +162,24 @@ async function readCommand(command: string, args: string[], help: string) {
   const { workflowRead } = await import("./workflow-commands.ts");
   console.log(JSON.stringify(await workflowRead(command, args)));
   return 0;
+}
+
+async function continueCommand(args: string[], help: string) {
+  if (args.length === 1 && ["--help", "-h"].includes(args[0])) {
+    console.log(help);
+    return 0;
+  }
+  try {
+    if (args.length !== 1) throw Error("Supply one workflow run ID.");
+    const { continueWorkflow } = await import("./workflow-store.ts");
+    const outcome = await continueWorkflow(args[0]);
+    console.log(JSON.stringify(outcome));
+    return runExit(outcome.status);
+  } catch (error) {
+    const { PublicationFailure } = await import("./workflow-result.ts");
+    if (error instanceof PublicationFailure)
+      console.log(JSON.stringify(error.result));
+    console.error(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
 }
