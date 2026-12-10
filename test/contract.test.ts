@@ -102,6 +102,7 @@ test("the packed package resolves @losoft/taube/contract for a consumer", async 
   await writeFile(
     join(home, "consumer.ts"),
     `import {
+  workflowStreamVersion, type WorkflowStreamLine,
   contractVersion,
   sessionStatuses,
   type SessionEvent,
@@ -112,6 +113,9 @@ test("the packed package resolves @losoft/taube/contract for a consumer", async 
   type TurnsSnapshot,
 } from "${manifest.name}/contract";
 
+export const workflowVersion: 1 = workflowStreamVersion;
+// @ts-expect-error Version 2 is incompatible with the v1 envelope.
+export const incompatible: WorkflowStreamLine = {version:2,type:"snapshot",runs:[]};
 export const version: 1 = contractVersion;
 export const statuses: readonly SessionStatus[] = sessionStatuses;
 
@@ -149,6 +153,7 @@ export const unknownStatus: SessionStatus = "paused";
   expect(loaded.exitCode, loaded.stderr.toString()).toBe(0);
   expect(JSON.parse(loaded.stdout.toString())).toEqual({
     contractVersion,
+    workflowStreamVersion: 1,
     sessionStatuses: [...sessionStatuses],
   });
 });

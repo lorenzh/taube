@@ -1,8 +1,10 @@
 import {
   closeSync,
   fdatasyncSync,
+  fstatSync,
   openSync,
   readFileSync,
+  readSync,
   truncateSync,
   writeFileSync,
 } from "node:fs";
@@ -93,6 +95,26 @@ function follows(prev: WorkflowEvent | undefined, e: WorkflowEvent) {
 export function replay(runId: string) {
   const file = join(runDirectory(runId), "events.jsonl");
   const buffer = readFileSync(file);
+  return parseHistory(buffer, runId);
+}
+// Consume only complete appended lines. Retain the byte cursor on a torn write.
+export function journalAppendix(
+  runId: string,
+  offset: number,
+  previous: WorkflowEvent,
+) {
+  const fd = openSync(join(runDirectory(runId), "events.jsonl"), "r");
+  try {
+    const length = fstatSync(fd).size - offset;
+    if (length < 0) throw Error("Workflow journal was truncated.");
+    const buffer = Buffer.alloc(length);
+    const n = length ? readSync(fd, buffer, 0, length, offset) : 0;
+    return parseHistory(buffer.subarray(0, n), runId, previous);
+  } finally {
+    closeSync(fd);
+  }
+}
+function parseHistory(buffer: Buffer, runId: string, previous?: WorkflowEvent) {
   const bytes = buffer.lastIndexOf(10) + 1;
   const events: WorkflowEvent[] = [];
   for (const line of buffer
@@ -101,7 +123,7 @@ export function replay(runId: string) {
     .split("\n")
     .slice(0, -1)) {
     const e: WorkflowEvent = JSON.parse(line);
-    if (!validRecord(e, runId) || !follows(events.at(-1), e))
+    if (!validRecord(e, runId) || !follows(events.at(-1) ?? previous, e))
       throw Error("Invalid workflow journal sequence.");
     events.push(e);
   }

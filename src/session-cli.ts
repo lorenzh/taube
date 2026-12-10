@@ -396,6 +396,7 @@ async function runResumedSession(
       acceptEdits: acceptEdits ?? source.acceptEdits,
       mode: source.sessionMode?.requested ?? undefined,
       dispatchDefaults,
+      workflow: source.workflow,
       group: source.group,
       cwd: source.cwd,
       dispatcher,

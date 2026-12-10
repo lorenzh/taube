@@ -635,6 +635,14 @@ SIGINT, SIGTERM and SIGHUP interrupt the workflow. A second interrupt or a ten-s
 
 Workflow runs retain the workflow, resolved inputs, prompts, replies and values under `workflows/RUN` in the resolved Taube home. Run directories use mode 0700 and files use mode 0600. The run ID starts stderr progress and running workflows print a heartbeat every 30 seconds.
 
+### Watch workflow runs
+
+`taube workflow watch [--once] [--mine | --dispatcher ID | --all]` emits version-1 NDJSON. The first `snapshot` lists matching runs, newest first. A changed run produces a `run` line and removal of its directory produces `removed`. Use `--once` to exit after the snapshot. The default and `--mine` select the launching dispatcher. Each run also identifies its own dispatcher (the run ID) and its caller.
+
+Add `--id RUN` to receive a `tree` of pending and executed steps with its `throughSeq` watermark. Subsequent `event` lines carry the journal discriminator in `event.type`. Display replayed events through the watermark in the journal. Apply only higher sequence numbers to the tree. Reconnect for a fresh tree. A terminal run emits `end` and exits.
+
+`@losoft/taube/contract` exports `workflowStreamVersion` and `WorkflowStreamLine`. Check the version first. Treat unsupported major versions as incompatible and skip unknown line types and fields within version 1. Public events describe inputs, items and results by name, type, count or size where applicable. Read prompts and replies through scoped session turns. Workflow sessions carry optional `workflow: {runId, step}`. Engine turns name the step issuing the turn, and manual follow-ups retain their source binding.
+
 Use `taube workflow status RUN --values` for step values by path. Without a run ID, status lists the newest 50 runs of the launching dispatcher. Set a positive `--limit N` to change the count. Select one of `--mine`, `--dispatcher ID` and `--all`. An unresolved dispatcher requires an explicit ID or `--all`.
 
 `taube workflow journal RUN --tail N` prints the last N events in sequence order. Omit the tail to read the complete journal. If the result error ends with `[terminal diagnostic truncated]`, the journal reached its size budget for that message. Check the failed step’s earlier events for the full diagnostic. `taube workflow stop RUN` requests interruption through the verified control channel. For a known dead engine, stop cleans up its sessions. An unknown owner prevents stop. Dead-engine detection on non-Linux platforms is unverified.

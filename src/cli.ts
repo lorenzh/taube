@@ -143,6 +143,7 @@ const sessionOutputHelp =
 export const commandHelp: Record<string, HelpEntry> = {
   workflow: {
     usage: [
+      "  taube workflow watch [--once] [--dispatcher ID | --mine | --all] [--id RUN]",
       "  taube workflow status [RUN] [--values] [--mine | --all | --dispatcher ID] [--limit N]",
       "  taube workflow stop RUN",
       "  taube workflow journal RUN [--tail N]",
