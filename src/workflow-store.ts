@@ -20,6 +20,7 @@ import {
   terminalResult,
 } from "./workflow-result.ts";
 import { runWorkflow } from "./workflow-run.ts";
+import { WorkflowTrees } from "./workflow-trees.ts";
 
 type Program = Parameters<typeof runWorkflow>[0];
 type Options = Parameters<typeof runWorkflow>[1];
@@ -50,8 +51,13 @@ async function execute(
       console.error(`${runId} ${type} ${path}`);
   };
   try {
+    const trees = options.worktree
+      ? await WorkflowTrees.create(journal, options.cwd)
+      : undefined;
     const outcome = await runWorkflow(program, {
       ...options,
+      cwd: trees?.checkout.cwd ?? options.cwd,
+      trees,
       runId,
       event,
       onReady: (fn) => {
@@ -158,7 +164,11 @@ export async function storedWorkflow(
         inputs: program.inputs,
         cwd: options.cwd,
         limits: program.result.limits,
-        settings: { edits: options.edits, stub: options.stub !== undefined },
+        settings: {
+          ...(options.worktree && { worktree: true }),
+          edits: options.edits,
+          stub: options.stub !== undefined,
+        },
         caller,
         ownerDispatcher,
       },

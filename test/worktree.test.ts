@@ -6,6 +6,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   symlink,
   utimes,
@@ -1050,4 +1051,270 @@ test("group worktrees share a base and only the discarded branch loses commits",
   expect(
     (await git(root, "rev-parse", participants[1].worktree.branch)).trim(),
   ).not.toBe(base);
+});
+
+function barrierCli(args: string[], phase: string) {
+  return Bun.spawn(
+    [
+      "node",
+      "--require",
+      resolve(import.meta.dir, "fixtures/worktree-barrier.cjs"),
+      cli,
+      ...args,
+    ],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        ...noCaller,
+        CODEX_THREAD_ID: "fixture",
+        LOSOFT_TAUBE_HOME: home,
+        TAUBE_TEST_TREE_PHASE: phase,
+        TAUBE_OFFLINE: "1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+}
+async function atBarrier(phase: string, child: ReturnType<typeof barrierCli>) {
+  const path = join(home, `${phase}.ready`);
+  for (let i = 0; i < 350; i++) {
+    if (await Bun.file(path).exists()) return path;
+    if (child.exitCode !== null)
+      throw Error(
+        (await new Response(child.stderr).text()) +
+          (await new Response(child.stdout).text()),
+      );
+    await Bun.sleep(20);
+  }
+  throw Error(`Missing ${phase} worktree fixture barrier`);
+}
+for (const first of ["registered", "removing"]) {
+  test(`foreign cwd-only admission serializes with removal, first ${first}`, async () => {
+    const tree = await managed();
+    const subdir = join(tree.path, "sub");
+    await writeFile(
+      join(subdir, ".acpxrc.json"),
+      JSON.stringify({
+        agents: { fixture: { argv: [process.execPath, peer, "unique"] } },
+      }),
+    );
+    const alias = join(tmp, "alias");
+    await symlink(subdir, alias, "dir");
+    const open = [
+      "dispatch",
+      "fixture",
+      "--installed-only",
+      "--dispatcher",
+      "foreign",
+      "--request-id",
+      "opening",
+      "--prompt",
+      "hold-prompt",
+      "--cwd",
+      alias,
+      "--output",
+      "json",
+    ];
+    const prune = [
+      "sessions",
+      "prune",
+      "--dispatcher",
+      "fixture",
+      "--apply",
+      "--remove-worktree",
+      tree.rootSessionId,
+    ];
+    const admitting = first === "registered";
+    const leader = barrierCli(admitting ? open : prune, first);
+    let follower: ReturnType<typeof barrierCli> | undefined;
+    try {
+      const ready = await atBarrier(first, leader);
+      follower = barrierCli(admitting ? prune : open, "waiting");
+      await atBarrier("waiting", follower);
+      await writeFile(`${ready}.go`, "");
+      expect(await follower.exited).toBe(1);
+      if (admitting) {
+        expect(await new Response(follower.stderr).text()).toContain("in use");
+        const records = await import("../src/sessions.ts").then((m) =>
+          m.listSessions(),
+        );
+        expect(records.find((r) => r.dispatcher === "foreign")).toMatchObject({
+          cwd: subdir,
+        });
+        expect(await Bun.file(join(tree.path, ".git")).exists()).toBe(true);
+      } else {
+        expect(await leader.exited).toBe(0);
+        const records = await import("../src/sessions.ts").then((m) =>
+          m.listSessions(),
+        );
+        expect(records.some((r) => r.dispatcher === "foreign")).toBe(false);
+      }
+    } finally {
+      await writeFile(join(home, `${first}.ready.go`), "");
+      if (follower && follower.exitCode === null) follower.kill("SIGINT");
+      if (leader.exitCode === null) leader.kill("SIGINT");
+      await Promise.all([leader.exited, follower?.exited]);
+    }
+  });
+}
+
+for (const phase of ["registered", "marked"]) {
+  test(`reconciles an actual opening process killed at ${phase}`, async () => {
+    const { WorkflowTrees } = await import("../src/workflow-trees.ts");
+    const { createRun, replay, withRunWriter } = await import(
+      "../src/workflow-journal.ts"
+    );
+    const { listSessions } = await import("../src/sessions.ts");
+    const runId = `wf-${crypto.randomUUID()}`;
+    await adapter();
+    await git(root, "add", "sub/.acpxrc.json");
+    await git(root, "commit", "-m", "fixture adapter");
+    const step = "loop#1.fan[0]";
+    const opening = {
+      runId,
+      requestId: "d0001",
+      depth: 1,
+      cwd: "",
+      target: "claude",
+      edits: false,
+      prompt: "x",
+    };
+    const checkout = await createRun(
+      runId,
+      {
+        cwd: sub,
+        settings: {},
+        workflow: {},
+        limits: {},
+        inputs: {},
+        ownerDispatcher: null,
+        caller: { source: "unknown", host: null, conversationId: null },
+      },
+      async (w) => {
+        const trees = await WorkflowTrees.create(w, sub);
+        await trees.plan(step, trees.checkout.tree.base);
+        const turn: import("../src/workflow-dispatch.ts").WorkflowTurn = {
+          ...opening,
+          cwd: trees.checkout.cwd,
+        };
+        await trees.place(step, turn);
+        w.append("dispatch_started", step, { requestId: turn.requestId });
+        await expect(
+          trees.place(step, { ...turn, requestId: "d0002" }),
+        ).rejects.toThrow("active or unknown");
+        const child = barrierCli(
+          [
+            "dispatch",
+            "claude",
+            "--installed-only",
+            "--cwd",
+            turn.cwd,
+            "--dispatcher",
+            runId,
+            "--request-id",
+            turn.requestId,
+            "--worktree",
+            String(turn.worktree),
+            "--worktree-base",
+            String(turn.base),
+            "--prompt",
+            "fixture",
+          ],
+          phase,
+        );
+        try {
+          await atBarrier(phase, child);
+        } finally {
+          child.kill("SIGKILL");
+          await child.exited;
+        }
+        return trees.checkout;
+      },
+    );
+    const creator = (await listSessions()).find((r) => r.dispatcher === runId);
+    expect(creator?.id).toBeTruthy();
+    if (!creator?.worktree) throw Error("Missing registered creator");
+    const tree = creator.worktree;
+    await expect(remove(tree, true)).rejects.toThrow("claimed");
+    const filename = sessionRecordPath(creator);
+    const stored = JSON.parse(await readFile(filename, "utf8"));
+    stored.session = {
+      ...creator,
+      finishedAt: "2000-01-02T00:00:00.000Z",
+      startedAt: "2000-01-01T00:00:00.000Z",
+    };
+    await writeFile(filename, JSON.stringify(stored));
+    expect(
+      (await pruneSessions({ ...age, dispatcher: runId })).keptWorktrees,
+    ).toContainEqual({
+      sessionId: creator.id,
+      path: tree.path,
+      branch: tree.branch,
+      reason: "claimed",
+    });
+    expect(await Bun.file(filename).exists()).toBe(true);
+    expect(replay(runId).events.some((e) => e.type === "worktree_bound")).toBe(
+      false,
+    );
+    await withRunWriter(runId, async (w) => {
+      const trees = new WorkflowTrees(w, checkout);
+      const retry: import("../src/workflow-dispatch.ts").WorkflowTurn = {
+        ...opening,
+        cwd: checkout.cwd,
+        requestId: "d0002",
+      };
+      if (phase === "registered") {
+        const admin = join(checkout.common, "worktrees", "orphan-fixture");
+        await mkdir(admin);
+        await writeFile(
+          join(admin, "taube.json"),
+          JSON.stringify({ rootSessionId: creator.id, base: tree.base }),
+        );
+        await expect(trees.place(step, retry)).rejects.toThrow(
+          "marker still exists",
+        );
+        await rm(admin, { recursive: true });
+      }
+      await trees.place(step, retry);
+      const history = replay(runId).events;
+      if (phase === "registered") {
+        expect(retry.worktree).toBeTruthy();
+        expect(history.at(-1)?.data.requestId).toBe("d0002");
+        expect(history.at(-1)?.type).toBe("worktree_claimed");
+      } else {
+        expect(retry.worktree).toBeUndefined();
+        expect(retry.cwd).toBe(join(tree.path, "sub"));
+        expect(history.at(-1)?.data.creatorSessionId).toBe(creator.id);
+        const admin = (
+          await git(tree.path, "rev-parse", "--absolute-git-dir")
+        ).trimEnd();
+        await writeFile(
+          join(admin, "taube.json"),
+          JSON.stringify({ rootSessionId: creator.id, base: "wrong" }),
+        );
+        await expect(
+          trees.place(step, { ...retry, requestId: "d0003" }),
+        ).rejects.toThrow();
+      }
+      return true;
+    });
+  });
+}
+
+test("a resumed creator cannot register against a subdirectory redirected into another tree", async () => {
+  await adapter();
+  const source = await dispatch(["--worktree=source"]);
+  const other = await managed("other");
+  const path = join(source.worktree.path, "sub");
+  await rename(path, `${path}-before`);
+  await symlink(join(other.path, "sub"), path, "dir");
+  const records = await readdir(join(home, "sessions"));
+  const error = await command(
+    ["sessions", "resume", source.sessionId, "--prompt", "again"],
+    false,
+  );
+  expect(error).toContain("cwd no longer belongs to its worktree");
+  expect(await readdir(join(home, "sessions"))).toEqual(records);
 });

@@ -1,7 +1,14 @@
+import { readdir, realpath } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
 import type { Worktree } from "./contract.ts";
 import { holdsSlot } from "./session-queue.ts";
-import { adapterIsGone, isActive, type StoredSession } from "./sessions.ts";
+import {
+  adapterIsGone,
+  isActive,
+  ownerState,
+  type StoredSession,
+} from "./sessions.ts";
+import { replay, runsDirectory } from "./workflow-journal.ts";
 import {
   changes,
   entries,
@@ -11,8 +18,14 @@ import {
   ownsWorktree,
   withWorktreeLock,
 } from "./worktree.ts";
-export function usesPath(record: StoredSession, path: string) {
-  const child = relative(path, record.session.cwd);
+export async function usesPath(record: StoredSession, path: string) {
+  let cwd = record.session.cwd;
+  try {
+    cwd = await realpath(cwd);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+  const child = relative(path, cwd);
   return (
     record.session.worktree?.path === path ||
     (!isAbsolute(child) && child !== ".." && !child.startsWith(`..${sep}`))
@@ -22,9 +35,18 @@ export async function active(record: StoredSession) {
   const { session, owner } = record;
   if (isActive(session.status) || (await holdsSlot(session.id))) return true;
   if (session.failure?.code !== "owner_lost") return false;
-  return !(await adapterIsGone(owner, session.adapterProcess));
+  return (
+    (await ownerState(owner)) === "unknown" ||
+    !(await adapterIsGone(owner, session.adapterProcess))
+  );
 }
-type Reason = "missing" | "active" | "uncommitted" | "detached" | "commits";
+type Reason =
+  | "claimed"
+  | "missing"
+  | "active"
+  | "uncommitted"
+  | "detached"
+  | "commits";
 export type CleanupReport = {
   keptWorktrees?: {
     sessionId: string;
@@ -113,15 +135,20 @@ async function blockedReason(
   tree: Worktree,
   options: PruneOptions,
   blockers: () => Promise<StoredSession[]>,
-): Promise<"missing" | "active" | undefined> {
+): Promise<"claimed" | "missing" | "active" | undefined> {
   const { path } = tree;
+  if (await claimedPath(path)) {
+    if (options.explicit)
+      throw Error(`Worktree ${path} is claimed by a workflow.`);
+    return "claimed";
+  }
   if (!(await ownsWorktree(tree))) {
     if (options.explicit)
       throw new Error(`Worktree ${path} belongs to another dispatch.`);
     return "missing";
   }
   for (const entry of await blockers()) {
-    if (!usesPath(entry, path) || !(await active(entry))) continue;
+    if (!(await usesPath(entry, path)) || !(await active(entry))) continue;
     if (options.explicit)
       throw new Error(
         `Worktree ${path} is in use by session ${entry.session.id}.`,
@@ -130,6 +157,27 @@ async function blockedReason(
   }
 }
 
+async function claimedPath(path: string) {
+  let runs: string[];
+  try {
+    runs = await readdir(runsDirectory());
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw e;
+  }
+  for (const id of runs) {
+    if (!/^wf-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) continue;
+    if (
+      replay(id).events.some(
+        (e) =>
+          ["run_worktree", "worktree_claimed"].includes(e.type) &&
+          e.data.path === path,
+      )
+    )
+      return true;
+  }
+  return false;
+}
 async function inspectExplicit({
   tree,
   options,

@@ -1,14 +1,18 @@
 import { spawn } from "node:child_process";
 import { text } from "node:stream/consumers";
 import { taubeChildEnv } from "./home.ts";
-
+import type { WorktreeClaim } from "./workflow-claims.ts";
 import { DispatchChild, type RunLifecycle } from "./workflow-lifecycle.ts";
-
+import type { CheckoutIdentity } from "./worktree.ts";
 export type WorkflowTurn = {
+  expectedTree?: CheckoutIdentity;
+  claim?: WorktreeClaim;
   runId: string;
   requestId: string;
   depth: number;
   cwd: string;
+  worktree?: string;
+  base?: string;
   sessionId?: string;
   target: string;
   model?: string;
@@ -26,6 +30,9 @@ function childArgs(turn: WorkflowTurn) {
   return [
     "dispatch",
     ...selector,
+    ...(turn.worktree && turn.base
+      ? ["--worktree", turn.worktree, "--worktree-base", turn.base]
+      : []),
     "--dispatcher",
     turn.runId,
     "--request-id",
@@ -59,6 +66,10 @@ export async function dispatchTurn(
     stdio: "pipe",
     env: {
       ...taubeChildEnv(),
+      ...(turn.claim && { TAUBE_WORKFLOW_CLAIM: JSON.stringify(turn.claim) }),
+      ...(turn.expectedTree && {
+        TAUBE_WORKFLOW_CHECKOUT: JSON.stringify(turn.expectedTree),
+      }),
       TAUBE_WORKFLOW_ATTEMPT_OWNER: `${turn.runId}/${turn.requestId}`,
       TAUBE_WORKFLOW_DEPTH: String(turn.depth),
       TAUBE_WORKFLOW_PROCESS_OWNER: turn.runId,

@@ -11,6 +11,7 @@ import { workflowEntries } from "./workflow-json.ts";
 import { RunLifecycle, WorkflowLimit } from "./workflow-lifecycle.ts";
 import { checkedValue, lastReplyValue, stubValue } from "./workflow-schema.ts";
 import { templateParts } from "./workflow-template.ts";
+import type { WorkflowTrees } from "./workflow-trees.ts";
 import type { validateWorkflow } from "./workflow-validate.ts";
 import {
   asJson,
@@ -37,6 +38,8 @@ type Conversation = {
 type Options = {
   cwd: string;
   edits: boolean;
+  worktree?: boolean;
+  trees?: WorkflowTrees;
   caller?: WorkflowTurn["caller"];
   stub?: Fields;
   dispatch?: typeof dispatchTurn;
@@ -59,6 +62,7 @@ class Run {
   id: string;
   totals = { dispatches: 0, retries: 0, schemaRetries: 0 };
   executions = 0;
+  nextRequest = 0;
   lifecycle: RunLifecycle;
   depth: number;
   conversations = new Map<string, Conversation>();
@@ -98,6 +102,7 @@ class Run {
       });
       return value;
     } catch (error) {
+      if (error instanceof WorkflowLimit) this.lifecycle.stop(error);
       this.event("step_finished", path, {
         status: "failed",
         error: message(error),
@@ -153,8 +158,6 @@ class Run {
     if (s.repeat) return this.loop(s, scope, path);
     if (s.transform !== undefined)
       return this.evaluate(s.transform, "transform", scope);
-    if (s.worktree !== undefined)
-      throw Error("Workflow worktrees are unavailable.");
     if (s.spread !== undefined) return this.spread(id, s, scope, path);
     return this.agent(id, s, scope, path);
   }
@@ -180,6 +183,13 @@ class Run {
     const items = (await this.evaluate(s.spread, "spread", scope)) as Json[];
     if (items.length > this.program.result.limits.maxSpread)
       this.lifecycle.limit("maxSpread", path);
+    const trees = this.options.trees;
+    if (s.worktree === true) {
+      if (!trees) throw Error("Isolated spread requires --worktree.");
+      const base = await trees.snapshot(path, id);
+      for (const index of items.keys())
+        await trees.plan(`${path}[${index}]`, base);
+    }
     let bytes = Buffer.byteLength('{"ok":[],"errors":[]}');
     const account = (row: Json, comma: boolean) => {
       bytes += Buffer.byteLength(JSON.stringify(row)) + Number(comma);
@@ -194,6 +204,7 @@ class Run {
         const item = items[index];
         const at = `${path}[${index}]`;
         this.execution(at);
+        const worktree = trees?.value(at) ?? null;
         try {
           serialized(item, valueBytes);
           const value = (await this.measured(at, () =>
@@ -207,11 +218,12 @@ class Run {
               at,
             ),
           )) as Json;
-          account({ index, item, value }, !!ok.length);
-          ok.push({ index, item, value });
+          const row = { index, item, value, worktree };
+          account(row, !!ok.length);
+          ok.push(row);
         } catch (error) {
           this.lifecycle.check(at);
-          const row = { index, item, error: message(error) };
+          const row = { index, item, error: message(error), worktree };
           account(row, !!errors.length);
           errors.push(row);
         }
@@ -343,8 +355,10 @@ class Run {
   ) {
     checkPrompt(prompt);
     for (let retry = 0; ; retry++) {
-      const index = this.admit(path, retry, correction);
-      const turn = this.turn(index, s, prompt, conv);
+      this.lifecycle.check(path);
+      const turn = this.turn(++this.nextRequest, s, prompt, conv);
+      if (this.options.trees) await this.options.trees.place(path, turn);
+      this.admit(path, retry, correction);
       if (correction && !retry)
         this.event("schema_retry", path, {
           requestId: turn.requestId,
@@ -357,8 +371,10 @@ class Run {
         promptDelivered: null,
       });
       this.lifecycle.check(path);
+      let completed = false;
       try {
         const result = await this.dispatch(turn, s, path);
+        completed = true;
         return { turn, result };
       } catch (error) {
         this.lifecycle.check(path);
@@ -370,6 +386,9 @@ class Run {
           )
         )
           throw error;
+      } finally {
+        if (this.options.trees)
+          await this.options.trees.confirm(path, turn, completed);
       }
     }
   }
@@ -430,7 +449,7 @@ class Run {
       this.lifecycle.limit("maxDispatches", path);
     if (retry) this.totals.retries++;
     else if (correction) this.totals.schemaRetries++;
-    return ++this.totals.dispatches;
+    this.totals.dispatches++;
   }
   turn(
     index: number,

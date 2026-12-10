@@ -46,7 +46,11 @@ export function terminalResult(manifest: Manifest, events: WorkflowEvent[]) {
   const { steps, output } = projection(
     events.filter((e) => e.epoch === last.epoch),
   );
+  const checkout = events.find((e) => e.type === "run_worktree")?.data;
   return {
+    ...(checkout && {
+      worktree: { path: checkout.path, branch: checkout.branch },
+    }),
     runId: manifest.runId,
     status: String(last.data.status),
     output: last.data.status === "completed" ? output : null,

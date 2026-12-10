@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import type { SessionRecord } from "./contract.ts";
 import { findSessionByRequestId } from "./sessions.ts";
 import {
@@ -44,37 +44,33 @@ export async function reconcileClaim(
     claim.requestId,
     claim.runId,
   );
-  const tree = session?.worktree;
-  if (!session || !tree || tree.rootSessionId !== session.id) return null;
-  if (
-    tree.path !== claim.path ||
-    tree.branch !== claim.branch ||
-    tree.base !== claim.base
-  )
-    return null;
-  if (!(await ownsWorktree(tree, true))) return null;
-  if (
-    (await optionalGit(
-      tree.path,
-      1,
-      "merge-base",
-      "--is-ancestor",
-      tree.base,
-      `refs/heads/${tree.branch}`,
-    )) === undefined
-  )
-    return null;
-  const admin = (
-    await git(tree.path, "rev-parse", "--absolute-git-dir")
-  ).trimEnd();
-  const marker = JSON.parse(await readFile(join(admin, "taube.json"), "utf8"));
-  if (marker.base !== tree.base || marker.rootSessionId !== session.id)
-    return null;
-  const binding = { ...claim, creatorSessionId: session.id };
+  const creatorSessionId = await verifiedCreator(claim, session);
+  if (!creatorSessionId) return null;
+  const binding = { ...claim, creatorSessionId };
   writer.append("worktree_bound", claim.step, binding);
   return binding;
 }
 
+// Called by the opening dispatcher inside the destination tree lock.
+export function verifyOpening(
+  claim: WorktreeClaim,
+  tree: { path: string; branch: string; base: string },
+  cwd: string,
+) {
+  const events = replay(claim.runId).events;
+  const latest = events.findLast(
+    (e) => e.type === "worktree_claimed" && e.path === claim.step,
+  );
+  if (
+    latest?.data.requestId !== claim.requestId ||
+    !claimRecords(events, claim).intent ||
+    tree.path !== claim.path ||
+    tree.base !== claim.base ||
+    tree.branch !== claim.branch ||
+    relative(tree.path, cwd) !== claim.relativeCwd
+  )
+    throw Error("Workflow opening no longer matches its worktree intent.");
+}
 export function claimRecords(history: WorkflowEvent[], claim: WorktreeClaim) {
   const events = history.filter(
     (e) => e.data.requestId === claim.requestId && e.path === claim.step,
@@ -90,4 +86,42 @@ export function claimRecords(history: WorkflowEvent[], claim: WorktreeClaim) {
     owner: intent ? { kind: "run" as const, runId: claim.runId } : null,
     binding: events.find((e) => e.type === "worktree_bound"),
   };
+}
+
+export async function verifiedCreator(
+  claim: WorktreeClaim,
+  session: SessionRecord | undefined,
+) {
+  const tree = session?.worktree;
+  if (!session || !tree || tree.rootSessionId !== session.id) return undefined;
+  if (
+    tree.path !== claim.path ||
+    tree.branch !== claim.branch ||
+    tree.base !== claim.base
+  )
+    return undefined;
+  if (!(await ownsWorktree(tree, true))) return undefined;
+  if (
+    (await git(tree.path, "symbolic-ref", "-q", "HEAD")).trimEnd() !==
+    `refs/heads/${tree.branch}`
+  )
+    return undefined;
+  if (
+    (await optionalGit(
+      tree.path,
+      1,
+      "merge-base",
+      "--is-ancestor",
+      tree.base,
+      `refs/heads/${tree.branch}`,
+    )) === undefined
+  )
+    return undefined;
+  const admin = (
+    await git(tree.path, "rev-parse", "--absolute-git-dir")
+  ).trimEnd();
+  const marker = JSON.parse(await readFile(join(admin, "taube.json"), "utf8"));
+  if (marker.base !== tree.base || marker.rootSessionId !== session.id)
+    return undefined;
+  return session.id;
 }

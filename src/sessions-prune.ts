@@ -357,7 +357,7 @@ async function allRecords(directory: Directory, path: string) {
   const entries = inDirectory(directory, () => select(null, false).records);
   const relevant: StoredSession[] = [];
   for (const entry of entries.values()) {
-    if (!usesPath(entry.record, path)) continue;
+    if (!(await usesPath(entry.record, path))) continue;
     const current = await persistedRecord(directory, entry);
     if (current) relevant.push(current);
   }
@@ -422,7 +422,7 @@ async function retainsWorktree(directory: Directory, record: StoredSession) {
     const other = peer.session.worktree;
     if (
       other &&
-      usesPath(record, other.path) &&
+      (await usesPath(record, other.path)) &&
       (await withWorktreeLock(other.path, () => ownsWorktree(other)))
     )
       return true;

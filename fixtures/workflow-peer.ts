@@ -92,6 +92,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       for (let i = 0; i < 200 && !existsSync(join(dir, "pids")); i++)
         await new Promise((resolve) => setTimeout(resolve, 25));
     }
+    if (prompt === "write snapshot fixture") {
+      writeFileSync("tracked", "edited");
+      writeFileSync("added", "new");
+      writeFileSync("ignored", "ignored");
+    }
     history.push(prompt);
     writeFileSync(join(dir, native), JSON.stringify(history));
     appendFileSync(
@@ -101,6 +106,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         native,
         mode,
         history,
+        cwd: process.cwd(),
         depth: process.env.TAUBE_WORKFLOW_DEPTH,
         owner: process.env.TAUBE_WORKFLOW_PROCESS_OWNER,
         session: process.env.TAUBE_PROCESS_OWNER,

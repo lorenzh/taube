@@ -53,9 +53,12 @@ export function validationResult() {
     warnings: [] as string[],
   };
 }
+type WorktreePolicy = { worktree?: boolean; writes?: boolean };
 class Validator {
+  policy: WorktreePolicy;
   cwd: string;
-  constructor(cwd: string) {
+  constructor(cwd: string, policy: WorktreePolicy) {
+    this.policy = policy;
     this.cwd = cwd;
   }
   result = validationResult();
@@ -307,6 +310,23 @@ class Validator {
         "timeout",
         "Use a timeout at or below limits.stepTimeout.",
       );
+    if (s.spread !== undefined && s.worktree === true && !this.policy.worktree)
+      this.problem(
+        `${p}.worktree`,
+        "worktree",
+        "Isolated spread elements require --worktree.",
+      );
+    if (
+      s.spread !== undefined &&
+      this.policy.writes &&
+      !s.readOnly &&
+      s.worktree === undefined
+    )
+      this.problem(
+        `${p}.worktree`,
+        "worktree",
+        'Set worktree to true or "shared" for a potentially writing spread.',
+      );
     for (const k of ["minOk", "worktree"])
       if (s[k] !== undefined && s.spread === undefined)
         this.problem(`${p}.${k}`, "spread", `Use ${k} only on a spread step.`);
@@ -373,8 +393,9 @@ export async function validateWorkflow(
   cwd: string,
   pairs: string[] = [],
   requireInputs = false,
+  policy: WorktreePolicy = {},
 ) {
-  const v = new Validator(cwd);
+  const v = new Validator(cwd, policy);
   const result = v.result;
   let inputs: Fields = {};
   let raw: Fields = {};
