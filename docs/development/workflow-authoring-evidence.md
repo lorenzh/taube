@@ -31,4 +31,23 @@ The numbered topics below follow the user-supplied excerpts from section (b) of 
 | 25. Private records | Protected journal contains execution data. Watch projects allowlisted metadata; scoped session turns expose conversations. Prune previews eligible terminal runs. | workflow-watch.test.ts; workflow-journal.test.ts; workflow-prune.ts |
 | 26. Mode | Strict confirmation, adapter-specific on/off, recorded provenance, effective read-only and caller grants. | workflow-cli.test.ts mapped launcher; workflow-run.test.ts inherited grants |
 
-Source filenames above refer to src/ and test/ unless a directory is given. The four reference-only authoring cases (audit and loop state for Claude and Codex) await measurement on the frozen candidate. Stub runs verify examples. Live schema correction and follow-up evidence will inform the shared schemaRetries default.
+Source filenames above refer to src/ and test/ unless a directory is given.
+
+## First reference-only measurement (v1)
+
+All four cases used commit `e02dbbb` and reference SHA-256 `f5072d2f9b8ec3f90603ddf3e447894f573967cd77dfbb32128b77d3ab562763`. All starts include stub and native workflow runs. Elapsed time, dispatches and corrections below refer to the final native run in each case.
+
+| Task and family | Native starts | All starts | Elapsed (ms) | Dispatches | Schema corrections | Task result |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Audit, Claude Opus | 2 | 5 | 113302 | 7 | 0 | Incomplete. The engine completed, but the audit confirmed only two of three seeded claims and exceeded two total starts. |
+| Audit, Codex Astra 6.2 | 1 | 2 | 152643 | 6 | 0 | Passed. Both verification passes identified all three seeded claims. |
+| Loop state, Claude Opus | 1 | 2 | 11691 | 3 | 0 | Passed. |
+| Loop state, Codex Astra 6.2 | 1 | 2 | 20958 | 3 | 0 | Passed. |
+
+Each loop recorded running totals of 4, 3 and 10 in input order, one native conversation opening and two regular follow-ups. The first native Claude audit failed before any structured reply when the adapter requested permission for a shell tool on a read-only turn. That counted as a native run. In the completed audit, an unresolved finding received no adversarial recheck.
+
+Across the four completed native runs, all 19 structured replies passed schema validation without correction. Eighteen raw replies were strict JSON. Taube extracted the final JSON answer from the remaining reply. We retained the shared default of two schema corrections because these measurements gave no evidence for changing it. The live correction path was unexercised, so its optimal retry count remains unknown. Existing fixtures exercise corrections.
+
+Controller incidents were recorded separately. Outer Claude permission requests expired and a wait observer exited with status 143. A controller flag error interrupted Codex startup before the author received a prompt. In the Codex loop case, the first validation preparation encountered a read-only filesystem before it could acquire the ledger lock. There were two preparation attempts and one admitted validation. These incidents added no workflow starts.
+
+V1 remains frozen with three of four task gates passed. The second reference candidate awaits independent readiness review and four fresh author conversations. Both families retain the same tasks, models, effort, budgets, inputs and criteria. V2 will be scored separately. Overall authoring acceptance remains open.
