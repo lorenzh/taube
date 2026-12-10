@@ -3,24 +3,33 @@ import { join } from "node:path";
 import { type CallerFlags, resolveCaller } from "./caller.ts";
 import { openSessionChannel } from "./session-channel.ts";
 import { currentDispatcher } from "./session-cli.ts";
+import { currentOwner, publishJson } from "./sessions.ts";
 import type { Fields } from "./workflow-format.ts";
 import {
+  checkedHistory,
   createRun,
   historyTotals,
+  type Manifest,
+  readManifest,
   replay,
   runDirectory,
   type Totals,
+  type WorkflowEvent,
   type WorkflowJournal,
+  withRunWriter,
 } from "./workflow-journal.ts";
 import { WorkflowLimit } from "./workflow-lifecycle.ts";
+import { WorkflowReplay } from "./workflow-replay.ts";
 import {
   PublicationFailure,
   projection,
   publishTerminal,
+  recoverLockedResult,
   terminalResult,
 } from "./workflow-result.ts";
 import { runWorkflow } from "./workflow-run.ts";
 import { WorkflowTrees } from "./workflow-trees.ts";
+import { validateWorkflow } from "./workflow-validate.ts";
 
 type Program = Parameters<typeof runWorkflow>[0];
 type Options = Parameters<typeof runWorkflow>[1];
@@ -51,9 +60,11 @@ async function execute(
       console.error(`${runId} ${type} ${path}`);
   };
   try {
-    const trees = options.worktree
-      ? await WorkflowTrees.create(journal, options.cwd)
-      : undefined;
+    const trees =
+      options.trees ??
+      (options.worktree
+        ? await WorkflowTrees.create(journal, options.cwd)
+        : undefined);
     const outcome = await runWorkflow(program, {
       ...options,
       cwd: trees?.checkout.cwd ?? options.cwd,
@@ -67,7 +78,10 @@ async function execute(
     stop = undefined;
     return {
       ...outcome,
-      totals: { ...outcome.totals, ms: Date.now() - start },
+      totals: {
+        ...outcome.totals,
+        ms: (options.replay?.manifest.totals.ms ?? 0) + Date.now() - start,
+      },
     };
   } finally {
     clearInterval(heartbeat);
@@ -208,4 +222,72 @@ export async function storedWorkflow(
       publicationFailed: true,
     };
   }
+}
+
+export async function continueWorkflow(id: string) {
+  const observed = checkedHistory(await readManifest(id)).last;
+  return withRunWriter(id, async (journal, history) => {
+    const m = journal.manifest;
+    if (observed.seq !== history.at(-1)?.seq)
+      throw Error("Workflow epoch changed before admission.");
+    const program = await continuedProgram(m, history);
+    const restore = new WorkflowReplay(m, history);
+    if (m.totals.ms >= program.result.limits.runTimeout * 1000)
+      throw Error("Workflow reached runTimeout.");
+    if (restore.executions >= 10000)
+      throw Error("Workflow reached maxExecutions.");
+    await restore.prepare();
+    const trees = m.settings.worktree
+      ? await WorkflowTrees.reopen(journal)
+      : undefined;
+    if (trees) await trees.checkPending(restore.pending);
+    await recoverLockedResult(m, history);
+    const owner = await currentOwner();
+    m.epoch++;
+    const start = journal.append("run_continued", null, {});
+    delete m.result;
+    Object.assign(m, {
+      owner,
+      status: "running",
+      finishedAt: null,
+      lastSeq: start.seq,
+    });
+    await publishJson(join(journal.dir, "run.json"), m);
+    console.error(`${id} continued`);
+    return finalize(journal, program, {
+      cwd: m.cwd,
+      trees,
+      worktree: !!trees,
+      edits: m.settings.edits === true,
+      caller: m.caller.source === "unknown" ? undefined : m.caller,
+      replay: restore,
+    });
+  });
+}
+
+async function continuedProgram(m: Manifest, history: WorkflowEvent[]) {
+  const last = history.at(-1);
+  if (last?.type !== "run_finished" || last.data.status !== "failed")
+    throw Error("Only a durably failed workflow can continue.");
+  const { error } = last.data;
+  if (typeof error === "object" && error && "limit" in error)
+    throw Error(`Workflow limit reached: ${JSON.stringify(error)}`);
+  const program = await validateWorkflow(
+    JSON.stringify(m.workflow),
+    m.cwd,
+    [],
+    false,
+    {
+      worktree: m.settings.worktree === true,
+      writes: m.settings.edits === true,
+    },
+  );
+  if (!program.result.ok) throw Error(JSON.stringify(program.result.problems));
+  program.inputs = m.inputs;
+  for (const [name, value] of Object.entries(m.limits)) {
+    if (!Number.isSafeInteger(value) || typeof value !== "number")
+      throw Error("Invalid saved limit.");
+    program.result.limits[name] = value;
+  }
+  return program;
 }

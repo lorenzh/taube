@@ -146,6 +146,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "  taube workflow watch [--once] [--dispatcher ID | --mine | --all] [--id RUN]",
       "  taube workflow status [RUN] [--values] [--mine | --all | --dispatcher ID] [--limit N]",
       "  taube workflow stop RUN",
+      "  taube workflow continue RUN",
       "  taube workflow journal RUN [--tail N]",
       "  taube workflow eval EXPRESSION [--values FILE]",
       "  taube workflow validate (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits]",

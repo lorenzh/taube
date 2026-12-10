@@ -94,6 +94,8 @@ class TurnJournal {
     }
   >();
   private messageKey?: string;
+  private openingRequest: unknown;
+  private openingRecorded = false;
   private openingDelivery: boolean | null = null;
   private lastTurn?: Turn;
   // Insertion order is queue order. Only an observed turn start assigns a number.
@@ -145,10 +147,16 @@ class TurnJournal {
     return this.applyEnd(entry, last);
   }
 
-  private applyDelivery({ messageId, promptDelivered }: JournalEntry) {
+  private applyDelivery({
+    messageId,
+    promptDelivered,
+    requestId,
+  }: JournalEntry) {
     if (typeof promptDelivered !== "boolean" && promptDelivered !== null)
       invalidRecord();
     if (messageId === undefined) {
+      this.openingRequest = requestId;
+      this.openingRecorded = true;
       this.openingDelivery = promptDelivered;
       return true;
     }
@@ -168,6 +176,33 @@ class TurnJournal {
     }
     this.emitMessage(messageId);
     return true;
+  }
+
+  openingEvidence(requestId: string) {
+    if (this.openingRecorded && this.openingRequest !== requestId)
+      throw Error("Turn journal request identity mismatch.");
+    return {
+      delivery: this.openingDelivery,
+      ambiguous: this.openingRecorded && this.openingDelivery === null,
+      reply: undefined,
+    };
+  }
+
+  attemptTurn(session: SessionRecord, request: string, messageId?: string) {
+    if (!messageId) this.openingEvidence(request);
+    if (messageId && !this.messages.has(messageId))
+      throw Error("Unknown queued message.");
+    const message = messageId ? this.message(messageId, session) : undefined;
+    const delivery = message ? message.promptDelivered : this.openingDelivery;
+    const number = message ? message.turnNumber : 1;
+    const exact = number ? this.exactTurn(session, number) : undefined;
+    if (exact && exact.turn.messageId !== messageId)
+      throw Error("Turn identity mismatch.");
+    return {
+      delivery,
+      ambiguous: delivery == null && (this.openingRecorded || !!message),
+      reply: exact?.result?.text,
+    };
   }
 
   get openingPromptDelivered() {
@@ -715,6 +750,22 @@ class TurnJournal {
 function journalPath(id: string) {
   if (!uuidPattern.test(id)) throw new Error("Expected a Taube session ID.");
   return join(taubeHome(), "turns", `${id}.ndjson`);
+}
+
+export async function readAttemptDelivery(id: string, request: string) {
+  const journal = new TurnJournal("finalResponse");
+  await journal.drain(journalPath(id));
+  return journal.openingEvidence(request);
+}
+
+export async function readAttemptTurn(
+  session: SessionRecord,
+  request: string,
+  messageId?: string,
+) {
+  const journal = new TurnJournal();
+  await journal.drain(journalPath(session.id));
+  return journal.attemptTurn(session, request, messageId);
 }
 
 export async function readOpeningDelivery(id: string) {

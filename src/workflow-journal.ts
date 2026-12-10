@@ -226,7 +226,9 @@ export function historyTotals(
   startedAt: string,
 ): Totals {
   const totals = { dispatches: 0, retries: 0, schemaRetries: 0, ms: 0 };
+  let epochStart = startedAt;
   for (const event of events) {
+    if (event.type === "run_continued") epochStart = event.at;
     if (event.type === "run_finished") Object.assign(totals, event.data.totals);
     if (event.type !== "dispatch_started") continue;
     totals.dispatches++;
@@ -234,7 +236,7 @@ export function historyTotals(
     else if (event.data.correction) totals.schemaRetries++;
   }
   if (events.at(-1)?.type !== "run_finished")
-    totals.ms = Math.max(totals.ms, Date.now() - Date.parse(startedAt));
+    totals.ms += Math.max(0, Date.now() - Date.parse(epochStart));
   return totals;
 }
 export async function readManifest(id: string): Promise<Manifest> {

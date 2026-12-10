@@ -651,6 +651,8 @@ SIGINT, SIGTERM and SIGHUP interrupt the workflow. A second interrupt or a ten-s
 
 Workflow runs retain the workflow, resolved inputs, prompts, replies and values under `workflows/RUN` in the resolved Taube home. Run directories use mode 0700 and files use mode 0600. The run ID starts stderr progress and running workflows print a heartbeat every 30 seconds.
 
+`taube workflow continue RUN` continues a failed run using its saved inputs, completed values, worktrees and remaining budget. A delivered step resumes its verified native conversation to finish the work or correct its reply. The command reports unresolved delivery and permanent failures before starting an epoch. Completed runs, including spreads that met `minOk`, are final.
+
 ### Watch workflow runs
 
 `taube workflow watch [--once] [--mine | --dispatcher ID | --all]` emits version-1 NDJSON. The first `snapshot` lists matching runs, newest first. A changed run produces a `run` line and removal of its directory produces `removed`. Use `--once` to exit after the snapshot. The default and `--mine` select the launching dispatcher. Each run also identifies its own dispatcher (the run ID) and its caller.

@@ -124,14 +124,19 @@ export class RunProjection {
   failureCode: string | null = null;
   failurePath: string | null = null;
   detail: boolean;
+  private epochStart: string;
   constructor(m: Manifest, detail: boolean) {
     this.manifest = m;
+    this.epochStart = m.startedAt;
     this.summary = initial(m);
     this.detail = detail;
     if (detail) this.tree.definitions(fields(m.workflow.steps));
   }
   async apply(e: WorkflowEvent): Promise<WorkflowPublicEvent | undefined> {
-    if (e.type === "run_continued") this.continued();
+    if (e.type === "run_continued") {
+      this.epochStart = e.at;
+      this.continued();
+    }
     this.progress(e);
     this.outcome(e);
     const checkout = await this.checkout(e);
@@ -282,7 +287,7 @@ export class RunProjection {
     )
       run.status = "interrupted";
     if (run.status === "running") {
-      run.totals.ms = Math.max(0, Date.now() - Date.parse(run.startedAt));
+      run.totals.ms += Math.max(0, Date.now() - Date.parse(this.epochStart));
       const path = [...this.active].at(-1);
       if (path)
         run.current = {

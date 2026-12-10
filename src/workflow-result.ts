@@ -28,7 +28,7 @@ export function projection(events: WorkflowEvent[]) {
   for (const { path, type, data } of events) {
     if (type === "run_output") output = data.output;
     if (path === null) continue;
-    if (type === "step_started") {
+    if (type === "step_started" && !byPath.has(path)) {
       addStep(path, steps, byPath);
     }
     const row = byPath.get(path);
@@ -43,9 +43,10 @@ export function projection(events: WorkflowEvent[]) {
 export function terminalResult(manifest: Manifest, events: WorkflowEvent[]) {
   const last = events.at(-1);
   if (last?.type !== "run_finished") return null;
-  const { steps, output } = projection(
-    events.filter((e) => e.epoch === last.epoch),
-  );
+  const { steps } = projection(events);
+  const output =
+    events.findLast((e) => e.epoch === last.epoch && e.type === "run_output")
+      ?.data.output ?? null;
   const checkout = events.find((e) => e.type === "run_worktree")?.data;
   return {
     ...(checkout && {
@@ -92,13 +93,19 @@ export async function recoverResult(id: string) {
     const {
       history: { events },
     } = checkedHistory(manifest);
-    const result = terminalResult(manifest, events);
-    if (!result) return null;
-    const last = events[events.length - 1];
-    if (!(await alreadyPublished(manifest, last, result)))
-      await publishTerminal(manifest, last, result);
-    return result;
+    return recoverLockedResult(manifest, events);
   });
+}
+export async function recoverLockedResult(
+  manifest: Manifest,
+  events: WorkflowEvent[],
+) {
+  const result = terminalResult(manifest, events);
+  if (!result) return null;
+  const last = events[events.length - 1];
+  if (!(await alreadyPublished(manifest, last, result)))
+    await publishTerminal(manifest, last, result);
+  return result;
 }
 export class PublicationFailure extends Error {
   result: TerminalResult;
@@ -120,7 +127,7 @@ function addStep(path: string, steps: Summary[], byPath: Map<string, Summary>) {
 
 function finishStep(row: Summary, data: Fields, values: Fields) {
   row.status = String(data.status);
-  row.ms = Number(data.ms);
+  row.ms += Number(data.ms);
   if (Object.hasOwn(data, "value")) values[row.path] = data.value;
 }
 

@@ -29,6 +29,7 @@ export async function reconcileClaim(
   writer: WorkflowJournal,
   claim: WorktreeClaim,
   sessions: SessionRecord[],
+  inspect = false,
 ) {
   if (claim.runId !== writer.manifest.runId)
     throw Error("Claim belongs to another run.");
@@ -47,7 +48,7 @@ export async function reconcileClaim(
   const creatorSessionId = await verifiedCreator(claim, session);
   if (!creatorSessionId) return null;
   const binding = { ...claim, creatorSessionId };
-  writer.append("worktree_bound", claim.step, binding);
+  if (!inspect) writer.append("worktree_bound", claim.step, binding);
   return binding;
 }
 

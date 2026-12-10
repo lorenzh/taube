@@ -113,6 +113,15 @@ for await (const line of createInterface({ input: process.stdin })) {
         session: process.env.TAUBE_PROCESS_OWNER,
       })}\n`,
     );
+    if (
+      prompt.startsWith("unfinished element") ||
+      (prompt.startsWith("Correct") &&
+        history[0].startsWith("pause correction") &&
+        history.length === 2)
+    ) {
+      send({ id, result: { stopReason: "max_tokens" } });
+      continue;
+    }
     if (prompt === "request permission") {
       pending = id;
       send({

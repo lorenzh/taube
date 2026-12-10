@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { terminalReply } from "../src/workflow-dispatch.ts";
+import { defaultLimits } from "../src/workflow-format.ts";
+import { createRun, type WorkflowJournal } from "../src/workflow-journal.ts";
 import { checkJournalBytes } from "../src/workflow-lifecycle.ts";
 import { runWorkflow } from "../src/workflow-run.ts";
 import {
@@ -1427,6 +1430,398 @@ test("dynamic boundaries reject invalid values, unmapped read-only targets and u
     const result = await runWorkflow(p, { cwd, edits: true, stub: {} });
     expect(result.error).toContain(error);
   }
+});
+
+async function continueCli(id: string) {
+  const proc = Bun.spawn(
+    [
+      node,
+      resolve(import.meta.dir, "../src/cli.ts"),
+      "workflow",
+      "continue",
+      id,
+    ],
+    {
+      cwd,
+      env: {
+        ...process.env,
+        ...noCaller,
+        HOME: cwd,
+        LOSOFT_TAUBE_HOME: cwd,
+        TAUBE_OFFLINE: "1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  const [out, err, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { result: out ? JSON.parse(out) : undefined, err, code };
+}
+test("workflow continue on a named capped spread admits one writer and finishes only two elements in their original worktrees", async () => {
+  const { sub } = await fixtureRepo();
+  const workflow = {
+    version: 1,
+    limits: { concurrency: 2, maxDispatches: 7 },
+    steps: {
+      fan: {
+        agent: "claude",
+        worktree: true,
+        maxItems: 5,
+        spread:
+          '["one","two","three","unfinished element A","unfinished element B"]',
+        prompt: "$" + "{$item}",
+      },
+    },
+  };
+  const definitions = join(cwd, ".taube", "workflows");
+  const file = join(definitions, "audit.json");
+  await mkdir(definitions, { recursive: true });
+  await writeFile(file, JSON.stringify(workflow));
+  const { result } = await cli(
+    ["audit", "--cwd", sub, "--worktree", "--accept-edits"],
+    "",
+  );
+  // Continuation must use the recorded definition even if the named file changes.
+  workflow.steps.fan.maxItems = 1;
+  await writeFile(file, JSON.stringify(workflow));
+  expect(result.status).toBe("failed");
+  expect(result.totals.dispatches).toBe(5);
+  // One child lost its terminal receipt. Its request and per-turn journal survive.
+  const journal = join(cwd, "workflows", result.runId, "events.jsonl");
+  const events = (await readFile(journal, "utf8"))
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const lost = events.find(
+    (e) => e.type === "dispatch_finished" && e.path === "fan[4]",
+  );
+  lost.data = {
+    requestId: lost.data.requestId,
+    status: "unknown",
+    promptDelivered: null,
+  };
+  await writeFile(
+    journal,
+    `${events.map((e) => JSON.stringify(e)).join("\n")}\n`,
+  );
+  const responses = await Promise.all([
+    continueCli(result.runId),
+    continueCli(result.runId),
+  ]);
+  const winner = responses.find((r) => r.code === 0);
+  expect(
+    winner,
+    responses.map((r) => r.result?.error ?? r.err).join("\n"),
+  ).toBeDefined();
+  expect(responses.filter((r) => r.code === 0)).toHaveLength(1);
+  const manifest = await Bun.file(
+    join(cwd, "workflows", result.runId, "run.json"),
+  ).json();
+  expect(manifest.workflow.steps.fan.maxItems).toBe(5);
+  expect(manifest.settings).toMatchObject({ name: "audit", file });
+  const [snapshot] = await localCommand("workflow", "watch", "--all", "--once");
+  expect(
+    snapshot.runs.find((run: { runId: string }) => run.runId === result.runId)
+      ?.workflow,
+  ).toEqual({ name: "audit", file });
+  expect(winner?.result.totals.dispatches).toBe(7);
+  expect(winner?.result.output.fan.ok).toHaveLength(5);
+  const trace = (await readFile(join(cwd, "trace"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  expect(trace).toHaveLength(7);
+  for (const resumed of trace.slice(5)) {
+    const original = trace.find((t) => t.native === resumed.native);
+    expect(original.history[0]).toStartWith("unfinished element");
+    expect(resumed.cwd).toBe(original.cwd);
+    expect(resumed.history[1]).toStartWith("Finish");
+  }
+  expect((await continueCli(result.runId)).err).toContain("durably failed");
+});
+
+test("workflow continue restores dynamic output and round-one state while correcting the same conversation", async () => {
+  await installPeer();
+  await writeFile(join(cwd, "capture.cjs"), "");
+  const child = {
+    steps: {
+      loop: {
+        repeat: {
+          max: 2,
+          state: {
+            init: '{"n":0}',
+            next: '$round=1 ? {"n":$state.n+1,"extra":true} : {"n":$state.n+1}',
+          },
+        },
+        steps: {
+          report: {
+            agent: "claude",
+            schema: { type: "object" },
+            prompt: "$" + '{$round=2 ? "pause correction" : "first"}',
+          },
+        },
+      },
+    },
+    output: "$loop.state.n",
+  };
+  const workflow = {
+    version: 1,
+    steps: {
+      declare: { agent: "claude", when: "false", prompt: "unused" },
+      definition: { transform: JSON.stringify(child) },
+      use: { workflow: "$definition" },
+    },
+  };
+  const { result } = await cli(["-"], JSON.stringify(workflow));
+  expect(result.status).toBe("failed");
+  const resumed = await continueCli(result.runId);
+  expect(resumed.code, resumed.result?.error ?? resumed.err).toBe(0);
+  expect(resumed.result.output.use).toBe(2);
+  const journal = join(cwd, "workflows", result.runId, "events.jsonl");
+  const events = (await readFile(journal, "utf8"))
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  expect(events.filter((e) => e.type === "structure_checked")).toHaveLength(1);
+  const starts = events.filter(
+    (e) => e.epoch === 2 && e.type === "dispatch_started",
+  );
+  expect(starts.map((e) => e.path)).toEqual(["use/loop#2.report"]);
+  expect(starts[0].data.prompt).toStartWith("Correct");
+  const trace = (await readFile(join(cwd, "trace"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  expect(trace).toHaveLength(5);
+  expect(trace[4].native).toBe(trace[3].native);
+  const [tree] = await localCommand(
+    "workflow",
+    "watch",
+    "--all",
+    "--id",
+    result.runId,
+    "--once",
+  );
+  const paths: string[] = [];
+  function collect(nodes: { path: string; children: never[] }[]) {
+    for (const node of nodes) {
+      paths.push(node.path);
+      collect(node.children);
+    }
+  }
+  collect(tree.nodes);
+  expect(new Set(paths).size).toBe(paths.length);
+});
+
+async function failedAttemptFixture(
+  end: Record<string, unknown> | null,
+  maxDispatches = 3,
+  status = "failed",
+) {
+  const prior = process.env.LOSOFT_TAUBE_HOME;
+  process.env.LOSOFT_TAUBE_HOME = cwd;
+  const id = `wf-${randomUUID()}`;
+  try {
+    await createRun(
+      id,
+      {
+        workflow: {
+          version: 1,
+          steps: {
+            saved: { transform: '"from source"' },
+            work: { agent: "claude", prompt: "recover" },
+          },
+          output: "$saved",
+        },
+        cwd,
+        inputs: {},
+        settings: { edits: false },
+        limits: { ...defaultLimits(), maxDispatches },
+        ownerDispatcher: null,
+        caller: {
+          source: "provided",
+          host: "codex",
+          conversationId: "fixture",
+        },
+      },
+      async (w: WorkflowJournal) => {
+        w.append("step_started", "saved", {});
+        w.append("step_finished", "saved", {
+          status: "completed",
+          value: "journal only",
+          ms: 1,
+        });
+        w.append("step_started", "work", {});
+        w.append("dispatch_started", "work", {
+          runId: id,
+          requestId: "d0001",
+          target: "claude",
+          cwd,
+          prompt: "recover",
+        });
+        if (end)
+          w.append("dispatch_finished", "work", { requestId: "d0001", ...end });
+        w.append("step_finished", "work", {
+          status: "failed",
+          error: "fixture",
+          ms: 1,
+        });
+        w.append("worktree_claimed", "reserved", { requestId: "d0017" });
+        w.append("run_finished", null, {
+          status,
+          error: "fixture",
+          totals: { dispatches: 1, retries: 0, schemaRetries: 0, ms: 10 },
+        });
+        return true;
+      },
+    );
+  } finally {
+    if (prior === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+    else process.env.LOSOFT_TAUBE_HOME = prior;
+  }
+  return id;
+}
+const failedTransport = {
+  status: "failed",
+  exitCode: 1,
+  failure: { code: "transport_closed" },
+};
+test("workflow continue restores journal-only values, charges retry and skips claim ID gaps", async () => {
+  await installPeer();
+  const id = await failedAttemptFixture({
+    ...failedTransport,
+    promptDelivered: false,
+  });
+  const resumed = await continueCli(id);
+  expect(resumed.code, resumed.err).toBe(0);
+  expect(resumed.result.output).toBe("journal only");
+  expect(resumed.result.totals).toMatchObject({ dispatches: 2, retries: 1 });
+  const events = (
+    await readFile(join(cwd, "workflows", id, "events.jsonl"), "utf8")
+  )
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  expect(
+    events
+      .filter((e) => e.type === "dispatch_started")
+      .map((e) => e.data.requestId),
+  ).toEqual(["d0001", "d0018"]);
+  const values = await localCommand("workflow", "status", id, "--values");
+  expect(values[0].values.saved).toBe("journal only");
+});
+
+test("workflow continue blocks ambiguous delivery, permanent failures, spent budgets and final runs before admission", async () => {
+  await installPeer();
+  const cases = [
+    [null, 3, "failed", "Delivery unresolved"],
+    [
+      { ...failedTransport, promptDelivered: null },
+      3,
+      "failed",
+      "Delivery unresolved",
+    ],
+    [
+      { ...failedTransport, promptDelivered: true },
+      3,
+      "failed",
+      "Delivery unresolved",
+    ],
+    [
+      { status: "queued", messageId: "queued" },
+      3,
+      "failed",
+      "Delivery unresolved",
+    ],
+    [
+      { ...failedTransport, promptDelivered: false },
+      1,
+      "failed",
+      "maxDispatches",
+    ],
+    [
+      {
+        status: "failed",
+        promptDelivered: false,
+        failure: { code: "auth_required" },
+      },
+      3,
+      "failed",
+      "auth_required",
+    ],
+    [null, 3, "interrupted", "durably failed"],
+    [null, 3, "completed", "durably failed"],
+  ] as const;
+  for (const [end, limit, status, reason] of cases) {
+    const id = await failedAttemptFixture(end, limit, status);
+    const resumed = await continueCli(id);
+    expect(resumed.code).toBe(1);
+    expect(resumed.err).toContain(reason);
+    expect(
+      await readFile(join(cwd, "workflows", id, "events.jsonl"), "utf8"),
+    ).not.toContain("run_continued");
+  }
+  expect(await Bun.file(join(cwd, "trace")).exists()).toBe(false);
+});
+
+test("workflow continue reconciles the exact opening delivery after session metadata loss", async () => {
+  await installPeer();
+  const sessionId = randomUUID();
+  await mkdir(join(cwd, "turns"), { mode: 0o700 });
+  const file = join(cwd, "turns", `${sessionId}.ndjson`);
+  const writeDelivery = (requestId: string, promptDelivered: boolean | null) =>
+    writeFile(
+      file,
+      `${JSON.stringify({ type: "delivery", requestId, promptDelivered })}\n`,
+    );
+  const id = await failedAttemptFixture({
+    ...failedTransport,
+    sessionId,
+    promptDelivered: null,
+  });
+  await writeDelivery("d0007", false);
+  expect((await continueCli(id)).err).toContain("request identity mismatch");
+  await writeDelivery("d0001", null);
+  expect((await continueCli(id)).err).toContain("Delivery unresolved");
+  await writeDelivery("d0001", true);
+  expect((await continueCli(id)).err).toContain("Delivery unresolved");
+  await writeDelivery("d0001", false);
+  const resumed = await continueCli(id);
+  expect(resumed.code, resumed.result?.error ?? resumed.err).toBe(0);
+});
+
+test("workflow continue consumes a finished reply when the step value was not published", async () => {
+  await installPeer();
+  const id = await failedAttemptFixture(
+    {
+      status: "completed",
+      exitCode: 0,
+      reply: "already finished",
+      sessionId: randomUUID(),
+      acpSessionId: "fixture",
+      promptDelivered: true,
+    },
+    1,
+  );
+  const resumed = await continueCli(id);
+  expect(resumed.code, resumed.err).toBe(0);
+  expect(resumed.result.totals.dispatches).toBe(1);
+  expect(await Bun.file(join(cwd, "trace")).exists()).toBe(false);
+  const values = await localCommand("workflow", "status", id, "--values");
+  expect(values[0].values.work).toBe("already finished");
+  const dir = join(cwd, "workflows", id);
+  expect(await Bun.file(join(dir, "result-1.json")).json()).toMatchObject({
+    epoch: 1,
+    result: { status: "failed" },
+  });
+  expect(await Bun.file(join(dir, "result-2.json")).json()).toMatchObject({
+    epoch: 2,
+    result: { status: "completed" },
+  });
 });
 
 test("per-spread caps narrow audit cost and fail before admitting oversized work", async () => {
