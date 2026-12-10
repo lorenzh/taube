@@ -66,7 +66,10 @@ async function size(id: string) {
   if ((await realpath(dir)) !== dir) throw Error("Workflow directory changed.");
   let bytes = 0;
   for (const name of await readdir(dir)) {
-    const file = await lstat(join(dir, name));
+    const file = await lstat(join(dir, name)).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (!file) continue;
     if (!file.isFile()) throw Error("Unexpected workflow directory entry.");
     bytes += file.size;
   }
@@ -216,6 +219,30 @@ async function removeOwnedTrees(
   }
 }
 
+// A terminal run outcome does not prove that every opening worker registered
+// or exited. Keep its claim until a terminal receipt or its session accounts
+// for the opening. The caller checks registered users under the same locks.
+function unaccountedOpening(
+  history: WorkflowEvent[],
+  sessions: SessionRecord[],
+  runId: string,
+) {
+  const opening = new Set<unknown>();
+  for (const e of history) {
+    if (e.type === "dispatch_started") opening.add(e.data.requestId);
+    if (
+      e.type === "dispatch_finished" &&
+      ["completed", "failed", "interrupted", "refused"].includes(
+        String(e.data.status),
+      )
+    )
+      opening.delete(e.data.requestId);
+  }
+  for (const session of sessions)
+    if (session.dispatcher === runId) opening.delete(session.requestId);
+  return opening.size > 0;
+}
+
 async function retire(
   row: Candidate,
   history: WorkflowEvent[],
@@ -227,6 +254,7 @@ async function retire(
   const paths = [...new Set(intents.map((e) => String(e.data.path)))].sort();
   return withTreeLocks(paths, 0, async () => {
     const sessions = await listSessions();
+    if (unaccountedOpening(history, sessions, row.id)) return false;
     if (await dependent(row.id, paths, sessions)) return false;
     const previous = await retirement(row);
     const trees = new Map<string, CheckoutIdentity>();

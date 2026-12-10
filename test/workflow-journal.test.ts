@@ -505,6 +505,8 @@ test.skipIf(process.platform !== "linux")(
         runId,
         { ...launch, ownerDispatcher: dispatcher },
         async (w) => {
+          if (state === "unregistered")
+            w.append("dispatch_started", "work", { requestId: "d0001" });
           if (state !== "running") w.append("run_finished", null, end);
           const owner = { ...w.manifest.owner };
           if (state === "unknown") owner.identity = null;
@@ -533,6 +535,7 @@ test.skipIf(process.platform !== "linux")(
       await sample("shared", 40, "unknown"),
       await sample("shared", 40, "alive"),
       await sample("shared", 40, "running"),
+      await sample("shared", 40, "unregistered"),
       await sample("other", 40, "dead"),
     ];
     const options = { dispatcher: "shared", apply: false };
