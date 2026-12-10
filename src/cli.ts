@@ -143,6 +143,9 @@ const sessionOutputHelp =
 export const commandHelp: Record<string, HelpEntry> = {
   workflow: {
     usage: [
+      "  taube workflow status [RUN] [--values] [--mine | --all | --dispatcher ID] [--limit N]",
+      "  taube workflow stop RUN",
+      "  taube workflow journal RUN [--tail N]",
       "  taube workflow validate (FILE | -) [--input NAME=VALUE ...] [--cwd DIR]",
       "  taube workflow run (FILE | -) [--input NAME=VALUE ...] [--cwd DIR] [--accept-edits] [--stub [FILE]]",
     ],

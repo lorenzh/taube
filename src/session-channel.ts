@@ -6,7 +6,7 @@ import {
 } from "node:crypto";
 import { link, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { type AddressInfo, connect, createServer, type Socket } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { taubeHome } from "./home.ts";
 
 const maxTextBytes = 1024 * 1024;
@@ -215,9 +215,9 @@ export async function openSessionChannel(
     request: SessionRequest,
     messageId: string,
   ) => Acceptance | Promise<Acceptance>,
+  path = endpointPath(id),
 ) {
-  const path = endpointPath(id);
-  const directory = join(taubeHome(), "channels");
+  const directory = dirname(path);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await checkDirectory(directory);
   const key = randomBytes(32);
@@ -346,8 +346,8 @@ export function compactSession(id: string) {
   return sendFollowUp(id, { type: "compact" });
 }
 
-export function stopSession(id: string) {
-  return sendFollowUp(id, { type: "stop" });
+export function stopSession(id: string, path = endpointPath(id)) {
+  return sendFollowUp(id, { type: "stop" }, path);
 }
 
 type ReplyOutcome =
@@ -402,10 +402,13 @@ type Endpoint = {
   interruptRequests: boolean;
 };
 
-async function readEndpoint(id: string, closedMessage: string) {
-  const path = endpointPath(id);
+async function readEndpoint(
+  id: string,
+  closedMessage: string,
+  path = endpointPath(id),
+) {
   try {
-    await checkDirectory(join(taubeHome(), "channels"));
+    await checkDirectory(dirname(path));
     const endpoint = JSON.parse(await readFile(path, "utf8"));
     if (
       !Number.isInteger(endpoint.port) ||
@@ -447,7 +450,11 @@ function sealRequest(key: Buffer, payload: Buffer) {
   return { frame: Buffer.concat([length, body]), receipt };
 }
 
-async function sendFollowUp(id: string, request: FollowUp | { type: "stop" }) {
+async function sendFollowUp(
+  id: string,
+  request: FollowUp | { type: "stop" },
+  path = endpointPath(id),
+) {
   const closedMessage =
     request.type === "stop"
       ? "Session is not accepting stop requests."
@@ -458,7 +465,7 @@ async function sendFollowUp(id: string, request: FollowUp | { type: "stop" }) {
       : "No queue receipt was received; delivery is unknown.";
   if (request.type === "message") validateText(request.text);
   const { port, key, tracked, compactRequests, stopRequests } =
-    await readEndpoint(id, closedMessage);
+    await readEndpoint(id, closedMessage, path);
   if (request.type === "compact" && !compactRequests)
     throw new Error("This session runner does not support compact requests.");
 

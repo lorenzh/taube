@@ -13,6 +13,7 @@ export type WorkflowTurn = {
   target: string;
   model?: string;
   effort?: string;
+  caller?: { host: string; conversationId: string };
   edits: boolean;
   prompt: string;
 };
@@ -29,6 +30,14 @@ function childArgs(turn: WorkflowTurn) {
     turn.runId,
     "--request-id",
     turn.requestId,
+    ...(turn.caller
+      ? [
+          "--caller-harness",
+          turn.caller.host,
+          "--caller-session-id",
+          turn.caller.conversationId,
+        ]
+      : []),
     "--output",
     "json",
     "--installed-only",
@@ -42,6 +51,7 @@ export async function dispatchTurn(
   turn: WorkflowTurn,
   lifecycle: RunLifecycle,
   signal: AbortSignal,
+  evidence?: (data: Record<string, unknown>) => void,
 ) {
   const child = spawn(process.execPath, [process.argv[1], ...childArgs(turn)], {
     cwd: turn.cwd,
@@ -75,6 +85,7 @@ export async function dispatchTurn(
       text(child.stdout),
       text(child.stderr),
     ]);
+    if (evidence) evidence(receiptEvidence(code, out));
     signal.throwIfAborted();
     const result = terminalReply(code, out, err);
     completed = true;
@@ -142,5 +153,57 @@ export function terminalReply(code: number | null, out: string, err: string) {
     sessionId: receipt.sessionId as string,
     native: receipt.acpSessionId as string,
     reply,
+  };
+}
+
+export function receiptEvidence(exitCode: number | null, out: string) {
+  try {
+    return projectReceipt(exitCode, JSON.parse(out));
+  } catch {
+    return { status: "unknown", promptDelivered: null, exitCode };
+  }
+}
+function projectReceipt(
+  exitCode: number | null,
+  r: Partial<{
+    status: string;
+    exitCode: number;
+    interrupted: unknown;
+    error: string;
+    finalResponse: string;
+    text: string;
+    sessionId: string;
+    acpSessionId: string;
+    promptDelivered: boolean | null;
+    selection: { confirmed: { model?: string } };
+    reportedModel: string;
+    failure: unknown;
+  }> | null,
+) {
+  const terminal =
+    r?.status === "completed"
+      ? exitCode === 0
+      : exitCode !== null &&
+        exitCode === r?.exitCode &&
+        ["failed", "interrupted"].includes(r.status ?? "");
+  const reply = r?.finalResponse ?? r?.text;
+  return {
+    status: r?.status ?? "unknown",
+    exitCode,
+    sessionId: r?.sessionId,
+    acpSessionId: r?.acpSessionId,
+    promptDelivered:
+      terminal && typeof r?.promptDelivered === "boolean"
+        ? r.promptDelivered
+        : null,
+    confirmedModel: r?.selection?.confirmed?.model ?? null,
+    reportedModel: r?.reportedModel ?? null,
+    failure: r?.failure,
+    error: r?.error,
+    interrupted: r?.interrupted,
+    reply:
+      typeof reply === "string" && Buffer.byteLength(reply) <= 1024 * 1024
+        ? reply
+        : undefined,
   };
 }
