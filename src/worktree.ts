@@ -52,13 +52,28 @@ export async function withWorktreeLock<T>(
     work,
   )) as T;
 }
+// An ordinary missing cwd still gets a failed session record. Resolve its
+// existing ancestors so a missing path beneath an owned tree stays fenced.
+async function admissionPath(cwd: string): Promise<string> {
+  try {
+    return await realpath(cwd);
+  } catch (error) {
+    if (
+      (error as NodeJS.ErrnoException).code !== "ENOENT" ||
+      dirname(cwd) === cwd ||
+      (await present(cwd))
+    )
+      throw error;
+    return join(await admissionPath(dirname(cwd)), basename(cwd));
+  }
+}
 // A creation holds the same path lock before Git has written a marker.
 export async function withCwdAdmission<T>(
   cwd: string,
   register: (canonical: string) => Promise<T>,
   expectedRoot?: string,
 ) {
-  const canonical = await realpath(cwd);
+  const canonical = await admissionPath(cwd);
   const roots: string[] = [];
   for (let path = canonical; dirname(path) !== path; path = dirname(path)) {
     if (basename(dirname(path)) === ".worktrees") roots.unshift(path);
