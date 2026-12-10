@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { text } from "node:stream/consumers";
 import { taubeChildEnv } from "./home.ts";
 import type { WorktreeClaim } from "./workflow-claims.ts";
@@ -19,6 +19,7 @@ export type WorkflowTurn = {
   model?: string;
   effort?: string;
   caller?: { host: string; conversationId: string };
+  callerPermissions?: boolean;
   edits: boolean;
   prompt: string;
 };
@@ -50,7 +51,7 @@ function childArgs(turn: WorkflowTurn) {
     "json",
     "--installed-only",
     "--permission-mode",
-    "deny",
+    turn.callerPermissions ? "caller" : "deny",
     "--no-allow",
     turn.edits ? "--accept-edits" : "--no-accept-edits",
   ];
@@ -60,11 +61,14 @@ export async function dispatchTurn(
   lifecycle: RunLifecycle,
   signal: AbortSignal,
   evidence?: (data: Record<string, unknown>) => void,
+  pending?: (requestId: string) => void,
 ) {
   const child = spawn(process.execPath, [process.argv[1], ...childArgs(turn)], {
     cwd: turn.cwd,
     detached: process.platform !== "win32",
-    stdio: "pipe",
+    stdio: turn.callerPermissions
+      ? ["pipe", "pipe", "pipe", "ipc"]
+      : ["pipe", "pipe", "pipe"],
     env: {
       ...taubeChildEnv(),
       TAUBE_WORKFLOW_STEP: turn.step,
@@ -76,6 +80,20 @@ export async function dispatchTurn(
       TAUBE_WORKFLOW_DEPTH: String(turn.depth),
       TAUBE_WORKFLOW_PROCESS_OWNER: turn.runId,
     },
+  }) as ChildProcessWithoutNullStreams;
+  child.on("message", (message) => {
+    if (
+      typeof message === "object" &&
+      message &&
+      "permissionPending" in message &&
+      typeof message.permissionPending === "string"
+    ) {
+      try {
+        pending?.(message.permissionPending);
+      } catch (error) {
+        lifecycle.stop(error instanceof Error ? error : Error(String(error)));
+      }
+    }
   });
   const closed = new Promise<number | null>((resolve, reject) => {
     child.once("error", reject);

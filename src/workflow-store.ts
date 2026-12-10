@@ -19,6 +19,7 @@ import {
   withRunWriter,
 } from "./workflow-journal.ts";
 import { WorkflowLimit } from "./workflow-lifecycle.ts";
+import { authorizedCaller } from "./workflow-permissions.ts";
 import { WorkflowReplay } from "./workflow-replay.ts";
 import {
   PublicationFailure,
@@ -73,6 +74,11 @@ async function execute(
       event,
       onReady: (fn) => {
         stop = fn;
+        options.registered?.({
+          runId,
+          status: "running",
+          journal: journal.dir,
+        });
       },
     });
     stop = undefined;
@@ -183,6 +189,7 @@ export async function storedWorkflow(
           file: options.file ?? null,
           ...(options.worktree && { worktree: true }),
           edits: options.edits,
+          ...(options.callerPermissions && { permissionMode: "caller" }),
           stub: options.stub !== undefined,
         },
         caller,
@@ -224,12 +231,14 @@ export async function storedWorkflow(
   }
 }
 
-export async function continueWorkflow(id: string) {
+export async function continueWorkflow(id: string, flags: CallerFlags = {}) {
   const observed = checkedHistory(await readManifest(id)).last;
   return withRunWriter(id, async (journal, history) => {
     const m = journal.manifest;
     if (observed.seq !== history.at(-1)?.seq)
       throw Error("Workflow epoch changed before admission.");
+    const callerPermissions = m.settings.permissionMode === "caller";
+    const caller = continuationCaller(m, flags);
     const program = await continuedProgram(m, history);
     const restore = new WorkflowReplay(m, history);
     if (m.totals.ms >= program.result.limits.runTimeout * 1000)
@@ -259,7 +268,8 @@ export async function continueWorkflow(id: string) {
       trees,
       worktree: !!trees,
       edits: m.settings.edits === true,
-      caller: m.caller.source === "unknown" ? undefined : m.caller,
+      callerPermissions,
+      caller,
       replay: restore,
     });
   });
@@ -279,7 +289,8 @@ async function continuedProgram(m: Manifest, history: WorkflowEvent[]) {
     false,
     {
       worktree: m.settings.worktree === true,
-      writes: m.settings.edits === true,
+      writes:
+        m.settings.edits === true || m.settings.permissionMode === "caller",
     },
   );
   if (!program.result.ok) throw Error(JSON.stringify(program.result.problems));
@@ -290,4 +301,12 @@ async function continuedProgram(m: Manifest, history: WorkflowEvent[]) {
     program.result.limits[name] = value;
   }
   return program;
+}
+
+function continuationCaller(m: Manifest, flags: CallerFlags) {
+  if (m.settings.permissionMode === "caller") {
+    const actual = authorizedCaller(m, flags);
+    return actual.source === "provided" ? actual : undefined;
+  }
+  return m.caller.source === "unknown" ? undefined : m.caller;
 }

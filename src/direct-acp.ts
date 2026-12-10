@@ -1210,6 +1210,7 @@ async function runAdapter(
   journal: TurnJournal,
   {
     installedOnly,
+    workflow,
     model: requestedModel,
     acceptEdits,
     mode,
@@ -1220,6 +1221,7 @@ async function runAdapter(
   }: Pick<
     DirectOptions,
     | "installedOnly"
+    | "workflow"
     | "acceptEdits"
     | "model"
     | "mode"
@@ -1586,6 +1588,8 @@ async function runAdapter(
       {
         admitted(expiresAt) {
           request.expiresAt = expiresAt;
+          if (workflow && process.connected)
+            process.send?.({ permissionPending: request.requestId });
           pendingSince ??= Date.parse(request.at);
           observe(params.sessionId, request);
         },

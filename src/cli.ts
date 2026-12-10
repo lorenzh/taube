@@ -146,11 +146,13 @@ export const commandHelp: Record<string, HelpEntry> = {
       "  taube workflow watch [--once] [--dispatcher ID | --mine | --all] [--id RUN]",
       "  taube workflow status [RUN] [--values] [--mine | --all | --dispatcher ID] [--limit N]",
       "  taube workflow stop RUN",
+      "  taube workflow wait RUN",
+      "  taube workflow permissions RUN [--wait] [--dispatcher RUN]",
       "  taube workflow continue RUN",
       "  taube workflow journal RUN [--tail N]",
       "  taube workflow eval EXPRESSION [--values FILE]",
       "  taube workflow validate (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits]",
-      "  taube workflow run (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--stub [FILE]]",
+      "  taube workflow run (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--detach] [--permission-mode deny|caller] [--stub [FILE]]",
     ],
     flags: [],
   },
@@ -671,6 +673,10 @@ async function runEarly(
   targetId: string | undefined,
   args: string[],
 ): Promise<number | undefined> {
+  if (command === "_workflow-worker" && process.send && targetId) {
+    const { workflowCommand } = await import("./workflow-cli.ts");
+    return workflowCommand("run", [targetId, ...args], "", true);
+  }
   if (command === "_adapter-update" && targetId && process.send)
     return adapterUpdateWorker(targetId, args);
   if (command === "_dispatch-worker" && process.send) {
