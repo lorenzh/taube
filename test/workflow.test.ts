@@ -78,7 +78,7 @@ test("validates ordered defines, stripped functions, collisions and forward diag
     {
       a: { when: "a = 1", transform: "$later" },
       later: { transform: "$round" },
-      count: { transform: "$inputs.absent" },
+      count: { transform: "$inputs.absent + $inputs.absent" },
       used: { transform: "$nope" },
     },
     {
@@ -110,10 +110,21 @@ test("validates ordered defines, stripped functions, collisions and forward diag
   expect(
     result.problems.find((p) => p.path === "steps.a.transform")?.message,
   ).toContain("defined later");
-  for (const name of ["count", "used"])
+  const unknown = result.problems.filter(
+    (p) => p.path === "steps.count.transform",
+  );
+  expect(unknown).toHaveLength(1);
+  expect(unknown[0].message.match(/absent/g)).toHaveLength(1);
+  expect(
+    result.problems.find((p) => p.path === "steps.later.transform")?.message,
+  ).toContain("$round is outside this scope");
+  for (const [name, category] of [
+    ["count", "built-in function"],
+    ["used", "define function"],
+  ])
     expect(
       result.problems.find((p) => p.path === `steps.${name}`)?.message,
-    ).toContain(name);
+    ).toContain(`${category} ${name}`);
   for (const fn of ["eval", "now", "millis", "random", "shuffle"]) {
     const { result } = await inspect({ a: { transform: `$${fn}` } });
     expect(result.problems[0]).toMatchObject({
@@ -158,6 +169,11 @@ test("strict JSON, typed inputs, omissions and defaults", async () => {
       expect.objectContaining({ path: `inputs.${pair.split("=")[0]}`, rule }),
     );
   }
+  expect((await inspect(simple, { inputs }, ["b=true"])).inputs.b).toBe(true);
+  const wrong = await inspect(simple, { inputs }, ["b=True"]);
+  expect(
+    wrong.result.problems.find((p) => p.path === "inputs.b")?.message,
+  ).toContain("boolean");
   const invalid = await inspect(simple, {
     inputs: { n: { type: "number", default: "1" } },
   });
@@ -453,6 +469,7 @@ test("reports the second key even when it replaces a differently shaped value", 
     '"unclosed',
     "[01]",
     "\u00a0null",
+    "\ufeff{}",
     '{"n":1e400}',
   ]) {
     expect((await validateWorkflow(text, ".")).result.problems[0].rule).toBe(

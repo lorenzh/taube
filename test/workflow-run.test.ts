@@ -65,6 +65,9 @@ test("extracts only the final candidate and never takes a nested fragment", () =
       checkedValue({ type: "object" }, lastReplyValue(`{}\n${final}`)),
     ).toThrow();
   }
+  expect(lastReplyValue(`${"[] ".repeat(2001)}{"final":true}`)).toEqual({
+    final: true,
+  });
   const start = performance.now();
   expect(() => lastReplyValue(`{}${"[ x ".repeat(262144)}`)).toThrow();
   expect(performance.now() - start).toBeLessThan(2000);
@@ -1424,6 +1427,8 @@ test("dynamic agent openings and follow-ups honor inherited edit grants through 
 test("dynamic boundaries reject invalid values, unmapped read-only targets and unplaced writing spreads", async () => {
   for (const [workflow, grant, error] of [
     ["null", true, "JSON object"],
+    ["[]", true, "JSON object"],
+    ['"child"', true, "JSON object"],
     ["$inputs[false]", true, "Empty workflow"],
     ["function(){1}", true, "non-JSON"],
     ['{"steps":{},"pad":$pad("x",1048576)}', true, "serialized bytes"],
@@ -2369,6 +2374,24 @@ test.skipIf(process.platform !== "linux")(
       expect(finished).toBe(true);
       expect(manifest.cwd).toBe(cwd);
       expect(manifest.dispatcher).toBe(id);
+      const journal = async () =>
+        (await readFile(join(dir, "events.jsonl"), "utf8"))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+      const finishedTurns = (events: Awaited<ReturnType<typeof journal>>) =>
+        events.filter(
+          (e) =>
+            e.path === "fan[0]" &&
+            ["dispatch_started", "dispatch_finished"].includes(e.type),
+        );
+      const before = finishedTurns(await journal());
+      expect(before.map((e) => e.type)).toEqual([
+        "dispatch_started",
+        "dispatch_finished",
+      ]);
+      expect(before[1].data.sessionId).toBeTruthy();
+      expect(before[1].data.requestId).toBe(before[0].data.requestId);
       process.kill(manifest.owner.pid, "SIGKILL");
       const refused = await clientResult(
         workflowClient(["workflow", "continue", id]),
@@ -2392,6 +2415,15 @@ test.skipIf(process.platform !== "linux")(
       );
       expect(resumed.code, resumed.err).toBe(0);
       expect(resumed.doc.totals.dispatches).toBe(2);
+      const after = await journal();
+      expect(finishedTurns(after)).toEqual(before);
+      expect(after.at(-1)).toMatchObject({ epoch: 2, type: "run_finished" });
+      expect(
+        (await readFile(join(cwd, "decisions"), "utf8"))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line)),
+      ).toEqual([{ outcome: { outcome: "selected", optionId: "edit" } }]);
       expect(resumed.doc.output.fan.ok).toHaveLength(2);
       expect(
         (await Bun.file(join(cwd, "trace")).text()).trim().split("\n"),
@@ -2514,3 +2546,167 @@ test.skipIf(process.platform !== "linux")(
     }
   },
 );
+
+test.skipIf(process.platform !== "linux")(
+  "CLI distinguishes invalid and expired step deadlines",
+  async () => {
+    const step = { agent: "claude", prompt: "hold", timeout: 0 };
+    const invalid = await readResult(await fixtureRun({ work: step }));
+    expect(invalid.code).toBe(2);
+    expect(invalid.result).toMatchObject({
+      status: "invalid",
+      runId: null,
+      totals: { dispatches: 0 },
+    });
+    expect(invalid.result.problems).toContainEqual(
+      expect.objectContaining({ path: "steps.work.timeout" }),
+    );
+    expect(await Bun.file(join(cwd, "pids")).exists()).toBe(false);
+    const child = await fixtureRun(
+      { work: { ...step, timeout: 3 } },
+      { runTimeout: 20 },
+    );
+    const [row] = await peerPids();
+    const { code, result } = await readResult(child);
+    expect(code).toBe(1);
+    expect(result).toMatchObject({
+      status: "failed",
+      output: null,
+      totals: { dispatches: 1 },
+      steps: [{ path: "work", status: "failed" }],
+    });
+    expect(result.error).toContain("step timeout");
+    await expectStopped(row, result.runId);
+  },
+);
+test.each([500000, 530000])(
+  "default output accounts for the joined values of size %i",
+  async (size) => {
+    const transform = `$pad("a",${size})`;
+    const { code, result } = await readResult(
+      await fixtureRun({ left: { transform }, right: { transform } }),
+    );
+    expect(result.steps.map((s: { status: string }) => s.status)).toEqual([
+      "completed",
+      "completed",
+    ]);
+    const events = (
+      await readFile(join(result.journal, "events.jsonl"), "utf8")
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const ok = size === 500000;
+    expect(code).toBe(ok ? 0 : 1);
+    expect(events.some((e) => e.type === "run_output")).toBe(ok);
+    if (ok) expect(result.output.right).toHaveLength(size);
+    else {
+      expect(result.error).toContain("serialized bytes");
+      expect(result.output).toBeNull();
+      expect(Object.hasOwn(result, "output")).toBe(true);
+    }
+  },
+);
+test.each(["$inputs.missing[false]", '$number("not numeric")'])(
+  "identifies the failing second placeholder",
+  async (expression) => {
+    const p = await program(
+      {
+        a: {
+          agent: "fixture",
+          prompt: `private-prefix \${1} \${${expression}}`,
+        },
+      },
+      { inputs: { missing: { type: "string", default: "value" } } },
+    );
+    const r = await runWorkflow(p, { cwd, edits: false, stub: {} });
+    expect(r.status).toBe("failed");
+    expect(r.error).toMatch(/placeholder 2/i);
+    expect(r.error).not.toContain("private-prefix");
+    expect(r.error).not.toContain("not numeric");
+    expect(r.error).toContain(
+      expression.startsWith("$number") ? "evaluation failed" : "empty result",
+    );
+  },
+);
+test("malformed stub reports its filename and JSON position", async () => {
+  await writeFile(join(cwd, "capture.cjs"), "");
+  await writeFile(join(cwd, "replies.json"), "{]");
+  const { code, result } = await cli(
+    ["-", "--stub", "replies.json"],
+    JSON.stringify({ version: 1, steps: { a: { transform: "1" } } }),
+  );
+  expect(code).toBe(2);
+  expect(result.problems[0].message).toContain("replies.json");
+  expect(result.problems[0].message).toContain("position");
+});
+
+test.skipIf(process.platform !== "linux")(
+  "open journal append failure drains the admitted dispatch",
+  async () => {
+    await installPeer();
+    await writeFile(
+      join(cwd, "capture.cjs"),
+      `require(${JSON.stringify(resolve(import.meta.dir, "fixtures/journal-fault-loader.cjs"))})`,
+    );
+    const child = startCli(
+      ["-"],
+      JSON.stringify({
+        version: 1,
+        limits: { concurrency: 2, runTimeout: 20 },
+        steps: {
+          fan: {
+            agent: "claude",
+            spread: '["hold","second"]',
+            prompt: "$" + "{$item}",
+          },
+        },
+      }),
+    );
+    const watchdog = setTimeout(() => child.kill("SIGTERM"), 23000);
+    try {
+      const { code, result } = await readResult(child);
+      expect(code).toBe(1);
+      expect(result).toMatchObject({ status: "failed", output: null });
+      expect(result.error).toContain("EIO: fixture journal append");
+      const rows = await peerPids();
+      expect(rows).toHaveLength(1);
+      await expectStopped(rows[0], result.runId);
+      const events = (
+        await readFile(join(result.journal, "events.jsonl"), "utf8")
+      )
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(
+        events.filter((e) => e.type === "dispatch_started").map((e) => e.path),
+      ).toEqual(["fan[0]"]);
+      expect(
+        events.some((e) => ["run_output", "run_finished"].includes(e.type)),
+      ).toBe(false);
+    } finally {
+      clearTimeout(watchdog);
+      if (child.exitCode === null) child.kill("SIGTERM");
+      await child.exited;
+    }
+  },
+);
+
+test("dynamic agent needs a target declared by the outer workflow", async () => {
+  const p = await program({
+    child: { workflow: JSON.stringify({ steps: { ask: fixtureStep } }) },
+  });
+  const result = await runWorkflow(p, { cwd, edits: false, stub: {} });
+  expect(result.error).toContain("declared by the outer workflow");
+  expect(result.totals.dispatches).toBe(0);
+});
+test("rejects a transform ID supplied as a stub reply", async () => {
+  await writeFile(join(cwd, "capture.cjs"), "");
+  await writeFile(join(cwd, "replies.json"), '{"value":"unused"}');
+  const r = await cli(
+    ["-", "--stub", "replies.json"],
+    JSON.stringify({ version: 1, steps: { value: { transform: "1" } } }),
+  );
+  expect(r.code).toBe(2);
+  expect(r.result.problems[0].message).toContain("value");
+});

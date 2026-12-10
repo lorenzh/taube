@@ -14,7 +14,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await rm(home, { force: true, recursive: true });
 });
-async function invoke(args: string[], source = "") {
+async function invoke(args: string[], source = "", help = false) {
   const log = join(home, "calls");
   await writeFile(log, "");
   const child = Bun.spawn(
@@ -52,7 +52,7 @@ async function invoke(args: string[], source = "") {
   ]);
   expect(err).toBe("");
   expect(await readFile(log, "utf8")).toBe("loaded\n");
-  return { code, result: JSON.parse(out) };
+  return { code, result: help ? out : JSON.parse(out) };
 }
 function graph(steps: Record<string, unknown>, top = {}) {
   return JSON.stringify({ version: 1, steps, ...top });
@@ -80,12 +80,22 @@ test("validates file and stdin and prints one report for input, file and usage f
   for (const args of [
     [],
     ["--bad"],
-    ["missing.json"],
+    ["flow.json", "--stub"],
+
     ["flow.json", "--input", "n=no"],
   ]) {
     const rejected = await invoke(args);
     expect(rejected.code).toBe(2);
     expect(rejected.result.ok).toBe(false);
+  }
+  for (const [args, hint] of [
+    [["flow.json", "extra.json"], "one workflow"],
+    [["a.b"], "identifier"],
+    [["missing.json"], "missing.json"],
+  ] as const) {
+    const rejected = await invoke([...args]);
+    expect(rejected.code).toBe(2);
+    expect(rejected.result.problems[0].message).toContain(hint);
   }
 });
 test("uses offline resolver and applies safe off mapping to inherited targets at the effective cwd", async () => {
@@ -194,4 +204,23 @@ test("validate applies the invocation's write policy without creating a checkout
     "--worktree",
   );
   expect((await invoke(["-", "--worktree"], isolated)).code).toBe(0);
+});
+
+test("workflow help is text and file, name and cwd diagnostics are distinct", async () => {
+  const help = await invoke(["--help"], "", true);
+  expect(help.code).toBe(0);
+  expect(help.result).toContain("taube workflow validate");
+  expect((await invoke(["a.b"])).result.problems[0].message).toContain(
+    "identifier",
+  );
+  expect((await invoke(["missing.json"])).result.problems[0].message).toContain(
+    "missing.json",
+  );
+  const missing = join(home, "absent-cwd");
+  const result = await invoke(
+    ["-", "--cwd", missing],
+    graph({ a: { agent: "fixture", prompt: "hi" } }),
+  );
+  expect(result.code).toBe(2);
+  expect(result.result.problems[0].message).toContain("absent-cwd");
 });
