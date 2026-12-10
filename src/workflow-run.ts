@@ -5,7 +5,7 @@ import {
   TerminalFailure,
   type WorkflowTurn,
 } from "./workflow-dispatch.ts";
-import { WorkflowEvaluator } from "./workflow-evaluator.ts";
+import { EmptyResult, WorkflowEvaluator } from "./workflow-evaluator.ts";
 import { lines } from "./workflow-expression.ts";
 import { type Fields, fields, object } from "./workflow-format.ts";
 import { workflowEntries } from "./workflow-json.ts";
@@ -484,9 +484,10 @@ class Run {
         } catch (error) {
           // Expression errors can include input values. Identify the location
           // without copying those values or the rendered prompt.
-          const detail = message(error).startsWith("Empty placeholder result")
-            ? "empty result"
-            : "evaluation failed";
+          const detail =
+            error instanceof EmptyResult
+              ? `empty result${error.skippedDetail}`
+              : "evaluation failed";
           throw Error(`Placeholder ${occurrence}: ${detail}.`, {
             cause: error,
           });

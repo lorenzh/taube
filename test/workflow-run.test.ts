@@ -2710,3 +2710,23 @@ test("rejects a transform ID supplied as a stub reply", async () => {
   expect(r.code).toBe(2);
   expect(r.result.problems[0].message).toContain("value");
 });
+
+test.each([
+  ["$omitted", "empty result; skipped: omitted."],
+  [
+    '$error("Empty placeholder result; skipped: private-value.")',
+    "evaluation failed.",
+  ],
+])(
+  "reports only validated skipped names at the placeholder boundary",
+  async (expr, detail) => {
+    const p = await program({
+      omitted: { when: "false", transform: "1" },
+      unrelated: { when: "false", transform: "2" },
+      ask: { agent: "fixture", prompt: `private-prefix \${1} \${${expr}}` },
+    });
+    const result = await runWorkflow(p, { cwd, edits: false, stub: {} });
+    expect(result.status).toBe("failed");
+    expect(result.error).toBe(`ask: Placeholder 2: ${detail}`);
+  },
+);

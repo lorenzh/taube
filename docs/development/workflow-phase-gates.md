@@ -27,7 +27,7 @@ Locations are lines in the corresponding test files. R = [workflow-run](../../te
 | BB-12b, BB-12c | Empty outer target set and a transform ID used as a stub reply are rejected. | R2695,2703 |
 | BB-12d, BB-12e | Validate rejects the run-only stub flag. Strict JSON rejects a leading BOM. | V60, W strict JSON parser cases |
 | BB-12f, D-8 | The supported signal set is INT, TERM and HUP. Owned-process tests cover escalation and the second interrupt. SIGQUIT has no specified behavior. | R signal cases preceding R782 |
-| C-3, C-4 | Failing second placeholder identifies the occurrence. Empty result and evaluation failure are distinguishable without including the rendered data. | R2611 |
+| C-3, C-4 | Failing second placeholder identifies the occurrence. Empty result and evaluation failure are distinguishable without including the rendered data. | R2611,2721 |
 | C-6, C-7 | Invalid input names its expected type. Malformed stub JSON identifies the operand and position. | W typed inputs, R2632 |
 | C-8, C-9, C-11 | Missing explicit cwd is diagnosed before target resolution. Bare names, missing files and extra operands yield distinct guidance. | V60 and workflow help/cwd case, A81 |
 | C-10 | A generated array or string fails the workflow object boundary. | R1427 |

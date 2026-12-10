@@ -14,6 +14,17 @@ type Job = {
 };
 const handshakeMs = 3000;
 
+// Constructed from the validated request, never from expression error text.
+export class EmptyResult extends Error {
+  readonly skippedDetail: string;
+  constructor(request: Request) {
+    const names = request.skipped.join(", ");
+    const skipped = names ? `; skipped: ${names}` : "";
+    super(`Empty ${request.boundary} result${skipped}.`.slice(0, 2048));
+    this.skippedDetail = skipped.slice(0, 2000);
+  }
+}
+
 class Generation {
   worker: Worker;
   messages: AsyncIterator<unknown[]>;
@@ -182,6 +193,7 @@ export class WorkflowEvaluator {
     this.draining = false;
   }
   private finish(job: Job, reply: Reply) {
+    if (reply.kind === "empty") return job.reject(new EmptyResult(job.request));
     if (reply.kind === "error")
       return job.reject(
         reply.byteLimit
