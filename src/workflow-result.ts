@@ -141,7 +141,7 @@ function sumChildren(step: Summary): number {
   return step.dispatches;
 }
 
-async function alreadyPublished(
+export async function alreadyPublished(
   m: Manifest,
   last: WorkflowEvent,
   result: TerminalResult,

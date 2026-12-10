@@ -1,12 +1,23 @@
 import { join } from "node:path";
-import type { SessionRecord } from "./contract.ts";
+import { setTimeout as delay } from "node:timers/promises";
+import type { ResolvedCaller, SessionRecord } from "./contract.ts";
 import { canonical } from "./registry-overlay.ts";
-import { findSessionByRequestId, isActive, listSessions } from "./sessions.ts";
+import { stopRecord } from "./session-cli.ts";
+import {
+  adapterIsGone,
+  findSessionByRequestId,
+  isActive,
+  listSessions,
+  ownerState,
+  readCurrentSessionState,
+  sessionRecordPath,
+} from "./sessions.ts";
 import { sessionTargetAliases } from "./targets.ts";
 import { readAttemptDelivery, readAttemptTurn } from "./turn-history.ts";
 import { TerminalFailure } from "./workflow-dispatch.ts";
 import { type Fields, fields } from "./workflow-format.ts";
 import type { Manifest, WorkflowEvent } from "./workflow-journal.ts";
+import { liveRequests } from "./workflow-permissions.ts";
 import { checkedValue, lastReplyValue } from "./workflow-schema.ts";
 
 export type Conversation = {
@@ -60,6 +71,7 @@ export class WorkflowReplay {
   structures = new Map<string, Fields>();
   executed = new Set<string>();
   pending = new Map<string, Pending>();
+  private stopped = new Set<string>();
   private aliases: ReadonlyMap<string, string> = new Map();
   private follows = new Map<string, Fields>();
   private attempts = new Map<string, Attempt>();
@@ -156,8 +168,21 @@ export class WorkflowReplay {
     }
     return step.schema === undefined ? undefined : fields(step.schema);
   }
-  async prepare() {
+  async prepare(interrupted = false, caller?: ResolvedCaller) {
     const sessions = await listSessions();
+    if (interrupted)
+      await reconcileChildren(
+        this.manifest.runId,
+        this.stopped,
+        sessions,
+        caller,
+        new Map(
+          [...this.attempts.values()].map(({ start }) => [
+            String(start.data.requestId),
+            start,
+          ]),
+        ),
+      );
     this.aliases = await sessionTargetAliases();
     const diagnoses: string[] = [];
     const accounted = new Set<string>();
@@ -172,15 +197,20 @@ export class WorkflowReplay {
         );
       }
     }
-    this.checkRemaining(diagnoses, accounted);
+    this.checkRemaining(diagnoses, accounted, interrupted);
   }
-  private checkRemaining(diagnoses: string[], accounted: Set<string>) {
+  private checkRemaining(
+    diagnoses: string[],
+    accounted: Set<string>,
+    interrupted: boolean,
+  ) {
     for (const [path, step] of this.steps) {
       if (step.status !== "failed" || this.covered(path)) continue;
       if (!accounted.has(path)) diagnoses.push(`${path}: ${step.error}`);
     }
     if (diagnoses.length) throw Error(diagnoses.join("\n"));
-    if (!this.pending.size) throw Error("No recoverable failed dispatch.");
+    if (!interrupted && !this.pending.size)
+      throw Error("No recoverable failed dispatch.");
     const needed = [...this.pending.values()].filter(
       (p) => p.reply === undefined,
     ).length;
@@ -207,7 +237,7 @@ export class WorkflowReplay {
     const queued = end?.status === "queued";
     const source = attemptSource(attempt, record, sessions);
     if (source) {
-      verifySource(start, end, source, queued, this.aliases);
+      verifySource(start, end, source, queued, this.aliases, this.stopped);
       if (!queued) this.checkFollowUp(start, source);
     }
     const evidence = await attemptEvidence(start, end, source, queued);
@@ -282,7 +312,7 @@ export class WorkflowReplay {
       follow.acpSessionId !== s.acpSessionId
     )
       return;
-    verifySource(start, undefined, s, true, this.aliases);
+    verifySource(start, undefined, s, true, this.aliases, this.stopped);
     // The failed attempt may itself have become the terminal child.
     if (
       sessions.some(
@@ -327,6 +357,82 @@ export class WorkflowReplay {
     };
   }
 }
+// A channel that disappeared may still have a live worker or adapter. Only
+// terminal attempt evidence, or verified loss of both owners, releases a turn.
+async function reconcileChildren(
+  runId: string,
+  stopped: Set<string>,
+  sessions: SessionRecord[],
+  caller: ResolvedCaller | undefined,
+  requests: Map<string, WorkflowEvent>,
+) {
+  for (const [index, session] of sessions.entries()) {
+    if (session.dispatcher !== runId && session.workflow?.runId !== runId)
+      continue;
+    const attempt = requests.get(session.requestId ?? "");
+    sessions[index] = await reconcileChild(
+      runId,
+      session,
+      caller,
+      session.dispatcher === runId &&
+        !!attempt &&
+        session.workflow?.step === attempt.path &&
+        session.cwd === expectedCwd(attempt.data),
+    );
+    if (sessions[index].failure?.code === "owner_lost") stopped.add(session.id);
+  }
+}
+async function reconcileChild(
+  runId: string,
+  session: SessionRecord,
+  caller: ResolvedCaller | undefined,
+  canStop: boolean,
+) {
+  const { session: current, owner } = await settleWorker(session, canStop);
+  const key = `${current.id} (${current.requestId ?? runId})`;
+  if (current.permissionPending) {
+    const requests = caller ? await liveRequests(current, runId, caller) : [];
+    throw Error(
+      `Permission pending for ${key} (${requests.length} live requests); resolve it before continuing.`,
+    );
+  }
+  if (isActive(current.status))
+    throw Error(
+      `Child ${key} is still active; wait for its result or stop it.`,
+    );
+  if (current.failure?.code === "owner_lost") {
+    if (
+      (await ownerState(owner)) !== "dead" ||
+      !(await adapterIsGone(owner, current.adapterProcess))
+    )
+      throw Error(`Cannot establish child termination: ${key}.`);
+  }
+  return current;
+}
+async function settleWorker(session: SessionRecord, canStop: boolean) {
+  const path = sessionRecordPath(session);
+  let record = await readCurrentSessionState(path);
+  if (
+    !canStop ||
+    !isActive(record.session.status) ||
+    record.session.permissionMode === "caller"
+  )
+    return record;
+  if ((await ownerState(record.owner)) !== "alive")
+    throw Error(`Unknown active owner for ${session.id}.`);
+  try {
+    await stopRecord(record.session, false);
+  } catch (error) {
+    record = await readCurrentSessionState(path);
+    if (isActive(record.session.status)) throw error;
+  }
+  const deadline = Date.now() + 10000;
+  while (isActive(record.session.status) && Date.now() < deadline) {
+    await delay(50);
+    record = await readCurrentSessionState(path);
+  }
+  return record;
+}
 function markAncestors(paths: Set<string>, path: string) {
   while (!paths.has(path)) {
     paths.add(path);
@@ -363,6 +469,7 @@ function verifySource(
   s: SessionRecord,
   queued: boolean,
   aliases: ReadonlyMap<string, string>,
+  stopped: Set<string>,
 ) {
   const target = start.data.target;
   const pathMatches =
@@ -385,7 +492,7 @@ function verifySource(
   if (
     isActive(s.status) ||
     s.permissionPending ||
-    s.failure?.code === "owner_lost"
+    (s.failure?.code === "owner_lost" && !stopped.has(s.id))
   )
     throw Error("Session is still active.");
 }

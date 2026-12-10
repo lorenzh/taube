@@ -38,6 +38,12 @@ fs.promises.readFile = async (path, ...args) => {
 };
 const exec = DatabaseSync.prototype.exec;
 DatabaseSync.prototype.exec = function (sql) {
+  if (
+    phase === "selected" &&
+    sql === "BEGIN IMMEDIATE" &&
+    basename(this.location()) === "writer.lock"
+  )
+    pause();
   try {
     return exec.call(this, sql);
   } catch (e) {

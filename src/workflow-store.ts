@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { type CallerFlags, resolveCaller } from "./caller.ts";
 import { openSessionChannel } from "./session-channel.ts";
 import { currentDispatcher } from "./session-cli.ts";
-import { currentOwner, publishJson } from "./sessions.ts";
-import type { Fields } from "./workflow-format.ts";
+import { currentOwner, ownerState, publishJson } from "./sessions.ts";
+import { type Fields, object } from "./workflow-format.ts";
 import {
   checkedHistory,
   createRun,
@@ -22,13 +23,14 @@ import { WorkflowLimit } from "./workflow-lifecycle.ts";
 import { authorizedCaller } from "./workflow-permissions.ts";
 import { WorkflowReplay } from "./workflow-replay.ts";
 import {
+  alreadyPublished,
   PublicationFailure,
   projection,
   publishTerminal,
-  recoverLockedResult,
   terminalResult,
 } from "./workflow-result.ts";
 import { runWorkflow } from "./workflow-run.ts";
+import { WorkflowStubs } from "./workflow-stubs.ts";
 import { WorkflowTrees } from "./workflow-trees.ts";
 import { validateWorkflow } from "./workflow-validate.ts";
 
@@ -191,6 +193,12 @@ export async function storedWorkflow(
           edits: options.edits,
           ...(options.callerPermissions && { permissionMode: "caller" }),
           stub: options.stub !== undefined,
+          ...(options.stub && {
+            stubReplies:
+              options.stub instanceof WorkflowStubs
+                ? options.stub.raw
+                : options.stub,
+          }),
         },
         caller,
         ownerDispatcher,
@@ -235,33 +243,25 @@ export async function continueWorkflow(id: string, flags: CallerFlags = {}) {
   const observed = checkedHistory(await readManifest(id)).last;
   return withRunWriter(id, async (journal, history) => {
     const m = journal.manifest;
+    await requireRetainedRun(journal.dir);
     if (observed.seq !== history.at(-1)?.seq)
       throw Error("Workflow epoch changed before admission.");
     const callerPermissions = m.settings.permissionMode === "caller";
-    const caller = continuationCaller(m, flags);
-    const program = await continuedProgram(m, history);
+    const actual = callerPermissions ? authorizedCaller(m, flags) : undefined;
+    const caller = continuationCaller(m, actual);
+    const last = history[history.length - 1];
+    const repaired = await repairTerminal(m, last, history);
+    if (repaired) return repaired;
+    const interrupted = await interruptedEpoch(m, last);
+    const program = await continuedProgram(m, history, interrupted);
     const restore = new WorkflowReplay(m, history);
-    if (m.totals.ms >= program.result.limits.runTimeout * 1000)
-      throw Error("Workflow reached runTimeout.");
-    if (restore.executions >= 10000)
-      throw Error("Workflow reached maxExecutions.");
-    await restore.prepare();
+    checkRemainingBudget(m, program, restore, interrupted);
+    await restore.prepare(interrupted, actual);
     const trees = m.settings.worktree
       ? await WorkflowTrees.reopen(journal)
       : undefined;
     if (trees) await trees.checkPending(restore.pending);
-    await recoverLockedResult(m, history);
-    const owner = await currentOwner();
-    m.epoch++;
-    const start = journal.append("run_continued", null, {});
-    delete m.result;
-    Object.assign(m, {
-      owner,
-      status: "running",
-      finishedAt: null,
-      lastSeq: start.seq,
-    });
-    await publishJson(join(journal.dir, "run.json"), m);
+    await openNextEpoch(journal, history);
     console.error(`${id} continued`);
     return finalize(journal, program, {
       cwd: m.cwd,
@@ -270,15 +270,118 @@ export async function continueWorkflow(id: string, flags: CallerFlags = {}) {
       edits: m.settings.edits === true,
       callerPermissions,
       caller,
+      stub: object(m.settings.stubReplies) ? m.settings.stubReplies : undefined,
       replay: restore,
     });
   });
 }
 
-async function continuedProgram(m: Manifest, history: WorkflowEvent[]) {
+async function requireRetainedRun(dir: string) {
+  const checkpoint = await lstat(join(dir, "pruning.json")).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (checkpoint)
+    throw Error("Workflow prune is incomplete; retry sessions prune --apply.");
+}
+
+function checkRemainingBudget(
+  m: Manifest,
+  program: Program,
+  restore: WorkflowReplay,
+  interrupted: boolean,
+) {
+  if (m.totals.ms >= program.result.limits.runTimeout * 1000)
+    throw Error("Workflow reached runTimeout.");
+  if (
+    restore.executions > 10000 ||
+    (!interrupted && restore.executions === 10000)
+  )
+    throw Error("Workflow reached maxExecutions.");
+}
+
+async function repairTerminal(
+  m: Manifest,
+  last: WorkflowEvent,
+  history: WorkflowEvent[],
+) {
+  const terminal = terminalResult(m, history);
+  if (
+    !terminal ||
+    (await alreadyPublished(await readManifest(m.runId), last, terminal))
+  )
+    return;
+  await publishTerminal(m, last, terminal);
+  return terminal.status === "completed" ? terminal : undefined;
+}
+
+async function openNextEpoch(
+  journal: WorkflowJournal,
+  history: WorkflowEvent[],
+) {
+  const m = journal.manifest;
+  const last = history[history.length - 1];
+  if (last.type !== "run_finished")
+    await commitOutcome(journal, {
+      status: "interrupted",
+      error: "Workflow engine stopped before recording its outcome.",
+      totals: m.totals,
+    });
+  const owner = await currentOwner();
+  m.epoch++;
+  const start = journal.append("run_continued", null, {});
+  delete m.result;
+  Object.assign(m, {
+    owner,
+    status: "running",
+    finishedAt: null,
+    lastSeq: start.seq,
+  });
+  await publishJson(join(journal.dir, "run.json"), m);
+}
+
+async function interruptedEpoch(m: Manifest, last: WorkflowEvent) {
+  const terminal = last.type === "run_finished";
+  if (terminal && last.data.status !== "interrupted") return false;
+  const published = await readManifest(m.runId);
+  const state = await ownerState(published.owner);
+  if (
+    published.epoch !== last.epoch ||
+    state === "unknown" ||
+    (!terminal && state !== "dead")
+  )
+    throw Error(
+      `Cannot recover ${m.runId} epoch ${last.epoch}: owner ${state}.`,
+    );
+  return true;
+}
+
+async function continuedProgram(
+  m: Manifest,
+  history: WorkflowEvent[],
+  interrupted: boolean,
+) {
   const last = history.at(-1);
-  if (last?.type !== "run_finished" || last.data.status !== "failed")
+  if (
+    !last ||
+    (!interrupted &&
+      (last.type !== "run_finished" || last.data.status !== "failed"))
+  )
     throw Error("Only a durably failed workflow can continue.");
+  if (
+    m.settings.stub &&
+    !object(m.settings.stubReplies) &&
+    !Object.keys(m.workflow.steps ?? {}).every((path) =>
+      history.some(
+        (e) =>
+          e.path === path &&
+          e.type === "step_finished" &&
+          ["completed", "skipped"].includes(String(e.data.status)),
+      ),
+    )
+  )
+    throw Error(
+      "Cannot recover incomplete stub run without its saved replies.",
+    );
   const { error } = last.data;
   if (typeof error === "object" && error && "limit" in error)
     throw Error(`Workflow limit reached: ${JSON.stringify(error)}`);
@@ -303,9 +406,11 @@ async function continuedProgram(m: Manifest, history: WorkflowEvent[]) {
   return program;
 }
 
-function continuationCaller(m: Manifest, flags: CallerFlags) {
-  if (m.settings.permissionMode === "caller") {
-    const actual = authorizedCaller(m, flags);
+function continuationCaller(
+  m: Manifest,
+  actual?: ReturnType<typeof authorizedCaller>,
+) {
+  if (actual) {
     return actual.source === "provided" ? actual : undefined;
   }
   return m.caller.source === "unknown" ? undefined : m.caller;

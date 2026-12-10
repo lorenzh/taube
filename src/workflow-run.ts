@@ -129,6 +129,9 @@ class Run {
               steps,
               this.program.result.limits,
             );
+    if (this.stubs && this.options.replay)
+      for (const [path, saved] of this.options.replay.structures)
+        this.stubs.register(path, saved);
   }
   event(type: string, path: string | null, data: Fields) {
     try {

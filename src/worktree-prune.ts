@@ -157,7 +157,7 @@ async function blockedReason(
   }
 }
 
-async function claimedPath(path: string) {
+export async function claimedPath(path: string, exceptRun?: string) {
   let runs: string[];
   try {
     runs = await readdir(runsDirectory());
@@ -166,12 +166,17 @@ async function claimedPath(path: string) {
     throw e;
   }
   for (const id of runs) {
+    if (id === exceptRun) continue;
     if (!/^wf-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) continue;
     if (
       replay(id).events.some(
         (e) =>
           ["run_worktree", "worktree_claimed"].includes(e.type) &&
-          e.data.path === path,
+          typeof e.data.path === "string" &&
+          (e.data.path === path ||
+            (!!exceptRun &&
+              (e.data.path.startsWith(path + sep) ||
+                path.startsWith(e.data.path + sep)))),
       )
     )
       return true;
@@ -258,8 +263,28 @@ async function removeBranch(
   return removeUnmovedBranch(context, checkedOut);
 }
 
+export async function deleteBaseBranch(
+  tree: Pick<Worktree, "path" | "branch" | "base">,
+) {
+  const root = mainRoot(tree);
+  const ref = `refs/heads/${tree.branch}`;
+  const checkedOut = async () =>
+    (await entries(root)).some((entry) => entry.includes(`branch ${ref}`));
+  if (await checkedOut()) return;
+  return removeUnmovedBranch({ tree, root, ref, tip: tree.base }, checkedOut);
+}
 async function removeUnmovedBranch(
-  { tree, root, ref, tip }: PruneContext,
+  {
+    tree,
+    root,
+    ref,
+    tip,
+  }: {
+    tree: Pick<Worktree, "path" | "branch" | "base">;
+    root: string;
+    ref: string;
+    tip: string | undefined;
+  },
   checkedOut: () => Promise<boolean>,
 ): Promise<BranchReason | undefined> {
   const { base } = tree;
