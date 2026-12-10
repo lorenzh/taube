@@ -3,6 +3,7 @@ export type Boundary =
   | "until"
   | "spread"
   | "placeholder"
+  | "workflow"
   | "transform"
   | "state.init"
   | "state.next"

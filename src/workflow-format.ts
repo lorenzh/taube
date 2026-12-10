@@ -118,12 +118,6 @@ function alternative(
         "step-kind",
         "Write exactly one of prompt, transform, repeat or workflow.",
       );
-    if (keys[0] === "workflow")
-      return report(
-        child(path, "workflow"),
-        "phase",
-        "Replace the dynamic workflow with phase-one steps.",
-      );
     return check(definitions[keys[0]], value, path, report);
   }
   const candidates = options.map((s) => {
@@ -174,6 +168,10 @@ function check(s: Schema, v: unknown, path: string, report: Report): void {
 }
 export function checkFormat(value: unknown, report: Report) {
   check(format, value, "", report);
+}
+
+export function checkSubworkflow(value: unknown, report: Report) {
+  check(definitions.subworkflow, value, "", report);
 }
 
 export function checkWorkflowValue(

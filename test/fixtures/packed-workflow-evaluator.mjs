@@ -26,7 +26,21 @@ function submit(source, n) {
 const generations = () =>
   readFileSync("generations", "utf8").trim().split("\n").length;
 try {
-  if (mode === "queue") {
+  if (mode === "dynamic-restart") {
+    assert.equal(await submit(normal, 0), 1);
+    const dynamic = "$inc($n) * 2";
+    const registered = new Map([[dynamic, { refs: ["inc", "n"] }]]);
+    await run.withExpressions(registered, async () => {
+      assert.equal(await submit(dynamic, 2), 6);
+      const timeout = submit(dynamic, 3);
+      const queued = submit(dynamic, 4);
+      await assert.rejects(timeout, /exceeded 1 second/);
+      assert.equal(await queued, 10);
+    });
+    await assert.rejects(submit(dynamic, 5), /validated expression/);
+    assert.equal(await submit(normal, 5), 6);
+    assert.equal(generations(), 2);
+  } else if (mode === "queue") {
     const jobs = [
       normal,
       recursion,

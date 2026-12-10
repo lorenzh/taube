@@ -11,9 +11,13 @@ import {
 import { workflowRead } from "../src/workflow-commands.ts";
 import {
   createRun,
+  replay,
   runDirectory,
   type WorkflowJournal,
 } from "../src/workflow-journal.ts";
+import { projection } from "../src/workflow-result.ts";
+import { runWorkflow } from "../src/workflow-run.ts";
+import { validateWorkflow } from "../src/workflow-validate.ts";
 import { watchDetail, watchList } from "../src/workflow-watch.ts";
 
 let home: string, old: string | undefined, id: string;
@@ -364,4 +368,130 @@ test("dead owner ends detail as interrupted; incompatible journal major versions
     `${JSON.stringify({ v: 2, runId: id, epoch: 1, seq: 2, at: new Date().toISOString(), path: null, type: "step_started", data: {} })}\n`,
   );
   await expect(collect(watchDetail(id, null, true))).rejects.toThrow("journal");
+});
+
+test("watch expands a running generated spread and reconnects before the next child starts", async () => {
+  const inner = {
+    steps: {
+      fan: {
+        agent: "fixture",
+        prompt: "RAW_PROMPT",
+        spread: "[1]",
+        worktree: "shared",
+      },
+      later: { transform: "$fan.ok[0].value" },
+    },
+  };
+  const workflow = {
+    version: 1,
+    steps: {
+      declared: { agent: "fixture", when: "false", prompt: "unused" },
+      loop: {
+        repeat: {
+          max: 1,
+          state: { init: '{"text":"RAW_STATE"}', next: "$state" },
+        },
+        steps: { make: { workflow: JSON.stringify(inner), readOnly: false } },
+      },
+    },
+  };
+  await writeFile(
+    join(home, ".acpxrc.json"),
+    JSON.stringify({ agents: { fixture: { argv: [process.execPath] } } }),
+  );
+  const program = await validateWorkflow(JSON.stringify(workflow), home);
+  expect(program.result.problems).toEqual([]);
+  await createRun(
+    id,
+    { ...launch, workflow, cwd: home, settings: { stub: false } },
+    async (journal) => {
+      const stream = watchDetail(id, "shared", false, 1);
+      const initial = (await stream.next()).value;
+      if (initial?.type !== "tree") throw Error("missing initial tree");
+      const held = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const run = runWorkflow(program, {
+        cwd: home,
+        edits: true,
+        runId: id,
+        event: (type, path, data) => journal.append(type, path, data),
+        dispatch: async (t) => {
+          held.resolve();
+          await release.promise;
+          return { sessionId: t.requestId, native: "peer", reply: "RAW_REPLY" };
+        },
+      });
+      try {
+        await Promise.race([
+          held.promise,
+          run.then((out) => {
+            throw Error(`Child never started: ${out.error}`);
+          }),
+        ]);
+        const observed: WorkflowStreamLine[] = [];
+        for (;;) {
+          const { value: line, done } = await stream.next();
+          if (done) throw Error("Detail ended before child dispatch.");
+          observed.push(line);
+          if (line.type === "event" && line.event.type === "dispatch_started")
+            break;
+        }
+        const reconnect = await collect(watchDetail(id, "shared", true));
+        const [tree, ...prefix] = reconnect;
+        if (tree?.type !== "tree") throw Error("missing reconnect tree");
+        const parent = tree.nodes
+          .find((n) => n.path === "loop")
+          ?.children.find((n) => n.path === "loop#1.make");
+        expect(parent?.children).toMatchObject([
+          {
+            path: "loop#1.make/fan",
+            status: "running",
+            children: [{ path: "loop#1.make/fan[0]", status: "running" }],
+          },
+          { path: "loop#1.make/later", status: "pending" },
+        ]);
+        expect(
+          prefix.every(
+            (line) =>
+              line.type === "event" && line.event.seq <= tree.throughSeq,
+          ),
+        ).toBe(true);
+        release.resolve();
+        const outcome = await run;
+        expect(outcome.error).toBeNull();
+        journal.append("run_finished", null, end);
+        const live = [...observed, ...(await collect(stream))];
+        const { steps } = projection(replay(id).events);
+        expect(
+          steps.find((step) => step.path === "loop")?.children?.[0]
+            .children?.[0].children?.[0].path,
+        ).toBe("loop#1.make/fan[0]");
+        const events = live.flatMap((line) =>
+          line.type === "event" ? [line.event] : [],
+        );
+        const checked = events.filter((e) => e.type === "structure_checked");
+        expect(checked).toHaveLength(1);
+        expect(checked[0]).toMatchObject({
+          path: "loop#1.make",
+          data: { nodes: [{ status: "pending" }, { status: "pending" }] },
+        });
+        expect(checked[0].seq).toBeGreaterThan(initial.throughSeq);
+        expect(checked[0].seq).toBeLessThan(
+          events.find(
+            (e) => e.type === "step_started" && e.path === "loop#1.make/fan",
+          )?.seq ?? 0,
+        );
+        expect(events.find((e) => e.type === "state_changed")).toMatchObject({
+          data: { round: 1, state: { type: "object", bytes: 20 } },
+        });
+        expect(live.at(-1)).toMatchObject({ type: "end", status: "completed" });
+        expect(JSON.stringify([...live, ...reconnect])).not.toContain("RAW_");
+      } finally {
+        release.resolve();
+        await run;
+        await stream.return(undefined);
+      }
+      return true;
+    },
+  );
 });

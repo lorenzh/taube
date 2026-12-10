@@ -629,6 +629,10 @@ Run agent steps from a detected caller conversation. Agent steps use local insta
 
 A schema step checks the final JSON value and requests corrections in the same conversation. A spread returns input-ordered `ok` and `errors` lists and requires all elements to succeed unless you set `minOk`. A loop returns `count`, `done`, and the final round’s values in `last`. Inspect the single JSON result for the run ID, status, output and dispatch totals.
 
+Use `repeat.state` with `init` and `next` expressions that return objects. Each round reads the previous `$state`. After the body, `next` replaces it and must retain every initial key. Then `until` reads the new state. Nested loops inherit the nearest state unless they initialize their own. Read the final state from the loop value.
+
+A `workflow` expression returns an object with `steps` and optional `output`. Taube validates it before running any child. Children can read outer values and call outer defines. They share run limits and can use only targets declared in the file. Continuations stay inside the generated workflow. Dynamic workflows nest two levels and default to read-only. To permit edits, use `--accept-edits` and set `readOnly: false` on each enclosing workflow step.
+
 The dispatch budget counts every admitted attempt, including retries, corrections and follow-ups. A retry requires a terminal dispatch result reporting an undelivered prompt and a transient launch, exit, transport or queue timeout failure. A dispatch timeout fails its spread element. A run-wide limit stops the run and reports the limit name and step path.
 
 SIGINT, SIGTERM and SIGHUP interrupt the workflow. A second interrupt or a ten-second shutdown deadline forces child termination. The CLI prints one result after cleanup and exits with 0 for completion, 1 for failure, 2 for invalid input or 130 for interruption.

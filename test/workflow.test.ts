@@ -215,18 +215,14 @@ test("structural schema rejects extra keys, missing fields, multiple discriminat
       "steps.a.readOnly",
       "unknown-key",
     ],
-    [
-      { version: 1, steps: { a: { workflow: "$a" } } },
-      "steps.a.workflow",
-      "phase",
-    ],
+    [{ version: 1, steps: { a: { workflow: 1 } } }, "steps.a.workflow", "type"],
     [
       {
         version: 1,
         steps: { a: { repeat: { max: 1, state: {} }, steps: simple } },
       },
-      "steps.a.repeat.state",
-      "unknown-key",
+      "steps.a.repeat.state.next",
+      "required",
     ],
   ] as const)
     expect(structural(workflow)).toContainEqual(

@@ -9,6 +9,7 @@ import {
 } from "./workflow-expression.ts";
 import {
   checkFormat,
+  checkSubworkflow,
   defaultLimits,
   type Fields,
   fields,
@@ -65,6 +66,9 @@ class Validator {
   expressions = new Map<string, Compiled>();
   definitions = new Set<string>();
   seen = new Set<string>();
+  enclosingLoops = 0;
+  allowedTargets?: ReadonlySet<string>;
+  forceReadOnly = false;
   stepCount = 0;
   inputNames = new Set<string>();
   agents = new Map<string, { target: string; spread: boolean }>();
@@ -222,7 +226,12 @@ class Validator {
       later: new Set(scope.later),
       depth: scope.depth + 1,
     };
-    if (inner.depth > 3) {
+    const state = fields(repeat.state);
+    if (repeat.state !== undefined) {
+      this.expression(`${p}.repeat.state.init`, state.init, scope);
+      inner.names.add("state");
+    }
+    if (inner.depth + this.enclosingLoops > 3) {
       this.problem(p, "loop-depth", "Use at most three nested loops.");
       return { max };
     }
@@ -232,6 +241,7 @@ class Validator {
       inner,
       factor * (Number.isInteger(max) ? max : 0),
     );
+    this.expression(`${p}.repeat.state.next`, state.next, inner);
     this.expression(`${p}.repeat.until`, repeat.until, inner);
     return { max, steps, until: lines(repeat.until) };
   }
@@ -286,6 +296,12 @@ class Validator {
   }
   async target(id: string, p: string, ro: boolean) {
     if (!id) return;
+    if (this.allowedTargets && !this.allowedTargets.has(id))
+      return this.problem(
+        p,
+        "target",
+        "Use a target declared by the outer workflow.",
+      );
     let info = this.targetCache.get(id);
     if (!info) {
       info = await targetEligibility(id, this.cwd);
@@ -340,7 +356,7 @@ class Validator {
     this.prompt(`${p}.prompt`, s, inner);
     this.agentOptions(s, p);
     const target = this.conversation(id, s, p, scope);
-    const readOnly = s.readOnly === true;
+    const readOnly = this.forceReadOnly || s.readOnly === true;
     await this.target(
       target,
       p + (s.agent === undefined ? ".continue" : ".agent"),
@@ -443,4 +459,36 @@ function checkRequiredInputs(v: Validator, inputs: Fields) {
         `Supply --input ${name}=VALUE.`,
       );
   }
+}
+
+export async function validateSubworkflow(
+  raw: unknown,
+  outer: Awaited<ReturnType<typeof validateWorkflow>>,
+  names: Set<string>,
+  enclosingLoops: number,
+  cwd: string,
+  policy: WorktreePolicy,
+) {
+  const v = new Validator(cwd, policy);
+  checkSubworkflow(raw, v.problem);
+  const { steps, output } = fields(raw);
+  if (!v.result.problems.length) {
+    v.result.limits = outer.result.limits;
+    v.allowedTargets = new Set(outer.result.targets);
+    v.forceReadOnly = !policy.writes;
+    v.enclosingLoops = enclosingLoops;
+    v.definitions = new Set(Object.keys(fields(outer.raw.define)));
+    v.inputNames = new Set(Object.keys(fields(outer.raw.inputs)));
+    v.seen = new Set(names);
+    const scope = { names, later: new Set<string>(), depth: 0 };
+    await v.level(fields(steps), "steps", scope, 1);
+    v.expression("output", output, scope);
+    if (v.stepCount > 200)
+      v.problem("steps", "step-count", "Use at most 200 step definitions.");
+  }
+  if (v.result.problems.length) {
+    const { path, rule, message } = v.result.problems[0];
+    throw Error(`${path} (${rule}): ${message}`);
+  }
+  return { steps: fields(steps), output, expressions: v.expressions };
 }
