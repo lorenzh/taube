@@ -294,8 +294,35 @@ test("worktree binding requires the registered session and matching git admin ma
     expect(
       replay(id).events.filter((e) => e.type === "worktree_bound"),
     ).toHaveLength(1);
+    if (process.platform === "linux") {
+      const { startSession } = await import("../src/sessions.ts");
+      const child = await startSession("fixture", tree.path, id, creator, {
+        requestId,
+        worktree: tree,
+        workflow: { runId: id, step: claim.step },
+      });
+      await child.finish("completed", 0);
+      const { sessionRecordPath } = await import("../src/sessions.ts");
+      const file = sessionRecordPath(session);
+      const record = await Bun.file(file).json();
+      record.owner.identity = record.owner.identity.replace(/:\d+$/, ":0");
+      await publishJson(file, record);
+      w.append("run_finished", null, end);
+      const owner = {
+        ...w.manifest.owner,
+        identity: w.manifest.owner.identity?.replace(/:\d+$/, ":0") ?? null,
+      };
+      await publishJson(join(w.dir, "run.json"), { ...w.manifest, owner });
+    }
     return true;
   });
+  if (process.platform === "linux") {
+    const { pruneSessions } = await import("../src/sessions-prune.ts");
+    expect(
+      await pruneSessions({ apply: true, dispatcher: "shared", maxBytes: "0" }),
+    ).toMatchObject({ deletedRunIds: [id] });
+    expect(await Bun.file(join(tree.path, ".git")).exists()).toBe(false);
+  }
 });
 test("terminal evidence retains actual response, model and identity and treats ambiguous delivery as unknown", async () => {
   const { receiptEvidence } = await import("../src/workflow-dispatch.ts");
@@ -467,3 +494,60 @@ test.each([
   await rm(file);
   expect(await recoverResult(id)).toEqual(result);
 });
+
+test.skipIf(process.platform !== "linux")(
+  "workflow-only prune selects oldest terminal by scoped bytes or age and skips unknown and active owners",
+  async () => {
+    const { pruneSessions } = await import("../src/sessions-prune.ts");
+    async function sample(dispatcher: string, age: number, state: string) {
+      const runId = `wf-${randomUUID()}`;
+      await createRun(
+        runId,
+        { ...launch, ownerDispatcher: dispatcher },
+        async (w) => {
+          if (state === "unregistered")
+            w.append("dispatch_started", "work", { requestId: "d0001" });
+          if (state !== "running") w.append("run_finished", null, end);
+          const owner = { ...w.manifest.owner };
+          if (state === "unknown") owner.identity = null;
+          else if (state !== "alive")
+            owner.identity = owner.identity?.replace(/:\d+$/, ":0") ?? null;
+          await publishJson(join(w.dir, "run.json"), { ...w.manifest, owner });
+          return true;
+        },
+      );
+      const journal = join(runDirectory(runId), "events.jsonl");
+      const events = (await readFile(journal, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      for (const e of events)
+        e.at = new Date(Date.now() - age * 86400000).toISOString();
+      await Bun.write(
+        journal,
+        `${events.map((e) => JSON.stringify(e)).join("\n")}\n`,
+      );
+      return runId;
+    }
+    const oldest = await sample("shared", 35, "dead");
+    const recent = await sample("shared", 1, "dead");
+    const keep = [
+      await sample("shared", 40, "unknown"),
+      await sample("shared", 40, "alive"),
+      await sample("shared", 40, "running"),
+      await sample("shared", 40, "unregistered"),
+      await sample("other", 40, "dead"),
+    ];
+    const options = { dispatcher: "shared", apply: false };
+    expect(await pruneSessions({ ...options, olderThan: "30d" })).toMatchObject(
+      { selectedRunIds: [oldest] },
+    );
+    expect(await pruneSessions({ ...options, maxBytes: "1" })).toMatchObject({
+      selectedRunIds: [oldest, recent],
+    });
+    expect(
+      await pruneSessions({ ...options, maxBytes: "1", apply: true }),
+    ).toMatchObject({ deletedRunIds: [oldest, recent] });
+    for (const id of keep) expect((await readManifest(id)).runId).toBe(id);
+  },
+);

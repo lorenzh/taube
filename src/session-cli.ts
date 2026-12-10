@@ -1652,6 +1652,7 @@ async function prune(args: string[], help: string) {
     options: {
       ...scopeOptions,
       "older-than": { type: "string" },
+      "max-bytes": { type: "string" },
       "remove-worktree": { type: "string" },
       "discard-commits": { type: "boolean" },
       apply: { type: "boolean" },
@@ -1662,7 +1663,12 @@ async function prune(args: string[], help: string) {
     console.log(help);
     return 0;
   }
-  for (const name of ["older-than", "dispatcher", "remove-worktree"]) {
+  for (const name of [
+    "older-than",
+    "max-bytes",
+    "dispatcher",
+    "remove-worktree",
+  ]) {
     if (tokens.filter((t) => t.kind === "option" && t.name === name).length > 1)
       throw new Error(`Use --${name} only once.`);
   }
@@ -1670,6 +1676,7 @@ async function prune(args: string[], help: string) {
   const result = await pruneSessions({
     dispatcher: sessionScope(values),
     olderThan: values["older-than"],
+    maxBytes: values["max-bytes"],
     removeWorktree: values["remove-worktree"],
     discardCommits: values["discard-commits"],
     apply: !!values.apply,

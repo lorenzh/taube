@@ -117,8 +117,10 @@ const flagHelp = {
     "  --include-final-response  Add the final assistant message as finalResponse, or null when unavailable.",
   status:
     "  --status STATUS  Select queued sessions with --status queued, or filter by running, finished, completed, failed or interrupted.",
+  "max-bytes":
+    "  --max-bytes N     Select oldest terminal workflows until their scoped storage fits N bytes.",
   "older-than":
-    "  --older-than Nd  Select sessions finished more than N whole 24-hour days ago (N > 0).",
+    "  --older-than Nd  Select sessions and workflows finished more than N whole 24-hour days ago (N > 0).",
   force:
     "  --force          Release slots held by a terminal session. Close an unreachable legacy session with unknown ownership.",
   apply:
@@ -250,6 +252,7 @@ export const commandHelp: Record<string, HelpEntry> = {
   "sessions prune": {
     usage: [
       "  taube sessions prune --remove-worktree ID [--discard-commits] [--dispatcher ID | --mine | --all] [--apply]",
+      "  taube sessions prune --max-bytes N [--older-than 30d] [--dispatcher ID | --mine | --all] [--apply]",
       "  taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]",
     ],
     flags: [
@@ -257,6 +260,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "mine",
       "all",
       "older-than",
+      "max-bytes",
       "remove-worktree",
       "discard-commits",
       "apply",

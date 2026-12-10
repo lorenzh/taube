@@ -7,14 +7,17 @@ const overview = readFileSync(
   resolve(root, "docs/development/architecture.md"),
   "utf8",
 );
-// File names appear in backticks, for example `cli.ts`.
+// File names appear in backticks relative to src/, for example `cli.ts` or
+// `shared/errors.ts`.
 const named = new Set(
   Array.from(
-    overview.matchAll(/`([\w-]+\.(?:ts|json))`/g),
+    overview.matchAll(/`((?:[\w-]+\/)*[\w-]+\.(?:ts|json))`/g),
     (match) => match[1],
   ),
 );
-const files = readdirSync(resolve(root, "src"));
+const files = readdirSync(resolve(root, "src"), { recursive: true })
+  .map((name) => String(name).split("\\").join("/"))
+  .filter((name) => /\.(?:ts|json)$/.test(name));
 
 test("the architecture overview names every file of src", () => {
   expect(files.filter((file) => !named.has(file))).toEqual([]);
@@ -31,6 +34,7 @@ test("the architecture overview names only files that exist", () => {
     "config.json",
     "registry.json",
     "registry-v1.json",
+    "cache/npm-bins.json",
     "active.json",
     "update.json",
     "placement.json",

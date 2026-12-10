@@ -251,7 +251,7 @@ taube sessions compact --dispatcher review --request-id implementation
 
 Use this when a long conversation needs room for another turn. The running harness must advertise the `compact` command for this session. Taube queues it on the existing session and lets the active turn finish first. A queue receipt confirms acceptance. Read the recorded turn and the next reported `contextWindow` to see the outcome. The local turn history stays available.
 
-## Prune old local sessions
+## Prune local sessions and workflows
 
 ```sh
 taube sessions prune --dispatcher review --older-than 30d
@@ -260,7 +260,11 @@ taube sessions prune --dispatcher review --older-than 30d --apply
 
 The first command previews the finished sessions eligible for removal. The second removes the selected local session records and their recorded conversations. The default scope is the caller’s dispatcher. If Taube cannot identify it, supply `--dispatcher ID` or `--all`. Use `--all` to include other dispatchers. Age is measured from the recorded finish time. Sessions still running or without a reliable finish time are skipped. The working directories shown in Flugbuch are outside the scope of pruning.
 
-Both commands print a JSON summary. `mode` is `preview` or `applied`. `selectedIds` and `selectedCount` identify and count eligible sessions. `deletedCount` counts sessions removed and is zero in preview mode. If any removal fails, Taube lists the affected IDs in `failedIds`, prints the errors on stderr and exits 1.
+For workflow journals, a recommended retention policy is 30 days and 1 GiB. Preview it with `taube sessions prune --older-than 30d --max-bytes 1073741824 --mine`. Age uses the terminal journal event. The byte limit applies to all workflow storage in the selected launching dispatcher scope. Taube selects the oldest eligible terminal runs first. With only `--max-bytes`, Taube considers only workflows. Add `--apply` to remove the selection.
+
+A live or unknown owner, an active dependent, an unresolved worktree claim, local edits or an advanced branch protects the run. Taube verifies Git registration and ownership under the same lock used by dispatches entering the checkout. Active users in any dispatcher protect the tree, including retries in a subdirectory. A retained run keeps the session evidence it needs for continuation.
+
+Both commands print a JSON summary. `selectedRunIds` and `deletedRunIds` list workflow selections and removals when present. `mode` is `preview` or `applied`. `selectedIds` and `selectedCount` identify and count eligible sessions. `deletedCount` counts sessions removed and is zero in preview mode. If any removal fails, Taube lists the affected IDs in `failedIds`, prints the errors on stderr and exits 1.
 
 Preview and apply both save interrupted records when Taube detects a lost owner. When apply deletes a session, it also removes the session’s lease and lock files.
 
@@ -655,7 +659,7 @@ Use `taube workflow run FILE --detach` to receive `{runId,status:"running",journ
 
 Add `--permission-mode caller` to a detached run to answer step requests. From the initiating caller and dispatcher, use `taube workflow permissions RUN --wait` to wait up to 15 seconds. Each request includes the step, Taube session ID, permission request ID and offered options. Workflow watch reports `permission_pending`. Read the current requests before answering with `taube sessions permission SESSION REQUEST --dispatcher RUN --option OPTION` or `--cancel`. Requests expire after 60 seconds. Read-only steps retain deny mode.
 
-`taube workflow continue RUN` continues a failed run using its saved inputs, completed values, worktrees and remaining budget. A delivered step resumes its verified native conversation to finish the work or correct its reply. The command reports unresolved delivery and permanent failures before starting an epoch. Completed runs, including spreads that met `minOk`, are final.
+`taube workflow continue RUN` continues a failed or interrupted run using its saved inputs, completed values, worktrees and remaining budget. A delivered step resumes its verified native conversation to finish the work or correct its reply. The command reports unresolved delivery and permanent failures before starting an epoch. A run whose engine died can continue after Taube verifies the owner identity. Unknown ownership blocks takeover, including on platforms without Linux process identity. Resolve pending permissions as the initiating caller and let surviving children finish, or stop them, before retrying. Taube can finish from recorded values without sending another prompt. Completed runs, including spreads that met `minOk`, are final. A missing result file can be reconstructed for the same terminal epoch.
 
 ### Watch workflow runs
 

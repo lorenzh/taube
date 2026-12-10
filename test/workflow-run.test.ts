@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { terminalReply } from "../src/workflow-dispatch.ts";
@@ -1514,6 +1521,27 @@ test("workflow continue on a named capped spread admits one writer and finishes 
     journal,
     `${events.map((e) => JSON.stringify(e)).join("\n")}\n`,
   );
+  // Age the element creator metadata in this private fixture home. The failed
+  // run is owned by the caller dispatcher, its child records by the run ID.
+  for (const name of await readdir(join(cwd, "sessions"))) {
+    if (!name.endsWith(".json")) continue;
+    const filename = join(cwd, "sessions", name);
+    const record = await Bun.file(filename).json();
+    if (!record.session.worktree) continue;
+    record.session.startedAt = record.session.finishedAt =
+      "2000-01-01T00:00:00.000Z";
+    await writeFile(filename, JSON.stringify(record));
+  }
+  const [pruned] = await localCommand(
+    "sessions",
+    "prune",
+    "--dispatcher",
+    result.runId,
+    "--older-than",
+    "1d",
+    "--apply",
+  );
+  expect(pruned.keptWorktrees.length).toBe(5);
   const responses = await Promise.all([
     continueCli(result.runId),
     continueCli(result.runId),
@@ -1759,8 +1787,12 @@ test("workflow continue blocks ambiguous delivery, permanent failures, spent bud
       "failed",
       "auth_required",
     ],
-    [null, 3, "interrupted", "durably failed"],
-    [null, 3, "completed", "durably failed"],
+    [
+      null,
+      3,
+      "interrupted",
+      process.platform === "linux" ? "Delivery unresolved" : "unknown",
+    ],
   ] as const;
   for (const [end, limit, status, reason] of cases) {
     const id = await failedAttemptFixture(end, limit, status);
@@ -2187,6 +2219,15 @@ test("wait during a real continuation returns only the new epoch foreground resu
   for (let i = 0; i < 100 && (await manifest.json()).epoch === 1; i++)
     await Bun.sleep(50);
   expect((await manifest.json()).epoch).toBe(2);
+  const [pruned] = await localCommand(
+    "sessions",
+    "prune",
+    "--max-bytes",
+    "0",
+    "--all",
+    "--apply",
+  );
+  expect(pruned.deletedRunIds ?? []).not.toContain(id);
   const wait = workflowClient(["workflow", "wait", id]);
   const [request] = (await requestsFor(id)).doc.requests;
   expect(
@@ -2298,3 +2339,175 @@ test("permission listing returns an empty list after its 15-second wait on an ac
     await clientResult(workflowClient(["workflow", "wait", id]));
   }
 });
+
+test.skipIf(process.platform !== "linux")(
+  "engine SIGKILL during fanout preserves finished and permission-pending turns",
+  async () => {
+    const id = await detachedPeer({
+      fan: {
+        agent: "claude",
+        spread: '["finished","request permission"]',
+        prompt: "$" + "{$item}",
+        worktree: "shared",
+      },
+    });
+    const dir = join(cwd, "workflows", id);
+    const manifest = await Bun.file(join(dir, "run.json")).json();
+    const [request] = (await requestsFor(id)).doc.requests;
+    try {
+      let finished = false;
+      for (let i = 0; i < 200 && !finished; i++) {
+        const events = await readFile(join(dir, "events.jsonl"), "utf8");
+        finished = events
+          .split("\n")
+          .some((l) => l.includes('"step_finished"') && l.includes('"fan[0]"'));
+        if (!finished) await Bun.sleep(20);
+      }
+      expect(finished).toBe(true);
+      expect(manifest.cwd).toBe(cwd);
+      expect(manifest.dispatcher).toBe(id);
+      process.kill(manifest.owner.pid, "SIGKILL");
+      const refused = await clientResult(
+        workflowClient(["workflow", "continue", id]),
+      );
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain(request.sessionId);
+      expect((await Bun.file(join(dir, "run.json")).json()).epoch).toBe(1);
+      expect(
+        (await clientResult(workflowClient(answerArgs(id, request)))).code,
+      ).toBe(0);
+      await localCommand(
+        "sessions",
+        "wait",
+        request.sessionId,
+        "--exact",
+        "--dispatcher",
+        id,
+      );
+      const resumed = await clientResult(
+        workflowClient(["workflow", "continue", id]),
+      );
+      expect(resumed.code, resumed.err).toBe(0);
+      expect(resumed.doc.totals.dispatches).toBe(2);
+      expect(resumed.doc.output.fan.ok).toHaveLength(2);
+      expect(
+        (await Bun.file(join(cwd, "trace")).text()).trim().split("\n"),
+      ).toHaveLength(2);
+    } finally {
+      await clientResult(
+        workflowClient([
+          "sessions",
+          "stop",
+          request.sessionId,
+          "--dispatcher",
+          id,
+        ]),
+      );
+      await clientResult(workflowClient(["workflow", "stop", id]));
+    }
+  },
+);
+
+test.skipIf(process.platform !== "linux").each(["terminal", "dead"])(
+  "interrupted after all values (%s) finishes without dispatch and repairs a missing result in the same epoch",
+  async (mode) => {
+    await installPeer();
+    const id = await failedAttemptFixture(null, 3, "interrupted");
+    const dir = join(cwd, "workflows", id);
+    const journal = join(dir, "events.jsonl");
+    const events = (await readFile(journal, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const finished = events.find(
+      (e) => e.type === "step_finished" && e.path === "work",
+    );
+    Object.assign(finished.data, { status: "completed", value: 42 });
+    const stateFile = join(dir, "run.json");
+    const m = await Bun.file(stateFile).json();
+    if (mode === "dead") {
+      events.pop();
+      const identity = m.owner.identity;
+      m.owner.identity = null;
+      await writeFile(stateFile, JSON.stringify(m));
+      expect((await continueCli(id)).err).toContain("unknown");
+      m.owner.identity = identity.replace(/:\d+$/, ":0");
+      await writeFile(stateFile, JSON.stringify(m));
+    }
+    await writeFile(
+      journal,
+      `${events.map((e) => JSON.stringify(e)).join("\n")}\n`,
+    );
+    const first = await continueCli(id);
+    expect(first.code, first.err).toBe(0);
+    expect(first.result.output).toBe("journal only");
+    expect(first.result.totals.dispatches).toBe(1);
+    const before = await readFile(journal, "utf8");
+    await rm(join(dir, "result-2.json"));
+    expect((await continueCli(id)).result).toEqual(first.result);
+    expect(await readFile(journal, "utf8")).toBe(before);
+    expect(await Bun.file(join(cwd, "trace")).exists()).toBe(false);
+  },
+);
+
+test.skipIf(process.platform !== "linux")(
+  "workflow prune rechecks a terminal candidate after a racing resume publishes its new epoch",
+  async () => {
+    const id = await detachedPeer({
+      work: { agent: "claude", prompt: "unfinished element" },
+    });
+    expect(
+      (await clientResult(workflowClient(["workflow", "wait", id]))).doc.status,
+    ).toBe("failed");
+    const ready = join(cwd, "selected.ready");
+    const prune = Bun.spawn(
+      [
+        node,
+        "--require",
+        resolve(import.meta.dir, "fixtures/worktree-barrier.cjs"),
+        resolve(import.meta.dir, "../src/cli.ts"),
+        "sessions",
+        "prune",
+        "--max-bytes",
+        "0",
+        "--all",
+        "--apply",
+      ],
+      {
+        cwd,
+        env: {
+          ...process.env,
+          ...noCaller,
+          HOME: cwd,
+          LOSOFT_TAUBE_HOME: cwd,
+          TAUBE_TEST_TREE_PHASE: "selected",
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    try {
+      for (
+        let i = 0;
+        i < 200 && !(await Bun.file(ready).exists()) && prune.exitCode === null;
+        i++
+      )
+        await Bun.sleep(20);
+      expect(await Bun.file(ready).exists()).toBe(true);
+      const continued = await clientResult(
+        workflowClient(["workflow", "continue", id]),
+      );
+      expect(continued.code, continued.err).toBe(0);
+      await writeFile(`${ready}.go`, "");
+      const result = await clientResult(prune);
+      expect(result.code, result.err).toBe(0);
+      expect(result.doc.deletedRunIds ?? []).toEqual([]);
+      expect(
+        (await Bun.file(join(cwd, "workflows", id, "run.json")).json()).epoch,
+      ).toBe(2);
+    } finally {
+      await writeFile(`${ready}.go`, "");
+      await prune.exited;
+    }
+  },
+);

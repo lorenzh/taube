@@ -2,7 +2,7 @@
 
 This overview maps the files of `src/` to their concerns, follows the main flows through them and names the constraints a change must keep. `test/architecture.test.ts` fails when a file of `src/` is missing here.
 
-`src/` is one flat directory. `bun run build` bundles the two CLI binaries, the contract and test-ACP exports, and the workflow evaluator and its sibling worker into `dist/`.
+New modules go into folders of `src/` (see [Code structure](code-structure.md)); older modules still sit directly in `src/` and move into folders step by step. `bun run build` bundles the two CLI binaries, the contract and test-ACP exports, and the workflow evaluator and its sibling worker into `dist/`.
 
 ## Processes
 
@@ -17,6 +17,12 @@ No daemon exists. All shared state is in the [Taube home](#taube-home).
 
 ## Modules by concern
 
+### Shared building blocks
+
+| File | Owns |
+| --- | --- |
+| `shared/errors.ts` | `errorMessage`, the message of a caught value. |
+
 ### Command line
 
 | File | Owns |
@@ -25,7 +31,7 @@ No daemon exists. All shared state is in the [Taube home](#taube-home).
 | `session-cli.ts` | The `sessions` subcommands: list, watch, wait, turns, send, compact, stop, resume, continue, permissions, permission and prune. Also `runDispatch` and `dispatchToSession`, which decide between a foreground run, a detached run, a queued follow-up and a resume. |
 | `workflow-cli.ts` | Read a workflow file or stdin, parse validation flags, and print the report. |
 | `workflow-watch.ts`, `workflow-projection.ts`, `workflow-nodes.ts`, `workflow-public-event.ts` | Stream scoped summaries, step trees and public journal metadata. |
-| `workflow-journal.ts`, `workflow-store.ts`, `workflow-result.ts`, `workflow-commands.ts`, `workflow-trees.ts` (owned run checkouts and spread placement), `workflow-claims.ts` | Persist workflow events, bind worktree claims, publish epoch results and implement run inspection and stop. |
+| `workflow-journal.ts`, `workflow-store.ts`, `workflow-result.ts`, `workflow-commands.ts`, `workflow-trees.ts` (owned run checkouts and spread placement), `workflow-claims.ts`, `workflow-prune.ts` | Persist workflow events, bind worktree claims, publish epoch results and implement run inspection and stop. |
 | `workflow-detach.ts` | Start an independent workflow owner and collect its registration receipt. |
 | `workflow-permissions.ts` | Authorize the initiating caller and list pending requests across a run’s step sessions. |
 | `workflow-run.ts`, `workflow-dispatch.ts`, `workflow-lifecycle.ts` | Schedule workflow steps and dispatch local conversation turns. |
