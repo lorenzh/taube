@@ -14,6 +14,8 @@ import {
 export type Init = { sources: string[]; defines: [string, string][] };
 export type Request = {
   source: string;
+  registration?: number;
+  sources?: string[];
   bindings: Record<string, unknown>;
   boundary: Boundary;
   skipped: string[];
@@ -43,6 +45,14 @@ function emptyResult(req: Request, guard: boolean) {
   throw Error(`Empty ${req.boundary} result${names}.`);
 }
 
+function compile(source: string) {
+  const expr = jsonata(source, { inherited: false });
+  for (const name of removed) expr.assign(name, undefined);
+  expr.registerFunction("json", (value) => JSON.stringify(asJson(value)));
+  expr.registerFunction("chunk", chunk);
+  return expr;
+}
+
 async function start(init: Init) {
   const port = parentPort;
   if (!port) throw Error("Missing expression worker port.");
@@ -57,12 +67,25 @@ async function start(init: Init) {
     throw Error("Node flags override the expression worker heap limit.");
   const cache = new Map<string, jsonata.Expression>();
   const defines: Record<string, unknown> = Object.create(null);
-  for (const source of init.sources) {
-    const expr = jsonata(source, { inherited: false });
-    for (const name of removed) expr.assign(name, undefined);
-    expr.registerFunction("json", (value) => JSON.stringify(asJson(value)));
-    expr.registerFunction("chunk", chunk);
-    cache.set(source, expr);
+  for (const source of init.sources) cache.set(source, compile(source));
+  const dynamic = new Map<string, jsonata.Expression | undefined>();
+  let registration: number | undefined;
+  function expression(req: Request) {
+    if (req.sources) {
+      dynamic.clear();
+      for (const source of req.sources) dynamic.set(source, undefined);
+      registration = req.registration;
+    }
+    const original = cache.get(req.source);
+    if (original) return original;
+    if (req.registration !== registration || !dynamic.has(req.source))
+      throw Error("Unknown expression identity.");
+    let expr = dynamic.get(req.source);
+    if (!expr) {
+      expr = compile(req.source);
+      dynamic.set(req.source, expr);
+    }
+    return expr;
   }
   for (const [name, source] of init.defines) {
     const expr = cache.get(source);
@@ -72,8 +95,7 @@ async function start(init: Init) {
   }
   const truth = jsonata("$boolean($value)");
   async function evaluate(req: Request) {
-    const expr = cache.get(req.source);
-    if (!expr) throw Error("Unknown expression identity.");
+    const expr = expression(req);
     const raw = await expr.evaluate(undefined, { ...defines, ...req.bindings });
     const guard = req.boundary === "when" || req.boundary === "until";
     if (raw === undefined) return emptyResult(req, guard);

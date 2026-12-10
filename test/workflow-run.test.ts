@@ -1105,3 +1105,326 @@ test("repeated and long spread paths get bounded distinct branches even for fail
     ).toContain(branch);
   }
 });
+
+test("repeat carries shrinking and growing lists, with lexical state and round scopes", async () => {
+  const state = {
+    init: '{"open":[1,2],"closed":[]}',
+    next: '{"open": [$state.open[$ > $picked]], "closed": $append($state.closed,$picked)}',
+  };
+  const p = await program({
+    outer: {
+      repeat: { max: 4, state, until: "$count($state.open)=0" },
+      steps: {
+        inner: {
+          repeat: { max: 1 },
+          steps: { itemValue: { transform: "$state.open[0]" } },
+        },
+        shadow: {
+          repeat: {
+            max: 1,
+            state: { init: '{"n":$state.open[0]}', next: '{"n":$state.n+1}' },
+          },
+          steps: { numberValue: { transform: "$state.n" } },
+        },
+        picked: { transform: "$inner.last.itemValue" },
+      },
+    },
+  });
+  const result = await runWorkflow(p, { cwd, edits: false });
+  expect(result.output).toMatchObject({
+    outer: {
+      count: 2,
+      done: true,
+      state: { open: [], closed: [1, 2] },
+      last: {
+        picked: 2,
+        inner: { state: { open: [2], closed: [1] } },
+        shadow: { state: { n: 3 } },
+      },
+    },
+  });
+});
+
+test("repeat checks object, empty, own-key and serialized size boundaries", async () => {
+  for (const [init, next, reason] of [
+    ["[]", "{}", "state.init must produce an object"],
+    ["null", "{}", "state.init must produce an object"],
+    ["$inputs.initial[false]", "{}", "Empty state.init"],
+    ["{}", "$state.missing", "Empty state.next"],
+    ["{}", "false", "state.next must produce an object"],
+    ["$inputs.initial", "{}", "missing initial key constructor"],
+    ["{}", '{"data":$pad("x",1048576)}', "serialized bytes"],
+  ]) {
+    const p = await program(
+      {
+        loop: {
+          repeat: {
+            max: 1,
+            state: {
+              init,
+              next,
+            },
+          },
+          steps: { ok: { transform: "true" } },
+        },
+      },
+      {
+        inputs: { initial: { type: "json", default: { constructor: "data" } } },
+      },
+    );
+    expect((await runWorkflow(p, { cwd, edits: false })).error).toContain(
+      reason,
+    );
+  }
+  const p = await program({
+    loop: {
+      repeat: { max: 1, state: { init: "{}", next: "{}" } },
+      steps: { ok: { transform: "true" } },
+    },
+  });
+  expect((await runWorkflow(p, { cwd, edits: false })).output).toMatchObject({
+    loop: { state: {} },
+  });
+});
+
+const declareTarget = { agent: "fixture", prompt: "unused", when: "false" };
+const fixtureStep = { agent: "fixture", prompt: "unused" };
+test("dynamic validation rejects the entire generated workflow before executing a child", async () => {
+  for (const [generated, reason] of [
+    [{ steps: { a: fixtureStep }, limits: { maxRounds: 5 } }, "unknown-key"],
+    [{ steps: { a: { ...fixtureStep, timeout: 3 } } }, "timeout"],
+    [{ steps: { a: { ...fixtureStep, agent: "foreign" } } }, "target"],
+    [
+      {
+        steps: {
+          a: { repeat: { max: 3 }, steps: { x: { transform: "true" } } },
+        },
+      },
+      "repeat-max",
+    ],
+    [{ steps: { a: { transform: "$inputs.unknown" } } }, "unknown-input"],
+    [{ steps: { a: { continue: "declared", prompt: "test" } } }, "continue"],
+    [{ steps: { a: { ...fixtureStep, continue: "a" } } }, "self-continuation"],
+    [{ steps: { declared: { transform: "1" } } }, "duplicate-id"],
+  ] as const) {
+    const p = await program(
+      {
+        declared: declareTarget,
+        loop: {
+          repeat: { max: 1 },
+          steps: {
+            child: { workflow: JSON.stringify(generated), readOnly: false },
+          },
+        },
+      },
+      { limits: { maxRounds: 2, stepTimeout: 2 } },
+    );
+    const events: string[] = [];
+    const result = await runWorkflow(p, {
+      cwd,
+      edits: true,
+      event: (type) => events.push(type),
+    });
+    expect(result.error).toContain(reason);
+    expect(result.totals.dispatches).toBe(0);
+    expect(events).not.toContain("structure_checked");
+  }
+});
+
+test("dynamic workflows share lexical values, defines and budgets, with local conversations", async () => {
+  const inner = {
+    steps: {
+      loop: {
+        repeat: { max: 2 },
+        steps: {
+          again: {
+            ...fixtureStep,
+            continue: "again",
+            prompt: "$" + "{$inc($prior + $inputs.n)}",
+          },
+        },
+      },
+    },
+    output: "$loop.last.again",
+  };
+  const steps = {
+    declared: declareTarget,
+    prior: { transform: "2" },
+    outer: {
+      repeat: { max: 2 },
+      steps: { call: { workflow: JSON.stringify(inner), readOnly: false } },
+    },
+  };
+  const extra = {
+    define: { inc: "function($x){$x+1}" },
+    inputs: { n: { type: "number", default: 3 } },
+  };
+  const seen: (string | undefined)[] = [];
+  const dispatch: NonNullable<
+    Parameters<typeof runWorkflow>[1]["dispatch"]
+  > = async (t) => {
+    seen.push(t.sessionId);
+    return { sessionId: t.requestId, native: "peer", reply: t.prompt };
+  };
+  const result = await runWorkflow(await program(steps, extra), {
+    cwd,
+    edits: true,
+    dispatch,
+  });
+  expect(result.output).toMatchObject({ outer: { last: { call: "6" } } });
+  expect(seen).toEqual([undefined, "d0001", undefined, "d0003"]);
+  const limited = await runWorkflow(
+    await program(steps, { ...extra, limits: { maxDispatches: 3 } }),
+    { cwd, edits: true, dispatch },
+  );
+  expect(limited.error).toEqual({
+    code: "limit_reached",
+    limit: "maxDispatches",
+    path: "outer#2.call/loop#2.again",
+  });
+});
+
+test("dynamic and loop depth include enclosing execution, and executions share one counter", async () => {
+  const dynamic = (steps: object) => ({
+    workflow: JSON.stringify({ steps }),
+    readOnly: false,
+  });
+  const leaf = { answer: { transform: "42" } };
+  const two = { outer: dynamic({ middle: dynamic(leaf) }) };
+  const run = async (steps: object) =>
+    runWorkflow(
+      await program(steps, { limits: { maxRounds: 20, maxSpread: 50 } }),
+      { cwd, edits: true, stub: {} },
+    );
+  expect((await run(two)).output).toEqual({
+    outer: { middle: { answer: 42 } },
+  });
+  expect((await run({ top: dynamic(two) })).error).toEqual({
+    code: "limit_reached",
+    limit: "dynamicDepth",
+    path: "top/outer/middle",
+  });
+  const loop = (steps: object) => ({ repeat: { max: 20 }, steps });
+  expect(
+    (
+      await run({
+        a: loop({ b: dynamic({ c: loop({ d: loop({ e: loop(leaf) }) }) }) }),
+      })
+    ).error,
+  ).toContain("loop-depth");
+  const result = await run({
+    declared: declareTarget,
+    a: loop({
+      b: dynamic({
+        c: loop({
+          fan: { ...fixtureStep, spread: "[1..30]", worktree: "shared" },
+        }),
+      }),
+    }),
+  });
+  expect(result.error).toMatchObject({
+    code: "limit_reached",
+    limit: "maxExecutions",
+  });
+}, 60000);
+
+test("dynamic agent openings and follow-ups honor inherited edit grants through transforms and loop values", async () => {
+  await installPeer();
+  await writeFile(join(cwd, "capture.cjs"), "");
+  const calls = {
+    steps: {
+      open: { agent: "claude", prompt: "opening" },
+      follow: {
+        continue: "open",
+        prompt: "follow",
+        schema: { type: "object" },
+      },
+    },
+  };
+  const source = JSON.stringify({
+    version: 1,
+    steps: {
+      declared: { agent: "claude", prompt: "unused", when: "false" },
+      generated: { transform: JSON.stringify(calls) },
+      saved: {
+        repeat: { max: 1 },
+        steps: { copy: { transform: "$generated" } },
+      },
+      fromTransform: { workflow: "$generated" },
+      fromLoop: { workflow: "$saved.last.copy", readOnly: false },
+      ancestor: {
+        workflow: JSON.stringify({
+          steps: { nested: { workflow: "$generated", readOnly: false } },
+        }),
+      },
+    },
+  });
+  for (const flags of [["--accept-edits"], []]) {
+    await writeFile(join(cwd, "trace"), "");
+    const { result } = await cli(["-", ...flags], source);
+    expect(result.error).toBeNull();
+    const trace = (await readFile(join(cwd, "trace"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const permitted = flags.length ? "acceptEdits" : "default";
+    expect(trace.map((t) => t.mode)).toEqual([
+      "default",
+      "default",
+      "default",
+      permitted,
+      permitted,
+      permitted,
+      "default",
+      "default",
+      "default",
+    ]);
+    expect(trace.every((t) => !t.inheritedStep)).toBe(true);
+    const [snapshot] = await localCommand(
+      "sessions",
+      "list",
+      "--output",
+      "json",
+      "--dispatcher",
+      result.runId,
+    );
+    expect(
+      snapshot.sessions
+        .map((r: { workflow: { step: string } }) => r.workflow.step)
+        .sort(),
+    ).toEqual(
+      ["fromTransform", "fromLoop", "ancestor/nested"]
+        .flatMap((prefix) =>
+          ["open", "follow", "follow"].map((id) => `${prefix}/${id}`),
+        )
+        .sort(),
+    );
+  }
+}, 60000);
+
+test("dynamic boundaries reject invalid values, unmapped read-only targets and unplaced writing spreads", async () => {
+  for (const [workflow, grant, error] of [
+    ["null", true, "JSON object"],
+    ["$inputs[false]", true, "Empty workflow"],
+    ["function(){1}", true, "non-JSON"],
+    ['{"steps":{},"pad":$pad("x",1048576)}', true, "serialized bytes"],
+    [
+      JSON.stringify({ steps: { task: fixtureStep } }),
+      false,
+      "readonly-mode-unavailable",
+    ],
+    [
+      JSON.stringify({ steps: { task: { ...fixtureStep, spread: "[1]" } } }),
+      true,
+      "potentially writing spread",
+    ],
+  ] as const) {
+    const p = await program({
+      declared: declareTarget,
+      call: { workflow, readOnly: !grant },
+    });
+    expect(p.result.dispatchBound).toBeNull();
+    const result = await runWorkflow(p, { cwd, edits: true, stub: {} });
+    expect(result.error).toContain(error);
+  }
+});

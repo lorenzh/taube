@@ -110,9 +110,7 @@ export class PublicationFailure extends Error {
 
 function addStep(path: string, steps: Summary[], byPath: Map<string, Summary>) {
   const row = { path, status: "running", dispatches: 0, ms: 0 };
-  const parent = byPath.get(
-    path.replace(/(?:#\d+\.[^.[/]+|\[\d+\]|\/[^/]+)$/, ""),
-  );
+  const parent = byPath.get(path.replace(/(?:#\d+\.\w+|\[\d+\]|\/\w+)$/, ""));
   if (parent) {
     parent.children ??= [];
     parent.children.push(row);

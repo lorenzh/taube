@@ -7,6 +7,7 @@ import type { Init, Reply, Request } from "./workflow-worker.ts";
 
 type Expressions = ReadonlyMap<string, ReturnType<typeof compileExpression>>;
 type Job = {
+  expressions: Expressions;
   request: Request;
   resolve: (value: Json) => void;
   reject: (error: unknown) => void;
@@ -17,6 +18,7 @@ class Generation {
   worker: Worker;
   messages: AsyncIterator<unknown[]>;
   ready = false;
+  registration?: number;
   constructor(init: Init) {
     const file = import.meta.url.endsWith(".ts")
       ? "./workflow-worker.ts"
@@ -43,7 +45,7 @@ class Generation {
       clearTimeout(timer);
     }
   }
-  async begin(request: Request) {
+  async begin(request: Request, expressions: Expressions) {
     if (!this.ready) {
       const reply = await this.receive(
         handshakeMs,
@@ -52,7 +54,14 @@ class Generation {
       if (reply.kind !== "ready") throw Error("Expected worker readiness.");
       this.ready = true;
     }
-    this.worker.postMessage(request);
+    // Send the checked identities once per scope in each worker generation.
+    if (
+      request.registration !== undefined &&
+      request.registration !== this.registration
+    ) {
+      this.worker.postMessage({ ...request, sources: [...expressions.keys()] });
+      this.registration = request.registration;
+    } else this.worker.postMessage(request);
     const reply = await this.receive(
       handshakeMs,
       "Expression worker handshake timed out.",
@@ -69,6 +78,8 @@ class Generation {
 // owns run state; each queued job keeps only its referenced bindings.
 export class WorkflowEvaluator {
   private expressions: Expressions;
+  private registration?: number;
+  private nextRegistration = 0;
   private init: Init;
   private signal: AbortSignal;
   private jobs: Job[] = [];
@@ -95,6 +106,21 @@ export class WorkflowEvaluator {
     signal.addEventListener("abort", this.abort, { once: true });
     if (signal.aborted) this.abort();
   }
+  async withExpressions<T>(
+    expressions: Expressions,
+    execute: () => Promise<T>,
+  ) {
+    const previous = this.expressions;
+    const registration = this.registration;
+    this.expressions = expressions;
+    this.registration = ++this.nextRegistration;
+    try {
+      return await execute();
+    } finally {
+      this.expressions = previous;
+      this.registration = registration;
+    }
+  }
   evaluate(
     source: string,
     boundary: Boundary,
@@ -113,7 +139,14 @@ export class WorkflowEvaluator {
     }
     return new Promise((resolve, reject) => {
       this.jobs.push({
-        request: { source, boundary, bindings, skipped: absent },
+        expressions: this.expressions,
+        request: {
+          source,
+          boundary,
+          bindings,
+          skipped: absent,
+          registration: this.registration,
+        },
         resolve,
         reject,
       });
@@ -128,7 +161,7 @@ export class WorkflowEvaluator {
       let started = false;
       try {
         this.generation ??= new Generation(this.init);
-        await this.generation.begin(job.request);
+        await this.generation.begin(job.request, job.expressions);
         started = true;
         deaths = 0;
         const reply = await this.generation.receive(

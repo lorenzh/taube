@@ -25,11 +25,13 @@ if (!isMainThread) {
   }
   if (first && mode === "startup-stall") pause();
   const post = parentPort.postMessage.bind(parentPort);
+  let started = 0;
   parentPort.postMessage = (reply) => {
     if (reply.kind === "started" && mode === "handshake-stall" && first)
       pause();
     post(reply);
     if (reply.kind !== "started") return;
+    if (first && mode === "dynamic-restart" && ++started === 3) pause();
     if (mode === "signal") process.kill(process.pid, "SIGINT");
     if (mode === "heap" && first) {
       const retained = [];

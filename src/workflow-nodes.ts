@@ -17,6 +17,8 @@ function dependencies(step: Fields, names: Set<string>) {
     step.workflow,
     step.spread,
     fields(step.repeat).until,
+    fields(fields(step.repeat).state).init,
+    fields(fields(step.repeat).state).next,
   ];
   for (const part of templateParts(lines(step.prompt) ?? "")) {
     if (typeof part !== "string") sources.push(part.source);

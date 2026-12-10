@@ -6,13 +6,16 @@ import {
 } from "./workflow-dispatch.ts";
 import { WorkflowEvaluator } from "./workflow-evaluator.ts";
 import { lines } from "./workflow-expression.ts";
-import { type Fields, fields } from "./workflow-format.ts";
+import { type Fields, fields, object } from "./workflow-format.ts";
 import { workflowEntries } from "./workflow-json.ts";
 import { RunLifecycle, WorkflowLimit } from "./workflow-lifecycle.ts";
 import { checkedValue, lastReplyValue, stubValue } from "./workflow-schema.ts";
 import { templateParts } from "./workflow-template.ts";
 import type { WorkflowTrees } from "./workflow-trees.ts";
-import type { validateWorkflow } from "./workflow-validate.ts";
+import {
+  validateSubworkflow,
+  type validateWorkflow,
+} from "./workflow-validate.ts";
 import {
   asJson,
   type Boundary,
@@ -25,7 +28,14 @@ import {
 
 type Program = Awaited<ReturnType<typeof validateWorkflow>>;
 type Values = Record<string, Json>;
-type Scope = { values: Values; skipped: Set<string> };
+type Scope = {
+  values: Values;
+  skipped: Set<string>;
+  conversations: Map<string, Conversation>;
+  loopDepth: number;
+  dynamicDepth: number;
+  edits: boolean;
+};
 function bindings(...sources: Values[]): Values {
   return Object.assign(Object.create(null), ...sources);
 }
@@ -66,7 +76,6 @@ class Run {
   nextRequest = 0;
   lifecycle: RunLifecycle;
   depth: number;
-  conversations = new Map<string, Conversation>();
   worker: WorkflowEvaluator;
   program: Program;
   options: Options;
@@ -120,11 +129,16 @@ class Run {
       scope.skipped,
     );
   }
-  async level(steps: Fields, scope: Scope, path: string): Promise<Values> {
+  async level(
+    steps: Fields,
+    scope: Scope,
+    path: string,
+    separator = ".",
+  ): Promise<Values> {
     const values: Values = Object.create(null);
     for (const [id, raw] of workflowEntries(steps)) {
       const step = fields(raw);
-      const at = path ? `${path}.${id}` : id;
+      const at = path ? `${path}${separator}${id}` : id;
       try {
         this.lifecycle.check(at);
         await this.measured(at, async () => {
@@ -156,31 +170,91 @@ class Run {
     if (++this.executions > 10000) this.lifecycle.limit("maxExecutions", path);
   }
   async step(id: string, s: Fields, scope: Scope, path: string): Promise<Json> {
+    if (s.workflow !== undefined) return this.subworkflow(s, scope, path);
     if (s.repeat) return this.loop(s, scope, path);
     if (s.transform !== undefined)
       return this.evaluate(s.transform, "transform", scope);
     if (s.spread !== undefined) return this.spread(id, s, scope, path);
     return this.agent(id, s, scope, path);
   }
+  async subworkflow(s: Fields, scope: Scope, path: string): Promise<Json> {
+    if (scope.dynamicDepth >= 2) this.lifecycle.limit("dynamicDepth", path);
+    const raw = await this.evaluate(s.workflow, "workflow", scope);
+    const edits = scope.edits && s.readOnly === false;
+    const child = await validateSubworkflow(
+      raw,
+      this.program,
+      new Set([...Object.keys(scope.values), ...scope.skipped]),
+      scope.loopDepth,
+      this.options.cwd,
+      { writes: edits, worktree: this.options.worktree },
+    );
+    const inner: Scope = {
+      ...scope,
+      edits,
+      values: bindings(scope.values),
+      skipped: new Set(scope.skipped),
+      conversations: new Map(),
+      dynamicDepth: scope.dynamicDepth + 1,
+    };
+    return this.worker.withExpressions(child.expressions, async () => {
+      this.event("structure_checked", path, { steps: child.steps });
+      const values = await this.level(child.steps, inner, path, "/");
+      return child.output === undefined
+        ? values
+        : this.evaluate(child.output, "output", inner);
+    });
+  }
+  async state(
+    expression: unknown,
+    boundary: "state.init" | "state.next",
+    scope: Scope,
+    keys: string[],
+  ) {
+    const value = await this.evaluate(expression, boundary, scope);
+    if (!object(value)) throw Error(`${boundary} must produce an object.`);
+    for (const key of keys)
+      if (!Object.hasOwn(value, key))
+        throw Error(`${boundary} is missing initial key ${key}.`);
+    return value;
+  }
   async loop(s: Fields, scope: Scope, path: string) {
     const repeat = fields(s.repeat);
+    const carried = fields(repeat.state);
+    let state =
+      repeat.state === undefined
+        ? scope.values.state
+        : await this.state(carried.init, "state.init", scope, []);
+    const keys = Object.keys(state ?? {});
     let last: Values = {};
     let count = 0;
     let done = false;
     while (count < Number(repeat.max) && !done) {
       const inner = {
+        ...scope,
+        loopDepth: scope.loopDepth + 1,
         values: bindings(scope.values, { round: ++count }),
         skipped: new Set(scope.skipped),
       };
+      if (state !== undefined) inner.values.state = state;
       this.event("round_started", path, { round: count, max: repeat.max });
       last = await this.level(fields(s.steps), inner, `${path}#${count}`);
+      if (repeat.state !== undefined) {
+        state = await this.state(carried.next, "state.next", inner, keys);
+        inner.values.state = state;
+      }
       done =
         repeat.until !== undefined &&
         !!(await this.evaluate(repeat.until, "until", inner));
       this.event("round_finished", path, { round: count, until: done });
-      this.event("state_changed", path, { round: count, done, last });
+      this.event("state_changed", path, {
+        round: count,
+        done,
+        last,
+        ...(state !== undefined && { state }),
+      });
     }
-    return { count, done, last };
+    return { count, done, last, ...(state !== undefined && { state }) };
   }
   async spread(id: string, s: Fields, scope: Scope, path: string) {
     const items = (await this.evaluate(s.spread, "spread", scope)) as Json[];
@@ -263,9 +337,9 @@ class Run {
       );
     return { ok, errors };
   }
-  conversation(id: string, s: Fields) {
+  conversation(id: string, s: Fields, scope: Scope) {
     if (typeof s.continue !== "string") return;
-    const conv = this.conversations.get(s.continue);
+    const conv = scope.conversations.get(s.continue);
     if (!conv && id !== s.continue)
       throw Error(`Step ${s.continue} has no conversation.`);
     return conv;
@@ -282,10 +356,10 @@ class Run {
       ? `${prompt}\n\nReturn JSON matching this schema:\n${JSON.stringify(schema)}`
       : prompt;
     checkPrompt(opening);
-    const conv = this.conversation(id, s);
+    const conv = this.conversation(id, s, scope);
     if (this.options.stub) {
       if (s.spread === undefined)
-        this.conversations.set(
+        scope.conversations.set(
           id,
           conv ?? {
             target: String(s.agent),
@@ -298,7 +372,17 @@ class Run {
       serialized(value, valueBytes);
       return value;
     }
-    return this.converse(id, s, schema, opening, path, conv);
+    const effective =
+      scope.dynamicDepth && !scope.edits ? { ...s, readOnly: true } : s;
+    return this.converse(
+      id,
+      effective,
+      schema,
+      opening,
+      path,
+      scope.conversations,
+      conv,
+    );
   }
   async render(s: Fields, scope: Scope) {
     const parts: string[] = [];
@@ -322,6 +406,7 @@ class Run {
     schema: Fields | undefined,
     prompt: string,
     path: string,
+    conversations: Map<string, Conversation>,
     conv?: Conversation,
   ): Promise<Json> {
     for (let correction = 0; ; correction++) {
@@ -342,7 +427,7 @@ class Run {
         cwd: turn.cwd,
       };
       conv.sessionId = result.sessionId;
-      if (s.spread === undefined) this.conversations.set(id, conv);
+      if (s.spread === undefined) conversations.set(id, conv);
       if (!schema) {
         serialized(result.reply, valueBytes);
         return result.reply;
@@ -510,6 +595,10 @@ export async function runWorkflow(program: Program, options: Options) {
     if (!Number.isSafeInteger(run.depth) || run.depth < 1 || run.depth > 2)
       run.lifecycle.limit("dynamicDepth", "");
     const scope = {
+      edits: options.edits,
+      loopDepth: 0,
+      dynamicDepth: 0,
+      conversations: new Map<string, Conversation>(),
       values: bindings({ inputs: asJson(program.inputs) }),
       skipped: new Set<string>(),
     };
