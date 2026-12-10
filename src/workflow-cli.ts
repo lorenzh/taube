@@ -1,19 +1,35 @@
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { readFile, realpath } from "node:fs/promises";
+import { resolve, sep } from "node:path";
 import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import { type CallerFlags, callerOptions } from "./caller.ts";
-import { object } from "./workflow-format.ts";
+import { WorkflowEvaluator } from "./workflow-evaluator.ts";
+import { fields, object } from "./workflow-format.ts";
 import { parseWorkflowJson } from "./workflow-json.ts";
+import { WorkflowStubs } from "./workflow-stubs.ts";
+import {
+  validateTransform,
+  validateWorkflow,
+  validationResult,
+} from "./workflow-validate.ts";
+import { asJson, type Json, serialized, valueBytes } from "./workflow-value.ts";
 
-import { validateWorkflow, validationResult } from "./workflow-validate.ts";
-
-async function readStubs(stub: unknown, cwd: string) {
+async function readStubs(
+  stub: unknown,
+  cwd: string,
+  program: Awaited<ReturnType<typeof validateWorkflow>>,
+) {
   if (typeof stub !== "string") return;
-  if (stub === "") return {};
-  const data = parseWorkflowJson(await readFile(resolve(cwd, stub), "utf8"));
+  const data =
+    stub === ""
+      ? {}
+      : parseWorkflowJson(await readFile(resolve(cwd, stub), "utf8"));
   if (!object(data)) throw Error("Supply a stub object keyed by step ID.");
-  return data;
+  return new WorkflowStubs(
+    data,
+    fields(program.raw.steps),
+    program.result.limits,
+  );
 }
 function parseRunArgs(args: string[], run: boolean) {
   // parseArgs has no optional string argument. Keep the workflow positional
@@ -56,6 +72,7 @@ export async function workflowCommand(
   const run = command === "run";
   let result = validationResult();
   try {
+    if (command === "eval") return await evalCommand(args, help);
     if (["status", "stop", "journal"].includes(command)) {
       return await readCommand(command, args, help);
     }
@@ -67,15 +84,20 @@ export async function workflowCommand(
       return 0;
     }
     checkPermissionMode(values["permission-mode"], run);
-    const { cwd, file, program } = await loadProgram(values, positionals, run);
+    const { cwd, name, file, program } = await loadProgram(
+      values,
+      positionals,
+      run,
+    );
     result = program.result;
     if (run && result.ok) {
-      const stub = await readStubs(values.stub, cwd);
+      const stub = await readStubs(values.stub, cwd, program);
       const { storedWorkflow } = await import("./workflow-store.ts");
       const { result: outcome, publicationFailed } = await storedWorkflow(
         program,
         {
           cwd,
+          name,
           file,
           worktree: !!values.worktree,
           edits: !!values["accept-edits"],
@@ -94,6 +116,13 @@ export async function workflowCommand(
       message: e instanceof Error ? e.message : String(e),
     });
   }
+  return printValidationResult(result, run);
+}
+
+function printValidationResult(
+  result: ReturnType<typeof validationResult>,
+  run: boolean,
+) {
   console.log(
     JSON.stringify(
       run
@@ -126,21 +155,90 @@ function checkPermissionMode(mode: unknown, run: boolean) {
     );
 }
 
+async function workflowSource(
+  arg: string,
+  cwd: string,
+): Promise<{ name?: string; file?: string }> {
+  if (arg === "-") return {};
+  if (arg.includes("/") || arg.endsWith(".json"))
+    return { file: resolve(cwd, arg) };
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(arg))
+    throw Error(
+      "Use an identifier for the workflow name, or supply a file path.",
+    );
+  const { findDispatcherProject } = await import("./session-cli.ts");
+  const project = await realpath(await findDispatcherProject(process.cwd()));
+  const dir = resolve(project, ".taube/workflows");
+  const file = await realpath(resolve(dir, `${arg}.json`));
+  if (!file.startsWith(dir + sep))
+    throw Error(
+      "Named workflows must reside in the project's .taube/workflows directory.",
+    );
+  return { name: arg, file };
+}
+
+async function evalCommand(args: string[], help: string) {
+  // A leading minus is part of an expression such as -$cost.
+  const first = args[0];
+  const unary =
+    first?.startsWith("-") && !first.startsWith("--") && first !== "-h";
+  const { values, positionals } = parseArgs({
+    args: unary ? [...args.slice(1), "--", first] : args,
+    allowPositionals: true,
+    options: {
+      values: { type: "string" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (values.help) {
+    console.log(help);
+    return 0;
+  }
+  if (positionals.length !== 1) throw Error("Supply one expression.");
+  const data =
+    values.values === undefined
+      ? {}
+      : parseWorkflowJson(await readFile(values.values, "utf8"));
+  if (!object(data)) throw Error("Supply a JSON object of variable bindings.");
+  const bindings: Record<string, Json> = Object.create(null);
+  bindings.inputs = {};
+  for (const [name, value] of Object.entries(data)) {
+    bindings[name] = asJson(value);
+    serialized(bindings[name], valueBytes);
+  }
+  const [source] = positionals;
+  const expressions = validateTransform(source, bindings);
+  const worker = new WorkflowEvaluator(
+    expressions,
+    {},
+    new AbortController().signal,
+  );
+  try {
+    console.log(
+      JSON.stringify(await worker.evaluate(source, "transform", bindings)),
+    );
+  } finally {
+    await worker.close();
+  }
+  return 0;
+}
+
 async function loadProgram(
   values: ReturnType<typeof parseRunArgs>["values"],
   positionals: string[],
   run: boolean,
 ) {
   if (positionals.length !== 1)
-    throw Error("Supply one workflow file or - for stdin.");
+    throw Error("Supply one workflow name, file or - for stdin.");
   const cwd = resolve(values.cwd ?? ".");
-  const source =
-    positionals[0] === "-"
-      ? await text(process.stdin)
-      : await readFile(resolve(cwd, positionals[0]), "utf8");
+  const { name, file } = await workflowSource(positionals[0], cwd);
+  const source = file
+    ? await readFile(file, "utf8")
+    : await text(process.stdin);
   return {
     cwd,
-    file: positionals[0] === "-" ? undefined : resolve(cwd, positionals[0]),
+    name,
+    file,
     program: await validateWorkflow(source, cwd, values.input, run, {
       worktree: !!values.worktree,
       writes:

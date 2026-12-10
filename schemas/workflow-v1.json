@@ -228,6 +228,10 @@
         "spread": {
           "$ref": "#/$defs/lines"
         },
+        "maxItems": {
+          "type": "integer",
+          "minimum": 0
+        },
         "minOk": {
           "type": "integer",
           "minimum": 0

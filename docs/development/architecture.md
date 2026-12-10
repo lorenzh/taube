@@ -28,6 +28,7 @@ No daemon exists. All shared state is in the [Taube home](#taube-home).
 | `workflow-journal.ts`, `workflow-store.ts`, `workflow-result.ts`, `workflow-commands.ts`, `workflow-trees.ts` (owned run checkouts and spread placement), `workflow-claims.ts` | Persist workflow events, bind worktree claims, publish epoch results and implement run inspection and stop. |
 | `workflow-run.ts`, `workflow-dispatch.ts`, `workflow-lifecycle.ts` | Schedule workflow steps and dispatch local conversation turns. |
 | `workflow-replay.ts` | Restore workflow checkpoints and reconcile failed attempts before continuation. |
+| `workflow-stubs.ts` | Resolve stub replies against checked step definitions and execution paths. |
 | `workflow-schema.ts` | Extract and check structured replies and construct schema stubs. |
 | `workflow-validate.ts` | Validate workflow scopes, offline launcher eligibility, and the dispatch bound. |
 | `workflow-format.ts` | Check workflow structure against the shipped v1 schema. |

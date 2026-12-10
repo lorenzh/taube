@@ -49,6 +49,7 @@ export function limitName(v: unknown) {
   const names = [
     "maxDispatches",
     "maxSpread",
+    "maxItems",
     "maxRounds",
     "maxExecutions",
     "dynamicDepth",

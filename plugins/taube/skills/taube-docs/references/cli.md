@@ -615,13 +615,25 @@ Configure SSH hosts under `hosts` in `config.json`, list them with `taube hosts`
 
 ## Workflows
 
-`taube workflow validate (FILE | -) [--input NAME=VALUE ...] [--cwd DIR]` checks a version-1 JSON workflow. Use `-` to read stdin. Relative file paths and launcher overrides use the selected working directory. Supply each input at most once. Validation also checks workflows with missing required inputs.
+`taube workflow validate (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR]` checks a version-1 JSON workflow. A bare identifier such as `audit` reads `.taube/workflows/audit.json` under the invocation’s Git project root, or its invocation directory outside Git. An argument containing `/` or ending in `.json` selects a file path. Relative paths and launcher overrides use `--cwd`. Use `-` to read stdin. Supply each input at most once. Validation also checks workflows with missing required inputs.
 
 The npm package ships `schemas/workflow-v1.json`. Write steps in execution order. Use JSONata variables such as `$inputs.issue` and `$review` to read declared inputs and earlier steps. A prompt accepts text or lines with `${expression}` placeholders. Write `$${` for a literal opening delimiter. Move placeholder comments and regular expressions containing quotes or braces into a transform.
 
 Validation prints one JSON document. Exit 0 indicates success. Exit 2 includes problems with a path, rule and suggested correction. The dispatch bound includes spreads, loop maxima, retries and schema corrections. A warning identifies a bound above the dispatch budget. Validation checks installed launchers offline. Read-only steps require an explicitly mapped launcher. Eligibility must be checked again at dispatch in its effective working directory.
 
-Run a validated workflow with `taube workflow run FILE [--input NAME=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--stub [FILE]]`. Use `-` for stdin. Run requires all declared inputs. A stub file maps step IDs to JSON values reused on every element and round. Without a file, stubs use a schema-matching value or fixed text. Stub runs perform zero dispatches.
+Try a transform with `taube workflow eval EXPRESSION [--values FILE]`. Supply a JSON object of variable bindings, for example `{"score":4}` for `$score + 1`. The command prints the JSON value, including `null`. An empty result, timeout or oversized value produces an error under the same rules as a transform.
+
+Run a validated workflow with `taube workflow run (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--stub [FILE]]`. Use `-` for stdin. Run requires all declared inputs. A stub file maps step IDs to JSON values reused on every element and round. Without a file, stubs use a schema-matching value or fixed text. Stub runs perform zero dispatches.
+
+To override individual replies, supply both maps in a versioned stub file:
+
+```json
+{"$stubVersion":1,"byPath":{"rounds#2.review[0]":{"approved":true}},"byStep":{"review":{"approved":false}}}
+```
+
+Exact paths override step replies, then the schema or text default applies. Rounds count from one and spread elements from zero. Use `/` to enter generated workflows. Taube checks their keys when it validates the generated definitions and reports unresolved keys before success. Only `$stubVersion` selects this format. In a simple stub file, `version`, `byPath` and `byStep` are ordinary step IDs.
+
+Set `maxItems` on a spread to narrow its runtime width and worst-case dispatch cost. Omission uses `limits.maxSpread`. Supply an integer from zero through that run limit. Zero permits only an empty spread and contributes zero dispatch cost. An empty spread still fails a positive `minOk`. Validation rejects a declaration above the run limit. If the actual width exceeds the declared cap, the run fails before starting any element.
 
 Use `--worktree` to keep the run in a separate checkout from the current commit. The result gives its path and branch. With `--accept-edits`, a spread that can write requires `"worktree": true` or `"worktree": "shared"`. Use the same flags for validation. The first choice requires a run checkout and gives each element a branch from one snapshot of that checkout. The second lets elements write concurrently in the same directory. Isolated element results include their path and branch. Taube keeps the branches for the caller.
 
