@@ -32,11 +32,12 @@ function parseRunArgs(args: string[], run: boolean) {
         cwd: { type: "string" },
         input: { type: "string", multiple: true },
         help: { type: "boolean", short: "h" },
+        worktree: { type: "boolean" },
+        "accept-edits": { type: "boolean" },
+        "permission-mode": { type: "string" },
         ...(run && {
           ...callerOptions,
           stub: { type: "string" as const },
-          "accept-edits": { type: "boolean" as const },
-          "permission-mode": { type: "string" as const },
         }),
       },
     });
@@ -63,7 +64,7 @@ export async function workflowCommand(
       console.log(help);
       return 0;
     }
-    checkPermissionMode(values["permission-mode"]);
+    checkPermissionMode(values["permission-mode"], run);
     const { cwd, program } = await loadProgram(values, positionals, run);
     result = program.result;
     if (run && result.ok) {
@@ -76,6 +77,7 @@ export async function workflowCommand(
         program,
         {
           cwd,
+          worktree: !!values.worktree,
           edits: !!values["accept-edits"],
           stub,
         },
@@ -116,7 +118,8 @@ function runExit(status: string) {
   return status === "completed" ? 0 : 1;
 }
 
-function checkPermissionMode(mode: unknown) {
+function checkPermissionMode(mode: unknown, run: boolean) {
+  if (!run && mode === "caller") return;
   if (mode !== undefined && mode !== "deny")
     throw Error(
       "Workflow run requires deny permissions. Use --accept-edits to permit edit mode.",
@@ -137,7 +140,11 @@ async function loadProgram(
       : await readFile(resolve(cwd, positionals[0]), "utf8");
   return {
     cwd,
-    program: await validateWorkflow(source, cwd, values.input, run),
+    program: await validateWorkflow(source, cwd, values.input, run, {
+      worktree: !!values.worktree,
+      writes:
+        !!values["accept-edits"] || values["permission-mode"] === "caller",
+    }),
   };
 }
 

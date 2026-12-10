@@ -11,6 +11,7 @@ import {
   stubValue,
 } from "../src/workflow-schema.ts";
 import { validateWorkflow } from "../src/workflow-validate.ts";
+import { git } from "../src/worktree.ts";
 import { noCaller } from "./fixtures/caller-env.ts";
 import { useCliTestTimeout } from "./fixtures/timeouts.ts";
 
@@ -111,8 +112,18 @@ test("spread keeps successes and failures in input order under bounded concurren
   const r = await runWorkflow(p, { cwd, edits: false, dispatch });
   expect(r.output).toEqual({
     fan: {
-      ok: [1, 3].map((i) => ({ index: i, item: i, value: `${i}:${i}` })),
-      errors: [0, 2, 4].map((i) => ({ index: i, item: i, error: `bad${i}` })),
+      ok: [1, 3].map((i) => ({
+        index: i,
+        item: i,
+        worktree: null,
+        value: `${i}:${i}`,
+      })),
+      errors: [0, 2, 4].map((i) => ({
+        index: i,
+        item: i,
+        worktree: null,
+        error: `bad${i}`,
+      })),
     },
   });
   expect(peak).toBe(3);
@@ -195,6 +206,7 @@ test("stubs exercise spread, exhausted rounds and skipped conversations without 
           fan: {
             errors: [],
             ok: [1, 2].map((item, index) => ({
+              worktree: null,
               index,
               item,
               value: stub.fan ?? [],
@@ -811,3 +823,172 @@ test.skipIf(process.platform !== "linux")(
     await expectStopped(row, result.runId);
   },
 );
+
+async function fixtureRepo() {
+  const repo = join(cwd, "repo"),
+    sub = join(repo, "sub");
+  await mkdir(sub, { recursive: true });
+  await git(repo, "init", "-b", "main");
+  await git(repo, "config", "user.name", "Fixture");
+  await git(repo, "config", "user.email", "fixture@example.invalid");
+  await writeFile(join(sub, "tracked"), "original");
+  await writeFile(join(repo, ".gitignore"), "ignored\n.worktrees/\n");
+  await git(repo, "add", ".");
+  await git(repo, "commit", "-m", "fixture");
+  await installPeer();
+  await writeFile(join(cwd, "capture.cjs"), "");
+  return { repo, sub };
+}
+test("a run snapshots its checkout once and schema corrections use each element's relative cwd", async () => {
+  const { repo, sub } = await fixtureRepo();
+  const source = JSON.stringify({
+    version: 1,
+    steps: {
+      prep: { agent: "claude", prompt: "write snapshot fixture" },
+      fan: {
+        agent: "claude",
+        worktree: true,
+        spread: "[1..3]",
+        prompt: "element",
+        schema: { type: "object" },
+      },
+    },
+  });
+  const { result, code } = await cli(
+    ["-", "--cwd", sub, "--accept-edits", "--worktree"],
+    source,
+  );
+  expect(code, result.error).toBe(0);
+  expect(result.worktree.branch).toBe(`taube/${result.runId}`);
+  expect(await git(repo, "status", "--porcelain")).toBe("");
+  expect(await readFile(join(sub, "tracked"), "utf8")).toBe("original");
+  const base = (await git(result.worktree.path, "rev-parse", "HEAD")).trim();
+  expect(await git(result.worktree.path, "log", "-1", "--format=%s")).toBe(
+    "taube: state before fan\n",
+  );
+  const trace = (await readFile(join(cwd, "trace"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  for (const { index, worktree, value } of result.output.fan.ok) {
+    expect(worktree.branch).toBe(`taube/${result.runId}.fan.${index}`);
+    expect(value).toEqual({ count: 2 });
+    expect((await git(worktree.path, "rev-parse", "HEAD")).trim()).toBe(base);
+    expect(await readFile(join(worktree.path, "sub/tracked"), "utf8")).toBe(
+      "edited",
+    );
+    expect(await readFile(join(worktree.path, "sub/added"), "utf8")).toBe(
+      "new",
+    );
+    expect(await Bun.file(join(worktree.path, "sub/ignored")).exists()).toBe(
+      false,
+    );
+    expect(
+      trace.filter((r) => r.cwd === join(worktree.path, "sub")),
+    ).toHaveLength(2);
+  }
+  expect(result.output.fan.ok).toHaveLength(3);
+});
+test("outside Git an isolated run fails before dispatch", async () => {
+  await installPeer();
+  await writeFile(join(cwd, "capture.cjs"), "");
+  const { result, code } = await cli(
+    ["-", "--worktree"],
+    JSON.stringify({
+      version: 1,
+      steps: { a: { agent: "claude", prompt: "p" } },
+    }),
+  );
+  expect(code).toBe(1);
+  expect(result.totals.dispatches).toBe(0);
+  expect(result.error).toMatch(/git repository/i);
+});
+
+test("queue timeout after creation retries in the claimed cwd with a fresh ordinary session", async () => {
+  const { sub } = await fixtureRepo();
+  const { startSession } = await import("../src/sessions.ts");
+  const original = process.env.LOSOFT_TAUBE_HOME;
+  process.env.LOSOFT_TAUBE_HOME = cwd;
+  const holder = await startSession("fixture", sub, "other");
+  try {
+    await writeFile(
+      join(cwd, "config.json"),
+      JSON.stringify({ maxSessions: 1, queueTimeoutMs: 100 }),
+    );
+    await writeFile(
+      join(cwd, "capture.cjs"),
+      `if(process.argv[2]==="dispatch" && process.argv.includes("d0002")) require("node:fs").writeFileSync(require("node:path").join(process.env.LOSOFT_TAUBE_HOME,"config.json"),"{}");`,
+    );
+    const source = JSON.stringify({
+      version: 1,
+      steps: {
+        fan: {
+          agent: "claude",
+          worktree: true,
+          spread: "[1]",
+          prompt: "element",
+        },
+      },
+    });
+    const { result, code } = await cli(
+      ["-", "--cwd", sub, "--worktree"],
+      source,
+    );
+    expect(code, result.error).toBe(0);
+    const { listSessions } = await import("../src/sessions.ts");
+    const rows = (await listSessions()).filter(
+      (s) => s.dispatcher === result.runId,
+    );
+    const creator = rows.find((s) => s.requestId === "d0001");
+    const retry = rows.find((s) => s.requestId === "d0002");
+    expect(creator?.failure?.code).toBe("queue_timeout");
+    expect(retry?.worktree).toBeUndefined();
+    expect(retry?.cwd).toBe(join(String(creator?.worktree?.path), "sub"));
+    expect(result.output.fan.ok[0].worktree).toEqual({
+      path: creator?.worktree?.path,
+      branch: creator?.worktree?.branch,
+    });
+  } finally {
+    await holder.finish("completed", 0);
+    if (original === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+    else process.env.LOSOFT_TAUBE_HOME = original;
+  }
+});
+
+test("repeated and long spread paths get bounded distinct branches even for failed elements", async () => {
+  const { sub } = await fixtureRepo();
+  const id = `fan${"x".repeat(104)}`;
+  const fan = {
+    agent: "claude",
+    worktree: true,
+    spread: "[1]",
+    minOk: 0,
+    prompt: "malformed schema response",
+    schema: { type: "object" },
+  };
+  const source = JSON.stringify({
+    version: 1,
+    limits: { schemaRetries: 0 },
+    steps: { [id]: fan, loop: { repeat: { max: 2 }, steps: { nested: fan } } },
+  });
+  const { code, result } = await cli(["-", "--cwd", sub, "--worktree"], source);
+  expect(code, result.error).toBe(0);
+  const events = (await readFile(join(result.journal, "events.jsonl"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const joins = events.filter((e) => e.type === "spread_joined");
+  expect(joins.map((e) => e.path)).toEqual([
+    id,
+    "loop#1.nested",
+    "loop#2.nested",
+  ]);
+  const branches = joins.map((e) => e.data.errors[0].worktree.branch);
+  expect(new Set(branches).size).toBe(3);
+  for (const branch of branches) {
+    expect(branch.length).toBeLessThanOrEqual(135);
+    expect(
+      await git(sub, "show-ref", "--verify", `refs/heads/${branch}`),
+    ).toContain(branch);
+  }
+});
