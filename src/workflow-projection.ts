@@ -39,7 +39,7 @@ function initial(m: Manifest): RunSummary {
     caller,
     startedAt,
     workflow: {
-      name: null,
+      name: typeof m.settings.name === "string" ? m.settings.name : null,
       file: typeof m.settings.file === "string" ? m.settings.file : null,
     },
     stub: m.settings.stub === true,

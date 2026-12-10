@@ -304,52 +304,58 @@ test("CLI selects the launching dispatcher across callers, refuses mixed flags a
     cli("--dispatcher", "second", "--id", selected.runs[0].runId).exitCode,
   ).not.toBe(0);
 });
-test("live run reports loop and spread progress and a bounded limit diagnostic", async () => {
-  await createRun(id, launch, async (w) => {
-    const stream = watchList("shared", false, 1);
-    await stream.next();
-    w.append("step_started", "loop", {});
-    w.append("round_started", "loop", { round: 2, max: 3 });
-    w.append("step_started", "loop#2.fan", {});
-    w.append("spread_started", "loop#2.fan", { total: 4 });
-    w.append("spread_element_finished", "loop#2.fan[0]", { done: 1, index: 0 });
-    expect((await stream.next()).value).toMatchObject({
-      type: "run",
-      run: {
-        current: {
-          path: "loop#2.fan",
-          round: { n: 2, max: 3 },
-          spread: { done: 1, total: 4 },
+test.each(["maxItems", "maxDispatches"])(
+  "live run reports loop and spread progress and a bounded %s diagnostic",
+  async (limit) => {
+    await createRun(id, launch, async (w) => {
+      const stream = watchList("shared", false, 1);
+      await stream.next();
+      w.append("step_started", "loop", {});
+      w.append("round_started", "loop", { round: 2, max: 3 });
+      w.append("step_started", "loop#2.fan", {});
+      w.append("spread_started", "loop#2.fan", { total: 4 });
+      w.append("spread_element_finished", "loop#2.fan[0]", {
+        done: 1,
+        index: 0,
+      });
+      expect((await stream.next()).value).toMatchObject({
+        type: "run",
+        run: {
+          current: {
+            path: "loop#2.fan",
+            round: { n: 2, max: 3 },
+            spread: { done: 1, total: 4 },
+          },
         },
-      },
-    });
-    w.append("limit_reached", null, {
-      limit: "maxDispatches",
-      path: "loop#2.fan",
-    });
-    w.append("run_finished", null, {
-      ...end,
-      status: "failed",
-      error: "RAW_DIAG",
-    });
-    const terminal = (await stream.next()).value;
-    expect(terminal).toMatchObject({
-      type: "run",
-      run: {
-        current: null,
-        limit: "maxDispatches",
-        error: {
-          path: "loop#2.fan",
-          code: "limit_reached",
-          message: "Workflow limit reached.",
+      });
+      w.append("limit_reached", null, {
+        limit,
+        path: "loop#2.fan",
+      });
+      w.append("run_finished", null, {
+        ...end,
+        status: "failed",
+        error: "RAW_DIAG",
+      });
+      const terminal = (await stream.next()).value;
+      expect(terminal).toMatchObject({
+        type: "run",
+        run: {
+          current: null,
+          limit,
+          error: {
+            path: "loop#2.fan",
+            code: "limit_reached",
+            message: "Workflow limit reached.",
+          },
         },
-      },
+      });
+      expect(JSON.stringify(terminal)).not.toContain("RAW_DIAG");
+      await stream.return(undefined);
+      return true;
     });
-    expect(JSON.stringify(terminal)).not.toContain("RAW_DIAG");
-    await stream.return(undefined);
-    return true;
-  });
-});
+  },
+);
 test("dead owner ends detail as interrupted; incompatible journal major versions fail", async () => {
   await createRun(id, launch, async () => true);
   const path = join(runDirectory(id), "run.json");

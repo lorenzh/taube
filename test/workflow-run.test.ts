@@ -1428,3 +1428,164 @@ test("dynamic boundaries reject invalid values, unmapped read-only targets and u
     expect(result.error).toContain(error);
   }
 });
+
+test("per-spread caps narrow audit cost and fail before admitting oversized work", async () => {
+  const fan = { ...promptStep, spread: "[1,2]", schema: { type: "array" } };
+  const audit = (maxItems?: number) => {
+    const review = { ...fan, maxItems };
+    return {
+      rounds: {
+        repeat: { max: 2 },
+        steps: { fan: review, verify: review, check: review },
+      },
+    };
+  };
+  const limits = { maxSpread: 16, schemaRetries: 1 };
+  const global = await program(audit(), { limits });
+  expect(global.result.dispatchBound).toBe(384);
+  expect(global.result.warnings).toHaveLength(1);
+  const p = await program(audit(1), { limits });
+  expect(p.result.dispatchBound).toBe(24);
+  expect(p.result.warnings).toEqual([]);
+  const empty = await program({ fan: { ...fan, spread: "[]", maxItems: 0 } });
+  expect(empty.result.dispatchBound).toBe(0);
+  expect(
+    (await runWorkflow(empty, { cwd, edits: false, stub: {} })).output,
+  ).toEqual({ fan: { ok: [], errors: [] } });
+  const minimum = await program({
+    fan: { ...fan, spread: "[]", maxItems: 0, minOk: 1 },
+  });
+  expect(
+    (await runWorkflow(minimum, { cwd, edits: false, stub: {} })).error,
+  ).toContain("minOk");
+  const events: string[] = [];
+  const oversized = await program(audit(0));
+  const result = await runWorkflow(oversized, {
+    cwd,
+    edits: false,
+    stub: {},
+    event: (type) => events.push(type),
+  });
+  expect(result.error).toMatchObject({
+    code: "limit_reached",
+    limit: "maxItems",
+    path: "rounds#1.fan",
+  });
+  expect(events).not.toContain("spread_started");
+  expect(result.totals.dispatches).toBe(0);
+  for (const step of [
+    { ...fan, maxItems: 3 },
+    { ...fan, maxItems: -1 },
+    { ...fan, maxItems: 1.5 },
+    { ...promptStep, maxItems: 1 },
+  ]) {
+    const invalid = await validateWorkflow(
+      JSON.stringify({
+        version: 1,
+        steps: { fan: step },
+        limits: { maxSpread: 2 },
+      }),
+      cwd,
+    );
+    expect(
+      invalid.result.problems.some((p) => p.path === "steps.fan.maxItems"),
+    ).toBe(true);
+  }
+});
+
+test("path stubs join by item ID across rounds and checked workflow scopes", async () => {
+  const child = {
+    steps: {
+      review: {
+        ...promptStep,
+        worktree: "shared",
+        spread: '[{"id":"b"},{"id":"a"}]',
+        schema: { type: "object" },
+      },
+    },
+    output: "$merge($review.ok.{(item.id):value.note})",
+  };
+  // A checked child inherits the root target allowlist and edit grant.
+  const p = await program(
+    {
+      seed: { ...promptStep, when: "false" },
+      rounds: {
+        repeat: {
+          max: 2,
+          state: {
+            init: '{"history":[]}',
+            next: '{"history":$append($state.history,$make)}',
+          },
+        },
+        steps: { make: { workflow: JSON.stringify(child), readOnly: false } },
+      },
+    },
+    { output: "$rounds.state.history" },
+  );
+  expect(p.result.dispatchBound).toBeNull();
+  const byStep = { seed: "unused", review: { note: "fallback" } };
+  const byPath = {
+    "rounds#1.make/review[1]": { note: "first" },
+    "rounds#2.make/review[0]": { note: "second" },
+  };
+  const run = (stub: object) =>
+    runWorkflow(p, { cwd, edits: true, stub: { ...stub } });
+  const r = await run({ $stubVersion: 1, byStep, byPath });
+  expect(r.error).toBeNull();
+  expect(r.output).toEqual([
+    { a: "first", b: "fallback" },
+    { a: "fallback", b: "second" },
+  ]);
+  expect(r.totals.dispatches).toBe(0);
+  for (const key of [
+    "rounds#0.make/review[0]",
+    "rounds#3.make/review[0]",
+    "rounds#1.mistake/review[0]",
+    "rounds#1.make/mistake[0]",
+    "rounds#1.make/review[20]",
+  ]) {
+    expect(
+      (await run({ $stubVersion: 1, byStep, byPath: { [key]: null } })).error,
+    ).toContain(key);
+  }
+  expect((await run({ unknown: "typo" })).error).toContain("unknown");
+});
+
+test("legacy stub reply keys remain ordinary and envelope errors identify invalid files", async () => {
+  await writeFile(join(cwd, "capture.cjs"), "");
+  const steps = { version: promptStep, byStep: promptStep, byPath: promptStep };
+  const src = JSON.stringify({ version: 1, steps });
+  const invoke = async (stub: object) => {
+    await writeFile(join(cwd, "replies.json"), JSON.stringify(stub));
+    return cli(["-", "--stub", "replies.json"], src);
+  };
+  const legacy = {
+    version: 1,
+    byPath: { byStep: false },
+    byStep: { byPath: null },
+  };
+  const r = await invoke(legacy);
+  expect(r.result.output).toEqual(legacy);
+  expect(r.result.totals.dispatches).toBe(0);
+  const preferred = await invoke({
+    $stubVersion: 1,
+    byStep: { version: "fallback" },
+    byPath: { version: null },
+  });
+  expect(preferred.result.output).toEqual({
+    version: null,
+    byStep: "stub",
+    byPath: "stub",
+  });
+  for (const stub of [
+    { $stubVersion: 2 },
+    { $stubVersion: 1, byStep: [], byPath: {} },
+    { $stubVersion: 1, byStep: {} },
+    { $stubVersion: 1, byStep: {}, byPath: {}, extra: 1 },
+    { typo: "reply" },
+  ]) {
+    const invalid = await invoke(stub);
+    expect(invalid.code).toBe(2);
+    expect(invalid.result.runId).toBeNull();
+  }
+});
