@@ -10,6 +10,7 @@ import { type Fields, fields, object } from "./workflow-format.ts";
 import { workflowEntries } from "./workflow-json.ts";
 import { RunLifecycle, WorkflowLimit } from "./workflow-lifecycle.ts";
 import { checkedValue, lastReplyValue, stubValue } from "./workflow-schema.ts";
+import { WorkflowStubs } from "./workflow-stubs.ts";
 import { templateParts } from "./workflow-template.ts";
 import type { WorkflowTrees } from "./workflow-trees.ts";
 import {
@@ -27,6 +28,7 @@ import {
 } from "./workflow-value.ts";
 
 type Program = Awaited<ReturnType<typeof validateWorkflow>>;
+
 type Values = Record<string, Json>;
 type Scope = {
   values: Values;
@@ -49,10 +51,11 @@ type Options = {
   cwd: string;
   edits: boolean;
   file?: string;
+  name?: string;
   worktree?: boolean;
   trees?: WorkflowTrees;
   caller?: WorkflowTurn["caller"];
-  stub?: Fields;
+  stub?: Fields | WorkflowStubs;
   dispatch?: typeof dispatchTurn;
   runId?: string;
   event?: (type: string, path: string | null, data: Fields) => void;
@@ -72,6 +75,7 @@ const message = (error: unknown) =>
 class Run {
   id: string;
   totals = { dispatches: 0, retries: 0, schemaRetries: 0 };
+  stubs?: WorkflowStubs;
   executions = 0;
   nextRequest = 0;
   lifecycle: RunLifecycle;
@@ -91,6 +95,17 @@ class Run {
       fields(program.raw.define),
       this.lifecycle.controller.signal,
     );
+  }
+  prepareStubs(steps: Fields) {
+    if (this.options.stub)
+      this.stubs =
+        this.options.stub instanceof WorkflowStubs
+          ? this.options.stub
+          : new WorkflowStubs(
+              this.options.stub,
+              steps,
+              this.program.result.limits,
+            );
   }
   event(type: string, path: string | null, data: Fields) {
     try {
@@ -198,6 +213,7 @@ class Run {
       dynamicDepth: scope.dynamicDepth + 1,
     };
     return this.worker.withExpressions(child.expressions, async () => {
+      this.stubs?.register(path, child.steps);
       this.event("structure_checked", path, { steps: child.steps });
       const values = await this.level(child.steps, inner, path, "/");
       return child.output === undefined
@@ -256,10 +272,16 @@ class Run {
     }
     return { count, done, last, ...(state !== undefined && { state }) };
   }
+  checkSpreadWidth(s: Fields, path: string, width: number) {
+    if (width > Number(s.maxItems ?? this.program.result.limits.maxSpread))
+      this.lifecycle.limit(
+        s.maxItems === undefined ? "maxSpread" : "maxItems",
+        path,
+      );
+  }
   async spread(id: string, s: Fields, scope: Scope, path: string) {
     const items = (await this.evaluate(s.spread, "spread", scope)) as Json[];
-    if (items.length > this.program.result.limits.maxSpread)
-      this.lifecycle.limit("maxSpread", path);
+    this.checkSpreadWidth(s, path, items.length);
     this.event("spread_started", path, { total: items.length });
     const trees = this.options.trees;
     if (s.worktree === true) {
@@ -357,7 +379,7 @@ class Run {
       : prompt;
     checkPrompt(opening);
     const conv = this.conversation(id, s, scope);
-    if (this.options.stub) {
+    if (this.stubs) {
       if (s.spread === undefined)
         scope.conversations.set(
           id,
@@ -368,7 +390,7 @@ class Run {
             cwd: this.options.cwd,
           },
         );
-      const value = this.stub(id, schema, this.options.stub);
+      const value = this.stub(schema, this.stubs.reply(id, path));
       serialized(value, valueBytes);
       return value;
     }
@@ -551,9 +573,9 @@ class Run {
       clearTimeout(timer);
     }
   }
-  stub(id: string, schema: Fields | undefined, stubs: Fields) {
-    if (!Object.hasOwn(stubs, id)) return schema ? stubValue(schema) : "stub";
-    const value = asJson(stubs[id]);
+  stub(schema: Fields | undefined, reply: unknown) {
+    if (reply === undefined) return schema ? stubValue(schema) : "stub";
+    const value = asJson(reply);
     return schema ? checkedValue(schema, value) : value;
   }
   admit(path: string, retry: number, correction: number) {
@@ -602,7 +624,10 @@ export async function runWorkflow(program: Program, options: Options) {
       values: bindings({ inputs: asJson(program.inputs) }),
       skipped: new Set<string>(),
     };
-    const values = await run.level(fields(program.raw.steps), scope, "");
+    const steps = fields(program.raw.steps);
+    run.prepareStubs(steps);
+    const values = await run.level(steps, scope, "");
+    run.stubs?.finish();
     output =
       program.raw.output === undefined
         ? values

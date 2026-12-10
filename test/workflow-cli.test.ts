@@ -80,7 +80,7 @@ test("validates file and stdin and prints one report for input, file and usage f
   for (const args of [
     [],
     ["--bad"],
-    ["missing"],
+    ["missing.json"],
     ["flow.json", "--input", "n=no"],
   ]) {
     const rejected = await invoke(args);

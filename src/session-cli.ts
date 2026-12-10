@@ -62,7 +62,7 @@ import {
 } from "./sessions.ts";
 import type { Target } from "./targets.ts";
 
-function findDispatcherProject(cwd: string): Promise<string> {
+export function findDispatcherProject(cwd: string): Promise<string> {
   const env = taubeChildEnv();
   // Discover the repository from the invocation directory.
   delete env.GIT_DIR;

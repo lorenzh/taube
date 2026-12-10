@@ -343,7 +343,16 @@ class Validator {
         "worktree",
         'Set worktree to true or "shared" for a potentially writing spread.',
       );
-    for (const k of ["minOk", "worktree"])
+    if (
+      typeof s.maxItems === "number" &&
+      s.maxItems > this.result.limits.maxSpread
+    )
+      this.problem(
+        `${p}.maxItems`,
+        "maxItems",
+        "Reduce maxItems or raise limits.maxSpread within its allowed range.",
+      );
+    for (const k of ["minOk", "worktree", "maxItems"])
       if (s[k] !== undefined && s.spread === undefined)
         this.problem(`${p}.${k}`, "spread", `Use ${k} only on a spread step.`);
   }
@@ -368,7 +377,7 @@ class Validator {
     if (this.result.dispatchBound !== null)
       this.result.dispatchBound +=
         factor *
-        (spread ? l.maxSpread : 1) *
+        (spread ? Number(s.maxItems ?? l.maxSpread) : 1) *
         (1 + l.retries) *
         (schema ? 1 + l.schemaRetries : 1);
     return {
@@ -459,6 +468,19 @@ function checkRequiredInputs(v: Validator, inputs: Fields) {
         `Supply --input ${name}=VALUE.`,
       );
   }
+}
+
+export function validateTransform(source: string, values: Fields) {
+  const v = new Validator(process.cwd(), {});
+  const names = new Set(Object.keys(values));
+  for (const name of names) {
+    if (!["inputs", "round", "item", "index", "state"].includes(name))
+      v.identifier("values", name);
+  }
+  v.inputNames = new Set(Object.keys(fields(values.inputs)));
+  v.expression("transform", source, { names, later: new Set(), depth: 0 });
+  if (v.result.problems.length) throw Error(v.result.problems[0].message);
+  return v.expressions;
 }
 
 export async function validateSubworkflow(
