@@ -1,0 +1,9 @@
+language js
+
+`process.$stream.write($text)` where {
+  $stream <: or { `stdout`, `stderr` },
+  register_diagnostic(
+    span = $stream,
+    message = "Only command modules write to the terminal. Return the text and let the command print it (docs/development/code-structure.md)."
+  )
+}

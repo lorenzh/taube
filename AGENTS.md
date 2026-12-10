@@ -23,12 +23,14 @@ Run `bun run build`, `bun run check` and `bun test` before proposing a change.
 | Contributing, PR rules | `CONTRIBUTING.md` |
 | Development, testing, conventions | `docs/development/README.md` |
 | Architecture, module map | `docs/development/architecture.md` |
+| Code structure rules | `docs/development/code-structure.md` |
 | Release, merging, publishing | `docs/development/releasing.md` |
 | Security policy | `SECURITY.md` |
 
 ## Key Conventions
 - Write TypeScript: CLI in `src/` with tests in `test/`; plugins in `plugins/taube/`.
 - `bun test` only runs `test/`; `plugins/taube/tests/` uses Claude Code's `claude-code/testing` runtime and is not covered. Run it with `claude plugin test plugins/taube`.
+- Follow `docs/development/code-structure.md`: new modules go into a folder of `src/`, stay small, keep logic apart from output, reuse `src/shared/`, and carry comments. `bun run check` enforces most of it; never add a file to the legacy exception lists in `biome.json`.
 - Name every new file of `src/` in `docs/development/architecture.md`; `test/architecture.test.ts` checks it.
 - Use each host's native plugin format.
 - Use the pinned ACP SDK for dispatch; a new dispatch opens a fresh session. A follow-up to a running session queues a turn on its existing runner.
