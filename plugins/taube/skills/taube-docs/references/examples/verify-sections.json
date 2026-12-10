@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "inputs": { "sections": { "type": "json", "default": ["Installation", "Usage"] } },
+  "steps": {
+    "locate": {
+      "agent": "claude",
+      "readOnly": true,
+      "spread": "$inputs.sections",
+      "maxItems": 4,
+      "prompt": "Locate section ${$item} in README.md. Return its heading and line, or absent."
+    },
+    "verify": {
+      "agent": "claude",
+      "readOnly": true,
+      "spread": "$locate.ok",
+      "maxItems": 4,
+      "prompt": "Check README.md independently for ${$item.item}. Is this location accurate? ${$item.value}",
+      "schema": {
+        "type": "object",
+        "properties": { "accurate": { "type": "boolean" } },
+        "required": ["accurate"]
+      }
+    }
+  },
+  "output": "[$verify.ok.{'section': item.item, 'accurate': value.accurate}]"
+}

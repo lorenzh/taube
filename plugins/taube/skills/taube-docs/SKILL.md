@@ -17,6 +17,7 @@ Use the paths relative to this file. The guides work without a checkout or an in
 | What commands, flags, scopes, output fields, and exit codes does Taube support? | [CLI reference](references/cli.md) |
 | How do I check a login, allow a tool or command, or answer a permission request? | [Authentication and permissions](references/permissions.md) |
 | How do I run jobs in the background, send one brief to a group, or wait and collect results? | [Parallel jobs and groups](references/parallel-jobs.md) |
+| How do I write, validate, stub and run a workflow? | [Workflow reference](references/workflow.md) |
 | How do I send another prompt to a conversation or a running job? | [Follow-ups and interrupts](references/follow-ups.md) |
 | How do I redirect a running agent without losing its context? | [Interrupt the running turn](references/follow-ups.md#interrupt-the-running-turn) |
 | How do I resume a completed run or continue a failed or interrupted one? | [Native session follow-ups](references/resume.md) |

@@ -61,6 +61,8 @@ What the evaluations settle:
 - **A truncated result never reports success.** A limit that is hit fails the run. A spread fails unless every element succeeded, or the author set a lower bar.
 - **Reuse Taube.** A step is a session. Stopping, turn history, permissions and the monitor work on it unchanged.
 
+See the [workflow reference](../../workflow.md) for executable examples, commands and wire fields.
+
 ## The format
 
 ```json
@@ -129,7 +131,7 @@ A step is identified by one key: `prompt` (agent step), `transform`, `repeat` or
 
 | Kind | Fields | Value |
 |---|---|---|
-| Agent | `prompt`, `agent`, `schema`, `continue`, `spread`, `minOk`, `worktree`, `model`, `effort`, `readOnly`, `timeout`. `agent` is required unless `continue` names another step. | The reply text, or the parsed JSON value when `schema` is set. With `spread`: see [Spread and join](#spread-and-join). |
+| Agent | `prompt`, `agent`, `schema`, `continue`, `spread`, `maxItems`, `minOk`, `worktree`, `model`, `effort`, `readOnly`, `timeout`. `agent` is required unless `continue` names another step. | The reply text, or the parsed JSON value when `schema` is set. With `spread`: see [Spread and join](#spread-and-join). |
 | Transform | `transform` | The value of the expression. |
 | Loop | `repeat: { max, until, state }`, `steps` | `{ count, done, last, state }`. |
 | Sub-workflow | `workflow` | The sub-workflow's `output`. |
@@ -283,7 +285,7 @@ A round runs the inner steps in order, then evaluates `state.next`, then `until`
 - The value is `{ count, done, last, state }`. `last` holds the inner step values of the final round. Inner step values are not visible after the loop except through `last`.
 - Loops nest at most three deep, sub-workflows included.
 
-A loop without `state` of its own reads the `$state` of an enclosing loop.
+A loop without its own initializer reads the enclosing `$state` and returns that inherited state in its loop value. With no state in scope, the value omits the field.
 
 ### Sub-workflows
 
@@ -294,7 +296,7 @@ A loop without `state` of its own reads the `$state` of an enclosing loop.
 - It cannot declare `inputs`, `limits`, `version` or `define`. It can call the outer `define` functions. It shares every limit and counter of the run; a `timeout` and a `repeat.max` in it are checked against the limits of the run.
 - It may only use targets that agent steps of the outer file use.
 - **A sub-workflow cannot edit unless the `workflow` step sets `"readOnly": false`.** Its text comes from an agent, so read-only is the default. Draft 4 derived this from the step that produced the text; both blind evaluations lost that property through one `transform`, and tracking it through every value is not worth its cost. The author of the outer file decides.
-- `continue` cannot cross the boundary. A step that continues itself needs a loop inside the sub-workflow.
+- `continue` cannot cross the boundary. A step that continues itself needs an initial agent and a loop inside the sub-workflow.
 - Its value is its `output`, or the object of its top-level step values. A failing step in it fails the `workflow` step; the path in the error is `outer/inner`.
 - Sub-workflows nest at most two levels.
 
@@ -304,7 +306,7 @@ A loop without `state` of its own reads the `$state` of an enclosing loop.
 
 Every agent step is a child `taube dispatch` under one dispatcher per run, `wf-RUNID`.
 
-- A dispatch that opens a conversation gets a request ID from a run-wide counter (`d0001`). Every attempt takes a new counter value, because Taube registers the ID before it starts the adapter. A follow-up cannot carry a request ID in Taube; the engine identifies it by the Taube session ID in its result. The journal maps both to the step path. No ID is derived from a step path.
+- A dispatch that opens a conversation gets a request ID from a run-wide counter (`d0001`). Every opening attempt and terminal follow-up receives a fresh request ID. The journal distinguishes Taube session IDs from native conversation IDs. The journal maps both to the step path. No ID is derived from a step path.
 - `model`, `effort` and the working directory are passed when a conversation opens. A follow-up keeps them.
 - `validate` and `run` check every `agent` name against the installed targets: an adapter on `PATH`, a private install or a registry overlay entry with a command. `run` never starts an npx or uvx fallback. A target that is not installed fails with the install command. Where Taube has a cached list of a target's models and efforts, `validate` checks `model` and `effort` against it.
 
@@ -318,9 +320,7 @@ The permission settings come from the `workflow run` call, never from the workfl
 | `--accept-edits` | Each step requests the target's accept-edits mode, as `dispatch --accept-edits` does. This is what a workflow with implementing steps needs. |
 | `--permission-mode caller` | The calling agent answers requests. See [Caller-mode permissions](#caller-mode-permissions). |
 
-A step can only narrow: `"readOnly": true` runs that step in deny mode without accept-edits, whatever the run was given. A reviewer or verifier step is marked this way. `readOnly` means that the step is granted no permission. What a target does without asking, such as writes inside its own sandbox, is up to the target.
-
-The engine passes the permission mode and the accept-edits setting of the step explicitly on every dispatch, also on a follow-up. A read-only step that continues an editing conversation therefore runs without edit rights, and an editing step that continues a read-only conversation gets them.
+A readOnly step enforces deny, empty allowances and a strictly confirmed safe off mode, including follow-ups. Dynamic grants intersect across ancestor boundaries and each invocation starts fresh conversations. See the [adapter mapping and runtime checks](../../workflow.md#validate-and-run).
 
 ### Working directories
 
@@ -329,16 +329,16 @@ Steps that run one after another can share a directory: `impl` writes, `review` 
 | Setting | Effect |
 |---|---|
 | Default | Every step runs in `--cwd`. |
-| `workflow run --worktree` | The run gets its own worktree, `.worktrees/RUN` on the branch `taube/RUN`, from the `HEAD` of `--cwd`. Every step runs there; the caller's checkout stays untouched. The worktree stays after the run, and the result names its path and branch. Outside a git repository the run fails before the first step. |
+| `workflow run --worktree` | The run gets its own worktree, `.worktrees/RUN` on the branch `taube/RUN`, from the `HEAD` of `--cwd`. Every step runs there; the caller's checkout stays untouched. The worktree stays after the run; workflow watch exposes its path and branch. Outside a git repository the run fails before the first step. |
 | `"worktree": true` on a spread step | Each element runs in its own worktree, `.worktrees/RUN.STEP.INDEX` on `taube/RUN.STEP.INDEX`. Needs `--worktree` on the run. |
 | `"worktree": "shared"` on a spread step | The elements share the run's directory. The author accepts parallel writes explicitly. |
 
 - **A spread that can write needs a decision.** When the run is given `--accept-edits` or caller mode and a spread step is not `readOnly`, `validate` and `run` reject it unless the step sets `worktree`. A read-only spread needs nothing. This is the rule of group dispatch (#158), where `--accept-edits` with several targets needs `--worktree` or `--shared-cwd`.
 - **Base of an element worktree.** A worktree starts from a commit, and the edits of earlier steps are not committed. Before a spread with `"worktree": true`, the engine therefore commits the state of the run worktree on the run branch (`taube: state before STEP`) and starts every element from that commit. This is why element worktrees need the run itself in a worktree: the engine never commits in the caller's checkout.
-- **Values.** Every element of `ok` and `errors` has `worktree: { path, branch }`. The engine does not merge. A later step does, for example an agent step in the run worktree that is told to merge `${$map(extract.ok, function($e) { $e.worktree.branch })}`, or the caller after the run.
+- **Values.** Isolated entries in `ok` and `errors` have `worktree: { path, branch }`; shared entries have `worktree: null`. The engine does not merge. A later step does, for example an agent step in the run worktree that is told to merge `${$map($extract.ok, function($e) { $e.worktree.branch })}`, or the caller after the run.
 - **Conversations.** A step with `continue` runs in the directory of the conversation it continues, also inside an element worktree.
 - **Sub-workflows** run in the directory of their `workflow` step.
-- **Cleanup.** Worktrees are kept after the run, as in #152. `taube sessions prune` removes the worktrees of pruned runs that have no changes left; branches with commits stay.
+- **Cleanup.** Worktrees are kept after the run, as in #152. Run claims protect element worktrees from session pruning.
 
 ### Failure
 
@@ -355,7 +355,7 @@ Steps that run one after another can share a directory: `impl` writes, `review` 
 
 A step that succeeded after a retry has no `error` in its record. The record counts `dispatches`, `retries` and `schemaRetries`; the journal has every attempt.
 
-**The result is printed only after every child dispatch has exited and the journal is closed.** No event follows `run_finished`.
+**The result is printed only after every child dispatch has exited and the journal is closed.** No event follows `run_finished` within its epoch.
 
 ### Limits
 
@@ -409,7 +409,7 @@ Events are `run_started`, `step_started`, `dispatch_started` (with the rendered 
 
 A path names a step with its round and element: `verify#2.refute[1]`, and `work/part` for the step `part` of the sub-workflow that the step `work` runs.
 
-An append-only log removes the rewrite of the whole journal after every step, which made the prototype's run time grow with the square of the step count. It is the base for resume, for restoring the expression worker and for a live view. `taube sessions prune` removes the journals of finished runs together with their sessions.
+An append-only log removes the rewrite of the whole journal after every step, which made the prototype's run time grow with the square of the step count. It is the base for resume, for restoring the expression worker and for a live view.
 
 ### Result and progress
 
@@ -450,29 +450,11 @@ Every command is a subcommand of `taube workflow`. The names follow `taube sessi
 | `taube workflow run ... --detach`, `taube workflow wait RUN` | Run in the background and collect the result. | 2 |
 | `taube workflow permissions RUN [--wait]` | List pending permission requests of all steps of a run. | 2 |
 
-**`validate` output.** `{ ok, problems, steps, targets, limits, dispatchBound }`. A problem is `{ path, rule, message }`, and a message names one rule and what to write instead. `dispatchBound` is the sum over agent steps of (1 + `retries`) × (1 + `schemaRetries`), multiplied by `maxSpread` for a spread and by `max` for each enclosing loop. It is reported uncapped next to `maxDispatches`, with a warning when it is larger. With a sub-workflow step it is unknown. A step behind a `when` counts in full: the bound is the worst case of one run, not an expected cost.
-
-**Inputs.** `--input NAME=VALUE`, once per declared input. `string` takes the text as it is. `number` needs a finite JSON number, `boolean` needs `true` or `false`, `json` needs valid JSON. A repeated name, an undeclared name and an invalid value are errors with the name in the message.
-
-### Stub runs
-
-A stub run is how an agent tests loop, filter and branch logic before it spends a dispatch. Every agent step returns the smallest value that matches its schema, or a fixed text. The smallest value of an array schema is an empty array, so a spread after it runs zero times; a real test of the control flow needs a file. A value from the file is used for every element of a spread and in every round of a loop. With a file, the author gives one value per step ID:
-
-```json
-{ "review": { "findings": [ { "file": "a.ts", "severity": "high", "text": "x" } ] } }
-```
-
-Every round and every spread element gets the same value, so a loop with a stub that keeps `until` false runs `max` rounds. Two stub runs, one with an empty and one with a non-empty value, cover both branches. A stub run uses the same limits and writes a journal marked `stub`.
-
-### Named workflows
-
-`taube workflow run NAME` runs `.taube/workflows/NAME.json` of the project root that Taube records for the call, the same root it uses for aliases. `plugin:NAME` runs a workflow that an installed Taube plugin ships. A bare name never resolves to a plugin, so a project file cannot silently replace the workflow that a plugin's skill names. A name is an identifier; an argument with `/` or `.json` is a file.
-
-A project skill can then be one sentence: start workflow `review-fix` for the issue. The workflow skills of issue #137 can ship as a short skill plus a workflow file.
+For validation output (including warnings and dispatchBound), input coercion, NAME resolution, eval and path-specific stubs, see the [workflow reference](../../workflow.md#validate-and-run).
 
 ### Continuing a run
 
-`workflow continue RUN` continues a failed or interrupted run from its event log:
+`workflow continue RUN` continues a failed run from its event log:
 
 - A finished step keeps its value, and so does a finished spread element.
 - A dispatch that failed before the prompt was delivered runs again.
@@ -484,11 +466,11 @@ This is also how the calling agent retries after a spread failed: it reads the e
 
 ### Caller-mode permissions
 
-The user's decision is that the calling agent answers permission requests. A foreground run cannot offer this: the caller is blocked in `workflow run`, and Taube fails a request that nobody answers within 60 s. Phase 1 therefore rejects `--permission-mode caller` with a message that names `--accept-edits`. Phase 2 adds it together with `--detach`: the caller starts the run in the background, polls `workflow permissions RUN --wait`, answers with the existing `taube sessions permission`, and collects the result with `workflow wait RUN`.
+Caller mode requires detach. The original caller answers under the run dispatcher. Wait selects the current epoch. See [Collect results](../../workflow.md#collect-results).
 
 ### Visibility
 
-A run is a dispatcher, and its steps are its sessions. `taube sessions --dispatcher wf-RUNID`, `sessions watch` and Taube Monitor show them without a format change. Each session record gets one added field, `workflow: { runId, path }`, so a view can group and label steps. The field is additive; the session watch and turn streams stay compatible.
+The dispatcher is the run ID. Engine-issued sessions carry `workflow: { runId, step }` for the executing step. Manual follow-ups copy the source binding. Older session records can omit it. Workflow watch uses its own `workflowStreamVersion=1`; the session contract stays at version 1.
 
 ## Changes that Taube needs first
 
@@ -512,7 +494,7 @@ Most guards are stated where they apply: no host access from expressions, engine
 |---|---|
 | An agent step starts workflows or dispatches of its own | Not prevented. An agent with a shell can call Taube, with a fresh budget. The engine exports the run ID and a depth to its children, and `workflow run` refuses to start at depth 2. This stops accidents, not an agent that unsets the variable. The bound in goal 3 is on the engine's own dispatches. |
 | A prompt injection in one step's output steers a later step | Not solved by the engine. A value from one agent is text in the next prompt, as in any hand-written chain. Typed outputs narrow what flows on, `readOnly` limits what a misled step can do, and the reference tells authors to pass fields, not whole replies. |
-| A project file replaces a plugin's workflow | A bare name resolves in the project only; plugin workflows need `plugin:NAME`. |
+| A project file replaces a plugin's workflow | A bare name resolves only in the invocation project. Plugin-qualified names are rejected. |
 | Another local user reads prompts and replies | Journal directory 0700, files 0600. |
 
 ## Teaching agents the format
