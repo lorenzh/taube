@@ -6,7 +6,7 @@ These rules keep modules small, keep logic apart from input and output, and make
 
 ## Folders
 
-Files that run on their own or form the public API stay directly in `src/`: `cli.ts`, `contract.ts`, `test-acp.ts` and `taube-test-acp.ts`. Every new module goes into one of these folders:
+Files that run on their own or form the public API stay directly in `src/`: the build entries `cli.ts`, `contract.ts`, `test-acp.ts`, `taube-test-acp.ts`, `workflow-worker.ts` and `workflow-evaluator.ts`. Every new module goes into one of these folders:
 
 | Folder | Owns | May import from |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ Files that run on their own or form the public API stay directly in `src/`: `cli
 | `workflow/` | Workflow validation and the workflow engine. | `shared/`, `config/`, `targets/`, `sessions/`, `dispatch/` |
 | `commands/` | Command modules: parse arguments, call the folders above, print the result. | every folder |
 
-- A module may always import from its own folder, `contract.ts` and the files still directly in `src/`, but not from `cli.ts`, `test-acp.ts` or `taube-test-acp.ts`. *Biome: `noRestrictedImports`, one override per folder.*
+- A module may always import from its own folder, `contract.ts` and the files still directly in `src/`, but not from the build entries other than `contract.ts`. *Biome: `noRestrictedImports`, one override per folder.*
 - A new module goes into a folder, not directly into `src/`. Its test is `test/<folder>/<name>.test.ts`. *Review.*
 - A new folder needs a row here, an override in `biome.json` and a section in the [architecture overview](architecture.md). *Review.*
 

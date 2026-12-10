@@ -100,7 +100,9 @@
                       "!../*.ts",
                       "../cli.ts",
                       "../test-acp.ts",
-                      "../taube-test-acp.ts"
+                      "../taube-test-acp.ts",
+                      "../workflow-worker.ts",
+                      "../workflow-evaluator.ts"
                     ],
                     "message": "src/shared/ imports only from no other folder, its own folder and the files directly in src/ (docs/development/code-structure.md)."
                   }
@@ -127,7 +129,9 @@
                       "!../*.ts",
                       "../cli.ts",
                       "../test-acp.ts",
-                      "../taube-test-acp.ts"
+                      "../taube-test-acp.ts",
+                      "../workflow-worker.ts",
+                      "../workflow-evaluator.ts"
                     ],
                     "message": "src/config/ imports only from src/shared/, its own folder and the files directly in src/ (docs/development/code-structure.md)."
                   }
@@ -155,7 +159,9 @@
                       "!../*.ts",
                       "../cli.ts",
                       "../test-acp.ts",
-                      "../taube-test-acp.ts"
+                      "../taube-test-acp.ts",
+                      "../workflow-worker.ts",
+                      "../workflow-evaluator.ts"
                     ],
                     "message": "src/targets/ imports only from src/shared/, src/config/, its own folder and the files directly in src/ (docs/development/code-structure.md)."
                   }
@@ -183,7 +189,9 @@
                       "!../*.ts",
                       "../cli.ts",
                       "../test-acp.ts",
-                      "../taube-test-acp.ts"
+                      "../taube-test-acp.ts",
+                      "../workflow-worker.ts",
+                      "../workflow-evaluator.ts"
                     ],
                     "message": "src/worktrees/ imports only from src/shared/, src/config/, its own folder and the files directly in src/ (docs/development/code-structure.md)."
                   }
@@ -213,7 +221,9 @@
                       "!../*.ts",
                       "../cli.ts",
                       "../test-acp.ts",
-                      "../taube-test-acp.ts"
+                      "../taube-test-acp.ts",
+                      "../workflow-worker.ts",
+                      "../workflow-evaluator.ts"
                     ],
                     "message": "src/sessions/ imports only from src/shared/, src/config/, src/targets/, src/worktrees/, its own folder and the files directly in src/ (docs/development/code-structure.md)."
                   }
@@ -244,7 +254,9 @@
                       "!../*.ts",
                       "../cli.ts",
                       "../test-acp.ts",
-                      "../taube-test-acp.ts"
+                      "../taube-test-acp.ts",
+                      "../workflow-worker.ts",
+                      "../workflow-evaluator.ts"
                     ],
                     "message": "src/dispatch/ imports only from src/shared/, src/config/, src/targets/, src/worktrees/, src/sessions/, its own folder and the files directly in src/ (docs/development/code-structure.md)."
                   }
@@ -276,7 +288,9 @@
                       "!../*.ts",
                       "../cli.ts",
                       "../test-acp.ts",
-                      "../taube-test-acp.ts"
+                      "../taube-test-acp.ts",
+                      "../workflow-worker.ts",
+                      "../workflow-evaluator.ts"
                     ],
                     "message": "src/remote/ imports only from src/shared/, src/config/, src/targets/, src/worktrees/, src/sessions/, src/dispatch/, its own folder and the files directly in src/ (docs/development/code-structure.md)."
                   }
@@ -307,7 +321,9 @@
                       "!../*.ts",
                       "../cli.ts",
                       "../test-acp.ts",
-                      "../taube-test-acp.ts"
+                      "../taube-test-acp.ts",
+                      "../workflow-worker.ts",
+                      "../workflow-evaluator.ts"
                     ],
                     "message": "src/workflow/ imports only from src/shared/, src/config/, src/targets/, src/sessions/, src/dispatch/, its own folder and the files directly in src/ (docs/development/code-structure.md)."
                   }
@@ -341,7 +357,9 @@
                       "!../*.ts",
                       "../cli.ts",
                       "../test-acp.ts",
-                      "../taube-test-acp.ts"
+                      "../taube-test-acp.ts",
+                      "../workflow-worker.ts",
+                      "../workflow-evaluator.ts"
                     ],
                     "message": "src/commands/ imports only from src/shared/, src/config/, src/targets/, src/worktrees/, src/sessions/, src/dispatch/, src/remote/, src/workflow/, its own folder and the files directly in src/ (docs/development/code-structure.md)."
                   }
@@ -389,6 +407,10 @@
         "src/sessions.ts",
         "src/ssh.ts",
         "src/test-acp.ts",
+        "src/workflow-dispatch.ts",
+        "src/workflow-replay.ts",
+        "src/workflow-run.ts",
+        "src/workflow-stubs.ts",
         "src/workflow-validate.ts",
         "src/worktree-prune.ts",
         "src/worktree.ts"
@@ -424,7 +446,11 @@
         "src/sessions-prune.ts",
         "src/sessions.ts",
         "src/targets.ts",
-        "src/turn-history.ts"
+        "src/turn-history.ts",
+        "src/workflow-replay.ts",
+        "src/workflow-run.ts",
+        "src/workflow-validate.ts",
+        "src/worktree.ts"
       ],
       "linter": {
         "rules": {
@@ -446,6 +472,7 @@
         "src/remote-cli.ts",
         "src/session-channel.ts",
         "src/session-cli.ts",
+        "src/workflow-public-event.ts",
         "src/worktree.ts"
       ],
       "linter": {
@@ -461,7 +488,11 @@
         "src/caller-permissions.ts",
         "src/installed-target.ts",
         "src/session-cli.ts",
-        "src/turn-journal.ts"
+        "src/turn-journal.ts",
+        "src/workflow-replay.ts",
+        "src/workflow-run.ts",
+        "src/workflow-schema.ts",
+        "src/workflow-stubs.ts"
       ],
       "linter": {
         "rules": {
@@ -479,7 +510,10 @@
         "src/result-file.ts",
         "src/sessions-prune.ts",
         "src/sessions.ts",
-        "src/ssh.ts"
+        "src/ssh.ts",
+        "src/workflow-detach.ts",
+        "src/workflow-prune.ts",
+        "src/workflow-store.ts"
       ],
       "linter": {
         "rules": {
@@ -500,9 +534,13 @@
         "src/path-adapter.ts",
         "src/registry-overlay.ts",
         "src/registry.ts",
+        "src/session-cli.ts",
+        "src/sessions-prune.ts",
         "src/sessions.ts",
         "src/targets.ts",
-        "src/turn-history.ts"
+        "src/turn-history.ts",
+        "src/workflow-commands.ts",
+        "src/workflow-prune.ts"
       ],
       "linter": {
         "rules": {
@@ -526,7 +564,9 @@
         "!src/detach.ts",
         "!src/direct-acp.ts",
         "!src/remote-results.ts",
-        "!src/ssh.ts"
+        "!src/ssh.ts",
+        "!src/workflow-detach.ts",
+        "!src/workflow-watch.ts"
       ]
     },
     {
@@ -545,7 +585,8 @@
         "!src/sessions-prune.ts",
         "!src/sessions.ts",
         "!src/taube-test-acp.ts",
-        "!src/workflow-cli.ts"
+        "!src/workflow-cli.ts",
+        "!src/workflow-run.ts"
       ]
     }
   ]

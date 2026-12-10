@@ -62,7 +62,7 @@ import {
 } from "./sessions.ts";
 import type { Target } from "./targets.ts";
 
-function findDispatcherProject(cwd: string): Promise<string> {
+export function findDispatcherProject(cwd: string): Promise<string> {
   const env = taubeChildEnv();
   // Discover the repository from the invocation directory.
   delete env.GIT_DIR;
@@ -176,7 +176,7 @@ type DispatcherFlags = {
   all?: boolean;
 };
 
-function sessionScope(values: DispatcherFlags, caller?: ResolvedCaller) {
+export function sessionScope(values: DispatcherFlags, caller?: ResolvedCaller) {
   if (
     [values.mine, values.all, values.dispatcher !== undefined].filter(Boolean)
       .length > 1
@@ -396,6 +396,7 @@ async function runResumedSession(
       acceptEdits: acceptEdits ?? source.acceptEdits,
       mode: source.sessionMode?.requested ?? undefined,
       dispatchDefaults,
+      workflow: source.workflow,
       group: source.group,
       cwd: source.cwd,
       dispatcher,
@@ -1361,7 +1362,7 @@ async function controlSession(
   return 0;
 }
 
-async function stopRecord(session: SessionRecord, force: boolean) {
+export async function stopRecord(session: SessionRecord, force: boolean) {
   try {
     await stopSession(session.id);
   } catch (error) {
@@ -1651,6 +1652,7 @@ async function prune(args: string[], help: string) {
     options: {
       ...scopeOptions,
       "older-than": { type: "string" },
+      "max-bytes": { type: "string" },
       "remove-worktree": { type: "string" },
       "discard-commits": { type: "boolean" },
       apply: { type: "boolean" },
@@ -1661,7 +1663,12 @@ async function prune(args: string[], help: string) {
     console.log(help);
     return 0;
   }
-  for (const name of ["older-than", "dispatcher", "remove-worktree"]) {
+  for (const name of [
+    "older-than",
+    "max-bytes",
+    "dispatcher",
+    "remove-worktree",
+  ]) {
     if (tokens.filter((t) => t.kind === "option" && t.name === name).length > 1)
       throw new Error(`Use --${name} only once.`);
   }
@@ -1669,6 +1676,7 @@ async function prune(args: string[], help: string) {
   const result = await pruneSessions({
     dispatcher: sessionScope(values),
     olderThan: values["older-than"],
+    maxBytes: values["max-bytes"],
     removeWorktree: values["remove-worktree"],
     discardCommits: values["discard-commits"],
     apply: !!values.apply,

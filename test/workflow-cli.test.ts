@@ -80,7 +80,7 @@ test("validates file and stdin and prints one report for input, file and usage f
   for (const args of [
     [],
     ["--bad"],
-    ["missing"],
+    ["missing.json"],
     ["flow.json", "--input", "n=no"],
   ]) {
     const rejected = await invoke(args);
@@ -137,7 +137,7 @@ test("validates a registered mapped launcher, ordered loop steps, and the uncapp
   );
   const marker = "$" + "{";
   const { result, code } = await invoke(
-    ["-"],
+    ["-", "--accept-edits"],
     graph(
       {
         a: { agent: "claude", readOnly: true, prompt: "one" },
@@ -169,4 +169,29 @@ test("validates a registered mapped launcher, ordered loop steps, and the uncapp
     schema: true,
     readOnly: true,
   });
+});
+
+test("validate applies the invocation's write policy without creating a checkout", async () => {
+  await writeFile(
+    join(home, ".acpxrc.json"),
+    JSON.stringify({ agents: { local: { argv: [node] } } }),
+  );
+  const fan = { agent: "local", prompt: "x", spread: "[1]" };
+  for (const flags of [["--accept-edits"], ["--permission-mode", "caller"]]) {
+    const rejected = await invoke(["-", ...flags], graph({ fan }));
+    expect(rejected.result.problems[0].message).toContain('true or "shared"');
+    expect(
+      (
+        await invoke(
+          ["-", ...flags],
+          graph({ fan: { ...fan, worktree: "shared" } }),
+        )
+      ).code,
+    ).toBe(0);
+  }
+  const isolated = graph({ fan: { ...fan, worktree: true } });
+  expect((await invoke(["-"], isolated)).result.problems[0].message).toContain(
+    "--worktree",
+  );
+  expect((await invoke(["-", "--worktree"], isolated)).code).toBe(0);
 });

@@ -1,0 +1,503 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import {
+  contractVersion,
+  type WorkflowStreamLine,
+  workflowStreamVersion,
+} from "../src/contract.ts";
+import { workflowRead } from "../src/workflow-commands.ts";
+import {
+  createRun,
+  replay,
+  runDirectory,
+  type WorkflowJournal,
+} from "../src/workflow-journal.ts";
+import { projection } from "../src/workflow-result.ts";
+import { runWorkflow } from "../src/workflow-run.ts";
+import { validateWorkflow } from "../src/workflow-validate.ts";
+import { watchDetail, watchList } from "../src/workflow-watch.ts";
+
+let home: string, old: string | undefined, id: string;
+const launch = {
+  workflow: {
+    steps: {
+      outer: { workflow: "{}" },
+      pending: { transform: "$outer", when: "true" },
+    },
+  },
+  inputs: { sample: "RAW_INPUT" },
+  cwd: ".",
+  settings: { stub: true },
+  limits: {},
+  ownerDispatcher: "shared",
+  caller: {
+    host: "fixture",
+    conversationId: "one",
+    source: "provided" as const,
+  },
+};
+const end = {
+  status: "completed",
+  totals: { dispatches: 1, retries: 0, schemaRetries: 0, ms: 42 },
+};
+beforeEach(async () => {
+  old = process.env.LOSOFT_TAUBE_HOME;
+  home = await mkdtemp(join(tmpdir(), "wf-watch-"));
+  process.env.LOSOFT_TAUBE_HOME = home;
+  id = `wf-${randomUUID()}`;
+});
+afterEach(async () => {
+  if (old === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+  else process.env.LOSOFT_TAUBE_HOME = old;
+  await rm(home, { recursive: true, force: true });
+});
+function records(w: WorkflowJournal) {
+  w.append("step_started", "outer", {});
+  w.append("dispatch_started", "outer", {
+    requestId: "d0001",
+    target: "fixture",
+    readOnly: true,
+    prompt: "RAW_PROMPT",
+    schemaType: "object",
+    nested: { secret: "RAW_EXTRA" },
+  });
+  w.append("dispatch_finished", "outer", {
+    status: "failed",
+    failure: { code: "adapter_exited", details: "RAW_DETAIL" },
+    error: "RAW_DIAG",
+    reply: "RAW_REPLY",
+    promptDelivered: false,
+  });
+  w.append("state_changed", "outer", { last: { text: "RAW_STATE" } });
+  w.append("spread_element_started", "outer[0]", {
+    index: 0,
+    item: { secret: "RAW_ITEM" },
+  });
+  w.append("structure_checked", "outer", {
+    steps: { child: { prompt: "RAW_PROMPT", agent: "fixture" } },
+  });
+  w.append("step_finished", "outer", {
+    status: "completed",
+    value: { nested: "RAW_VALUE" },
+  });
+  w.append("run_output", null, { output: "RAW_OUTPUT" });
+  w.append("future_event", null, { unknown: "RAW_UNKNOWN" });
+}
+async function collect(stream: AsyncGenerator<WorkflowStreamLine>) {
+  const lines = [];
+  for await (const line of stream) lines.push(line);
+  return lines;
+}
+test("a reconnect builds a fresh checked tree and journal watermark; public replay and live events use the same allowlists", async () => {
+  await createRun(id, launch, async (w) => {
+    const live = watchDetail(id, "shared", false, 1);
+    const initial = (await live.next()).value;
+    expect(initial).toMatchObject({
+      type: "tree",
+      throughSeq: 1,
+      nodes: [{ status: "pending" }, { reads: ["outer"] }],
+    });
+    records(w);
+    const watermark = w.append("run_finished", null, end).seq;
+    const liveLines = await collect(live);
+    const [tree, ...replayed] = await collect(watchDetail(id, "shared"));
+    expect(tree).toMatchObject({ type: "tree", throughSeq: watermark });
+    if (tree?.type !== "tree") throw Error("missing tree");
+    expect(tree.nodes[0].children).toContainEqual(
+      expect.objectContaining({
+        path: "outer/child",
+        status: "pending",
+        parent: "outer",
+      }),
+    );
+    expect(replayed).toEqual(liveLines);
+    expect(replayed.at(-1)).toEqual({
+      version: 1,
+      type: "end",
+      runId: id,
+      status: "completed",
+    });
+    expect(replayed).toContainEqual(
+      expect.objectContaining({
+        type: "event",
+        event: expect.objectContaining({
+          type: "run_started",
+          data: { inputs: [{ name: "sample", type: "string" }] },
+        }),
+      }),
+    );
+    expect(replayed).toContainEqual(
+      expect.objectContaining({
+        type: "event",
+        event: expect.objectContaining({
+          type: "dispatch_finished",
+          data: expect.objectContaining({
+            failure: "adapter_exited",
+            promptDelivered: false,
+            reply: { type: "string", bytes: 11 },
+          }),
+        }),
+      }),
+    );
+    for (const batch of [liveLines, replayed, [tree]])
+      expect(JSON.stringify(batch)).not.toContain("RAW_");
+    expect(JSON.stringify(replayed)).not.toContain("future_event");
+    return true;
+  });
+});
+test("list tracks updates and directory removal, scoped by launching dispatcher", async () => {
+  const stream = watchList("shared", false, 1);
+  expect((await stream.next()).value).toEqual({
+    type: "snapshot",
+    version: 1,
+    runs: [],
+  });
+  await createRun(id, launch, async (w) => {
+    return w.append("run_finished", null, end);
+  });
+  const row = (await stream.next()).value;
+  expect(row).toMatchObject({
+    type: "run",
+    run: {
+      runId: id,
+      ownerDispatcher: "shared",
+      dispatcher: id,
+      caller: launch.caller,
+      worktree: null,
+      current: null,
+      stub: true,
+      totals: end.totals,
+    },
+  });
+  const [snapshot] = await collect(watchList("shared", true));
+  const [status] = (await workflowRead("status", [
+    "--dispatcher",
+    "shared",
+  ])) as { runId: string; status: string; totals: unknown }[];
+  expect(snapshot).toMatchObject({
+    type: "snapshot",
+    runs: [
+      { runId: status.runId, status: status.status, totals: status.totals },
+    ],
+  });
+  await rm(runDirectory(id), { recursive: true });
+  expect((await stream.next()).value).toEqual({
+    type: "removed",
+    runId: id,
+    version: 1,
+  });
+  await stream.return(undefined);
+});
+
+test("checked spread elements belong to their concrete workflow invocation", async () => {
+  const dynamic = { workflow: "{}" };
+  const workflow = {
+    steps: {
+      make: dynamic,
+      loop: {
+        repeat: { max: 2 },
+        steps: { generate: dynamic, sibling: dynamic },
+      },
+    },
+  };
+  const invocations = [
+    "make",
+    "loop#1.generate",
+    "loop#1.sibling",
+    "loop#2.generate",
+  ];
+  await createRun(id, { ...launch, workflow }, async (writer) => {
+    for (const [index, path] of invocations.entries()) {
+      writer.append("structure_checked", path, {
+        steps: {
+          fan: {
+            agent: "fixture",
+            prompt: "x",
+            spread: "[1,2,3,4]",
+            minOk: index + 1,
+          },
+        },
+      });
+      const element = `${path}/fan[${index}]`;
+      writer.append("step_started", element, {});
+      writer.append("step_finished", element, {
+        status: "completed",
+        value: index,
+      });
+    }
+    return writer.append("run_finished", null, end);
+  });
+  const [tree] = await collect(watchDetail(id, "shared"));
+  if (tree?.type !== "tree") throw Error("missing tree");
+  const [control, loop] = tree.nodes;
+  for (const [index, path] of invocations.entries()) {
+    const invocation =
+      path === "make"
+        ? control
+        : loop.children.find((node) => node.path === path);
+    const fan = `${path}/fan`;
+    expect(invocation?.children).toMatchObject([
+      {
+        path: fan,
+        parent: path,
+        kind: "spread",
+        minOk: index + 1,
+        children: [
+          {
+            path: `${fan}[${index}]`,
+            parent: fan,
+            staticPath: fan,
+            kind: "agent",
+            status: "completed",
+            minOk: index + 1,
+          },
+        ],
+      },
+    ]);
+  }
+  for (const path of ["loop.generate", "loop.sibling"]) {
+    expect(loop.children.find((node) => node.path === path)).toMatchObject({
+      status: "pending",
+      children: [],
+    });
+  }
+});
+test("CLI selects the launching dispatcher across callers, refuses mixed flags and excludes other dispatchers from detail", async () => {
+  for (const [ownerDispatcher, conversationId] of [
+    ["shared", "one"],
+    ["shared", "two"],
+    ["second", "one"],
+  ]) {
+    await createRun(
+      `wf-${randomUUID()}`,
+      {
+        ...launch,
+        ownerDispatcher,
+        caller: { ...launch.caller, conversationId },
+      },
+      async (w) => {
+        return w.append("run_finished", null, end);
+      },
+    );
+  }
+  const cli = (...args: string[]) =>
+    Bun.spawnSync(
+      [
+        process.execPath,
+        resolve(import.meta.dir, "../src/cli.ts"),
+        "workflow",
+        "watch",
+        "--once",
+        ...args,
+      ],
+      { env: { ...process.env, TAUBE_DISPATCHER: "shared" } },
+    );
+  const selected = JSON.parse(cli("--mine").stdout.toString());
+  expect(selected.runs).toHaveLength(2);
+  expect(JSON.parse(cli().stdout.toString())).toEqual(selected);
+  expect(JSON.parse(cli("--all").stdout.toString()).runs).toHaveLength(3);
+  expect(cli("--mine", "--all").exitCode).not.toBe(0);
+  expect(
+    cli("--dispatcher", "second", "--id", selected.runs[0].runId).exitCode,
+  ).not.toBe(0);
+});
+test.each(["maxItems", "maxDispatches"])(
+  "live run reports loop and spread progress and a bounded %s diagnostic",
+  async (limit) => {
+    await createRun(id, launch, async (w) => {
+      const stream = watchList("shared", false, 1);
+      await stream.next();
+      w.append("step_started", "loop", {});
+      w.append("round_started", "loop", { round: 2, max: 3 });
+      w.append("step_started", "loop#2.fan", {});
+      w.append("spread_started", "loop#2.fan", { total: 4 });
+      w.append("spread_element_finished", "loop#2.fan[0]", {
+        done: 1,
+        index: 0,
+      });
+      expect((await stream.next()).value).toMatchObject({
+        type: "run",
+        run: {
+          current: {
+            path: "loop#2.fan",
+            round: { n: 2, max: 3 },
+            spread: { done: 1, total: 4 },
+          },
+        },
+      });
+      w.append("limit_reached", null, {
+        limit,
+        path: "loop#2.fan",
+      });
+      w.append("run_finished", null, {
+        ...end,
+        status: "failed",
+        error: "RAW_DIAG",
+      });
+      const terminal = (await stream.next()).value;
+      expect(terminal).toMatchObject({
+        type: "run",
+        run: {
+          current: null,
+          limit,
+          error: {
+            path: "loop#2.fan",
+            code: "limit_reached",
+            message: "Workflow limit reached.",
+          },
+        },
+      });
+      expect(JSON.stringify(terminal)).not.toContain("RAW_DIAG");
+      await stream.return(undefined);
+      return true;
+    });
+  },
+);
+test("dead owner ends detail as interrupted; incompatible journal major versions fail", async () => {
+  await createRun(id, launch, async () => true);
+  const path = join(runDirectory(id), "run.json");
+  const m = JSON.parse(await readFile(path, "utf8"));
+  m.owner.pid = 2147483647;
+  await writeFile(path, JSON.stringify(m));
+  if (process.platform === "linux")
+    expect((await collect(watchDetail(id, null, true))).at(-1)).toMatchObject({
+      type: "end",
+      status: "interrupted",
+    });
+  expect(contractVersion).toBe(1);
+  expect(workflowStreamVersion).toBe(1);
+  await appendFile(
+    join(runDirectory(id), "events.jsonl"),
+    `${JSON.stringify({ v: 2, runId: id, epoch: 1, seq: 2, at: new Date().toISOString(), path: null, type: "step_started", data: {} })}\n`,
+  );
+  await expect(collect(watchDetail(id, null, true))).rejects.toThrow("journal");
+});
+
+test("watch expands a running generated spread and reconnects before the next child starts", async () => {
+  const inner = {
+    steps: {
+      fan: {
+        agent: "fixture",
+        prompt: "RAW_PROMPT",
+        spread: "[1]",
+        worktree: "shared",
+      },
+      later: { transform: "$fan.ok[0].value" },
+    },
+  };
+  const workflow = {
+    version: 1,
+    steps: {
+      declared: { agent: "fixture", when: "false", prompt: "unused" },
+      loop: {
+        repeat: {
+          max: 1,
+          state: { init: '{"text":"RAW_STATE"}', next: "$state" },
+        },
+        steps: { make: { workflow: JSON.stringify(inner), readOnly: false } },
+      },
+    },
+  };
+  await writeFile(
+    join(home, ".acpxrc.json"),
+    JSON.stringify({ agents: { fixture: { argv: [process.execPath] } } }),
+  );
+  const program = await validateWorkflow(JSON.stringify(workflow), home);
+  expect(program.result.problems).toEqual([]);
+  await createRun(
+    id,
+    { ...launch, workflow, cwd: home, settings: { stub: false } },
+    async (journal) => {
+      const stream = watchDetail(id, "shared", false, 1);
+      const initial = (await stream.next()).value;
+      if (initial?.type !== "tree") throw Error("missing initial tree");
+      const held = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const run = runWorkflow(program, {
+        cwd: home,
+        edits: true,
+        runId: id,
+        event: (type, path, data) => journal.append(type, path, data),
+        dispatch: async (t) => {
+          held.resolve();
+          await release.promise;
+          return { sessionId: t.requestId, native: "peer", reply: "RAW_REPLY" };
+        },
+      });
+      try {
+        await Promise.race([
+          held.promise,
+          run.then((out) => {
+            throw Error(`Child never started: ${out.error}`);
+          }),
+        ]);
+        const observed: WorkflowStreamLine[] = [];
+        for (;;) {
+          const { value: line, done } = await stream.next();
+          if (done) throw Error("Detail ended before child dispatch.");
+          observed.push(line);
+          if (line.type === "event" && line.event.type === "dispatch_started")
+            break;
+        }
+        const reconnect = await collect(watchDetail(id, "shared", true));
+        const [tree, ...prefix] = reconnect;
+        if (tree?.type !== "tree") throw Error("missing reconnect tree");
+        const parent = tree.nodes
+          .find((n) => n.path === "loop")
+          ?.children.find((n) => n.path === "loop#1.make");
+        expect(parent?.children).toMatchObject([
+          {
+            path: "loop#1.make/fan",
+            status: "running",
+            children: [{ path: "loop#1.make/fan[0]", status: "running" }],
+          },
+          { path: "loop#1.make/later", status: "pending" },
+        ]);
+        expect(
+          prefix.every(
+            (line) =>
+              line.type === "event" && line.event.seq <= tree.throughSeq,
+          ),
+        ).toBe(true);
+        release.resolve();
+        const outcome = await run;
+        expect(outcome.error).toBeNull();
+        journal.append("run_finished", null, end);
+        const live = [...observed, ...(await collect(stream))];
+        const { steps } = projection(replay(id).events);
+        expect(
+          steps.find((step) => step.path === "loop")?.children?.[0]
+            .children?.[0].children?.[0].path,
+        ).toBe("loop#1.make/fan[0]");
+        const events = live.flatMap((line) =>
+          line.type === "event" ? [line.event] : [],
+        );
+        const checked = events.filter((e) => e.type === "structure_checked");
+        expect(checked).toHaveLength(1);
+        expect(checked[0]).toMatchObject({
+          path: "loop#1.make",
+          data: { nodes: [{ status: "pending" }, { status: "pending" }] },
+        });
+        expect(checked[0].seq).toBeGreaterThan(initial.throughSeq);
+        expect(checked[0].seq).toBeLessThan(
+          events.find(
+            (e) => e.type === "step_started" && e.path === "loop#1.make/fan",
+          )?.seq ?? 0,
+        );
+        expect(events.find((e) => e.type === "state_changed")).toMatchObject({
+          data: { round: 1, state: { type: "object", bytes: 20 } },
+        });
+        expect(live.at(-1)).toMatchObject({ type: "end", status: "completed" });
+        expect(JSON.stringify([...live, ...reconnect])).not.toContain("RAW_");
+      } finally {
+        release.resolve();
+        await run;
+        await stream.return(undefined);
+      }
+      return true;
+    },
+  );
+});

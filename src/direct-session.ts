@@ -19,6 +19,7 @@ import type { DispatchProvenance } from "./sessions.ts";
 import type { Target } from "./targets.ts";
 
 export type DirectOptions = DispatchProvenance & {
+  workflow?: SessionRecord["workflow"];
   installedOnly?: boolean;
   group?: SessionRecord["group"];
   memberId?: string;

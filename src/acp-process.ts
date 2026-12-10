@@ -47,8 +47,7 @@ export function spawnAdapter(adapter: Adapter, cwd: string, env = adapter.env) {
 
 // A background shell can create a new session and be reparented before the
 // adapter exits. Its inherited run marker still identifies it in procfs.
-function signalRunProcesses(runId: string, signal: NodeJS.Signals) {
-  const marker = `TAUBE_PROCESS_OWNER=${runId}`;
+export function signalMarkedProcesses(marker: string, signal: NodeJS.Signals) {
   let signalled = false;
   let entries: string[];
   try {
@@ -116,10 +115,10 @@ export async function stopAdapter(
   if (
     process.platform === "linux" &&
     runId &&
-    signalRunProcesses(runId, "SIGTERM")
+    signalMarkedProcesses(`TAUBE_PROCESS_OWNER=${runId}`, "SIGTERM")
   ) {
     await delay(shutdownGrace);
-    signalRunProcesses(runId, "SIGKILL");
+    signalMarkedProcesses(`TAUBE_PROCESS_OWNER=${runId}`, "SIGKILL");
   }
 }
 

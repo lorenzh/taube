@@ -16,7 +16,7 @@ export function defaultLimits() {
 }
 
 type Schema = {
-  type?: string;
+  type?: string | string[];
   properties?: Record<string, Schema>;
   required?: string[];
   additionalProperties?: Schema | boolean;
@@ -27,13 +27,17 @@ type Schema = {
   enum?: unknown[];
   minimum?: number;
   maximum?: number;
+  maxItems?: number;
+  maxLength?: number;
   minItems?: number;
   minLength?: number;
   minProperties?: number;
   uniqueItems?: boolean;
 };
 const definitions: Record<string, Schema> = format.$defs;
-function matchesType(value: unknown, type: string) {
+function matchesType(value: unknown, type: string | string[]): boolean {
+  if (Array.isArray(type)) return type.some((t) => matchesType(value, t));
+  if (type === "null") return value === null;
   if (type === "object") return object(value);
   if (type === "array") return Array.isArray(value);
   if (type === "integer") return Number.isInteger(value);
@@ -84,7 +88,9 @@ function arrayProblems(
   report: Report,
 ) {
   if (value.length < (schema.minItems ?? 0))
-    report(path, "length", "Supply a non-empty array.");
+    report(path, "length", `Supply at least ${schema.minItems} items.`);
+  if (value.length > (schema.maxItems ?? Infinity))
+    report(path, "length", `Use at most ${schema.maxItems} items.`);
   if (schema.uniqueItems && new Set(value.map(canonical)).size !== value.length)
     report(path, "unique", "Remove repeated values.");
   if (schema.items)
@@ -112,12 +118,6 @@ function alternative(
         "step-kind",
         "Write exactly one of prompt, transform, repeat or workflow.",
       );
-    if (keys[0] === "workflow")
-      return report(
-        child(path, "workflow"),
-        "phase",
-        "Replace the dynamic workflow with phase-one steps.",
-      );
     return check(definitions[keys[0]], value, path, report);
   }
   const candidates = options.map((s) => {
@@ -134,9 +134,9 @@ function alternative(
   for (const p of best?.issues ?? []) report(p.path, p.rule, p.message);
 }
 function scalarProblems(s: Schema, v: unknown, path: string, report: Report) {
-  if (Object.hasOwn(s, "const") && s.const !== v)
+  if (Object.hasOwn(s, "const") && canonical(s.const) !== canonical(v))
     report(path, "const", `Write ${JSON.stringify(s.const)}.`);
-  if (s.enum && !s.enum.includes(v))
+  if (s.enum && !s.enum.some((item) => canonical(item) === canonical(v)))
     report(path, "enum", `Choose one of ${JSON.stringify(s.enum)}.`);
   if (
     typeof v === "number" &&
@@ -147,8 +147,13 @@ function scalarProblems(s: Schema, v: unknown, path: string, report: Report) {
       "range",
       `Use a value from ${s.minimum} to ${s.maximum ?? "the configured maximum"}.`,
     );
-  if (typeof v === "string" && v.length < (s.minLength ?? 0))
-    report(path, "length", "Supply non-empty text.");
+  if (typeof v === "string") stringLength(s, [...v].length, path, report);
+}
+function stringLength(s: Schema, length: number, path: string, report: Report) {
+  if (length < (s.minLength ?? 0))
+    report(path, "length", `Use at least ${s.minLength} characters.`);
+  if (length > (s.maxLength ?? Infinity))
+    report(path, "length", `Use at most ${s.maxLength} characters.`);
 }
 function check(s: Schema, v: unknown, path: string, report: Report): void {
   if (s.$ref) check(definitions[s.$ref.slice(8)], v, path, report);
@@ -163,4 +168,16 @@ function check(s: Schema, v: unknown, path: string, report: Report): void {
 }
 export function checkFormat(value: unknown, report: Report) {
   check(format, value, "", report);
+}
+
+export function checkSubworkflow(value: unknown, report: Report) {
+  check(definitions.subworkflow, value, "", report);
+}
+
+export function checkWorkflowValue(
+  schema: Fields,
+  value: unknown,
+  report: Report,
+) {
+  check(schema, value, "$", report);
 }

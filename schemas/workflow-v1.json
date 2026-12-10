@@ -228,6 +228,10 @@
         "spread": {
           "$ref": "#/$defs/lines"
         },
+        "maxItems": {
+          "type": "integer",
+          "minimum": 0
+        },
         "minOk": {
           "type": "integer",
           "minimum": 0
@@ -284,6 +288,22 @@
             },
             "until": {
               "$ref": "#/$defs/lines"
+            },
+            "state": {
+              "type": "object",
+              "properties": {
+                "init": {
+                  "$ref": "#/$defs/lines"
+                },
+                "next": {
+                  "$ref": "#/$defs/lines"
+                }
+              },
+              "required": [
+                "init",
+                "next"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
@@ -316,10 +336,46 @@
           },
           {
             "$ref": "#/$defs/repeat"
+          },
+          {
+            "$ref": "#/$defs/workflow"
           }
         ]
       },
       "minProperties": 1
+    },
+    "workflow": {
+      "type": "object",
+      "properties": {
+        "workflow": {
+          "$ref": "#/$defs/lines"
+        },
+        "when": {
+          "$ref": "#/$defs/lines"
+        },
+        "readOnly": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "workflow"
+      ],
+      "additionalProperties": false
+    },
+    "subworkflow": {
+      "type": "object",
+      "properties": {
+        "steps": {
+          "$ref": "#/$defs/steps"
+        },
+        "output": {
+          "$ref": "#/$defs/lines"
+        }
+      },
+      "required": [
+        "steps"
+      ],
+      "additionalProperties": false
     }
   },
   "type": "object",

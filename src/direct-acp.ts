@@ -94,9 +94,12 @@ import {
   createWorktree,
   freshWorktree,
   git,
+  mainRoot,
   ownsWorktree,
   planRemoteWorktree,
   planWorktree,
+  verifyCheckout,
+  withCwdAdmission,
   withWorktreeLock,
 } from "./worktree.ts";
 
@@ -390,6 +393,7 @@ function publishSession(
   adapter: Adapter,
 ) {
   return startSession(target.id, cwd, options.dispatcher ?? null, id, {
+    workflow: options.workflow,
     group: options.group,
     queued: !!limits,
     worktree: tree,
@@ -427,6 +431,26 @@ function resolveEditMode({ target, options }: Dispatch, adapter: Adapter) {
 
 async function prepare(run: Dispatch, placement: Placement) {
   const { options, controller } = run;
+  const opening = process.env.TAUBE_WORKFLOW_CLAIM;
+  delete process.env.TAUBE_WORKFLOW_CLAIM;
+  if (opening && placement.plan) {
+    const claim = JSON.parse(opening);
+    if (
+      claim.runId !== options.dispatcher ||
+      claim.requestId !== options.requestId
+    )
+      throw Error("Workflow opening identity changed.");
+    const { verifyOpening } = await import("./workflow-claims.ts");
+    verifyOpening(claim, placement.plan.tree, placement.cwd);
+  }
+  const expectation = process.env.TAUBE_WORKFLOW_CHECKOUT;
+  delete process.env.TAUBE_WORKFLOW_CHECKOUT;
+  if (
+    expectation &&
+    process.env.TAUBE_WORKFLOW_ATTEMPT_OWNER ===
+      `${options.dispatcher}/${options.requestId}`
+  )
+    await verifyCheckout(placement.cwd, JSON.parse(expectation));
   await lockResume(run, placement);
   const adapter = await dispatchAdapter(run, placement);
   controller.signal.throwIfAborted();
@@ -442,12 +466,36 @@ async function prepare(run: Dispatch, placement: Placement) {
   return { adapter, handle };
 }
 
+async function registerInCheckout(run: Dispatch, placement: Placement) {
+  const { tree, plan } = placement;
+  if (plan)
+    return withCwdAdmission(mainRoot(plan.tree), () =>
+      withWorktreeLock(plan.tree.path, () => prepare(run, placement)),
+    );
+  try {
+    return await withCwdAdmission(
+      placement.cwd,
+      (cwd) => {
+        placement.cwd = cwd;
+        return prepare(run, placement);
+      },
+      tree?.path,
+    );
+  } catch (error) {
+    if (
+      tree &&
+      run.options.resume &&
+      (error as NodeJS.ErrnoException).code === "ENOENT"
+    )
+      throw Error(
+        `Worktree ${tree.path} of session ${run.options.resume.sourceId} no longer exists.`,
+        { cause: error },
+      );
+    throw error;
+  }
+}
 async function register(run: Dispatch, placement: Placement) {
-  const { tree } = placement;
-  const prepared = () =>
-    tree
-      ? withWorktreeLock(tree.path, () => prepare(run, placement))
-      : prepare(run, placement);
+  const prepared = () => registerInCheckout(run, placement);
   return run.target.registryId
     ? await withAdapterStateLock(
         run.target.registryId,
@@ -534,15 +582,16 @@ async function registerDispatch(
     (options.resume?.worktree && freshWorktree(options.resume.worktree));
   const cwd = plan ? plan.cwd : originalCwd;
   if (options.repository && plan) await createWorktree(plan.tree, plan.common);
-  const { adapter, handle } = await register(run, {
+  const placement = {
     id,
     cwd,
     originalCwd: options.repository ? cwd : originalCwd,
     plan: options.repository ? undefined : plan,
     tree,
     limits,
-  });
-  return { adapter, handle, cwd };
+  };
+  const { adapter, handle } = await register(run, placement);
+  return { adapter, handle, cwd: placement.cwd };
 }
 
 async function dispatch(run: Dispatch): Promise<Outcome> {
@@ -780,6 +829,16 @@ export async function runDirectAcp(
   options: DirectOptions,
   onRegistered?: OnRegistered,
 ): Promise<number> {
+  const step = process.env.TAUBE_WORKFLOW_STEP;
+  delete process.env.TAUBE_WORKFLOW_STEP;
+  if (
+    step &&
+    options.dispatcher &&
+    process.env.TAUBE_WORKFLOW_ATTEMPT_OWNER ===
+      `${options.dispatcher}/${options.requestId}`
+  ) {
+    options.workflow = { runId: options.dispatcher, step };
+  }
   const controller = new AbortController();
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   const onSignal = (signal: NodeJS.Signals) => controller.abort(signal);
@@ -877,6 +936,15 @@ function launchAdapter(
   try {
     spawned = spawnAdapter(adapter, cwd, {
       ...adapter.env,
+      ...(process.env.TAUBE_WORKFLOW_DEPTH && {
+        TAUBE_WORKFLOW_DEPTH: process.env.TAUBE_WORKFLOW_DEPTH,
+      }),
+      ...(process.env.TAUBE_WORKFLOW_PROCESS_OWNER && {
+        TAUBE_WORKFLOW_PROCESS_OWNER: process.env.TAUBE_WORKFLOW_PROCESS_OWNER,
+      }),
+      ...(process.env.TAUBE_WORKFLOW_ATTEMPT_OWNER && {
+        TAUBE_WORKFLOW_ATTEMPT_OWNER: process.env.TAUBE_WORKFLOW_ATTEMPT_OWNER,
+      }),
       TAUBE_DISPATCHER: record.id,
       ...(process.platform === "linux" && { TAUBE_PROCESS_OWNER: record.id }),
       TAUBE_INHERITED_CALLER_SIGNALS: adapterCallerBaseline(adapter.env),
@@ -1142,6 +1210,7 @@ async function runAdapter(
   journal: TurnJournal,
   {
     installedOnly,
+    workflow,
     model: requestedModel,
     acceptEdits,
     mode,
@@ -1152,6 +1221,7 @@ async function runAdapter(
   }: Pick<
     DirectOptions,
     | "installedOnly"
+    | "workflow"
     | "acceptEdits"
     | "model"
     | "mode"
@@ -1518,6 +1588,8 @@ async function runAdapter(
       {
         admitted(expiresAt) {
           request.expiresAt = expiresAt;
+          if (workflow && process.connected)
+            process.send?.({ permissionPending: request.requestId });
           pendingSince ??= Date.parse(request.at);
           observe(params.sessionId, request);
         },

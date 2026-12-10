@@ -251,7 +251,7 @@ taube sessions compact --dispatcher review --request-id implementation
 
 Use this when a long conversation needs room for another turn. The running harness must advertise the `compact` command for this session. Taube queues it on the existing session and lets the active turn finish first. A queue receipt confirms acceptance. Read the recorded turn and the next reported `contextWindow` to see the outcome. The local turn history stays available.
 
-## Prune old local sessions
+## Prune local sessions and workflows
 
 ```sh
 taube sessions prune --dispatcher review --older-than 30d
@@ -260,7 +260,11 @@ taube sessions prune --dispatcher review --older-than 30d --apply
 
 The first command previews the finished sessions eligible for removal. The second removes the selected local session records and their recorded conversations. The default scope is the caller’s dispatcher. If Taube cannot identify it, supply `--dispatcher ID` or `--all`. Use `--all` to include other dispatchers. Age is measured from the recorded finish time. Sessions still running or without a reliable finish time are skipped. The working directories shown in Flugbuch are outside the scope of pruning.
 
-Both commands print a JSON summary. `mode` is `preview` or `applied`. `selectedIds` and `selectedCount` identify and count eligible sessions. `deletedCount` counts sessions removed and is zero in preview mode. If any removal fails, Taube lists the affected IDs in `failedIds`, prints the errors on stderr and exits 1.
+For workflow journals, a recommended retention policy is 30 days and 1 GiB. Preview it with `taube sessions prune --older-than 30d --max-bytes 1073741824 --mine`. Age uses the terminal journal event. The byte limit applies to all workflow storage in the selected launching dispatcher scope. Taube selects the oldest eligible terminal runs first. With only `--max-bytes`, Taube considers only workflows. Add `--apply` to remove the selection.
+
+A live or unknown owner, an active dependent, an unresolved worktree claim, local edits or an advanced branch protects the run. Taube verifies Git registration and ownership under the same lock used by dispatches entering the checkout. Active users in any dispatcher protect the tree, including retries in a subdirectory. A retained run keeps the session evidence it needs for continuation.
+
+Both commands print a JSON summary. `selectedRunIds` and `deletedRunIds` list workflow selections and removals when present. `mode` is `preview` or `applied`. `selectedIds` and `selectedCount` identify and count eligible sessions. `deletedCount` counts sessions removed and is zero in preview mode. If any removal fails, Taube lists the affected IDs in `failedIds`, prints the errors on stderr and exits 1.
 
 Preview and apply both save interrupted records when Taube detects a lost owner. When apply deletes a session, it also removes the session’s lease and lock files.
 
@@ -613,10 +617,58 @@ Configure SSH hosts under `hosts` in `config.json`, list them with `taube hosts`
 
 [Installation](installation.md) · [Getting started](getting-started.md) · [Concepts](concepts.md) · [Troubleshooting](troubleshooting.md)
 
-## Workflow validation
+## Workflows
 
-`taube workflow validate (FILE | -) [--input NAME=VALUE ...] [--cwd DIR]` checks a version-1 JSON workflow. Use `-` to read stdin. Relative file paths and launcher overrides use the selected working directory. Supply each input at most once. Validation also checks workflows with missing required inputs.
+`taube workflow validate (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR]` checks a version-1 JSON workflow. A bare identifier such as `audit` reads `.taube/workflows/audit.json` under the invocation’s Git project root, or its invocation directory outside Git. An argument containing `/` or ending in `.json` selects a file path. Relative paths and launcher overrides use `--cwd`. Use `-` to read stdin. Supply each input at most once. Validation also checks workflows with missing required inputs.
 
 The npm package ships `schemas/workflow-v1.json`. Write steps in execution order. Use JSONata variables such as `$inputs.issue` and `$review` to read declared inputs and earlier steps. A prompt accepts text or lines with `${expression}` placeholders. Write `$${` for a literal opening delimiter. Move placeholder comments and regular expressions containing quotes or braces into a transform.
 
 Validation prints one JSON document. Exit 0 indicates success. Exit 2 includes problems with a path, rule and suggested correction. The dispatch bound includes spreads, loop maxima, retries and schema corrections. A warning identifies a bound above the dispatch budget. Validation checks installed launchers offline. Read-only steps require an explicitly mapped launcher. Eligibility must be checked again at dispatch in its effective working directory.
+
+Try a transform with `taube workflow eval EXPRESSION [--values FILE]`. Supply a JSON object of variable bindings, for example `{"score":4}` for `$score + 1`. The command prints the JSON value, including `null`. An empty result, timeout or oversized value produces an error under the same rules as a transform.
+
+Run a validated workflow with `taube workflow run (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--detach] [--permission-mode deny|caller] [--stub [FILE]]`. Use `-` for stdin. Run requires all declared inputs. A stub file maps step IDs to JSON values reused on every element and round. Without a file, stubs use a schema-matching value or fixed text. Stub runs perform zero dispatches.
+
+To override individual replies, supply both maps in a versioned stub file:
+
+```json
+{"$stubVersion":1,"byPath":{"rounds#2.review[0]":{"approved":true}},"byStep":{"review":{"approved":false}}}
+```
+
+Exact paths override step replies, then the schema or text default applies. Rounds count from one and spread elements from zero. Use `/` to enter generated workflows. Taube checks their keys when it validates the generated definitions and reports unresolved keys before success. Only `$stubVersion` selects this format. In a simple stub file, `version`, `byPath` and `byStep` are ordinary step IDs.
+
+Set `maxItems` on a spread to narrow its runtime width and worst-case dispatch cost. Omission uses `limits.maxSpread`. Supply an integer from zero through that run limit. Zero permits only an empty spread and contributes zero dispatch cost. An empty spread still fails a positive `minOk`. Validation rejects a declaration above the run limit. If the actual width exceeds the declared cap, the run fails before starting any element.
+
+Use `--worktree` to keep the run in a separate checkout from the current commit. The result gives its path and branch. With `--accept-edits` or caller permissions, a spread that can write requires `"worktree": true` or `"worktree": "shared"`. Use the same flags for validation. The first choice requires a run checkout and gives each element a branch from one snapshot of that checkout. The second lets elements write concurrently in the same directory. Isolated element results include their path and branch. Taube keeps the branches for the caller.
+
+Run agent steps from a detected caller conversation. Agent steps use local installed launchers and clear configured tool allowances on every turn. By default they require a confirmed safe off mode. With `--accept-edits`, writable steps request the adapter’s edit mode. Codex workspace-write also permits sandboxed shell commands. A `readOnly` step requires safe off even when continuing an editing conversation. An unmapped launcher cannot confirm safe off.
+
+A schema step checks the final JSON value and requests corrections in the same conversation. A spread returns input-ordered `ok` and `errors` lists and requires all elements to succeed unless you set `minOk`. A loop returns `count`, `done`, and the final round’s values in `last`. Inspect the single JSON result for the run ID, status, output and dispatch totals.
+
+Use `repeat.state` with `init` and `next` expressions that return objects. Each round reads the previous `$state`. After the body, `next` replaces it and must retain every initial key. Then `until` reads the new state. Nested loops inherit the nearest state unless they initialize their own. Read the final state from the loop value.
+
+A `workflow` expression returns an object with `steps` and optional `output`. Taube validates it before running any child. Children can read outer values and call outer defines. They share run limits and can use only targets declared in the file. Continuations stay inside the generated workflow. Dynamic workflows nest two levels and default to read-only. Set `readOnly: false` on each enclosing workflow step to pass down edit mode or caller permissions granted at launch.
+
+The dispatch budget counts every admitted attempt, including retries, corrections and follow-ups. A retry requires a terminal dispatch result reporting an undelivered prompt and a transient launch, exit, transport or queue timeout failure. A dispatch timeout fails its spread element. A run-wide limit stops the run and reports the limit name and step path.
+
+SIGINT, SIGTERM and SIGHUP interrupt the workflow. A second interrupt or a ten-second shutdown deadline forces child termination. The CLI prints one result after cleanup and exits with 0 for completion, 1 for failure, 2 for invalid input or 130 for interruption.
+
+Workflow runs retain the workflow, resolved inputs, prompts, replies and values under `workflows/RUN` in the resolved Taube home. Run directories use mode 0700 and files use mode 0600. The run ID starts stderr progress and running workflows print a heartbeat every 30 seconds.
+
+Use `taube workflow run FILE --detach` to receive `{runId,status:"running",journal}` after registration. The workflow continues when the calling process exits. Collect its current epoch’s result with `taube workflow wait RUN`, or interrupt it with `taube workflow stop RUN`.
+
+Add `--permission-mode caller` to a detached run to answer step requests. From the initiating caller and dispatcher, use `taube workflow permissions RUN --wait` to wait up to 15 seconds. Each request includes the step, Taube session ID, permission request ID and offered options. Workflow watch reports `permission_pending`. Read the current requests before answering with `taube sessions permission SESSION REQUEST --dispatcher RUN --option OPTION` or `--cancel`. Requests expire after 60 seconds. Read-only steps retain deny mode.
+
+`taube workflow continue RUN` continues a failed or interrupted run using its saved inputs, completed values, worktrees and remaining budget. A delivered step resumes its verified native conversation to finish the work or correct its reply. The command reports unresolved delivery and permanent failures before starting an epoch. A run whose engine died can continue after Taube verifies the owner identity. Unknown ownership blocks takeover, including on platforms without Linux process identity. Resolve pending permissions as the initiating caller and let surviving children finish, or stop them, before retrying. Taube can finish from recorded values without sending another prompt. Completed runs, including spreads that met `minOk`, are final. A missing result file can be reconstructed for the same terminal epoch.
+
+### Watch workflow runs
+
+`taube workflow watch [--once] [--mine | --dispatcher ID | --all]` emits version-1 NDJSON. The first `snapshot` lists matching runs, newest first. A changed run produces a `run` line and removal of its directory produces `removed`. Use `--once` to exit after the snapshot. The default and `--mine` select the launching dispatcher. Each run also identifies its own dispatcher (the run ID) and its caller.
+
+Add `--id RUN` to receive a `tree` of pending and executed steps with its `throughSeq` watermark. Subsequent `event` lines carry the journal discriminator in `event.type`. Display replayed events through the watermark in the journal. Apply only higher sequence numbers to the tree. Reconnect for a fresh tree. A terminal run emits `end` and exits.
+
+`@losoft/taube/contract` exports `workflowStreamVersion` and `WorkflowStreamLine`. Check the version first. Treat unsupported major versions as incompatible and skip unknown line types and fields within version 1. Public events describe inputs, items and results by name, type, count or size where applicable. Read prompts and replies through scoped session turns. Workflow sessions carry optional `workflow: {runId, step}`. Engine turns name the step issuing the turn, and manual follow-ups retain their source binding.
+
+Use `taube workflow status RUN --values` for step values by path. Without a run ID, status lists the newest 50 runs of the launching dispatcher. Set a positive `--limit N` to change the count. Select one of `--mine`, `--dispatcher ID` and `--all`. An unresolved dispatcher requires an explicit ID or `--all`.
+
+`taube workflow journal RUN --tail N` prints the last N events in sequence order. Omit the tail to read the complete journal. If the result error ends with `[terminal diagnostic truncated]`, the journal reached its size budget for that message. Check the failed step’s earlier events for the full diagnostic. `taube workflow stop RUN` requests interruption through the verified control channel. For a known dead engine, stop cleans up its sessions. An unknown owner prevents stop. Dead-engine detection on non-Linux platforms is unverified.

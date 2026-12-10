@@ -8,6 +8,7 @@ import {
   readlink,
   realpath,
   rename,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -38,7 +39,7 @@ export async function optionalGit(
     throw error;
   }
 }
-export function mainRoot(tree: Worktree) {
+export function mainRoot(tree: Pick<Worktree, "path">) {
   return dirname(dirname(tree.path));
 }
 export async function withWorktreeLock<T>(
@@ -50,6 +51,50 @@ export async function withWorktreeLock<T>(
     join(taubeHome(), "worktree-locks", key),
     work,
   )) as T;
+}
+// An ordinary missing cwd still gets a failed session record. Resolve its
+// existing ancestors so a missing path beneath an owned tree stays fenced.
+async function admissionPath(cwd: string): Promise<string> {
+  try {
+    return await realpath(cwd);
+  } catch (error) {
+    if (
+      (error as NodeJS.ErrnoException).code !== "ENOENT" ||
+      dirname(cwd) === cwd ||
+      (await present(cwd))
+    )
+      throw error;
+    return join(await admissionPath(dirname(cwd)), basename(cwd));
+  }
+}
+// A creation holds the same path lock before Git has written a marker.
+export async function withCwdAdmission<T>(
+  cwd: string,
+  register: (canonical: string) => Promise<T>,
+  expectedRoot?: string,
+) {
+  const canonical = await admissionPath(cwd);
+  const roots: string[] = [];
+  for (let path = canonical; dirname(path) !== path; path = dirname(path)) {
+    if (basename(dirname(path)) === ".worktrees") roots.unshift(path);
+  }
+  if (expectedRoot && !roots.includes(expectedRoot))
+    throw Error("Session cwd no longer belongs to its worktree.");
+  if (!roots.length) return register(cwd);
+  const initial = await stat(canonical, { bigint: true });
+  async function enter(index: number): Promise<T> {
+    if (index < roots.length)
+      return withWorktreeLock(roots[index], () => enter(index + 1));
+    const current = await stat(cwd, { bigint: true });
+    if (
+      current.dev !== initial.dev ||
+      current.ino !== initial.ino ||
+      (await realpath(cwd)) !== canonical
+    )
+      throw Error("Dispatch cwd changed during registration.");
+    return register(canonical);
+  }
+  return enter(0);
 }
 async function present(path: string) {
   try {
@@ -151,10 +196,32 @@ export async function planWorktree(
   shared?: Pick<Worktree, "base" | "baseRef" | "dirtyAtStart">,
 ) {
   const name = explicit || requestId || `run-${id.slice(0, 8)}`;
+  const plan = await planCheckout(
+    cwd,
+    name,
+    ref,
+    shared,
+    !explicit ? requestId : undefined,
+  );
+  const tree: Worktree = {
+    ...plan.tree,
+    rootSessionId: id,
+    changes: null,
+    changesSeq: 0,
+  };
+  return { ...plan, tree };
+}
+export async function planCheckout(
+  cwd: string,
+  name: string,
+  ref?: string,
+  shared?: Pick<Worktree, "base" | "baseRef" | "dirtyAtStart">,
+  requestId?: string,
+) {
   const branch = `taube/${name}`;
   if (!(await validWorktreeName(cwd, name))) {
     throw new Error(
-      !explicit && requestId
+      requestId
         ? `--request-id ${requestId} is not a valid worktree name; pass --worktree NAME.`
         : `Invalid worktree name: ${name}.`,
     );
@@ -178,14 +245,7 @@ export async function planWorktree(
     )) !== undefined
   )
     throw new Error(`Worktree path or branch already exists: ${name}.`);
-  const tree: Worktree = {
-    path,
-    branch,
-    ...snapshot,
-    rootSessionId: id,
-    changes: null,
-    changesSeq: 0,
-  };
+  const tree = { path, branch, ...snapshot };
   return { tree, cwd: join(path, relative(top, await realpath(cwd))), common };
 }
 export const repositoriesDirectory = () => join(taubeHome(), "repositories");
@@ -234,6 +294,19 @@ export async function planRemoteWorktree(
   });
 }
 export async function createWorktree(tree: Worktree, common: string) {
+  return createCheckout(tree, common, { rootSessionId: tree.rootSessionId });
+}
+export type CheckoutIdentity = {
+  path: string;
+  branch: string;
+  base: string;
+  owner: { rootSessionId: string } | { kind: "run"; runId: string };
+};
+export async function createCheckout(
+  tree: Pick<Worktree, "path" | "branch" | "base">,
+  common: string,
+  owner: { rootSessionId: string } | { kind: "run"; runId: string },
+) {
   const root = mainRoot(tree);
   await withWorktreeLock(dirname(tree.path), async () => {
     if (
@@ -265,12 +338,43 @@ export async function createWorktree(tree: Worktree, common: string) {
     await git(tree.path, "rev-parse", "--absolute-git-dir")
   ).trimEnd();
   const temp = join(admin, `taube.${randomUUID()}.tmp`);
-  await writeFile(
-    temp,
-    JSON.stringify({ rootSessionId: tree.rootSessionId, base: tree.base }),
-    { flag: "wx", mode: 0o600 },
-  );
+  await writeFile(temp, JSON.stringify({ ...owner, base: tree.base }), {
+    flag: "wx",
+    mode: 0o600,
+  });
   await rename(temp, join(admin, "taube.json"));
+}
+export async function verifyCheckout(cwd: string, tree: CheckoutIdentity) {
+  const top = (await git(cwd, "rev-parse", "--show-toplevel")).trimEnd();
+  if (
+    top !== tree.path ||
+    (await git(cwd, "symbolic-ref", "-q", "HEAD")).trimEnd() !==
+      `refs/heads/${tree.branch}`
+  )
+    throw Error("Workflow checkout path or branch changed.");
+  if (
+    !(await entries(cwd)).some(
+      (e) =>
+        e[0] === `worktree ${top}` &&
+        e.includes(`branch refs/heads/${tree.branch}`),
+    )
+  )
+    throw Error("Missing workflow Git registration.");
+  const admin = (await git(cwd, "rev-parse", "--absolute-git-dir")).trimEnd();
+  const marker = JSON.parse(await readFile(join(admin, "taube.json"), "utf8"));
+  if (
+    marker.base !== tree.base ||
+    !Object.entries(tree.owner).every(([k, v]) => marker[k] === v) ||
+    (await optionalGit(
+      cwd,
+      1,
+      "merge-base",
+      "--is-ancestor",
+      tree.base,
+      "HEAD",
+    )) === undefined
+  )
+    throw Error("Workflow checkout marker or base changed.");
 }
 export function freshWorktree({
   path,

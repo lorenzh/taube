@@ -117,8 +117,10 @@ const flagHelp = {
     "  --include-final-response  Add the final assistant message as finalResponse, or null when unavailable.",
   status:
     "  --status STATUS  Select queued sessions with --status queued, or filter by running, finished, completed, failed or interrupted.",
+  "max-bytes":
+    "  --max-bytes N     Select oldest terminal workflows until their scoped storage fits N bytes.",
   "older-than":
-    "  --older-than Nd  Select sessions finished more than N whole 24-hour days ago (N > 0).",
+    "  --older-than Nd  Select sessions and workflows finished more than N whole 24-hour days ago (N > 0).",
   force:
     "  --force          Release slots held by a terminal session. Close an unreachable legacy session with unknown ownership.",
   apply:
@@ -143,7 +145,16 @@ const sessionOutputHelp =
 export const commandHelp: Record<string, HelpEntry> = {
   workflow: {
     usage: [
-      "  taube workflow validate (FILE | -) [--input NAME=VALUE ...] [--cwd DIR]",
+      "  taube workflow watch [--once] [--dispatcher ID | --mine | --all] [--id RUN]",
+      "  taube workflow status [RUN] [--values] [--mine | --all | --dispatcher ID] [--limit N]",
+      "  taube workflow stop RUN",
+      "  taube workflow wait RUN",
+      "  taube workflow permissions RUN [--wait] [--dispatcher RUN]",
+      "  taube workflow continue RUN",
+      "  taube workflow journal RUN [--tail N]",
+      "  taube workflow eval EXPRESSION [--values FILE]",
+      "  taube workflow validate (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits]",
+      "  taube workflow run (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--detach] [--permission-mode deny|caller] [--stub [FILE]]",
     ],
     flags: [],
   },
@@ -241,6 +252,7 @@ export const commandHelp: Record<string, HelpEntry> = {
   "sessions prune": {
     usage: [
       "  taube sessions prune --remove-worktree ID [--discard-commits] [--dispatcher ID | --mine | --all] [--apply]",
+      "  taube sessions prune --max-bytes N [--older-than 30d] [--dispatcher ID | --mine | --all] [--apply]",
       "  taube sessions prune --older-than 30d [--dispatcher ID | --mine | --all] [--apply]",
     ],
     flags: [
@@ -248,6 +260,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "mine",
       "all",
       "older-than",
+      "max-bytes",
       "remove-worktree",
       "discard-commits",
       "apply",
@@ -664,6 +677,10 @@ async function runEarly(
   targetId: string | undefined,
   args: string[],
 ): Promise<number | undefined> {
+  if (command === "_workflow-worker" && process.send && targetId) {
+    const { workflowCommand } = await import("./workflow-cli.ts");
+    return workflowCommand("run", [targetId, ...args], "", true);
+  }
   if (command === "_adapter-update" && targetId && process.send)
     return adapterUpdateWorker(targetId, args);
   if (command === "_dispatch-worker" && process.send) {
