@@ -162,6 +162,7 @@ test("a local loop shares latest sessions through aliases and opens self only on
         c: { continue: "a", prompt: "three" },
       },
     },
+    afterLoop: { continue: "a", prompt: "last" },
   });
   const sources: (string | undefined)[] = [];
   const r = await runWorkflow(p, {
@@ -179,8 +180,10 @@ test("a local loop shares latest sessions through aliases and opens self only on
     "d0003",
     "d0004",
     "d0005",
+    "d0006",
   ]);
   expect(r.output).toEqual({
+    afterLoop: "last",
     loop: { count: 2, done: true, last: { a: "one", b: "two", c: "three" } },
   });
 });

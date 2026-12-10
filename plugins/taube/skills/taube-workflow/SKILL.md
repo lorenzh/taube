@@ -5,7 +5,7 @@ description: Author and run Taube JSON workflows. Use when several dispatches de
 
 # Author a workflow
 
-Read the [workflow reference](../taube-docs/references/workflow.md). Choose inputs, an observable output, installed targets and the smallest grants the task needs. Write the ordered steps and bound the loops and spreads.
+Read the [workflow reference](../taube-docs/references/workflow.md). Choose inputs, an observable output, installed targets and the smallest grants the task needs. Use an absolute workflow filename when authoring outside the execution directory. Bound loops, spreads and dispatch attempts, including schema corrections.
 
 1. Run `taube workflow validate FILE --cwd DIR` with the inputs and grants intended for execution. Resolve each reported problem.
 2. Run `taube workflow run FILE --cwd DIR --stub REPLIES.json`. Check the output, including empty inputs, joins and loop termination where applicable.

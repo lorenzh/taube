@@ -304,7 +304,7 @@ A loop without its own initializer reads the enclosing `$state` and returns that
 
 ### Dispatch
 
-Every agent step is a child `taube dispatch` under one dispatcher per run, `wf-RUNID`.
+Every agent step is a child `taube dispatch` under one dispatcher per run, exactly its `runId`.
 
 - A dispatch that opens a conversation gets a request ID from a run-wide counter (`d0001`). Every opening attempt and terminal follow-up receives a fresh request ID. The journal distinguishes Taube session IDs from native conversation IDs. The journal maps both to the step path. No ID is derived from a step path.
 - `model`, `effort` and the working directory are passed when a conversation opens. A follow-up keeps them.
@@ -338,7 +338,7 @@ Steps that run one after another can share a directory: `impl` writes, `review` 
 - **Values.** Isolated entries in `ok` and `errors` have `worktree: { path, branch }`; shared entries have `worktree: null`. The engine does not merge. A later step does, for example an agent step in the run worktree that is told to merge `${$map($extract.ok, function($e) { $e.worktree.branch })}`, or the caller after the run.
 - **Conversations.** A step with `continue` runs in the directory of the conversation it continues, also inside an element worktree.
 - **Sub-workflows** run in the directory of their `workflow` step.
-- **Cleanup.** Worktrees are kept after the run, as in #152. Run claims protect element worktrees from session pruning.
+- **Cleanup.** Worktrees are kept after the run, as in #152. Prune previews eligible terminal runs. Active dependents, uncertain claims, dirty trees and advanced branches protect work. See the [retention rules](../../cli.md#prune-local-sessions-and-workflows).
 
 ### Failure
 
@@ -396,7 +396,7 @@ A run is `running`, then `completed`, `failed` or `interrupted`.
 
 - The engine writes the journal with status `running` and its process owner before the first step. If it cannot create the journal, it fails at once.
 - On SIGINT, SIGTERM or SIGHUP the engine interrupts every child dispatch, waits for them, marks the run `interrupted`, prints the result and exits 130.
-- A run whose engine was killed keeps `running` in its journal. `workflow status` detects the dead owner, as `taube sessions` does for a session, and reports `interrupted`. The owner is identified by process ID, boot time and start time, never by the process ID alone: `workflow stop` signals that process. `workflow stop` then stops every running session of the run's dispatcher. On a live engine, `workflow stop` signals the engine, so the run ends `interrupted` and prints its result.
+- Status projects a verified dead engine as interrupted. Stop uses the verified control channel for a live engine or cleans up matching active children for a dead engine. Unknown ownership blocks stop. Non-Linux dead-owner detection is unverified.
 
 ### Journal
 
@@ -446,7 +446,7 @@ Every command is a subcommand of `taube workflow`. The names follow `taube sessi
 | `taube workflow status [RUN] [--values]` | Show one run from its journal, or list runs. | 1 |
 | `taube workflow stop RUN` | Stop a run and its dispatches. | 1 |
 | `taube workflow journal RUN [--tail N]` | Print the events of a run, oldest first, as one JSON document. | 1 |
-| `taube workflow continue RUN` | Continue a failed run. From phase 3 also an interrupted run and a run whose engine was killed. | 2 |
+| `taube workflow continue RUN` | Recover a failed or interrupted run, including a verified dead engine. | 2 |
 | `taube workflow run ... --detach`, `taube workflow wait RUN` | Run in the background and collect the result. | 2 |
 | `taube workflow permissions RUN [--wait]` | List pending permission requests of all steps of a run. | 2 |
 
@@ -454,10 +454,10 @@ For validation output (including warnings and dispatchBound), input coercion, NA
 
 ### Continuing a run
 
-`workflow continue RUN` continues a failed run from its event log:
+`workflow continue RUN` recovers a failed or interrupted run from its saved workflow and event log:
 
 - A finished step keeps its value, and so does a finished spread element.
-- A dispatch that failed before the prompt was delivered runs again.
+- Only a classified transient failure with proven non-delivery qualifies for automatic retry. Ambiguous delivery requires reconciliation.
 - A dispatch that failed or was interrupted after delivery is continued in its conversation with `taube sessions continue`. The engine sends the pending text explicitly: the correction for an open schema correction, otherwise a request to finish the step.
 - The run keeps its ID, its counters and its limits. `workflow continue` refuses when the run is `completed` or still running.
 - A step that failed for a permanent reason fails again unless its cause was removed. `workflow continue` names such steps before it starts.
