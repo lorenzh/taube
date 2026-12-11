@@ -1,4 +1,5 @@
-import { type Fields, fields, object } from "./workflow-format.ts";
+import { isRecord } from "./shared/record.ts";
+import { type Fields, fields } from "./workflow-format.ts";
 
 const idPattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // One workflow scope: enclosing loop rounds, then a step or spread element.
@@ -24,8 +25,8 @@ function maps(raw: Fields) {
   if (!Object.hasOwn(raw, "$stubVersion")) return { byStep: raw, byPath: {} };
   if (raw.$stubVersion !== 1) throw Error("Unsupported $stubVersion. Use 1.");
   if (
-    !object(raw.byStep) ||
-    !object(raw.byPath) ||
+    !isRecord(raw.byStep) ||
+    !isRecord(raw.byPath) ||
     Object.keys(raw).some(
       (key) => !["$stubVersion", "byStep", "byPath"].includes(key),
     )
@@ -57,7 +58,7 @@ function pathTarget(
   for (const part of parts) {
     const [id, round] = part.split("#");
     const step = stepAt(steps, id, key);
-    if (!object(step.repeat) || Number(round) > Number(step.repeat.max))
+    if (!isRecord(step.repeat) || Number(round) > Number(step.repeat.max))
       unknown(key);
     steps = fields(step.steps);
   }

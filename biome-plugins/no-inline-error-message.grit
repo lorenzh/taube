@@ -1,8 +1,11 @@
 language js
 
-`$error instanceof Error ? $error.message : String($error)` as $match where {
+or {
+  `$error instanceof Error ? $error.message : String($error)`,
+  `$guard($error) && typeof $error.message === "string" ? $error.message : String($error)`
+} as $match where {
   register_diagnostic(
     span = $match,
-    message = "Use errorMessage() from src/shared/ instead of the inline instanceof Error check (docs/development/code-structure.md)."
+    message = "Use errorMessage() from src/shared/ instead of the inline instanceof Error check or its record variant (docs/development/code-structure.md)."
   )
 }

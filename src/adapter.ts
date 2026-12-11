@@ -16,6 +16,7 @@ import { latestNpmBins, npmBins } from "./npm-bins.ts";
 import { packageBin } from "./path-adapter.ts";
 import { distribution, type Manifest, pinnedPackage } from "./registry.ts";
 import { reservedTargetId, targetTaubeFields } from "./registry-overlay.ts";
+import { isRecord } from "./shared/record.ts";
 import type { Target } from "./targets.ts";
 
 function executableFile(candidate: string) {
@@ -42,10 +43,6 @@ export function executableOnPath(command: string, configured = false) {
       if (executableFile(candidate)) return candidate;
     }
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export async function readAgentConfig(path: string) {

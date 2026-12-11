@@ -14,7 +14,8 @@ import type { Caller } from "./contract.ts";
 import { taubeHome } from "./home.ts";
 import { withFileLock } from "./session-lease.ts";
 import { currentOwner, publishJson } from "./sessions.ts";
-import { type Fields, object } from "./workflow-format.ts";
+import { isRecord } from "./shared/record.ts";
+import type { Fields } from "./workflow-format.ts";
 import { checkJournalBytes, journalByteLimit } from "./workflow-lifecycle.ts";
 
 export const runsDirectory = () => join(taubeHome(), "workflows");
@@ -70,7 +71,7 @@ function validRecord(e: WorkflowEvent, id: string) {
     Number.isSafeInteger(e.epoch) &&
     typeof e.type === "string" &&
     (e.path === null || typeof e.path === "string") &&
-    object(e.data) &&
+    isRecord(e.data) &&
     new Date(e.at).toISOString() === e.at
   );
 }

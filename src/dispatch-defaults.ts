@@ -7,6 +7,7 @@ import type {
 } from "./contract.ts";
 import { taubeHome } from "./home.ts";
 import { parseAllowances } from "./permission.ts";
+import { isRecord } from "./shared/record.ts";
 import type { Target } from "./targets.ts";
 
 export type Settings = {
@@ -38,9 +39,6 @@ export class ConfigError extends Error {
     super(`${path}: ${reason}`);
     this.path = path;
   }
-}
-export function object(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 type Kind =
@@ -96,7 +94,7 @@ export function configKind(parts: string[]): Kind {
   return kind;
 }
 function validateObject(kind: Kind, value: unknown, path: string) {
-  if (!object(value)) throw new ConfigError(path, "expected an object");
+  if (!isRecord(value)) throw new ConfigError(path, "expected an object");
   if (kind === "host" && !Object.hasOwn(value, "ssh"))
     throw new ConfigError(`${path}.ssh`, "required");
   for (const [key, child] of Object.entries(value)) {
@@ -158,7 +156,7 @@ export async function readConfig(): Promise<Config> {
   } catch {
     throw new ConfigError("config.json", "invalid JSON");
   }
-  if (!object(config))
+  if (!isRecord(config))
     throw new ConfigError("config.json", "expected an object");
   if (Object.hasOwn(config, "defaults"))
     validateValue("settings", config.defaults, "defaults");

@@ -6,14 +6,14 @@ import {
   configKind,
   configPath,
   effectiveDefaults,
-  object,
   readConfig,
   validateValue,
 } from "./dispatch-defaults.ts";
 import { withFileLock } from "./session-lease.ts";
+import { isRecord } from "./shared/record.ts";
 
 function own(obj: unknown, key: string): unknown {
-  return object(obj) && Object.hasOwn(obj, key) ? obj[key] : undefined;
+  return isRecord(obj) && Object.hasOwn(obj, key) ? obj[key] : undefined;
 }
 function parseValue(
   key: string,
@@ -37,7 +37,7 @@ function replace(
   for (const key of parts.slice(0, -1)) {
     const child = own(node, key);
     if (child === undefined && value === undefined) return;
-    if (child !== undefined && !object(child))
+    if (child !== undefined && !isRecord(child))
       throw new ConfigError(parts.join("."), "parent must be an object");
     const next = child ?? {};
     Object.defineProperty(node, key, {

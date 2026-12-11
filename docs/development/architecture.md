@@ -21,7 +21,8 @@ No daemon exists. All shared state is in the [Taube home](#taube-home).
 
 | File | Owns |
 | --- | --- |
-| `shared/errors.ts` | `errorMessage`, the message of a caught value. |
+| `shared/errors.ts` | `errorMessage`, the message of a caught value: `Error.message`, the string `message` of a plain object, or the value as a string. |
+| `shared/record.ts` | `isRecord`, the guard for a plain object that is not an array. |
 
 ### Command line
 

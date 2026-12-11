@@ -5,11 +5,11 @@ import {
   catalog,
   isManifest,
   type Manifest,
-  object,
   withSnapshot,
   writeCacheFile,
 } from "./registry.ts";
 import bundled from "./registry-overlay.json" with { type: "json" };
+import { isRecord } from "./shared/record.ts";
 import type { Target } from "./targets.ts";
 
 export const targetIdPattern = /^[a-z0-9][a-z0-9_-]*$/;
@@ -95,7 +95,7 @@ function strings(value: unknown): value is string[] {
 }
 
 function stringMap(value: unknown) {
-  return object(value) && strings(Object.values(value));
+  return isRecord(value) && strings(Object.values(value));
 }
 
 function validCommands(commands: unknown): commands is string[] {
@@ -108,7 +108,7 @@ function validCommands(commands: unknown): commands is string[] {
 }
 
 function validRequires(value: unknown) {
-  return object(value) && validCommands(value.commands);
+  return isRecord(value) && validCommands(value.commands);
 }
 
 export function requiredCommands(entry: RegistryEntry) {
@@ -118,7 +118,7 @@ export function requiredCommands(entry: RegistryEntry) {
 }
 
 function validTaubeFields(value: unknown): value is TaubeFields {
-  if (!object(value)) return false;
+  if (!isRecord(value)) return false;
   const { aliases, argv, envFromPath, paths, pinOverrides, requires, retired } =
     value;
   return (
@@ -134,11 +134,11 @@ function validTaubeFields(value: unknown): value is TaubeFields {
     (requires === undefined || validRequires(requires)) &&
     (retired === undefined || typeof retired === "boolean") &&
     (pinOverrides === undefined ||
-      (object(pinOverrides) &&
+      (isRecord(pinOverrides) &&
         Object.keys(pinOverrides).every(
           (key) => key === "distribution" || key === "version",
         ) &&
-        object(pinOverrides.distribution) &&
+        isRecord(pinOverrides.distribution) &&
         (pinOverrides.version === undefined ||
           typeof pinOverrides.version === "string"))) &&
     ["profiles", "quirks", "agentInfoNames"].every(
@@ -152,9 +152,9 @@ function uri(value: unknown) {
 }
 
 function validDistribution(value: unknown): boolean {
-  if (!object(value) || !Object.keys(value).length) return false;
+  if (!isRecord(value) || !Object.keys(value).length) return false;
   return Object.entries(value).every(([kind, spec]) => {
-    if (!object(spec)) return false;
+    if (!isRecord(spec)) return false;
     if (kind === "binary") {
       return (
         Object.keys(spec).length > 0 &&
@@ -163,7 +163,7 @@ function validDistribution(value: unknown): boolean {
             /^(?:(?:darwin|windows)-|linux-)(?:aarch64|x86_64)$|^linux-(?:aarch64|x86_64)-musl$/.test(
               platform,
             ) &&
-            object(target) &&
+            isRecord(target) &&
             uri(target.archive) &&
             typeof target.cmd === "string" &&
             (target.sha256 === undefined ||
@@ -204,7 +204,7 @@ function validMetadata(entry: Record<string, unknown>) {
     (entry.authors === undefined || strings(entry.authors)) &&
     (entry.requires === undefined || validRequires(entry.requires)) &&
     (preview === undefined ||
-      (object(preview) &&
+      (isRecord(preview) &&
         Object.keys(preview).every(
           (key) => key === "version" || key === "distribution",
         ) &&
@@ -223,7 +223,7 @@ function localDistribution(entry: RegistryEntry) {
 
 function isFullEntry(value: unknown): value is RegistryEntry {
   return (
-    object(value) &&
+    isRecord(value) &&
     isManifest(value, targetIdPattern) &&
     Boolean(value.name.length && value.description.length) &&
     validMetadata(value) &&
@@ -236,7 +236,7 @@ function isFullEntry(value: unknown): value is RegistryEntry {
 }
 
 function mergeFields(base: unknown, patch: unknown): unknown {
-  if (!object(base) || !object(patch)) return patch;
+  if (!isRecord(base) || !isRecord(patch)) return patch;
   return {
     ...base,
     ...Object.fromEntries(
@@ -264,12 +264,13 @@ function applicableDistributionOverrides(
 ): Manifest["distribution"] {
   const applicable: Manifest["distribution"] = {};
   for (const [kind, spec] of Object.entries(overrides)) {
-    if (kind === "binary" && object(spec)) {
+    if (kind === "binary" && isRecord(spec)) {
       const basePlatforms = base.binary;
       const platforms = Object.fromEntries(
         Object.entries(spec).filter(
           ([platform, target]) =>
-            (object(basePlatforms) && Object.hasOwn(basePlatforms, platform)) ||
+            (isRecord(basePlatforms) &&
+              Object.hasOwn(basePlatforms, platform)) ||
             validDistribution({ binary: { [platform]: target } }),
         ),
       );
@@ -293,7 +294,7 @@ function refreshPin(
   // Keep the explicit patch so a later refresh can replace inherited values.
   const overrides =
     fields?.pinOverrides ??
-    (object(distribution)
+    (isRecord(distribution)
       ? {
           distribution,
           ...(typeof partial?.version === "string" && {
@@ -385,7 +386,7 @@ function overlayCandidates(
   const seen = new Set<string>();
   for (const [offset, patch] of overlay.entries()) {
     if (
-      !object(patch) ||
+      !isRecord(patch) ||
       typeof patch.id !== "string" ||
       !targetIdPattern.test(patch.id)
     ) {
@@ -526,7 +527,7 @@ export function canonical(id: string, aliases: ReadonlyMap<string, string>) {
 }
 
 function overlayId(entry: unknown) {
-  return object(entry) ? entry.id : undefined;
+  return isRecord(entry) ? entry.id : undefined;
 }
 
 function localEntry(id: string, argv: [string, ...string[]]): RegistryEntry {
@@ -562,7 +563,7 @@ async function migrateConfig(
       !targetIdPattern.test(id) ||
       reservedTargetId(id) ||
       aliases.has(id) ||
-      !object(agent) ||
+      !isRecord(agent) ||
       Object.keys(agent).length !== 1 ||
       !literalArgv(agent.argv)
     )

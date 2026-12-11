@@ -1,6 +1,7 @@
 import { mappedAdapter } from "./adapter-mode.ts";
 import { DispatchError } from "./dispatch-error.ts";
 import { installedAdapter, installedTarget } from "./installed-target.ts";
+import { errorMessage } from "./shared/errors.ts";
 import {
   compileExpression,
   functions,
@@ -13,7 +14,6 @@ import {
   defaultLimits,
   type Fields,
   fields,
-  object,
   type Problem,
 } from "./workflow-format.ts";
 import { workflowInputs } from "./workflow-input.ts";
@@ -93,7 +93,7 @@ class Validator {
       this.problem(
         path,
         "expression",
-        `Correct the JSONata expression. ${errorText(e)}`,
+        `Correct the JSONata expression. ${errorMessage(e)}`,
       );
     }
   }
@@ -253,7 +253,7 @@ class Validator {
       for (const part of templateParts(text))
         if (typeof part !== "string") this.expression(p, part.source, scope);
     } catch (e) {
-      this.problem(p, "prompt", errorText(e));
+      this.problem(p, "prompt", errorMessage(e));
     }
   }
   conversation(id: string, s: Fields, p: string, scope: Scope) {
@@ -389,9 +389,6 @@ class Validator {
     };
   }
 }
-function errorText(e: unknown) {
-  return object(e) && typeof e.message === "string" ? e.message : String(e);
-}
 async function targetEligibility(id: string, cwd: string) {
   try {
     const t = await installedTarget(id, cwd);
@@ -409,7 +406,7 @@ async function targetEligibility(id: string, cwd: string) {
       error:
         e instanceof DispatchError && code === "target_unknown"
           ? `${e.message} Choose an installed target.`
-          : errorText(e),
+          : errorMessage(e),
     };
   }
 }
@@ -453,7 +450,8 @@ export async function validateWorkflow(
       );
   } catch (e) {
     if (e instanceof WorkflowJsonError) v.problem(e.path, e.rule, e.message);
-    else v.problem("", "json", `Supply valid workflow JSON. ${errorText(e)}`);
+    else
+      v.problem("", "json", `Supply valid workflow JSON. ${errorMessage(e)}`);
   }
   result.ok = !result.problems.length;
   return { result, inputs, raw, expressions: v.expressions };

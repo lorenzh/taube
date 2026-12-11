@@ -8,6 +8,7 @@ import {
   RequestError,
 } from "@agentclientprotocol/sdk";
 import manifest from "../package.json" with { type: "json" };
+import { isRecord } from "./shared/record.ts";
 
 type Reply =
   | { text: string; chunks?: never; error?: never }
@@ -33,10 +34,6 @@ const cancelBehaviors: readonly CancelBehavior[] = [
   "ignore",
   "error",
 ];
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function rejectUnknownKeys(
   value: Record<string, unknown>,
@@ -68,7 +65,7 @@ function isReplyError(
   error: unknown,
 ): error is { code: number; message: string } {
   return (
-    isObject(error) &&
+    isRecord(error) &&
     typeof error.code === "number" &&
     Number.isSafeInteger(error.code) &&
     typeof error.message === "string"
@@ -100,7 +97,7 @@ function readReply(
 
 function readStep(step: unknown, index: number) {
   const label = `Scenario step ${index + 1}`;
-  if (!isObject(step)) {
+  if (!isRecord(step)) {
     throw new Error(`${label} needs a prompt string.`);
   }
   rejectUnknownKeys(
@@ -113,7 +110,7 @@ function readStep(step: unknown, index: number) {
   if (typeof prompt !== "string") {
     throw new Error(`${label} needs a prompt string.`);
   }
-  if (isObject(error)) {
+  if (isRecord(error)) {
     rejectUnknownKeys(error, ["code", "message"], `${label} error`);
   }
   if (typeof permission !== "boolean")
@@ -130,7 +127,7 @@ function readStep(step: unknown, index: number) {
 }
 
 function readSteps(scenario: unknown) {
-  if (!isObject(scenario)) {
+  if (!isRecord(scenario)) {
     throw new Error("A scenario must contain a steps array.");
   }
   rejectUnknownKeys(scenario, ["steps"], "Scenario");

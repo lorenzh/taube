@@ -1,18 +1,18 @@
 import { once } from "node:events";
 import { resolve } from "node:path";
 import type { ResultFileOutcome } from "./contract.ts";
-import { object } from "./dispatch-defaults.ts";
 import {
   resultFileFailure,
   resultPaths,
   writeResultFile,
 } from "./result-file.ts";
 import { uuidPattern } from "./session-channel.ts";
+import { isRecord } from "./shared/record.ts";
 
 type Turn = Parameters<typeof writeResultFile>[1];
 function turn(data: unknown): Turn {
   if (
-    !object(data) ||
+    !isRecord(data) ||
     !(data.turnNumber === null || Number.isSafeInteger(data.turnNumber))
   )
     throw new Error("Missing turn number in remote result.");
@@ -25,7 +25,7 @@ function turn(data: unknown): Turn {
 function dispatchWriter(path: string) {
   let outcome: ResultFileOutcome | undefined;
   async function receive(value: unknown) {
-    if (!object(value)) throw new Error("Invalid remote dispatch result.");
+    if (!isRecord(value)) throw new Error("Invalid remote dispatch result.");
     if (typeof value.taubeText === "string") {
       if (!process.stdout.write(value.taubeText))
         await once(process.stdout, "drain");
@@ -60,15 +60,15 @@ function dispatchWriter(path: string) {
 }
 
 function waitRecords(value: unknown) {
-  if (!object(value) || !Array.isArray(value.sessions))
+  if (!isRecord(value) || !Array.isArray(value.sessions))
     throw new Error("Invalid remote wait result.");
   const ids = new Set<string>();
   const records = [];
   for (const item of value.sessions) {
-    if (object(item) && !("id" in item) && "registrationError" in item)
+    if (isRecord(item) && !("id" in item) && "registrationError" in item)
       continue;
     if (
-      !object(item) ||
+      !isRecord(item) ||
       typeof item.id !== "string" ||
       !uuidPattern.test(item.id)
     )

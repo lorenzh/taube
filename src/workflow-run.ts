@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { isRecord } from "./shared/record.ts";
 import {
   dispatchTurn,
   TerminalFailure,
@@ -7,7 +8,7 @@ import {
 } from "./workflow-dispatch.ts";
 import { EmptyResult, WorkflowEvaluator } from "./workflow-evaluator.ts";
 import { lines } from "./workflow-expression.ts";
-import { type Fields, fields, object } from "./workflow-format.ts";
+import { type Fields, fields } from "./workflow-format.ts";
 import { workflowEntries } from "./workflow-json.ts";
 import { RunLifecycle, WorkflowLimit } from "./workflow-lifecycle.ts";
 import type { Conversation, WorkflowReplay } from "./workflow-replay.ts";
@@ -273,7 +274,7 @@ class Run {
     keys: string[],
   ) {
     const value = await this.evaluate(expression, boundary, scope);
-    if (!object(value)) throw Error(`${boundary} must produce an object.`);
+    if (!isRecord(value)) throw Error(`${boundary} must produce an object.`);
     for (const key of keys)
       if (!Object.hasOwn(value, key))
         throw Error(`${boundary} is missing initial key ${key}.`);

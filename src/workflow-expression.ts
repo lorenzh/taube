@@ -1,5 +1,5 @@
 import jsonata from "jsonata";
-import { object } from "./workflow-format.ts";
+import { isRecord } from "./shared/record.ts";
 
 export const removed = new Set(["eval", "now", "millis", "random", "shuffle"]);
 export const functions = new Set(
@@ -97,7 +97,7 @@ function visitChildren(
   function child(v: unknown) {
     if (Array.isArray(v)) {
       for (const item of v) child(item);
-    } else if (object(v)) visit(v as Node, new Set(scope), context);
+    } else if (isRecord(v)) visit(v as Node, new Set(scope), context);
   }
   for (const k of slots[n.type]) child(n[k]);
 }
