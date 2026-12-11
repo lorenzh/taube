@@ -75,6 +75,8 @@ Use `taube dispatch TARGET --installed-only` to require an executable configured
 
 With this flag, Taube skips adapter downloads, repairs, and background update checks. In JSON output, `failure.code` is `target_unknown` for an unrecognized target or `target_not_installed` for a known target without an eligible launcher. Each entry in `taube surfaces` includes the boolean `installedOnlyEligible` for the working directory.
 
+<!-- generated:dispatch-options -->
+
 | Option | Default | What it sets |
 | --- | --- | --- |
 | `--prompt TEXT` | Read stdin to EOF | Send this argument as the full instruction. |
@@ -97,6 +99,17 @@ With this flag, Taube skips adapter downloads, repairs, and background update ch
 | `--host-label LABEL`, `--host-wait-ms MS` | No label, `0` | With `--host auto`, require a host label (repeatable) or wait for a free slot. |
 | `--repo URL --ref REF` | Unset | Fetch a committed ref into a fresh worktree on the receiving host. Use it in place of `--cwd` and `--worktree`. |
 | `--caller-harness NAME --caller-session-id ID` | Automatic detection | Supply the calling harness and its conversation ID together after `caller_required` or `caller_ambiguous`. Also available on `sessions resume` and `sessions continue`. |
+| `--installed-only` | Off | Require a local launcher and skip downloads, repairs and background update checks. The text above the table lists what counts as installed. |
+| `--session ID` | Unset | Send a follow-up to an existing Taube conversation. Give no target and choose one of `--session` and `--alias`. See [Follow-ups and interrupts](follow-ups.md#send-a-prompt-to-an-existing-conversation). |
+| `--alias NAME` | Unset | Select the latest linked run in this caller conversation and project, or start a new alias when you also give a target. Conflicts with `--request-id` and `--session`. |
+| `--queue-timeout-ms MS` | Configured `queueTimeoutMs` | Limit the time a queued session waits for a slot. See [Limit concurrent sessions](configuration.md#limit-concurrent-sessions). |
+| `--target SPEC` | Unset | Add `TARGET[,model=ID][,effort=LEVEL][,label=NAME]` to a group dispatch. Repeat for each participant and add `--detach`. See [Send the same brief to a group](parallel-jobs.md#send-the-same-brief-to-a-group). |
+| `--group NAME` | Generated `g-<8 hex>` | Name the group of a dispatch with several `--target` specifications. The name is unique within its dispatcher. |
+| `--shared-cwd` | Off | Let write-capable group members share one directory instead of using `--worktree`. Needs several `--target` specifications. |
+| `--result-dir DIR` | Unset | Save the answer of each group member in DIR. Needs several `--target` specifications; use `--result-file` for one session. |
+| `--worktree-base REF` | HEAD of the current checkout | Start the `--worktree` at REF. Requires `--worktree`. |
+
+<!-- /generated:dispatch-options -->
 
 ### Dispatch in a git worktree
 
@@ -498,7 +511,7 @@ Each target includes an `availability` value. After an update check, `lastUpdate
 
 `launcher.source` is `managed` for a materialized npm install, `registry-install` for an explicit install, `path` for a detected executable, `npx` or `uvx` for runner launches, `worktree-override` or `user-config` for configured commands, and `unavailable` when no launcher has resolved.
 
-For the effective launch method and native mode IDs, see [Surface discovery](discovery-notes.md). Each `surfaces` entry includes the target ID, launcher profile, and launcher command. `launcher.onPath` reports whether that executable is on `PATH`. With `--models`, `effortOption` names the discovered effort setting when available, and `effortIds` lists its advertised values. Taube checks model IDs and effort values against the options the adapter advertises for the session. Trust `reportedModel` for the concrete ID that produced the last attempted turn. For example, Claude Agent ACP 0.115.0 confirmed the option `opus` and reported `claude-opus-5-5` in usage metadata. For display, use `reportedModel ?? selection.confirmed.model ?? selection.requested.model`. Effort has no reported counterpart.
+For the effective launch method and native mode IDs, see [Surface discovery](discovery-notes.md). Each `surfaces` entry includes the target ID, launcher profile, and launcher command. `launcher.onPath` reports whether that executable is on `PATH`. With `--models`, `effortOption` names the discovered effort setting when available, and `effortIds` lists its advertised values. Taube checks model IDs and effort values against the options the adapter advertises for the session. Trust `reportedModel` in a `dispatch` result for the concrete ID that produced the last attempted turn. For example, Claude Agent ACP 0.115.0 confirmed the option `opus` and reported `claude-opus-5-5` in usage metadata. For display, use `reportedModel ?? selection.confirmed.model ?? selection.requested.model`. Effort has no reported counterpart.
 
 Foreground dispatch JSON, terminal session records and wait entries include `reportedModelSource`. A single distinct ID gives `adapter` and `reportedModel`. Missing evidence gives `unavailable`. Conflicting IDs give `ambiguous` and `reportedModels` with the first eight distinct IDs. Compare concrete models only when the source is `adapter`. Older terminal records derive their source from the presence of `reportedModel`. Running records omit the source. Failed and interrupted turns retain model evidence, so check `status` for success. `sessions turns` retains each turn’s single reported ID when available.
 
@@ -510,7 +523,7 @@ To see which models each target advertises for a workspace, run:
 npx @losoft/taube surfaces --models --cwd "$PWD"
 ```
 
-With `--models`, Taube resolves the same launcher as dispatch, including first-use installation, and opens an ACP session to read its model options. To probe a single target, use `taube surfaces ID --models`. Model probes send no prompt and create no Taube dispatch record. Each adapter has up to 15 seconds after launcher resolution to report its models. The working directory and launcher overrides follow the same rules as `dispatch`. Copy an ID from the target’s `modelIds` array into `dispatch <target> --model ID`. An empty array means the adapter advertised an empty list. If `modelIds` is `null`, check `modelError` for the reason. If the adapter exits before the session opens, `modelError` can show its exit status or signal. The other targets still return their results.
+With `--models`, Taube resolves the same launcher as dispatch, including first-use installation, and opens an ACP session to read its model options. To probe a single target, use `taube surfaces ID --models`. Model probes send no prompt and create no Taube dispatch record. Each adapter has up to 15 seconds after launcher resolution to report its models. The working directory and launcher overrides follow the same rules as for a dispatch. Copy an ID from the target’s `modelIds` array into `--model ID` when you dispatch. An empty array means the adapter advertised an empty list. If `modelIds` is `null`, check `modelError` for the reason. If the adapter exits before the session opens, `modelError` can show its exit status or signal. The other targets still return their results.
 
 ## Test with a local ACP adapter
 
@@ -603,8 +616,8 @@ Some adapters put provider errors in the answer and report a complete turn.
 | --- | --- |
 | `0` | The command succeeded. For `dispatch`, the adapter reported `end_turn`. |
 | `1` | Taube rejected the request, the dispatch failed with `permission_required` or `permission_rejected`, or the adapter stopped early, for example at the token limit. |
-| `2` | `sessions send --interrupt` ended in a forced stop. See [Interrupt the running turn](follow-ups.md#interrupt-the-running-turn). |
-| `130` | The dispatch was stopped by `sessions stop` or `SIGINT`, or the adapter cancelled the turn on its own. |
+| `2` | `sessions send --interrupt` ended in a forced stop (see [Interrupt the running turn](follow-ups.md#interrupt-the-running-turn)), or `workflow validate` or `workflow run` found an invalid workflow or invalid workflow input. A usage error exits 1. |
+| `130` | The dispatch was stopped by `sessions stop` or `SIGINT`, the adapter cancelled the turn on its own, the runner lost its session record (`owner_lost`), or an interrupt needed a forced stop (`interrupt_timeout`, as recorded in the session). |
 | Other nonzero status | An adapter exited with an error or the process received another signal. Taube reports signal exits as `128` plus the signal number. |
 
 If an initialized adapter exits with a nonzero status, Taube returns that exit code and keeps any dispatch failure message. If the adapter only disconnects, Taube reports its exit status in the message. If the adapter exits with a nonzero status after its prompt response ended the turn, the dispatch stays `completed` with exit code 0 and Taube writes a warning to stderr. Permission failures keep their own exit code and details.

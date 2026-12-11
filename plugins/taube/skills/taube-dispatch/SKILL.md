@@ -75,7 +75,7 @@ If the shell tool yields a command session for a still-running waiter, resume th
 
 If `sessions wait` may outlast the harness's foreground limit (for example, 10 minutes), run it as a background job with a long harness timeout. Collect output from that same job and keep only one active waiter per request.
 
-Use `sessions send --request-id NAME` for a targeted follow-up and `sessions turns --request-id NAME` for earlier turns. Match a follow-up receipt's `messageId` to its turn, or check `messages` for queued messages or discarded messages. Later turns respect model and effort changes made in the conversation. Report the latest adapter selection from `selection.confirmed`. When present, `reportedModel` identifies the concrete model reported for the turn.
+Use `sessions send --request-id NAME` for a targeted follow-up and `sessions turns --request-id NAME` for earlier turns. Match a follow-up receipt's `messageId` to its turn, or check `messages` for queued messages or discarded messages. Later turns respect model and effort changes made in the conversation. Report the latest adapter selection from `selection.confirmed` in `sessions list` or `sessions wait`. When present, `reportedModel` identifies the concrete model reported for the turn.
 
 Done when the foreground dispatch returns, the detached wait has started, or Taube reports a dispatch error. Registration alone suffices only for an explicitly start-only request.
 

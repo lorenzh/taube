@@ -23,12 +23,16 @@ No daemon exists. All shared state is in the [Taube home](#taube-home).
 | --- | --- |
 | `shared/errors.ts` | `errorMessage`, the message of a caught value: `Error.message`, the string `message` of a plain object, or the value as a string. |
 | `shared/record.ts` | `isRecord`, the guard for a plain object that is not an array. |
+| `shared/exit-codes.ts` | `exitCodes`, the process exit codes of the CLI keyed by the cause that sets them. `direct-acp.ts`, `sessions.ts`, `session-cli.ts` and `workflow-cli.ts` use it, and the table in the CLI guide names each cause. |
 
 ### Command line
+
+New command modules go into `commands/` (see [Code structure](code-structure.md)). It holds only `commands/dispatch-options.ts` so far; the other command modules still sit in `src/`.
 
 | File | Owns |
 | --- | --- |
 | `cli.ts` | Entry point. Help texts, the command table, the early flags `--version` and `--print-home`, the internal worker entries, argument parsing for `dispatch` and routing to the other modules. |
+| `commands/dispatch-options.ts` | Data only: the help line of every flag and the rows of the dispatch option table in the CLI guide. `cli.ts` renders its help from it, and `bun run docs:generate` writes the table from it. It imports no other module. |
 | `session-cli.ts` | The `sessions` subcommands: list, watch, wait, turns, send, compact, stop, resume, continue, permissions, permission and prune. Also `runDispatch` and `dispatchToSession`, which decide between a foreground run, a detached run, a queued follow-up and a resume. |
 | `workflow-cli.ts` | Read a workflow file or stdin, parse validation flags, and print the report. |
 | `workflow-watch.ts`, `workflow-projection.ts`, `workflow-nodes.ts`, `workflow-public-event.ts` | Stream scoped summaries, step trees and public journal metadata. |
@@ -244,7 +248,7 @@ For a run with a worktree, the runner appends a sample to `worktree-changes/ID.n
 
 ## Constraints
 
-- **Startup paths.** `--version`, `--print-home`, help and `sessions list`, `watch` and `wait` must not load the ACP SDK, Zod, installation or model discovery. `cli.ts` imports only `caller.ts`, `dispatch-defaults.ts`, `home.ts` and `worktree-args.ts` statically; it loads every command module with a dynamic `import()`. Only `direct-acp.ts`, `direct-session.ts`, `auth-check.ts`, `model-discovery.ts`, `test-acp.ts` and `taube-test-acp.ts` import the SDK at run time. Other modules import them with `import type` or dynamically. `test/startup.test.ts` walks the static imports of the built bin and fails when they reach the SDK or Zod. Measure a startup change as described in the [development guide](README.md#measuring-cli-startup).
+- **Startup paths.** `--version`, `--print-home`, help and `sessions list`, `watch` and `wait` must not load the ACP SDK, Zod, installation or model discovery. `cli.ts` imports only `caller.ts`, `commands/dispatch-options.ts` (data), `dispatch-defaults.ts`, `home.ts` and `worktree-args.ts` statically; it loads every command module with a dynamic `import()`. Only `direct-acp.ts`, `direct-session.ts`, `auth-check.ts`, `model-discovery.ts`, `test-acp.ts` and `taube-test-acp.ts` import the SDK at run time. Other modules import them with `import type` or dynamically. `test/startup.test.ts` walks the static imports of the built bin and fails when they reach the SDK or Zod. Measure a startup change as described in the [development guide](README.md#measuring-cli-startup).
 - **Node only.** The published bin runs under Node. `src/` does not use Bun APIs.
 - **One writer per session.** Only the runner that holds the lease writes the session record, the journal and the change samples. Other processes send a request through a channel.
 - **Public contracts.** Other tools read the output of `sessions watch` and `sessions turns`, and the CLI reads records that an older version wrote. `contract.ts` holds the types of both streams and is published as `@losoft/taube/contract`; the producers are typed against it, and `test/contract.test.ts` checks real output against it. The [release checklist](releasing.md#release-checklist) requires a check of downstream consumers when a public contract changes.

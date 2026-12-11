@@ -33,7 +33,7 @@ Check status, exit code and the reviewer's recorded model evidence. Confirm the 
 Wait follows the newest run from any run ID or request ID, including a failed follow-up superseded by a retry. Read the returned `id`, run-local `turnNumber` and optional `followedFrom`. Use `--exact` for the originally selected run.
 If a run's receipt has a `host`, pass `--host NAME` on its waits and follow-ups. Add `--permission-mode deny` to each remote `dispatch --session` follow-up; a configured `caller` default otherwise rejects it.
 If a run failed, inspect `taube sessions turns ID` and recover any completed reply before retrying.
-Use run `timing` to explain delays. `firstOutputAt` marks the first output of the run, `permissionWaitMs` measures time with a pending permission and `queueWaitMs` sums waits for delivered queued messages.
+Use the run `timing` in `taube sessions wait` output to explain delays. `firstOutputAt` marks the first output of the run, `permissionWaitMs` measures time with a pending permission and `queueWaitMs` sums waits for delivered queued messages.
 
 ## Fix and re-review
 

@@ -43,6 +43,7 @@ import { taubeHome } from "./home.ts";
 import { linuxHostId, recordedLocalBoot } from "./linux-boot.ts";
 
 import { leasePath, withSessionLock } from "./session-lease.ts";
+import { exitCodes } from "./shared/exit-codes.ts";
 
 export function isActive(
   status: SessionStatus,
@@ -836,7 +837,7 @@ export async function deriveOrphan(
     status: "interrupted",
     reportedModelSource: "unavailable",
     finishedAt,
-    exitCode: 130,
+    exitCode: exitCodes.ownerLost,
     permissionPending: undefined,
     failure: { code: "owner_lost" },
     error: `Owner lost: no lease renewal since ${finishedAt}.`,

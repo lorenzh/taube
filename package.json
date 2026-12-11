@@ -42,6 +42,7 @@
     "check": "biome check . && tsc --noEmit",
     "test": "bun test",
     "test:remote": "bash test/remote/run.sh",
+    "docs:generate": "bun scripts/generate-cli-docs.ts",
     "registry:snapshot": "bun scripts/registry-snapshot.ts && biome format --write src/registry-snapshot.json src/npm-bins.json",
     "build": "bun build src/cli.ts src/contract.ts src/test-acp.ts src/taube-test-acp.ts src/workflow-worker.ts src/workflow-evaluator.ts --target=node --packages=external --splitting --outdir=dist && tsc --ignoreConfig --declaration --emitDeclarationOnly --allowImportingTsExtensions --target esnext --module nodenext --strict --skipLibCheck --types bun --rootDir src --outDir dist src/contract.ts src/test-acp.ts",
     "prepare": "bun run build"

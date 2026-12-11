@@ -87,6 +87,7 @@ import {
 } from "./session-queue.ts";
 import { initialSelection, startSession } from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
+import { exitCodes } from "./shared/exit-codes.ts";
 import type { Target } from "./targets.ts";
 import { readLatestTurnText } from "./turn-history.ts";
 import { openTurnJournal } from "./turn-journal.ts";
@@ -259,7 +260,7 @@ type Placement = {
 function failureOutcome(error: unknown): Outcome {
   return {
     status: "failed",
-    exitCode: 1,
+    exitCode: exitCodes.failure,
     failure:
       error instanceof QueueTimeout
         ? { code: "queue_timeout" }
@@ -664,7 +665,7 @@ function abortOutcome(
   if (signal.reason === requestedStop)
     return {
       status: "interrupted",
-      exitCode: 130,
+      exitCode: exitCodes.stopRequested,
       error: requestedStop.message,
     };
   if (signal.aborted) return signalOutcome(signal.reason);
@@ -674,7 +675,7 @@ function abortOutcome(
 // A successful dispatch fails when its records cannot be finished.
 function finishFailure(outcome: Outcome, message: string): Outcome {
   if (outcome.exitCode === 0)
-    return { status: "failed", exitCode: 1, error: message };
+    return { status: "failed", exitCode: exitCodes.failure, error: message };
   console.error(`taube: ${message}`);
   return outcome;
 }
@@ -816,7 +817,7 @@ async function finish(run: Dispatch, result: Outcome) {
     throw new Error(outcome.error ?? "Dispatch registration failed.");
   if (outcome.error) reportError(run, outcome);
   if (file.resultFileError && (run.onRegistered || outcome.exitCode === 0))
-    outcome = { ...outcome, exitCode: 1 };
+    outcome = { ...outcome, exitCode: exitCodes.failure };
   if (run.chunks) printJson(run, run.chunks, outcome, file, models);
   return outcome;
 }
@@ -848,7 +849,7 @@ export async function runDirectAcp(
     requestedStop: new Error("Interrupted by session stop request."),
     ownerLost: {
       status: "interrupted",
-      exitCode: 130,
+      exitCode: exitCodes.ownerLost,
       error: "Interrupted because the runner lost its session record.",
       failure: { code: "owner_lost" },
     },
@@ -1101,7 +1102,7 @@ function permissionOutcome(
     : permissionError;
   return {
     status: "failed",
-    exitCode: 1,
+    exitCode: exitCodes.failure,
     error: `${reason}${tool ? ` Tool: ${tool}.` : ""}${rejected ? "" : " Use --allow KIND[:PATTERN] or --permission-mode caller."}`,
     failure: {
       code: rejected ? "permission_rejected" : "permission_required",
@@ -1143,11 +1144,13 @@ function stopOutcome(stopReason: StopReason | undefined): Outcome {
   if (!stopReason)
     throw new Error("The adapter returned an incomplete prompt response.");
   if (stopReason === "end_turn")
-    return { status: "completed", exitCode: 0, error: null };
+    return { status: "completed", exitCode: exitCodes.success, error: null };
   const cancelled = stopReason === "cancelled";
   return {
     status: cancelled ? "interrupted" : "failed",
-    exitCode: cancelled ? 130 : 1,
+    exitCode: cancelled
+      ? exitCodes.adapterCancelled
+      : exitCodes.adapterStoppedEarly,
     error: `target stopped with ${stopReason}`,
     failure: { code: "stop_reason", stopReason },
   };
@@ -2048,7 +2051,7 @@ async function runAdapter(
     }
     return {
       status: "interrupted",
-      exitCode: 130,
+      exitCode: exitCodes.interruptTimeout,
       error: error.message,
       failure: { code: "interrupt_timeout" },
     } satisfies Outcome;
@@ -2352,7 +2355,7 @@ async function runAdapter(
     return {
       ...outcome,
       status: "failed",
-      exitCode: 1,
+      exitCode: exitCodes.failure,
       error: diagnostic.message,
     };
   }
