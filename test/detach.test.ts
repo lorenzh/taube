@@ -18,7 +18,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { ownerIsDead } from "../src/sessions.ts";
 import { noCaller } from "./fixtures/caller-env.ts";
-import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 
@@ -81,7 +81,7 @@ async function run(
       stdin,
       stdout,
       stderr,
-      timeout: 20_000,
+      timeout: scaled(20_000),
     },
   );
   const code = await child.exited;
@@ -163,15 +163,17 @@ test.each(["foreground", "detached"])(
       await json(["sessions", "watch", "--id", session.id, "--once", ...scope]),
     ).toEqual({ type: "status", session });
   },
-  15_000,
+  scaled(15_000),
 );
 
-test("source CLI closes its pipes while the worker owns a held turn", async () => {
-  await adapter(heldPeer);
-  const preload = join(home, "worker-env.cjs");
-  await writeFile(
-    preload,
-    `
+test(
+  "source CLI closes its pipes while the worker owns a held turn",
+  async () => {
+    await adapter(heldPeer);
+    const preload = join(home, "worker-env.cjs");
+    await writeFile(
+      preload,
+      `
     if (process.argv[2] === "_dispatch-worker") {
       process.env.CLAUDE_CODE_SESSION_ID = "worker-only";
       require("node:fs").writeFileSync("worker-started", JSON.stringify({
@@ -181,121 +183,133 @@ test("source CLI closes its pipes while the worker owns a held turn", async () =
       }));
     }
   `,
-  );
-  const prompt = "  detached private prompt\r\n\n雪\n";
-  const args = [...dispatch, "--request-id", "held", "--result-file", "answer"];
-  const release = () => writeFile(join(project, "release"), "");
-  // Bound failures even if a regressed worker keeps the parent's pipes open.
-  const safetyRelease = setTimeout(release, 7000);
-  try {
-    const env = {
-      NODE_OPTIONS: `--require "${preload}"`,
-      LOSOFT_TAUBE_HOME: undefined,
-      LOSOFT_TABE_HOME: ".",
-    };
-    const rejected = await run(args, prompt, { env: { ...env, ...noCaller } });
-    expect(rejected.code).toBe(1);
-    expect(rejected.out).toBe("");
-    expect(rejected.err).toContain("taube: caller_required:");
-    await expect(readFile(join(home, "worker-started"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-    const { code, err, out } = await run(args, prompt, { env });
-    expect({ code, err }).toEqual({ code: 0, err: "" });
-    expect(await Bun.file(join(home, "worker-started")).json()).toEqual({
-      caller: "worker-only",
-      taubeHome: home,
-      hasLegacyHome: false,
-    });
-    const receipt = JSON.parse(out);
-    expect(receipt).toEqual({
-      dispatchDefaults: expect.objectContaining({
-        values: expect.objectContaining({ permissionMode: "deny" }),
-        sources: expect.objectContaining({ permissionMode: "builtin" }),
-      }),
-      target: "codex",
-      dispatcher: "caller",
-      status: "registered",
-      sessionId: expect.any(String),
-      requestId: "held",
-      resultFile: join(home, "answer"),
-      resultFileSource: null,
-    });
-    expect(await Bun.file(receipt.resultFile).exists()).toBe(false);
-    // See the first chunk through the public CLI while the adapter waits.
-    const history = ["sessions", "turns", receipt.sessionId];
-    let live = await json(history);
-    const deadline = Date.now() + 4000;
-    while (!live.turns[0]?.response && Date.now() < deadline) {
-      await Bun.sleep(20);
-      live = await json(history);
-    }
-    expect(live.turns).toMatchObject([
-      { prompt, response: "α\r\n", status: "running" },
-    ]);
-    const [name] = await readdir(join(home, "sessions"));
-    const { owner, session } = await Bun.file(
-      join(home, "sessions", name),
-    ).json();
-    expect(session).toMatchObject({
-      status: "running",
-      caller: {
-        host: "claude",
-        conversationId: "launch-conversation",
-        source: "detected",
-      },
-      id: receipt.sessionId,
-      cwd: project,
-      dispatcherCwd: home,
-      dispatcherProject: home,
-    });
-    process.kill(owner.pid, 0);
-    if (process.platform === "linux")
-      expect(
-        await readFile(`/proc/${owner.pid}/cmdline`, "utf8"),
-      ).not.toContain(prompt);
-    const duplicate = await run([...args, "--prompt", "duplicate"]);
-    expect(duplicate.code).toBe(1);
-    expect(duplicate.out).toBe("");
-    expect(duplicate.err).toContain("already exists");
-    expect(await readdir(join(home, "sessions"))).toEqual([name]);
-    await release();
-    const { sessions } = await json([
-      "sessions",
-      "wait",
+    );
+    const prompt = "  detached private prompt\r\n\n雪\n";
+    const args = [
+      ...dispatch,
       "--request-id",
       "held",
-      "--timeout-ms",
-      "5000",
-    ]);
-    expect(sessions).toMatchObject([
-      {
+      "--result-file",
+      "answer",
+    ];
+    const release = () => writeFile(join(project, "release"), "");
+    // Bound failures even if a regressed worker keeps the parent's pipes open.
+    const safetyRelease = setTimeout(release, scaled(7000));
+    try {
+      const env = {
+        NODE_OPTIONS: `--require "${preload}"`,
+        LOSOFT_TAUBE_HOME: undefined,
+        LOSOFT_TABE_HOME: ".",
+      };
+      const rejected = await run(args, prompt, {
+        env: { ...env, ...noCaller },
+      });
+      expect(rejected.code).toBe(1);
+      expect(rejected.out).toBe("");
+      expect(rejected.err).toContain("taube: caller_required:");
+      await expect(
+        readFile(join(home, "worker-started")),
+      ).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      const { code, err, out } = await run(args, prompt, { env });
+      expect({ code, err }).toEqual({ code: 0, err: "" });
+      expect(await Bun.file(join(home, "worker-started")).json()).toEqual({
+        caller: "worker-only",
+        taubeHome: home,
+        hasLegacyHome: false,
+      });
+      const receipt = JSON.parse(out);
+      expect(receipt).toEqual({
+        dispatchDefaults: expect.objectContaining({
+          values: expect.objectContaining({ permissionMode: "deny" }),
+          sources: expect.objectContaining({ permissionMode: "builtin" }),
+        }),
+        target: "codex",
+        dispatcher: "caller",
+        status: "registered",
+        sessionId: expect.any(String),
+        requestId: "held",
+        resultFile: join(home, "answer"),
+        resultFileSource: null,
+      });
+      expect(await Bun.file(receipt.resultFile).exists()).toBe(false);
+      // See the first chunk through the public CLI while the adapter waits.
+      const history = ["sessions", "turns", receipt.sessionId];
+      let live = await json(history);
+      const deadline = Date.now() + 4000;
+      while (!live.turns[0]?.response && Date.now() < deadline) {
+        await Bun.sleep(20);
+        live = await json(history);
+      }
+      expect(live.turns).toMatchObject([
+        { prompt, response: "α\r\n", status: "running" },
+      ]);
+      const [name] = await readdir(join(home, "sessions"));
+      const { owner, session } = await Bun.file(
+        join(home, "sessions", name),
+      ).json();
+      expect(session).toMatchObject({
+        status: "running",
+        caller: {
+          host: "claude",
+          conversationId: "launch-conversation",
+          source: "detected",
+        },
         id: receipt.sessionId,
-        caller: session.caller,
-        status: "completed",
-        exitCode: 0,
-      },
-    ]);
-    expect(sessions[0]).toMatchObject({
-      resultFile: receipt.resultFile,
-      resultFileSource: "transcript",
-    });
-    expect(
-      (await json(["sessions", "list", "--mine"])).sessions[0],
-    ).toMatchObject({
-      resultFile: receipt.resultFile,
-      resultFileSource: "transcript",
-    });
-    expect(await Bun.file(receipt.resultFile).text()).toBe(`α\r\n${prompt}`);
-    const { turns } = await json(history);
-    expect(turns).toMatchObject([
-      { prompt, response: `α\r\n${prompt}`, status: "completed" },
-    ]);
-  } finally {
-    clearTimeout(safetyRelease);
-    await release();
-  }
-}, 15000);
+        cwd: project,
+        dispatcherCwd: home,
+        dispatcherProject: home,
+      });
+      process.kill(owner.pid, 0);
+      if (process.platform === "linux")
+        expect(
+          await readFile(`/proc/${owner.pid}/cmdline`, "utf8"),
+        ).not.toContain(prompt);
+      const duplicate = await run([...args, "--prompt", "duplicate"]);
+      expect(duplicate.code).toBe(1);
+      expect(duplicate.out).toBe("");
+      expect(duplicate.err).toContain("already exists");
+      expect(await readdir(join(home, "sessions"))).toEqual([name]);
+      await release();
+      const { sessions } = await json([
+        "sessions",
+        "wait",
+        "--request-id",
+        "held",
+        "--timeout-ms",
+        "5000",
+      ]);
+      expect(sessions).toMatchObject([
+        {
+          id: receipt.sessionId,
+          caller: session.caller,
+          status: "completed",
+          exitCode: 0,
+        },
+      ]);
+      expect(sessions[0]).toMatchObject({
+        resultFile: receipt.resultFile,
+        resultFileSource: "transcript",
+      });
+      expect(
+        (await json(["sessions", "list", "--mine"])).sessions[0],
+      ).toMatchObject({
+        resultFile: receipt.resultFile,
+        resultFileSource: "transcript",
+      });
+      expect(await Bun.file(receipt.resultFile).text()).toBe(`α\r\n${prompt}`);
+      const { turns } = await json(history);
+      expect(turns).toMatchObject([
+        { prompt, response: `α\r\n${prompt}`, status: "completed" },
+      ]);
+    } finally {
+      clearTimeout(safetyRelease);
+      await release();
+    }
+  },
+  scaled(15000),
+);
 
 test("installed single-file CLI resolves the prompt file against the invocation cwd", async () => {
   await adapter(peer);
@@ -423,92 +437,100 @@ test.each(["foreground", "detached"])(
       session,
     });
   },
-  45_000,
+  scaled(45_000),
 );
 
-test("a detached follow-up uses the model and effort reported by the first turn", async () => {
-  await adapter(peer);
-  const { sessionId } = await json([
-    ...dispatch,
-    "--request-id",
-    "switch-model",
-    "--model",
-    "standard",
-    "--effort",
-    "low",
-    "--prompt",
-    "/model alternate",
-  ]);
-  const release = () => writeFile(join(project, "release"), "");
-  try {
-    const { messageId } = await json([
-      "sessions",
-      "send",
+test(
+  "a detached follow-up uses the model and effort reported by the first turn",
+  async () => {
+    await adapter(peer);
+    const { sessionId } = await json([
+      ...dispatch,
       "--request-id",
       "switch-model",
+      "--model",
+      "standard",
+      "--effort",
+      "low",
       "--prompt",
-      "Reply OK",
+      "/model alternate",
     ]);
-    await release();
-    const { sessions } = await json([
-      "sessions",
-      "wait",
-      sessionId,
-      "--timeout-ms",
-      "5000",
-    ]);
-    expect(sessions).toMatchObject([
-      {
-        status: "completed",
-        exitCode: 0,
-        selection: {
-          requested: { model: "standard", effort: "low" },
-          confirmed: { model: "alternate", effort: "high" },
+    const release = () => writeFile(join(project, "release"), "");
+    try {
+      const { messageId } = await json([
+        "sessions",
+        "send",
+        "--request-id",
+        "switch-model",
+        "--prompt",
+        "Reply OK",
+      ]);
+      await release();
+      const { sessions } = await json([
+        "sessions",
+        "wait",
+        sessionId,
+        "--timeout-ms",
+        "5000",
+      ]);
+      expect(sessions).toMatchObject([
+        {
+          status: "completed",
+          exitCode: 0,
+          selection: {
+            requested: { model: "standard", effort: "low" },
+            confirmed: { model: "alternate", effort: "high" },
+          },
         },
-      },
-    ]);
-    const { turns, messages } = await json(["sessions", "turns", sessionId]);
-    expect(turns).toMatchObject([
-      { prompt: "/model alternate", status: "completed" },
-      { prompt: "Reply OK", status: "completed" },
-    ]);
-    expect(messages).toEqual([
-      {
-        messageId,
-        prompt: "Reply OK",
-        promptDelivered: true,
-        queuedAt: expect.any(String),
-        status: "delivered",
-        turnNumber: 2,
-      },
-    ]);
-  } finally {
-    await release();
-  }
-}, 45_000);
+      ]);
+      const { turns, messages } = await json(["sessions", "turns", sessionId]);
+      expect(turns).toMatchObject([
+        { prompt: "/model alternate", status: "completed" },
+        { prompt: "Reply OK", status: "completed" },
+      ]);
+      expect(messages).toEqual([
+        {
+          messageId,
+          prompt: "Reply OK",
+          promptDelivered: true,
+          queuedAt: expect.any(String),
+          status: "delivered",
+          turnNumber: 2,
+        },
+      ]);
+    } finally {
+      await release();
+    }
+  },
+  scaled(45_000),
+);
 
-test("invalid inputs and a journal setup failure produce no receipt", async () => {
-  for (const flags of [
-    ["--prompt", " \n"],
-    ["--prompt-file", "missing"],
-    ["--cwd", "missing", "--prompt", "test"],
-    ["--output", "invalid"],
-  ]) {
-    const result = await run([...dispatch, ...flags]);
+test(
+  "invalid inputs and a journal setup failure produce no receipt",
+  async () => {
+    for (const flags of [
+      ["--prompt", " \n"],
+      ["--prompt-file", "missing"],
+      ["--cwd", "missing", "--prompt", "test"],
+      ["--output", "invalid"],
+    ]) {
+      const result = await run([...dispatch, ...flags]);
+      expect(result.code).toBe(1);
+      expect(result.out).toBe("");
+      expect(result.err).not.toBe("");
+    }
+    expect((await json(["sessions"])).sessions).toEqual([]);
+    await writeFile(join(home, "turns"), "");
+    const result = await run([...dispatch, "--prompt", "never delivered"]);
     expect(result.code).toBe(1);
     expect(result.out).toBe("");
-    expect(result.err).not.toBe("");
-  }
-  expect((await json(["sessions"])).sessions).toEqual([]);
-  await writeFile(join(home, "turns"), "");
-  const result = await run([...dispatch, "--prompt", "never delivered"]);
-  expect(result.code).toBe(1);
-  expect(result.out).toBe("");
-  expect(result.err).toContain("turns");
-  expect((await json(["sessions"])).sessions).toMatchObject([
-    { status: "failed" },
-  ]);
-}, 20_000);
+    expect(result.err).toContain("turns");
+    expect((await json(["sessions"])).sessions).toMatchObject([
+      { status: "failed" },
+    ]);
+  },
+  scaled(20_000),
+);
 
 test("losing the receipt reader closes the handshake before adapter launch", async () => {
   await adapter(peer);
@@ -535,98 +557,106 @@ test("losing the receipt reader closes the handshake before adapter launch", asy
   expect((await json(["sessions", "turns", session.id])).turns).toEqual([]);
 });
 
-test("detached stop leaves registration successful and wait reports exit 130", async () => {
-  await adapter(heldPeer);
-  const receipt = await json([...dispatch, "--prompt", "hold"]);
-  expect(receipt.status).toBe("registered");
-  try {
-    expect(
-      await json(["sessions", "stop", receipt.sessionId, "--mine"]),
-    ).toEqual({
-      sessionId: receipt.sessionId,
-      status: "stopping",
-    });
-    const waited = await json([
-      "sessions",
-      "wait",
-      receipt.sessionId,
-      "--timeout-ms",
-      "5000",
-    ]);
-    expect(waited.sessions[0].failure).toBeUndefined();
-    expect(waited.sessions).toMatchObject([
-      {
-        id: receipt.sessionId,
-        status: "interrupted",
-        exitCode: 130,
-        error: "Interrupted by session stop request.",
-      },
-    ]);
-  } finally {
-    await writeFile(join(project, "release"), "");
-  }
-}, 45_000);
-
-test("overlapping permissions retain their expiry and clear the marker after the last decision", async () => {
-  await adapter(peer);
-  const started = Date.now();
-  const { sessionId } = await json([
-    ...dispatch,
-    "--permission-mode",
-    "caller",
-    "--prompt",
-    "overlapping permissions",
-  ]);
-  const list = ["sessions", "permissions", sessionId];
-  const turns = ["sessions", "turns", sessionId];
-  const allow = (id: string) =>
-    json(["sessions", "permission", sessionId, id, "--option", "allow_once"]);
-  try {
-    const {
-      requests: [first],
-    } = await json([...list, "--wait"]);
-    const checkExpiry = (entry: { expiresAt: string }, since: number) => {
-      const ms = Date.parse(entry.expiresAt);
-      expect(new Date(ms).toISOString()).toBe(entry.expiresAt);
-      expect(ms).toBeGreaterThanOrEqual(since + 60_000);
-      expect(ms).toBeLessThanOrEqual(Date.now() + 60_000);
-    };
-    checkExpiry(first, started);
-    expect((await json(turns)).permissionPending).toBe(true);
-    const secondStarted = Date.now();
-    await writeFile(join(project, "second-request"), "");
-    let requests = (await json(list)).requests;
-    while (requests.length < 2 && Date.now() < secondStarted + 5000) {
-      await delay(20);
-      requests = (await json(list)).requests;
+test(
+  "detached stop leaves registration successful and wait reports exit 130",
+  async () => {
+    await adapter(heldPeer);
+    const receipt = await json([...dispatch, "--prompt", "hold"]);
+    expect(receipt.status).toBe("registered");
+    try {
+      expect(
+        await json(["sessions", "stop", receipt.sessionId, "--mine"]),
+      ).toEqual({
+        sessionId: receipt.sessionId,
+        status: "stopping",
+      });
+      const waited = await json([
+        "sessions",
+        "wait",
+        receipt.sessionId,
+        "--timeout-ms",
+        "5000",
+      ]);
+      expect(waited.sessions[0].failure).toBeUndefined();
+      expect(waited.sessions).toMatchObject([
+        {
+          id: receipt.sessionId,
+          status: "interrupted",
+          exitCode: 130,
+          error: "Interrupted by session stop request.",
+        },
+      ]);
+    } finally {
+      await writeFile(join(project, "release"), "");
     }
-    expect(requests).toHaveLength(2);
-    expect(requests[0]).toEqual(first);
-    const second = requests[1];
-    checkExpiry(second, secondStarted);
-    await allow(first.requestId);
-    expect(await json(list)).toEqual({ requests: [second] });
-    expect((await json(turns)).permissionPending).toBe(true);
-    await allow(second.requestId);
-    expect(await json(list)).toEqual({ requests: [] });
-    const settled = await json(turns);
-    expect(settled).not.toHaveProperty("permissionPending");
-    const [a, b] = settled.turns[0].events.filter(
-      (e: { type: string }) => e.type === "permission",
-    );
-    expect(a.requestId).toBe(first.requestId);
-    expect(b.requestId).toBe(second.requestId);
-    const listed = await json(["sessions", "list"]);
-    expect(
-      listed.sessions.find((s: { id: string }) => s.id === sessionId).timing
-        .permissionWaitMs,
-    ).toBe(Date.parse(b.decidedAt) - Date.parse(a.at));
-  } finally {
-    await writeFile(join(project, "finish-turn"), "");
-    await writeFile(join(project, "second-request"), "");
-    await run(["sessions", "wait", sessionId, "--timeout-ms", "5000"]);
-  }
-}, 20_000);
+  },
+  scaled(45_000),
+);
+
+test(
+  "overlapping permissions retain their expiry and clear the marker after the last decision",
+  async () => {
+    await adapter(peer);
+    const started = Date.now();
+    const { sessionId } = await json([
+      ...dispatch,
+      "--permission-mode",
+      "caller",
+      "--prompt",
+      "overlapping permissions",
+    ]);
+    const list = ["sessions", "permissions", sessionId];
+    const turns = ["sessions", "turns", sessionId];
+    const allow = (id: string) =>
+      json(["sessions", "permission", sessionId, id, "--option", "allow_once"]);
+    try {
+      const {
+        requests: [first],
+      } = await json([...list, "--wait"]);
+      const checkExpiry = (entry: { expiresAt: string }, since: number) => {
+        const ms = Date.parse(entry.expiresAt);
+        expect(new Date(ms).toISOString()).toBe(entry.expiresAt);
+        expect(ms).toBeGreaterThanOrEqual(since + 60_000);
+        expect(ms).toBeLessThanOrEqual(Date.now() + 60_000);
+      };
+      checkExpiry(first, started);
+      expect((await json(turns)).permissionPending).toBe(true);
+      const secondStarted = Date.now();
+      await writeFile(join(project, "second-request"), "");
+      let requests = (await json(list)).requests;
+      while (requests.length < 2 && Date.now() < secondStarted + 5000) {
+        await delay(20);
+        requests = (await json(list)).requests;
+      }
+      expect(requests).toHaveLength(2);
+      expect(requests[0]).toEqual(first);
+      const second = requests[1];
+      checkExpiry(second, secondStarted);
+      await allow(first.requestId);
+      expect(await json(list)).toEqual({ requests: [second] });
+      expect((await json(turns)).permissionPending).toBe(true);
+      await allow(second.requestId);
+      expect(await json(list)).toEqual({ requests: [] });
+      const settled = await json(turns);
+      expect(settled).not.toHaveProperty("permissionPending");
+      const [a, b] = settled.turns[0].events.filter(
+        (e: { type: string }) => e.type === "permission",
+      );
+      expect(a.requestId).toBe(first.requestId);
+      expect(b.requestId).toBe(second.requestId);
+      const listed = await json(["sessions", "list"]);
+      expect(
+        listed.sessions.find((s: { id: string }) => s.id === sessionId).timing
+          .permissionWaitMs,
+      ).toBe(Date.parse(b.decidedAt) - Date.parse(a.at));
+    } finally {
+      await writeFile(join(project, "finish-turn"), "");
+      await writeFile(join(project, "second-request"), "");
+      await run(["sessions", "wait", sessionId, "--timeout-ms", "5000"]);
+    }
+  },
+  scaled(20_000),
+);
 
 // Other callers, other dispatchers, unoffered options and conflicting flags
 // cannot answer the request; only one of two competing answers wins.
@@ -766,7 +796,7 @@ test.each(["allow_once", "deny", "cancel", "abort"])(
     expect((await run(allow)).code).toBe(1);
     expect(await readdir(join(home, "permissions"))).toEqual([]);
   },
-  20_000,
+  scaled(20_000),
 );
 
 test.skipIf(process.platform !== "linux")(
@@ -834,7 +864,7 @@ test.skipIf(process.platform !== "linux")(
     expect(await readdir(descriptors)).toEqual([]);
     expect(await readdir(join(home, "sessions"))).toContain(name);
   },
-  45_000,
+  scaled(45_000),
 );
 
 test.each(["cancel", "deny_always", "deny"])(
@@ -890,86 +920,94 @@ test.each(["cancel", "deny_always", "deny"])(
           },
     ]);
   },
-  60_000,
+  scaled(60_000),
 );
 
-test("finishing the ACP turn invalidates a displayed external-write request", async () => {
-  await adapter(peer);
-  const { sessionId } = await json([
-    ...dispatch,
-    "--permission-mode",
-    "caller",
-    "--prompt",
-    "finish pending push",
-  ]);
-  const list = ["sessions", "permissions", sessionId];
-  const {
-    requests: [request],
-  } = await json([...list, "--wait", "--include-action"]);
-  expect(request.action).toEqual({
-    command: "git push origin HEAD:refs/heads/fixture",
-    cwd: project,
-  });
-  expect((await json(list)).requests[0]).not.toHaveProperty("action");
-  await writeFile(join(project, "finish-turn"), "");
-  const ended = await run([
-    "sessions",
-    "wait",
-    sessionId,
-    "--timeout-ms",
-    "5000",
-  ]);
-  expect(JSON.parse(ended.out).sessions[0].status).toBe("failed");
-  expect(
-    (
-      await run([
-        "sessions",
-        "permission",
-        sessionId,
-        request.requestId,
-        "--option",
-        "allow_once",
-      ])
-    ).code,
-  ).toBe(1);
-  expect(
-    (await json(["sessions", "turns", sessionId])).turns[0].events,
-  ).toMatchObject([
-    {
-      type: "permission",
-      requestId: request.requestId,
-      outcome: "cancelled",
-      decidedBy: "runner",
-      description: expect.stringContaining(request.action.command),
-    },
-  ]);
-}, 15000);
-
-test("a plain-text external-write question has no ACP permission to answer", async () => {
-  await adapter(peer);
-  const { sessionId } = await json([
-    ...dispatch,
-    "--permission-mode",
-    "caller",
-    "--prompt",
-    "text-only push",
-  ]);
-  try {
-    const deadline = Date.now() + 5000;
-    let turns = "";
-    do {
-      turns = (await run(["sessions", "turns", sessionId])).out;
-      if (turns.includes("May I run git push?")) break;
-      await Bun.sleep(50);
-    } while (Date.now() < deadline);
-    expect(turns).toContain("May I run git push?");
+test(
+  "finishing the ACP turn invalidates a displayed external-write request",
+  async () => {
+    await adapter(peer);
+    const { sessionId } = await json([
+      ...dispatch,
+      "--permission-mode",
+      "caller",
+      "--prompt",
+      "finish pending push",
+    ]);
+    const list = ["sessions", "permissions", sessionId];
+    const {
+      requests: [request],
+    } = await json([...list, "--wait", "--include-action"]);
+    expect(request.action).toEqual({
+      command: "git push origin HEAD:refs/heads/fixture",
+      cwd: project,
+    });
+    expect((await json(list)).requests[0]).not.toHaveProperty("action");
+    await writeFile(join(project, "finish-turn"), "");
+    const ended = await run([
+      "sessions",
+      "wait",
+      sessionId,
+      "--timeout-ms",
+      "5000",
+    ]);
+    expect(JSON.parse(ended.out).sessions[0].status).toBe("failed");
     expect(
-      await json(["sessions", "permissions", sessionId, "--include-action"]),
-    ).toEqual({ requests: [] });
-  } finally {
-    await run(["sessions", "stop", sessionId]);
-  }
-}, 15000);
+      (
+        await run([
+          "sessions",
+          "permission",
+          sessionId,
+          request.requestId,
+          "--option",
+          "allow_once",
+        ])
+      ).code,
+    ).toBe(1);
+    expect(
+      (await json(["sessions", "turns", sessionId])).turns[0].events,
+    ).toMatchObject([
+      {
+        type: "permission",
+        requestId: request.requestId,
+        outcome: "cancelled",
+        decidedBy: "runner",
+        description: expect.stringContaining(request.action.command),
+      },
+    ]);
+  },
+  scaled(15000),
+);
+
+test(
+  "a plain-text external-write question has no ACP permission to answer",
+  async () => {
+    await adapter(peer);
+    const { sessionId } = await json([
+      ...dispatch,
+      "--permission-mode",
+      "caller",
+      "--prompt",
+      "text-only push",
+    ]);
+    try {
+      const deadline = Date.now() + 5000;
+      let turns = "";
+      do {
+        turns = (await run(["sessions", "turns", sessionId])).out;
+        if (turns.includes("May I run git push?")) break;
+        await Bun.sleep(50);
+      } while (Date.now() < deadline);
+      expect(turns).toContain("May I run git push?");
+      expect(
+        await json(["sessions", "permissions", sessionId, "--include-action"]),
+      ).toEqual({ requests: [] });
+    } finally {
+      await run(["sessions", "stop", sessionId]);
+    }
+  },
+  scaled(15000),
+);
 
 const fixturePush = "git push origin HEAD:refs/heads/fixture";
 
@@ -1097,7 +1135,7 @@ test.each([
       await run(["sessions", "stop", sessionId]);
     }
   },
-  20_000,
+  scaled(20_000),
 );
 
 test.each(["overlay flag", "agent info name", "neither"])(
@@ -1162,7 +1200,7 @@ test.each(["overlay flag", "agent info name", "neither"])(
       await run(["sessions", "stop", sessionId]);
     }
   },
-  20_000,
+  scaled(20_000),
 );
 
 // Writes the Claude configuration of the terminal test and returns its path.
@@ -1242,7 +1280,7 @@ function claudeTerminal(env: NodeJS.ProcessEnv) {
       cwd: project,
       env,
       encoding: "utf8",
-      timeout: 10000,
+      timeout: scaled(10000),
     });
   }
   function tmux(...args: string[]) {
@@ -1483,7 +1521,7 @@ test.skipIf(process.env.TAUBE_TEST_CLAUDE_TUI !== "1").each([
       ).toBe(false);
     }
   },
-  60000,
+  scaled(60000),
 );
 
 test.each(["foreground", "detached"])(

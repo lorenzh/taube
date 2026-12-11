@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SessionRecord } from "../src/contract.ts";
 import { currentOwner, sessionRecordName } from "../src/sessions.ts";
-import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 
@@ -54,7 +54,7 @@ function spawn(args: string[], dispatcher = "mine") {
     },
     stdout: "pipe",
     stderr: "pipe",
-    timeout: 10_000,
+    timeout: scaled(10_000),
   });
 }
 async function run(args: string[], dispatcher?: string, preload?: string) {
@@ -182,37 +182,41 @@ test("the cutoff is strict to the millisecond", async () => {
   expect(JSON.parse(preview.out).selectedIds).toEqual([before.id]);
 });
 
-test("prune rejects missing or ambiguous scope and invalid ages before modifying the store", async () => {
-  const old = await seed();
-  const cases = [
-    [],
-    ["--older-than", "0d"],
-    ["--older-than", "-1d"],
-    ["--older-than", "1.5d"],
-    ["--older-than", "99999999999999999999999d"],
-    ["--older-than", "30"],
-    [...age, "--mine", "--all"],
-    [...age, "--mine", "--dispatcher", "x"],
-    [...age, "--dispatcher", "x", "--dispatcher", "y"],
-    [...age, "--older-than", "1d"],
-    [...age, "--all", "--dispatcher", "x"],
-    [...age, "--dispatcher", " "],
-    [...age, "unexpected"],
-    [...age, "--status", "completed"],
-  ];
-  const invalid = await Promise.all(
-    cases.map((args) => run([...args, "--apply"])),
-  );
-  invalid.push(await run([...age, "--apply"], ""));
-  for (const result of invalid) {
-    expect(result.code).toBe(1);
-    expect(result.out).toBe("");
-  }
-  expect(await Bun.file(old.path).exists()).toBe(true);
-  expect((await run(["--help"])).out).toContain(
-    "sessions prune --older-than 30d",
-  );
-}, 20_000);
+test(
+  "prune rejects missing or ambiguous scope and invalid ages before modifying the store",
+  async () => {
+    const old = await seed();
+    const cases = [
+      [],
+      ["--older-than", "0d"],
+      ["--older-than", "-1d"],
+      ["--older-than", "1.5d"],
+      ["--older-than", "99999999999999999999999d"],
+      ["--older-than", "30"],
+      [...age, "--mine", "--all"],
+      [...age, "--mine", "--dispatcher", "x"],
+      [...age, "--dispatcher", "x", "--dispatcher", "y"],
+      [...age, "--older-than", "1d"],
+      [...age, "--all", "--dispatcher", "x"],
+      [...age, "--dispatcher", " "],
+      [...age, "unexpected"],
+      [...age, "--status", "completed"],
+    ];
+    const invalid = await Promise.all(
+      cases.map((args) => run([...args, "--apply"])),
+    );
+    invalid.push(await run([...age, "--apply"], ""));
+    for (const result of invalid) {
+      expect(result.code).toBe(1);
+      expect(result.out).toBe("");
+    }
+    expect(await Bun.file(old.path).exists()).toBe(true);
+    expect((await run(["--help"])).out).toContain(
+      "sessions prune --older-than 30d",
+    );
+  },
+  scaled(20_000),
+);
 
 test("only exact record filenames may select a unique journal UUID", async () => {
   const live = await seed({
@@ -342,14 +346,16 @@ test.skipIf(process.platform === "win32")(
   },
 );
 
-test("a killed pruner releases its lock and concurrent retries preserve a reused name", async () => {
-  const old = await seed({ requestId: "reuse" });
-  // Stop exactly between the two unlinks. The process leaves its marker and
-  // named record behind, reproducing an interrupted apply on real files.
-  const interrupted = await run(
-    [...age, "--apply"],
-    "mine",
-    `
+test(
+  "a killed pruner releases its lock and concurrent retries preserve a reused name",
+  async () => {
+    const old = await seed({ requestId: "reuse" });
+    // Stop exactly between the two unlinks. The process leaves its marker and
+    // named record behind, reproducing an interrupted apply on real files.
+    const interrupted = await run(
+      [...age, "--apply"],
+      "mine",
+      `
     import fs from "node:fs";
     import { syncBuiltinESMExports } from "node:module";
     const unlink = fs.unlinkSync;
@@ -359,14 +365,14 @@ test("a killed pruner releases its lock and concurrent retries preserve a reused
     };
     syncBuiltinESMExports();
   `,
-  );
-  expect(interrupted.code).toBe(23);
-  expect(await Bun.file(old.path).exists()).toBe(true);
-  expect(await Bun.file(old.journal).exists()).toBe(false);
-  const replacement = spawn([
-    "--input-type=module",
-    "-e",
-    `
+    );
+    expect(interrupted.code).toBe(23);
+    expect(await Bun.file(old.path).exists()).toBe(true);
+    expect(await Bun.file(old.journal).exists()).toBe(false);
+    const replacement = spawn([
+      "--input-type=module",
+      "-e",
+      `
     import { startSession } from "./src/sessions.ts";
     import {setTimeout as delay} from "node:timers/promises";
     for (;;) {
@@ -382,27 +388,29 @@ test("a killed pruner releases its lock and concurrent retries preserve a reused
       }
     }
   `,
-  ]);
-  const reports = await Promise.all(
-    Array.from({ length: 5 }, () => run([...age, "--apply"])),
-  );
-  await writeFile(join(root, "done"), "");
-  expect(await replacement.exited).toBe(0);
-  const id = (await new Response(replacement.stdout).text()).trim();
-  expect(id).not.toBe(old.id);
-  expect(reports.map((r) => r.code)).toEqual([0, 0, 0, 0, 0]);
-  expect(reports.flatMap((r) => JSON.parse(r.out).selectedIds)).toEqual([
-    old.id,
-  ]);
-  expect(JSON.parse(await readFile(old.path, "utf8")).session).toMatchObject({
-    id,
-    requestId: "reuse",
-    status: "running",
-  });
-  expect(await readdir(sessions)).toEqual([
-    sessionRecordName({ id, dispatcher: "mine", requestId: "reuse" }),
-  ]);
-}, 15_000);
+    ]);
+    const reports = await Promise.all(
+      Array.from({ length: 5 }, () => run([...age, "--apply"])),
+    );
+    await writeFile(join(root, "done"), "");
+    expect(await replacement.exited).toBe(0);
+    const id = (await new Response(replacement.stdout).text()).trim();
+    expect(id).not.toBe(old.id);
+    expect(reports.map((r) => r.code)).toEqual([0, 0, 0, 0, 0]);
+    expect(reports.flatMap((r) => JSON.parse(r.out).selectedIds)).toEqual([
+      old.id,
+    ]);
+    expect(JSON.parse(await readFile(old.path, "utf8")).session).toMatchObject({
+      id,
+      requestId: "reuse",
+      status: "running",
+    });
+    expect(await readdir(sessions)).toEqual([
+      sessionRecordName({ id, dispatcher: "mine", requestId: "reuse" }),
+    ]);
+  },
+  scaled(15_000),
+);
 
 async function runningRecord(marked: boolean) {
   const item = await seed({
@@ -563,20 +571,24 @@ async function pruneMarker(
   return marker;
 }
 
-test("a live or unidentifiable pruner marker makes apply give up without deleting", async () => {
-  const old = await seed();
-  for (const owner of [await currentOwner(), "not json"]) {
-    const marker = await pruneMarker(owner);
-    const result = await run([...age, "--apply"]);
-    expect(result.code).toBe(1);
-    expect(result.err).toContain(
-      "Another session prune is active. Retry after it finishes.",
-    );
-    expect(await Bun.file(marker).exists()).toBe(true);
-    expect(await Bun.file(old.path).exists()).toBe(true);
-    await rm(marker);
-  }
-}, 15_000);
+test(
+  "a live or unidentifiable pruner marker makes apply give up without deleting",
+  async () => {
+    const old = await seed();
+    for (const owner of [await currentOwner(), "not json"]) {
+      const marker = await pruneMarker(owner);
+      const result = await run([...age, "--apply"]);
+      expect(result.code).toBe(1);
+      expect(result.err).toContain(
+        "Another session prune is active. Retry after it finishes.",
+      );
+      expect(await Bun.file(marker).exists()).toBe(true);
+      expect(await Bun.file(old.path).exists()).toBe(true);
+      await rm(marker);
+    }
+  },
+  scaled(15_000),
+);
 
 test.skipIf(process.platform !== "linux")(
   "a dead pruner's marker is removed and apply proceeds",

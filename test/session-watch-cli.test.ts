@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SessionRecord } from "../src/contract.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
-import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 
@@ -60,7 +60,7 @@ async function startCli(args: string[], dispatcher?: string, input = "") {
         TAUBE_DISPATCHER: dispatcher,
         TAUBE_FIXTURE_SIGNED_OUT: undefined,
       },
-      timeout: 15_000,
+      timeout: scaled(15_000),
       killSignal: "SIGKILL",
       stdin,
       stdout,
@@ -100,49 +100,53 @@ const watch = ["sessions", "watch"];
 const dispatch = ["dispatch", "codex"];
 const lines = (out: string) => out.trimEnd().split("\n");
 
-test("watch --once emits the registered terminal session and enforces dispatcher scope", async () => {
-  const completed = await result(
-    await startCli(dispatch, "owner", "turn usage only"),
-  );
-  expect(completed.status).toBe(0);
-  const listed = await result(await startCli(["sessions", "--all"]));
-  expect(listed.status).toBe(0);
-  const { sessions }: { sessions: SessionRecord[] } = JSON.parse(listed.out);
-  expect(sessions).toEqual([
-    expect.objectContaining({ dispatcher: "owner", status: "completed" }),
-  ]);
-  const [session] = sessions;
-  expect(session).not.toHaveProperty("contextWindow");
-  const once = [...watch, "--once", "--id", session.id];
-  const cases: [string[], string?][] = [
-    [once, "owner"],
-    [[...once, "--all", "--status", "finished"]],
-    [[...once, "--dispatcher", "owner"], "another"],
-    [once],
-    [once, "another"],
-    [[...watch, "--once", "--id", crypto.randomUUID()], "owner"],
-  ];
-  const [mine, all, explicit, unidentified, outOfScope, unknown] =
-    await Promise.all(
-      cases.map(async ([args, dispatcher]) =>
-        result(await startCli(args, dispatcher)),
-      ),
+test(
+  "watch --once emits the registered terminal session and enforces dispatcher scope",
+  async () => {
+    const completed = await result(
+      await startCli(dispatch, "owner", "turn usage only"),
     );
-  for (const { status, out, err } of [mine, all, explicit]) {
-    expect({ status, err }).toEqual({ status: 0, err: "" });
-    expect(out.endsWith("\n")).toBe(true);
-    expect(lines(out).map((line) => JSON.parse(line))).toEqual([
-      { type: "status", session },
+    expect(completed.status).toBe(0);
+    const listed = await result(await startCli(["sessions", "--all"]));
+    expect(listed.status).toBe(0);
+    const { sessions }: { sessions: SessionRecord[] } = JSON.parse(listed.out);
+    expect(sessions).toEqual([
+      expect.objectContaining({ dispatcher: "owner", status: "completed" }),
     ]);
-  }
-  expect(unidentified.err).toMatch(/dispatcher/i);
-  expect(outOfScope.err).toMatch(/session/i);
-  expect(unknown.err).toMatch(/session/i);
-  for (const { status, out } of [unidentified, outOfScope, unknown]) {
-    expect(status).not.toBe(0);
-    expect(out).toBe("");
-  }
-}, 25_000);
+    const [session] = sessions;
+    expect(session).not.toHaveProperty("contextWindow");
+    const once = [...watch, "--once", "--id", session.id];
+    const cases: [string[], string?][] = [
+      [once, "owner"],
+      [[...once, "--all", "--status", "finished"]],
+      [[...once, "--dispatcher", "owner"], "another"],
+      [once],
+      [once, "another"],
+      [[...watch, "--once", "--id", crypto.randomUUID()], "owner"],
+    ];
+    const [mine, all, explicit, unidentified, outOfScope, unknown] =
+      await Promise.all(
+        cases.map(async ([args, dispatcher]) =>
+          result(await startCli(args, dispatcher)),
+        ),
+      );
+    for (const { status, out, err } of [mine, all, explicit]) {
+      expect({ status, err }).toEqual({ status: 0, err: "" });
+      expect(out.endsWith("\n")).toBe(true);
+      expect(lines(out).map((line) => JSON.parse(line))).toEqual([
+        { type: "status", session },
+      ]);
+    }
+    expect(unidentified.err).toMatch(/dispatcher/i);
+    expect(outOfScope.err).toMatch(/session/i);
+    expect(unknown.err).toMatch(/session/i);
+    for (const { status, out } of [unidentified, outOfScope, unknown]) {
+      expect(status).not.toBe(0);
+      expect(out).toBe("");
+    }
+  },
+  scaled(25_000),
+);
 
 test.each(["completed", "running", "queued"] as const)(
   "continuous watch --id exits when the session starts %s",
@@ -197,299 +201,318 @@ test.each(["completed", "running", "queued"] as const)(
     expect(lines(out).map((line) => JSON.parse(line))).toEqual(expected);
     expect({ code, err }).toEqual({ code: 0, err: "" });
   },
-  25_000,
+  scaled(25_000),
 );
 
-test("continuous watch emits metadata-only changes including the ACP session ID", async () => {
-  const session = {
-    promptDelivered: null,
-    id: crypto.randomUUID(),
-    acpSessionId: null,
-    target: "codex",
-    cwd: workspace,
-    dispatcher: "owner",
-    status: "running",
-    queuedAt: null,
-    runStartedAt: "2026-01-01T00:00:00.000Z",
-    startedAt: "2026-01-01T00:00:00.000Z",
-    finishedAt: null,
-    exitCode: null,
-    contextWindow: { used: 12, size: 256 },
-    selection: { requested: { model: null, effort: null } },
-  };
-  const directory = join(home, "state", "sessions");
-  const path = join(directory, `${session.id}.json`);
-  const temporary = `${path}.tmp`;
-  await mkdir(directory, { recursive: true });
-  await writeFile(path, JSON.stringify({ session }));
-
-  const watching = await startCli(watch, "owner");
-  const snapshot = { type: "snapshot", sessions: [session] };
-  const initial = await waitForOutput(watching, (out) => out.includes("\n"));
-  expect(JSON.parse(initial)).toEqual(snapshot);
-  const once = await startCli(
-    [...watch, "--once", "--id", session.id],
-    "owner",
-  );
-
-  const withModel = {
-    ...session,
-    selection: { ...session.selection, confirmed: { model: "alternate" } },
-  };
-  const withEffort = {
-    ...withModel,
-    selection: {
-      ...withModel.selection,
-      confirmed: { ...withModel.selection.confirmed, effort: "low" },
-    },
-  };
-  const withReportedModel = { ...withEffort, reportedModel: "actual-model" };
-  const withAcpId = { ...withReportedModel, acpSessionId: "fixture" };
-  const withChangedAcpId = { ...withAcpId, acpSessionId: "fixture-updated" };
-  const expected: unknown[] = [snapshot];
-  for (const updated of [
-    withModel,
-    withEffort,
-    withReportedModel,
-    withAcpId,
-    withChangedAcpId,
-  ]) {
-    await writeFile(temporary, JSON.stringify({ session: updated }));
-    await rename(temporary, path);
-    expected.push({ type: "status", session: updated });
-    const output = await waitForOutput(
-      watching,
-      (out) => out.split("\n").length > expected.length,
-    );
-    expect(lines(output).map((line) => JSON.parse(line))).toEqual(expected);
-  }
-
-  const completed = {
-    ...withChangedAcpId,
-    reportedModelSource: "adapter",
-    status: "completed",
-    finishedAt: new Date().toISOString(),
-    exitCode: 0,
-  };
-  await writeFile(temporary, JSON.stringify({ session: completed }));
-  await rename(temporary, path);
-  const terminal = await result(once);
-  expect({ status: terminal.status, err: terminal.err }).toEqual({
-    status: 0,
-    err: "",
-  });
-  expect(JSON.parse(terminal.out)).toEqual({
-    type: "status",
-    session: completed,
-  });
-}, 25_000);
-
-test("ACP context usage reaches live list and watch records and the final wait result", async () => {
-  const run = await startCli(
-    [...dispatch, "--model", "alternate"],
-    "owner",
-    "context window",
-  );
-  await waitForOutput(run, (out) => out === "ready");
-  const watching = await startCli(watch, "owner");
-  const initial = await waitForOutput(watching, (out) => out.includes("\n"));
-  const [snapshot] = lines(initial).map((line) => JSON.parse(line));
-  const [session]: SessionRecord[] = snapshot.sessions;
-  expect(session.status).toBe("running");
-  expect(session).not.toHaveProperty("contextWindow");
-  const waiting = await startCli(
-    ["sessions", "wait", session.id, "--timeout-ms", "12000"],
-    "owner",
-  );
-  const once = await startCli(
-    [...watch, "--once", "--id", session.id],
-    "owner",
-  );
-
-  await writeFile(join(workspace, "report-context"), "");
-  const live = { ...session, contextWindow: { used: 0, size: 128 } };
-  const changed = await waitForOutput(
-    watching,
-    (out) => out.split("\n").length >= 3,
-  );
-  expect(lines(changed).map((line) => JSON.parse(line))).toEqual([
-    snapshot,
-    { type: "status", session: live },
-  ]);
-  const listed = await result(await startCli(["sessions", "list"], "owner"));
-  expect(listed.status).toBe(0);
-  expect(JSON.parse(listed.out)).toEqual({ sessions: [live] });
-  expect(await once.stdout.text()).toBe("");
-
-  await writeFile(join(workspace, "finish-context"), "");
-  expect((await result(run)).status).toBe(0);
-  const finished = await result(waiting);
-  expect(finished.status).toBe(0);
-  const final = {
-    ...session,
-    contextWindow: { used: 12, size: 256 },
-    reportedModelSource: "unavailable",
-    status: "completed",
-    exitCode: 0,
-    finishedAt: expect.any(String),
-  };
-  expect(JSON.parse(finished.out)).toEqual({
-    sessions: [{ ...final, turnNumber: 1 }],
-  });
-  const terminal = await result(once);
-  expect(terminal.status).toBe(0);
-  expect(JSON.parse(terminal.out)).toEqual({ type: "status", session: final });
-  const observed = await waitForOutput(watching, (out) =>
-    out.includes('"status":"completed"'),
-  );
-  expect(JSON.parse(lines(observed).at(-1) ?? "")).toEqual({
-    type: "status",
-    session: final,
-  });
-}, 25_000);
-
-test("continuous watch emits a scoped snapshot followed by the session's status change", async () => {
-  const [mine, theirs] = await Promise.all([
-    startCli([...dispatch, "--model", "alternate"], "owner", "wait"),
-    startCli(dispatch, "another", "wait"),
-  ]);
-  await Promise.all(
-    [mine, theirs].map((run) => waitForOutput(run, (out) => out === "ready")),
-  );
-
-  const watching = await startCli(watch, "owner");
-  const initial = await waitForOutput(watching, (out) => out.includes("\n"));
-  const first = lines(initial).map((line) => JSON.parse(line));
-  expect(first).toEqual([
-    {
-      type: "snapshot",
-      sessions: [
-        expect.objectContaining({
-          dispatcher: "owner",
-          status: "running",
-          target: "codex",
-          selection: {
-            requested: { model: "alternate", effort: null },
-            confirmedAt: expect.any(String),
-            confirmed: { model: "alternate", effort: "low" },
-          },
-        }),
-      ],
-    },
-  ]);
-  const [session]: SessionRecord[] = first[0].sessions;
-  const once = await startCli(
-    [...watch, "--once", "--id", session.id],
-    "owner",
-  );
-  expect(watching.child.exitCode).toBeNull();
-
-  theirs.child.kill("SIGTERM");
-  expect(await theirs.child.exited).toBe(143);
-  mine.child.kill("SIGTERM");
-  expect(await mine.child.exited).toBe(143);
-  const changed = await waitForOutput(
-    watching,
-    (out) => out.split("\n").length >= 3,
-  );
-  const statusEvent = {
-    type: "status",
-    session: {
-      ...session,
-      status: "interrupted",
-      reportedModelSource: "unavailable",
-      finishedAt: expect.any(String),
-      exitCode: 143,
-      error: "interrupted (SIGTERM)",
-    },
-  };
-  expect(lines(changed).map((line) => JSON.parse(line))).toEqual([
-    ...first,
-    statusEvent,
-  ]);
-  const finished = await result(once);
-  expect({ status: finished.status, err: finished.err }).toEqual({
-    status: 0,
-    err: "",
-  });
-  expect(lines(finished.out).map((line) => JSON.parse(line))).toEqual([
-    statusEvent,
-  ]);
-  expect(watching.child.exitCode).toBeNull();
-  watching.child.kill("SIGTERM");
-  expect((await result(watching)).err).toBe("");
-}, 25_000);
-
-test("watch emits one running status for a repeated mid-turn effort update", async () => {
-  const run = await startCli(dispatch, "owner", "gated effort update");
-  await waitForOutput(run, (out) => out === "ready");
-  const watching = await startCli(watch, "owner");
-  const initial = await waitForOutput(watching, (out) => out.endsWith("\n"));
-  const snapshot = JSON.parse(initial);
-  expect(snapshot.type).toBe("snapshot");
-  expect(snapshot.sessions).toHaveLength(1);
-  const [session] = snapshot.sessions;
-  expect(session.status).toBe("running");
-  expect(session.selection.confirmed).toEqual({
-    model: "standard",
-    effort: "low",
-  });
-
-  function changedEvents(out: string) {
-    // Only parse complete NDJSON lines, including every status after the snapshot.
-    return out
-      .split("\n")
-      .slice(1, -1)
-      .map((line) => JSON.parse(line))
-      .filter(
-        (event) =>
-          event.type === "status" &&
-          event.session.id === session.id &&
-          event.session.status === "running" &&
-          event.session.selection?.confirmed?.effort === "high",
-      );
-  }
-  await writeFile(join(workspace, "change-effort"), "");
-  const changed = changedEvents(
-    await waitForOutput(watching, (out) => changedEvents(out).length > 0),
-  )[0].session.selection.confirmedAt;
-  expect(Date.parse(changed)).toBeGreaterThan(
-    Date.parse(session.selection.confirmedAt),
-  );
-  await writeFile(join(workspace, "repeat-effort"), "");
-  await waitForOutput(run, (out) => out === "readyrepeated");
-  const listed = await result(await startCli(["sessions", "list"], "owner"));
-  expect(listed.status).toBe(0);
-  expect(JSON.parse(listed.out).sessions).toEqual([
-    expect.objectContaining({
-      id: session.id,
+test(
+  "continuous watch emits metadata-only changes including the ACP session ID",
+  async () => {
+    const session = {
+      promptDelivered: null,
+      id: crypto.randomUUID(),
+      acpSessionId: null,
+      target: "codex",
+      cwd: workspace,
+      dispatcher: "owner",
       status: "running",
-      selection: {
-        ...session.selection,
-        confirmedAt: changed,
-        confirmed: { model: "standard", effort: "high" },
-      },
-    }),
-  ]);
+      queuedAt: null,
+      runStartedAt: "2026-01-01T00:00:00.000Z",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      finishedAt: null,
+      exitCode: null,
+      contextWindow: { used: 12, size: 256 },
+      selection: { requested: { model: null, effort: null } },
+    };
+    const directory = join(home, "state", "sessions");
+    const path = join(directory, `${session.id}.json`);
+    const temporary = `${path}.tmp`;
+    await mkdir(directory, { recursive: true });
+    await writeFile(path, JSON.stringify({ session }));
 
-  await writeFile(join(workspace, "finish-turn"), "");
-  expect((await result(run)).status).toBe(0);
-  const final = await waitForOutput(
-    watching,
-    (out) => out.includes('"status":"completed"') && out.endsWith("\n"),
-  );
-  expect(changedEvents(final)).toHaveLength(1);
-  const history = await result(
-    await startCli(["sessions", "turns", session.id], "owner"),
-  );
-  expect(
-    JSON.parse(history.out).turns[0].events.filter(
-      (e: { type: string }) => e.type === "selection",
-    ),
-  ).toEqual([
-    { type: "selection", at: changed, effort: { from: "low", to: "high" } },
-  ]);
-}, 25_000);
+    const watching = await startCli(watch, "owner");
+    const snapshot = { type: "snapshot", sessions: [session] };
+    const initial = await waitForOutput(watching, (out) => out.includes("\n"));
+    expect(JSON.parse(initial)).toEqual(snapshot);
+    const once = await startCli(
+      [...watch, "--once", "--id", session.id],
+      "owner",
+    );
+
+    const withModel = {
+      ...session,
+      selection: { ...session.selection, confirmed: { model: "alternate" } },
+    };
+    const withEffort = {
+      ...withModel,
+      selection: {
+        ...withModel.selection,
+        confirmed: { ...withModel.selection.confirmed, effort: "low" },
+      },
+    };
+    const withReportedModel = { ...withEffort, reportedModel: "actual-model" };
+    const withAcpId = { ...withReportedModel, acpSessionId: "fixture" };
+    const withChangedAcpId = { ...withAcpId, acpSessionId: "fixture-updated" };
+    const expected: unknown[] = [snapshot];
+    for (const updated of [
+      withModel,
+      withEffort,
+      withReportedModel,
+      withAcpId,
+      withChangedAcpId,
+    ]) {
+      await writeFile(temporary, JSON.stringify({ session: updated }));
+      await rename(temporary, path);
+      expected.push({ type: "status", session: updated });
+      const output = await waitForOutput(
+        watching,
+        (out) => out.split("\n").length > expected.length,
+      );
+      expect(lines(output).map((line) => JSON.parse(line))).toEqual(expected);
+    }
+
+    const completed = {
+      ...withChangedAcpId,
+      reportedModelSource: "adapter",
+      status: "completed",
+      finishedAt: new Date().toISOString(),
+      exitCode: 0,
+    };
+    await writeFile(temporary, JSON.stringify({ session: completed }));
+    await rename(temporary, path);
+    const terminal = await result(once);
+    expect({ status: terminal.status, err: terminal.err }).toEqual({
+      status: 0,
+      err: "",
+    });
+    expect(JSON.parse(terminal.out)).toEqual({
+      type: "status",
+      session: completed,
+    });
+  },
+  scaled(25_000),
+);
+
+test(
+  "ACP context usage reaches live list and watch records and the final wait result",
+  async () => {
+    const run = await startCli(
+      [...dispatch, "--model", "alternate"],
+      "owner",
+      "context window",
+    );
+    await waitForOutput(run, (out) => out === "ready");
+    const watching = await startCli(watch, "owner");
+    const initial = await waitForOutput(watching, (out) => out.includes("\n"));
+    const [snapshot] = lines(initial).map((line) => JSON.parse(line));
+    const [session]: SessionRecord[] = snapshot.sessions;
+    expect(session.status).toBe("running");
+    expect(session).not.toHaveProperty("contextWindow");
+    const waiting = await startCli(
+      ["sessions", "wait", session.id, "--timeout-ms", "12000"],
+      "owner",
+    );
+    const once = await startCli(
+      [...watch, "--once", "--id", session.id],
+      "owner",
+    );
+
+    await writeFile(join(workspace, "report-context"), "");
+    const live = { ...session, contextWindow: { used: 0, size: 128 } };
+    const changed = await waitForOutput(
+      watching,
+      (out) => out.split("\n").length >= 3,
+    );
+    expect(lines(changed).map((line) => JSON.parse(line))).toEqual([
+      snapshot,
+      { type: "status", session: live },
+    ]);
+    const listed = await result(await startCli(["sessions", "list"], "owner"));
+    expect(listed.status).toBe(0);
+    expect(JSON.parse(listed.out)).toEqual({ sessions: [live] });
+    expect(await once.stdout.text()).toBe("");
+
+    await writeFile(join(workspace, "finish-context"), "");
+    expect((await result(run)).status).toBe(0);
+    const finished = await result(waiting);
+    expect(finished.status).toBe(0);
+    const final = {
+      ...session,
+      contextWindow: { used: 12, size: 256 },
+      reportedModelSource: "unavailable",
+      status: "completed",
+      exitCode: 0,
+      finishedAt: expect.any(String),
+    };
+    expect(JSON.parse(finished.out)).toEqual({
+      sessions: [{ ...final, turnNumber: 1 }],
+    });
+    const terminal = await result(once);
+    expect(terminal.status).toBe(0);
+    expect(JSON.parse(terminal.out)).toEqual({
+      type: "status",
+      session: final,
+    });
+    const observed = await waitForOutput(watching, (out) =>
+      out.includes('"status":"completed"'),
+    );
+    expect(JSON.parse(lines(observed).at(-1) ?? "")).toEqual({
+      type: "status",
+      session: final,
+    });
+  },
+  scaled(25_000),
+);
+
+test(
+  "continuous watch emits a scoped snapshot followed by the session's status change",
+  async () => {
+    const [mine, theirs] = await Promise.all([
+      startCli([...dispatch, "--model", "alternate"], "owner", "wait"),
+      startCli(dispatch, "another", "wait"),
+    ]);
+    await Promise.all(
+      [mine, theirs].map((run) => waitForOutput(run, (out) => out === "ready")),
+    );
+
+    const watching = await startCli(watch, "owner");
+    const initial = await waitForOutput(watching, (out) => out.includes("\n"));
+    const first = lines(initial).map((line) => JSON.parse(line));
+    expect(first).toEqual([
+      {
+        type: "snapshot",
+        sessions: [
+          expect.objectContaining({
+            dispatcher: "owner",
+            status: "running",
+            target: "codex",
+            selection: {
+              requested: { model: "alternate", effort: null },
+              confirmedAt: expect.any(String),
+              confirmed: { model: "alternate", effort: "low" },
+            },
+          }),
+        ],
+      },
+    ]);
+    const [session]: SessionRecord[] = first[0].sessions;
+    const once = await startCli(
+      [...watch, "--once", "--id", session.id],
+      "owner",
+    );
+    expect(watching.child.exitCode).toBeNull();
+
+    theirs.child.kill("SIGTERM");
+    expect(await theirs.child.exited).toBe(143);
+    mine.child.kill("SIGTERM");
+    expect(await mine.child.exited).toBe(143);
+    const changed = await waitForOutput(
+      watching,
+      (out) => out.split("\n").length >= 3,
+    );
+    const statusEvent = {
+      type: "status",
+      session: {
+        ...session,
+        status: "interrupted",
+        reportedModelSource: "unavailable",
+        finishedAt: expect.any(String),
+        exitCode: 143,
+        error: "interrupted (SIGTERM)",
+      },
+    };
+    expect(lines(changed).map((line) => JSON.parse(line))).toEqual([
+      ...first,
+      statusEvent,
+    ]);
+    const finished = await result(once);
+    expect({ status: finished.status, err: finished.err }).toEqual({
+      status: 0,
+      err: "",
+    });
+    expect(lines(finished.out).map((line) => JSON.parse(line))).toEqual([
+      statusEvent,
+    ]);
+    expect(watching.child.exitCode).toBeNull();
+    watching.child.kill("SIGTERM");
+    expect((await result(watching)).err).toBe("");
+  },
+  scaled(25_000),
+);
+
+test(
+  "watch emits one running status for a repeated mid-turn effort update",
+  async () => {
+    const run = await startCli(dispatch, "owner", "gated effort update");
+    await waitForOutput(run, (out) => out === "ready");
+    const watching = await startCli(watch, "owner");
+    const initial = await waitForOutput(watching, (out) => out.endsWith("\n"));
+    const snapshot = JSON.parse(initial);
+    expect(snapshot.type).toBe("snapshot");
+    expect(snapshot.sessions).toHaveLength(1);
+    const [session] = snapshot.sessions;
+    expect(session.status).toBe("running");
+    expect(session.selection.confirmed).toEqual({
+      model: "standard",
+      effort: "low",
+    });
+
+    function changedEvents(out: string) {
+      // Only parse complete NDJSON lines, including every status after the snapshot.
+      return out
+        .split("\n")
+        .slice(1, -1)
+        .map((line) => JSON.parse(line))
+        .filter(
+          (event) =>
+            event.type === "status" &&
+            event.session.id === session.id &&
+            event.session.status === "running" &&
+            event.session.selection?.confirmed?.effort === "high",
+        );
+    }
+    await writeFile(join(workspace, "change-effort"), "");
+    const changed = changedEvents(
+      await waitForOutput(watching, (out) => changedEvents(out).length > 0),
+    )[0].session.selection.confirmedAt;
+    expect(Date.parse(changed)).toBeGreaterThan(
+      Date.parse(session.selection.confirmedAt),
+    );
+    await writeFile(join(workspace, "repeat-effort"), "");
+    await waitForOutput(run, (out) => out === "readyrepeated");
+    const listed = await result(await startCli(["sessions", "list"], "owner"));
+    expect(listed.status).toBe(0);
+    expect(JSON.parse(listed.out).sessions).toEqual([
+      expect.objectContaining({
+        id: session.id,
+        status: "running",
+        selection: {
+          ...session.selection,
+          confirmedAt: changed,
+          confirmed: { model: "standard", effort: "high" },
+        },
+      }),
+    ]);
+
+    await writeFile(join(workspace, "finish-turn"), "");
+    expect((await result(run)).status).toBe(0);
+    const final = await waitForOutput(
+      watching,
+      (out) => out.includes('"status":"completed"') && out.endsWith("\n"),
+    );
+    expect(changedEvents(final)).toHaveLength(1);
+    const history = await result(
+      await startCli(["sessions", "turns", session.id], "owner"),
+    );
+    expect(
+      JSON.parse(history.out).turns[0].events.filter(
+        (e: { type: string }) => e.type === "selection",
+      ),
+    ).toEqual([
+      { type: "selection", at: changed, effort: { from: "low", to: "high" } },
+    ]);
+  },
+  scaled(25_000),
+);
 
 const saved = {
   id: "12345678-fixture",

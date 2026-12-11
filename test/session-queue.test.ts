@@ -16,6 +16,9 @@ import {
   startSession,
 } from "../src/sessions.ts";
 import { pruneSessions } from "../src/sessions-prune.ts";
+import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 const original = process.env.LOSOFT_TAUBE_HOME;
 let home: string, slot: string;

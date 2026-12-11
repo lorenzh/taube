@@ -9,22 +9,24 @@ import {
   readCurrentSession,
   startSession,
 } from "../src/sessions.ts";
-import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 
 const { mkdtemp, readFile, rm, stat, writeFile } = fs;
 
-test("concurrent processes leave one named record even when the winner exits before finishing", async () => {
-  const home = await mkdtemp(join(tmpdir(), "taube-named-store-"));
-  const previous = process.env.LOSOFT_TAUBE_HOME;
-  process.env.LOSOFT_TAUBE_HOME = home;
-  const launch = () =>
-    Bun.spawn(
-      [
-        process.execPath,
-        "-e",
-        `
+test(
+  "concurrent processes leave one named record even when the winner exits before finishing",
+  async () => {
+    const home = await mkdtemp(join(tmpdir(), "taube-named-store-"));
+    const previous = process.env.LOSOFT_TAUBE_HOME;
+    process.env.LOSOFT_TAUBE_HOME = home;
+    const launch = () =>
+      Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `
       import { startSession } from "./src/sessions.ts";
       try {
         await startSession("grok", ".", null, undefined, {requestId: "job"});
@@ -34,37 +36,39 @@ test("concurrent processes leave one named record even when the winner exits bef
         process.exit(17);
       }
     `,
-      ],
-      {
-        cwd: join(import.meta.dir, ".."),
-        env: { ...process.env, LOSOFT_TAUBE_HOME: home },
-        stderr: "inherit",
-        timeout: 5000,
-      },
-    ).exited;
-  try {
-    const attempts = await Promise.all(Array.from({ length: 6 }, launch));
-    expect(attempts.sort()).toEqual([17, 17, 17, 17, 17, 23]);
-    const history = await listSessions();
-    expect(history).toEqual([
-      expect.objectContaining({
-        requestId: "job",
-        dispatcher: null,
-        status: "interrupted",
-      }),
-    ]);
-    expect(await Promise.all([launch(), launch()])).toEqual([17, 17]);
-    expect(await listSessions()).toEqual(history);
-    expect((await fs.readdir(join(home, "leases"))).sort()).toEqual([
-      history[0].id,
-      `${history[0].id}.lock`,
-    ]);
-  } finally {
-    if (previous === undefined) delete process.env.LOSOFT_TAUBE_HOME;
-    else process.env.LOSOFT_TAUBE_HOME = previous;
-    await rm(home, { recursive: true, force: true });
-  }
-}, 15_000);
+        ],
+        {
+          cwd: join(import.meta.dir, ".."),
+          env: { ...process.env, LOSOFT_TAUBE_HOME: home },
+          stderr: "inherit",
+          timeout: scaled(5000),
+        },
+      ).exited;
+    try {
+      const attempts = await Promise.all(Array.from({ length: 6 }, launch));
+      expect(attempts.sort()).toEqual([17, 17, 17, 17, 17, 23]);
+      const history = await listSessions();
+      expect(history).toEqual([
+        expect.objectContaining({
+          requestId: "job",
+          dispatcher: null,
+          status: "interrupted",
+        }),
+      ]);
+      expect(await Promise.all([launch(), launch()])).toEqual([17, 17]);
+      expect(await listSessions()).toEqual(history);
+      expect((await fs.readdir(join(home, "leases"))).sort()).toEqual([
+        history[0].id,
+        `${history[0].id}.lock`,
+      ]);
+    } finally {
+      if (previous === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+      else process.env.LOSOFT_TAUBE_HOME = previous;
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+  scaled(15_000),
+);
 
 test("session updates retain the ACP ID, selection, context and outcome under concurrent writes", async () => {
   const home = await mkdtemp(join(tmpdir(), "taube-store-"));
@@ -243,7 +247,7 @@ test("the worker's finish wins when it exits during an observer's first read", a
       stdin: "pipe",
       stdout: "pipe",
       stderr: "inherit",
-      timeout: 5000,
+      timeout: scaled(5000),
     },
   );
   try {

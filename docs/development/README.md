@@ -133,7 +133,7 @@ expect(sent.status, sent.err).toBe(0);
 
 ### Rules for stable tests
 
-- **Timeouts.** Bun's default of 5 seconds is too short for a test that spawns the CLI. Every test file that spawns processes calls `useCliTestTimeout()` from `test/fixtures/timeouts.ts` after its imports. This sets a default of 30 seconds. Wrap any other timeout or timer in `scaled(ms)`. On a slow host, set `TAUBE_TEST_TIMEOUT_SCALE` to multiply the default and every scaled value.
+- **Timeouts.** Bun's default of 5 seconds is too short for a test that spawns the CLI. Every test file that spawns processes calls `useCliTestTimeout()` from `test/fixtures/timeouts.ts` after its imports. This sets a default of 30 seconds. Wrap any other timeout or timer in `scaled(ms)`: the third argument of `test`, the second of a hook, a `timeout:` option of a spawn call and a `setTimeout` delay. `test/test-timeouts.test.ts` fails on a bare number in these places and on a file that spawns with `Bun.spawn`, `Bun.spawnSync`, `Bun.$` or `child_process` without the helper; it sees direct spawns only. On a slow host, set `TAUBE_TEST_TIMEOUT_SCALE` to multiply the default and every scaled value.
 
   ```sh
   TAUBE_TEST_TIMEOUT_SCALE=4 bun test

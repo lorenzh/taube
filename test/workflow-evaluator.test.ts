@@ -9,6 +9,7 @@ import {
   spreadBytes,
   valueBytes,
 } from "../src/workflow-value.ts";
+import { scaled } from "./fixtures/timeouts.ts";
 
 let run: WorkflowEvaluator | undefined;
 afterEach(async () => {
@@ -94,28 +95,32 @@ test("empty, skipped, guard truth and list normalization at each boundary", asyn
     expect(await e.evaluate(list, "output", { step })).toEqual(step);
 });
 
-test("serialized UTF-8 limits include JSON syntax before guard coercion or delivery", async () => {
-  const e = evaluator("$x");
-  for (const boundary of [
-    "when",
-    "until",
-    "placeholder",
-    "transform",
-    "state.init",
-    "state.next",
-    "output",
-    "spread",
-  ] satisfies Boundary[]) {
-    const spread = boundary === "spread";
-    const limit = spread ? spreadBytes : valueBytes;
-    const x = "é".repeat((limit - (spread ? 4 : 2)) / 2);
-    expect(await e.evaluate("$x", boundary, { x })).toBeDefined();
-    await assert.rejects(
-      e.evaluate("$x", boundary, { x: `${x}a` }),
-      new RegExp(String(limit)),
-    );
-  }
-}, 30000);
+test(
+  "serialized UTF-8 limits include JSON syntax before guard coercion or delivery",
+  async () => {
+    const e = evaluator("$x");
+    for (const boundary of [
+      "when",
+      "until",
+      "placeholder",
+      "transform",
+      "state.init",
+      "state.next",
+      "output",
+      "spread",
+    ] satisfies Boundary[]) {
+      const spread = boundary === "spread";
+      const limit = spread ? spreadBytes : valueBytes;
+      const x = "é".repeat((limit - (spread ? 4 : 2)) / 2);
+      expect(await e.evaluate("$x", boundary, { x })).toBeDefined();
+      await assert.rejects(
+        e.evaluate("$x", boundary, { x: `${x}a` }),
+        new RegExp(String(limit)),
+      );
+    }
+  },
+  scaled(30_000),
+);
 
 test("helper and placeholder results retain JSON semantics", async () => {
   const e = evaluator("$json($x)", "$chunk($x,$n)", "$x");
