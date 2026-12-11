@@ -49,6 +49,25 @@ A bug fix adds a test that fails without the fix. A feature adds tests for each 
 
 A change to a Markdown guide that a test reads must keep that test green. `test/plugins.test.ts` checks the shipped skills and guides, and `test/architecture.test.ts` checks that the [architecture overview](architecture.md) names every file of `src/`.
 
+### Documentation drift tests
+
+The skills, the README and the user guides describe flags, exit codes and output fields that the code defines. These tests keep them in step. They read the Markdown and compare it with the CLI.
+
+| Test | Fails when |
+| --- | --- |
+| `test/commands/dispatch-options.test.ts` | A `dispatch` flag has no row, a row names an unknown flag, or the generated option table in `cli.md` differs from the rows. |
+| `test/doc-flags.test.ts` | A skill, the README or a guide names a flag that the command next to it does not accept. The message names the file, line and flag. |
+| `test/doc-exit-codes.test.ts` | The exit-code table of `cli.md` lacks a cause of `src/shared/exit-codes.ts` on its row. |
+| `test/doc-output-fields.test.ts` | A skill or guide names a camelCase or dotted output field that the allowlist of the command in its sentence lacks. |
+
+The option table of `cli.md` between the markers `generated:dispatch-options` comes from `src/commands/dispatch-options.ts`. Change a `dispatch` flag or its row there, run `bun run docs:generate` and commit the guide. Never edit the table by hand.
+
+- **Flags.** A mention is a standalone `taube` or `@losoft/taube` in an inline code span or a command of a code block. The flags after it, up to the next mention, belong to the longest help key that follows (`taube sessions wait` resolves to `sessions wait`; a bare `taube sessions` to `sessions list`). Every other flag token, in prose too, must exist on some command. A flag of another tool (`npx --yes`, `grok plugin install --trust`) or a placeholder goes into `test/fixtures/doc-flag-allowlist.ts` with its reason, keyed by the real path of the file. The test fails on an entry that no flag uses.
+- **Exit codes.** Code in `src/` takes its exit code from `exitCodes`. Add a cause there, a marker phrase for it in `test/doc-exit-codes.test.ts` and the phrase on the row of its code.
+- **Output fields.** A backticked camelCase or dotted name in a sentence that names a command from `test/fixtures/output-fields.ts` must be listed for that command. A sentence that names no command uses the nearest one before it in its paragraph, and `--models` turns `surfaces` into `surfaces --models`. A `contract` entry lists paths of a type of `src/contract.ts`, and `tsc` rejects a path the type lacks. A `cli-only` entry gives the reason the contract lacks the field. Plain lowercase words such as `status` look like prose and are not checked. A command without an entry is not checked.
+
+Behaviour that sentences describe stays under review.
+
 ### Workflow expression workers
 
 The evaluator accepts the expression map from successful workflow validation, the ordered defines, and the run's abort signal. Call `evaluate` with the validated source, its boundary, in-scope bindings and skipped step names. Call `close` when the run finishes.

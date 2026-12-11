@@ -4,6 +4,7 @@ import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import { type CallerFlags, callerOptions } from "./caller.ts";
 import { errorMessage } from "./shared/errors.ts";
+import { exitCodes } from "./shared/exit-codes.ts";
 import { isRecord } from "./shared/record.ts";
 import { WorkflowEvaluator } from "./workflow-evaluator.ts";
 import { fields } from "./workflow-format.ts";
@@ -165,12 +166,12 @@ function printValidationResult(
         : result,
     ),
   );
-  return result.ok ? 0 : 2;
+  return result.ok ? exitCodes.success : exitCodes.invalidWorkflow;
 }
 
 function runExit(status: string) {
-  if (status === "interrupted") return 130;
-  return status === "completed" ? 0 : 1;
+  if (status === "interrupted") return exitCodes.stopRequested;
+  return status === "completed" ? exitCodes.success : exitCodes.failure;
 }
 
 function checkPermissionMode(mode: unknown, run: boolean) {

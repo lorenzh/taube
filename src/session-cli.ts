@@ -60,6 +60,7 @@ import {
   persistOrphan,
   sessionRecordPath,
 } from "./sessions.ts";
+import { exitCodes } from "./shared/exit-codes.ts";
 import type { Target } from "./targets.ts";
 
 export function findDispatcherProject(cwd: string): Promise<string> {
@@ -150,7 +151,7 @@ export function printPreflightFailure(error: unknown, errorCode?: string) {
       resultFileSource: null,
       reportedModelSource: "unavailable",
       status: "failed",
-      exitCode: 1,
+      exitCode: exitCodes.failure,
       error: error instanceof Error ? error.message : String(error),
       failure:
         error instanceof CallerError
@@ -1212,7 +1213,7 @@ async function printInterrupt(
       next: `taube sessions continue ${session.id}`,
     }),
   );
-  return 2;
+  return exitCodes.forcedStop;
 }
 
 async function interruptTarget(

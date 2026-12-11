@@ -9,6 +9,7 @@ import {
   probeCaller,
   resolveCaller,
 } from "./caller.ts";
+import { type Flag, flagHelp } from "./commands/dispatch-options.ts";
 import type { DispatchDefaults } from "./contract.ts";
 import type { DirectOptions } from "./direct-session.ts";
 import {
@@ -31,106 +32,7 @@ const waitOptionsUsage =
   "[--any] [--exact] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result] [--result-file PATH | --result-dir DIR]";
 const permissionModeUsage =
   "[--permission-mode deny|caller] [--allow KIND[:PATTERN] | --no-allow]";
-const flagHelp = {
-  "installed-only":
-    "  --installed-only  Require a verified local launcher. Skip downloads and updates.",
-  host: "  --host NAME       Run on a configured SSH host. Use auto for placement.",
-  repo: "  --repo URL --ref REF   Fetch a committed ref into a fresh worktree.",
-  "host-label":
-    "  --host-label LABEL   Require this label for placement (repeatable).",
-  "host-wait-ms":
-    "  --host-wait-ms MS    Wait for placement capacity (default 0).",
-  "result-file": "  --result-file PATH  Save the latest turn’s answer to PATH.",
-  "result-dir":
-    "  --result-dir DIR    Save each returned session’s answer in DIR.",
-  worktree:
-    "  --worktree [NAME]  Create an isolated git worktree for this dispatch.",
-  "worktree-base": "  --worktree-base REF  Start the worktree at REF.",
-  "remove-worktree":
-    "  --remove-worktree ID  Remove a terminal session’s worktree with --apply.",
-  "discard-commits":
-    "  --discard-commits  Also delete the recorded worktree branch.",
-  cwd: "  --cwd DIR       Run the adapter in DIR (default: current directory).",
-  prompt:
-    "  --prompt TEXT   Use TEXT as the instruction. With no input flag, read stdin to EOF (sessions continue skips terminal input).",
-  "prompt-file":
-    "  --prompt-file FILE  Read the instruction from a UTF-8 text file.",
-  output:
-    "  --output FORMAT Dispatch streams text (default) or emits one JSON result. Sessions list and watch default to JSON.",
-  session:
-    "  --session ID    Send a follow-up to an existing Taube conversation.",
-  alias:
-    "  --alias NAME    Select the latest linked run in this caller conversation and project.\n                  Dispatch can start a new alias with a target. Repeat with sessions wait.",
-  detach:
-    "  --detach        Print a JSON registration receipt and run the dispatch in the background.",
-  models:
-    "  --models        Query the selected adapters for models, efforts and other ACP session options in DIR.",
-  model: "  --model ID      Select a model advertised by the adapter.",
-  effort:
-    "  --effort LEVEL  Select an advertised reasoning effort for the target.",
-  allow:
-    "  --allow KIND[:PATTERN]  Allow a tool kind or execute command pattern (repeatable).",
-  "permission-mode":
-    "  --permission-mode MODE  Cancel ACP permission requests (deny) or wait up to 60s for the caller (caller).\n                   Follow-ups inherit the source run's recorded mode. Defaults to deny without a recorded mode.\n                   Override when starting a new run. Queued prompts use the running session's mode.",
-  mode: "  --mode ID       Request an advertised session mode.",
-  "no-allow":
-    "  --no-allow  Clear all configured or inherited tool allowances.",
-  "no-accept-edits":
-    "  --no-accept-edits  Require the trusted adapter’s safe off mode.",
-  "accept-edits":
-    "  --accept-edits  Require the adapter’s advertised and confirmed editing mode.",
-  group: "  --group NAME     Identify a group within its dispatcher.",
-  target:
-    "  --target SPEC    Add TARGET[,model=ID][,effort=LEVEL][,label=NAME]. Repeat for each participant.",
-  "shared-cwd":
-    "  --shared-cwd     Allow write-capable group members to share one directory.",
-  dispatcher:
-    "  --dispatcher ID  Identify the dispatcher and scope request IDs and session lookups.",
-  "caller-harness":
-    "  --caller-harness NAME --caller-session-id ID\n                   Read-only scope for sessions list, turns and wait. Selects the recorded caller across dispatchers.\n                   Caller fallback for dispatch, resume, continue, permission commands and alias selectors.\n                   Try without these flags first. If detection fails, supply the calling harness and conversation ID.",
-  mine: "  --mine           Select sessions started by the current dispatcher (default).",
-  all: "  --all            Include sessions from all dispatchers.",
-  id: "  --id ID          Watch one Taube session within the selected dispatcher scope.",
-  "request-id":
-    "  --request-id NAME  Identify a dispatch by a caller-chosen name unique to its dispatcher. Repeat with sessions wait.",
-  once: "  --once           Wait for one matching status event, print it, then exit.",
-  any: "  --any            Return as soon as any selected session finishes. Include all finished selections, pendingSessionIds for running and queued sessions and pendingRequestIds for requests awaiting registration.",
-  exact:
-    "  --exact            Wait for the resolved run without following continuations.",
-  "exact-turn":
-    "  --exact-turn N     Return when turn N of this run ends, also when an interrupt ended it. Implies --exact.",
-  interrupt:
-    "  --interrupt      Cancel the running turn and run this message next in the same run.",
-  "discard-queued":
-    "  --discard-queued  With --interrupt, discard the messages already queued.",
-  "interrupt-timeout-ms":
-    "  --interrupt-timeout-ms MS  Wait MS (default 10000) for the cancelled turn to end before a forced stop.",
-  "queue-timeout-ms":
-    "  --queue-timeout-ms MS  Limit the time a queued session waits for a slot.",
-  "timeout-ms":
-    "  --timeout-ms MS    Limit the wait for session registration and completion.",
-  "include-result":
-    "  --include-result  Return the latest completed turn as result {source, text, turnNumber}, or null.",
-  "include-response":
-    "  --include-response  Add the latest recorded reply to each returned session (null if no turn was recorded).",
-  "include-final-response":
-    "  --include-final-response  Add the final assistant message as finalResponse, or null when unavailable.",
-  status:
-    "  --status STATUS  Select queued sessions with --status queued, or filter by running, finished, completed, failed or interrupted.",
-  "max-bytes":
-    "  --max-bytes N     Select oldest terminal workflows until their scoped storage fits N bytes.",
-  "older-than":
-    "  --older-than Nd  Select sessions and workflows finished more than N whole 24-hour days ago (N > 0).",
-  force:
-    "  --force          Release slots held by a terminal session. Close an unreachable legacy session with unknown ownership.",
-  apply:
-    "  --apply          Delete the sessions selected by prune. Omit to preview.",
-  version: "  -V, --version    Print the installed Taube version.",
-  "print-home": "  --print-home     Print the absolute Taube home path.",
-  help: "  -h, --help       Show this help.",
-};
 
-type Flag = keyof typeof flagHelp;
 interface HelpEntry {
   usage: string[];
   flags: Flag[];
@@ -517,7 +419,7 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
 };
 
-function renderHelp(entries: HelpEntry[], global = false) {
+export function renderHelp(entries: HelpEntry[], global = false) {
   const flags = new Set(entries.flatMap((entry) => entry.flags));
   flags.add("help");
   const wording = global ? undefined : entries[0].wording;
