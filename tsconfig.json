@@ -15,6 +15,9 @@
     "test/**/*.ts",
     "fixtures/**/*.ts",
     "scripts/**/*.ts",
-    ".github/scripts/**/*.ts"
+    ".github/scripts/**/*.ts",
+    "types/**/*.d.ts",
+    "plugins/taube/tests/**/*.ts",
+    "plugins/taube/.claude-plugin/**/*.ts"
   ]
 }

@@ -75,6 +75,9 @@ jobs:
               bun run build
               bun run check
               bun test
+              # Pinned Claude Code runs the plugin tests; they need no credentials.
+              npx -y @anthropic-ai/claude-code@2.1.345 plugin validate plugins/taube
+              npx -y @anthropic-ai/claude-code@2.1.345 plugin test plugins/taube
             '
 
   report-dispatch:

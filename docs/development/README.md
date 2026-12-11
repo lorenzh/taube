@@ -127,14 +127,18 @@ expect(sent.status, sent.err).toBe(0);
 
 ### Plugin tests
 
-`bun test` only runs `test/`. The tests in `plugins/taube/tests/` use Claude Code's `claude-code/testing` runtime. Run them with Claude Code installed.
+`bun test` only runs `test/`. The tests in `plugins/taube/tests/` use Claude Code's `claude-code/testing` runtime. CI runs them with the pinned Claude Code release in the step after `bun test`; they need no credentials. To run them locally, install Claude Code and keep the manual command.
 
 ```sh
 claude plugin validate plugins/taube
 claude plugin test plugins/taube
 ```
 
-Run both when a change touches `plugins/taube/.claude-plugin/` or `plugins/taube/tests/`. CI does not run them.
+Run both when a change touches `plugins/taube/.claude-plugin/` or `plugins/taube/tests/`.
+
+`test/test-roots.test.ts` fails on any `*.test.ts` or `*.test.tsx` file outside `test/` unless its allowlist names the file with a reason. `plugins/taube/tests/permissions.test.ts` is on it with the reason "run by the CI step `claude plugin test`". Move a new test into `test/`, or add it to the allowlist with the step that runs it.
+
+`tsc` checks `plugins/taube/tests/` and `plugins/taube/.claude-plugin/**/*.ts` (including `register.ts`) against `types/claude-code.d.ts`. That file declares `claude-code` and `claude-code/testing` loosely, with `any` for the host's payloads, because the real types come with Claude Code at run time. A type error there points at the plugin code; a drift from the real host API shows only in `claude plugin validate` and `claude plugin test`.
 
 ### Opt-in integration tests
 
