@@ -31,6 +31,64 @@ function copy() {
   return structuredClone(config);
 }
 
+const pluginRules = ["no-terminal-write", "no-inline-error-message"];
+const fresh = "src/not-yet-excepted.ts";
+
+// Samples come from the current baseline, so the tests keep working when a
+// cleanup removes the entries they used. A missing sample fails loudly
+// instead of letting a test do nothing.
+function baselineLines() {
+  return baseline.trimEnd().split("\n");
+}
+
+function pluginSample() {
+  const line = baselineLines().find((entry) =>
+    pluginRules.includes(entry.split("\t")[0]),
+  );
+  if (!line)
+    throw new Error("the baseline holds no plugin exclusion to sample");
+  const [rule, path] = line.split("\t");
+  return { rule, path, line };
+}
+
+function offSample() {
+  const line = baselineLines().find(
+    (entry) => !pluginRules.includes(entry.split("\t")[0]),
+  );
+  if (!line) throw new Error("the baseline holds no off override to sample");
+  const [rule, path] = line.split("\t");
+  return { rule, path, line };
+}
+
+function removePluginExclusion(
+  changed: BiomeConfig,
+  sample: { rule: string; path: string },
+) {
+  const list = pluginIncludes(`${sample.rule}.grit`, changed);
+  const index = list.indexOf(`!${sample.path}`);
+  expect(
+    index,
+    `${sample.rule} excludes ${sample.path}`,
+  ).toBeGreaterThanOrEqual(0);
+  list.splice(index, 1);
+}
+
+function offOverrideOf(
+  changed: BiomeConfig,
+  sample: { rule: string; path: string },
+) {
+  const found = changed.overrides?.find(
+    (entry) =>
+      entry.includes?.includes(sample.path) &&
+      JSON.stringify(entry.linter).includes(`"${sample.rule}":"off"`),
+  );
+  expect(
+    found,
+    `an override switches ${sample.rule} off for ${sample.path}`,
+  ).toBeDefined();
+  return found as NonNullable<typeof found>;
+}
+
 test("biome.json and the baseline agree and every baseline path exists", () => {
   const exists = (path: string) => existsSync(resolve(root, path));
   expect(problems(config, baseline, exists)).toEqual([]);
@@ -50,11 +108,11 @@ test("the by-design pairs stay out of the baseline", () => {
 
 test("a file added to a plugin exclusion list fails, naming rule and file", () => {
   const changed = copy();
-  pluginIncludes("no-terminal-write.grit", changed).push("!src/placement.ts");
+  pluginIncludes("no-terminal-write.grit", changed).push(`!${fresh}`);
   const found = problems(changed);
   expect(found).toHaveLength(1);
   expect(found[0]).toContain("no-terminal-write");
-  expect(found[0]).toContain("src/placement.ts");
+  expect(found[0]).toContain(fresh);
   expect(found[0]).toContain("Change the code instead of excepting it");
 });
 
@@ -71,14 +129,12 @@ test("a file added to the error message exclusion list fails", () => {
 
 test("a file added to an off override fails, naming rule and file", () => {
   const changed = copy();
-  const override = changed.overrides?.find((entry) =>
-    JSON.stringify(entry.linter).includes('"noNestedTernary":"off"'),
-  );
-  override?.includes?.push("src/new-module.ts");
+  const sample = offSample();
+  offOverrideOf(changed, sample).includes?.push(fresh);
   const found = problems(changed);
   expect(found).toHaveLength(1);
-  expect(found[0]).toContain("noNestedTernary");
-  expect(found[0]).toContain("src/new-module.ts");
+  expect(found[0]).toContain(sample.rule);
+  expect(found[0]).toContain(fresh);
 });
 
 test("a new off override fails for every file it lists", () => {
@@ -111,23 +167,38 @@ test("a new by-design looking glob is not a by-design exception", () => {
 
 test("removing an entry together with its baseline line passes", () => {
   const changed = copy();
-  const list = pluginIncludes("no-terminal-write.grit", changed);
-  list.splice(list.indexOf("!src/ssh.ts"), 1);
-  const lines = baseline.trimEnd().split("\n");
-  const kept = lines.filter((line) => line !== "no-terminal-write\tsrc/ssh.ts");
-  expect(kept).toHaveLength(lines.length - 1);
+  const sample = pluginSample();
+  removePluginExclusion(changed, sample);
+  const kept = baselineLines().filter((line) => line !== sample.line);
+  expect(kept).toHaveLength(baselineLines().length - 1);
+  expect(problems(changed, `${kept.join("\n")}\n`)).toEqual([]);
+});
+
+test("removing an off override include together with its baseline line passes", () => {
+  const changed = copy();
+  const sample = offSample();
+  const override = offOverrideOf(changed, sample);
+  override.includes = override.includes?.filter((path) => path !== sample.path);
+  const kept = baselineLines().filter((line) => line !== sample.line);
   expect(problems(changed, `${kept.join("\n")}\n`)).toEqual([]);
 });
 
 test("removing an entry without its baseline line fails", () => {
   const changed = copy();
-  const list = pluginIncludes("no-terminal-write.grit", changed);
-  list.splice(list.indexOf("!src/ssh.ts"), 1);
+  const sample = pluginSample();
+  removePluginExclusion(changed, sample);
   const found = problems(changed);
   expect(found).toHaveLength(1);
-  expect(found[0]).toContain("no-terminal-write");
-  expect(found[0]).toContain("src/ssh.ts");
+  expect(found[0]).toContain(sample.rule);
+  expect(found[0]).toContain(sample.path);
   expect(found[0]).toContain("same pull request");
+});
+
+test("a sample that is not in biome.json fails loudly", () => {
+  const changed = copy();
+  const sample = pluginSample();
+  removePluginExclusion(changed, sample);
+  expect(() => removePluginExclusion(changed, sample)).toThrow();
 });
 
 test("a baseline line with a glob fails", () => {
@@ -136,10 +207,11 @@ test("a baseline line with a glob fails", () => {
 });
 
 test("a baseline path that no longer exists fails", () => {
-  const gone = (path: string) => path !== "src/ssh.ts";
+  const sample = pluginSample();
+  const gone = (path: string) => path !== sample.path;
   const found = problems(config, baseline, gone);
   expect(found.length).toBeGreaterThan(0);
-  expect(found.join("\n")).toContain("src/ssh.ts");
+  expect(found.join("\n")).toContain(sample.path);
   expect(found.join("\n")).toContain("no longer exists");
 });
 
