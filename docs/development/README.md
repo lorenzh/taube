@@ -165,7 +165,7 @@ Checked by Biome and TypeScript:
 
 Checked in review:
 
-- Follow the [code structure rules](code-structure.md): folders and their imports, module and function size, logic apart from output, reuse through `src/shared/`, and comments. File names are lower case with hyphens. A test file is `test/<name>.test.ts`, or `test/<folder>/<name>.test.ts` for a module in a folder.
+- Follow the [code structure rules](code-structure.md): folders and their imports, module and function size, logic apart from output, reuse through `src/shared/`, and comments on what the code cannot say. File names are lower case with hyphens. A test file is `test/<name>.test.ts`, or `test/<folder>/<name>.test.ts` for a module in a folder.
 - Import local modules with their `.ts` extension and Node built-ins with the `node:` prefix. Import JSON with `with { type: "json" }`. Use named exports.
 - `src/` uses Node APIs only, no Bun APIs. The published bin runs under Node (`engines` in `package.json`). Tests and scripts may use Bun.
 - The ACP SDK and JSONata are exact runtime dependencies. Pin development dependencies to exact versions too.
