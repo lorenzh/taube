@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SessionRecord as Session } from "../src/contract.ts";
 import { detectedCallerEnv, noCaller } from "./fixtures/caller-env.ts";
-import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 
@@ -58,7 +58,7 @@ function startCli(
         ...noCaller,
         ...env,
       },
-      timeout: 45_000,
+      timeout: scaled(45_000),
       killSignal: "SIGKILL",
       stdin: new Blob([input]),
       stdout: "pipe",
@@ -112,266 +112,292 @@ async function readState(dir: string): Promise<string> {
   return contents.join("\n");
 }
 
-test("concurrent dispatchers see their own running sessions by default", async () => {
-  const leftEnv = { TAUBE_DISPATCHER: "left", CODEX_THREAD_ID: "unused" };
-  const rightEnv = { CODEX_THREAD_ID: "right" };
-  const rightDispatcher = "codex:right";
-  const left = startCli(dispatch(), "wait", leftEnv);
-  const right = startCli(dispatch(), "wait", rightEnv);
-  let running: Session[] = [];
-  try {
-    await Promise.all([awaitPrompt(left), awaitPrompt(right)]);
-    const [
-      leftSessions,
-      rightSessions,
-      leftRunning,
-      allRunning,
-      allFinished,
-      explicit,
-    ] = await Promise.all([
-      list([], leftEnv),
-      list(["--mine"], rightEnv),
-      list(["--status", "running"], leftEnv),
-      list(["--all", "--status", "running"]),
-      list(["--all", "--status", "finished"]),
-      list(["--dispatcher", rightDispatcher], leftEnv),
-    ]);
-    expect(leftSessions).toEqual([
-      {
-        dispatchDefaults: expect.any(Object),
-        promptDelivered: true,
-        interruptNote: true,
-        sessionMode: { requested: null, applied: null },
-        resultFile: null,
-        resultFileSource: null,
-        adapterProcess: { pid: expect.any(Number), pgid: expect.any(Number) },
-        id: expect.any(String),
-        acpSessionId: expect.any(String),
-        permissionMode: "deny",
-        allowances: [],
-        timing: {
-          firstOutputAt: expect.any(String),
-          permissionWaitMs: 0,
-          queueWaitMs: 0,
-          slotWaitMs: 0,
+test(
+  "concurrent dispatchers see their own running sessions by default",
+  async () => {
+    const leftEnv = { TAUBE_DISPATCHER: "left", CODEX_THREAD_ID: "unused" };
+    const rightEnv = { CODEX_THREAD_ID: "right" };
+    const rightDispatcher = "codex:right";
+    const left = startCli(dispatch(), "wait", leftEnv);
+    const right = startCli(dispatch(), "wait", rightEnv);
+    let running: Session[] = [];
+    try {
+      await Promise.all([awaitPrompt(left), awaitPrompt(right)]);
+      const [
+        leftSessions,
+        rightSessions,
+        leftRunning,
+        allRunning,
+        allFinished,
+        explicit,
+      ] = await Promise.all([
+        list([], leftEnv),
+        list(["--mine"], rightEnv),
+        list(["--status", "running"], leftEnv),
+        list(["--all", "--status", "running"]),
+        list(["--all", "--status", "finished"]),
+        list(["--dispatcher", rightDispatcher], leftEnv),
+      ]);
+      expect(leftSessions).toEqual([
+        {
+          dispatchDefaults: expect.any(Object),
+          promptDelivered: true,
+          interruptNote: true,
+          sessionMode: { requested: null, applied: null },
+          resultFile: null,
+          resultFileSource: null,
+          adapterProcess: { pid: expect.any(Number), pgid: expect.any(Number) },
+          id: expect.any(String),
+          acpSessionId: expect.any(String),
+          permissionMode: "deny",
+          allowances: [],
+          timing: {
+            firstOutputAt: expect.any(String),
+            permissionWaitMs: 0,
+            queueWaitMs: 0,
+            slotWaitMs: 0,
+          },
+          selection: {
+            requested: { model: null, effort: null },
+            confirmedAt: expect.any(String),
+            confirmed: { model: "standard", effort: "low" },
+          },
+          selectionConfigIds: { model: "model", effort: "reasoning_effort" },
+          target: "codex",
+          targetId: "codex-acp",
+          launcher: {
+            source: "worktree-override",
+            command: process.execPath,
+            args: [peer, "codex"],
+            version: null,
+          },
+          dispatcher: "left",
+          caller: {
+            host: "codex",
+            conversationId: "unused",
+            source: "detected",
+          },
+          status: "running",
+          startedAt: expect.any(String),
+          runStartedAt: expect.any(String),
+          queuedAt: null,
+          finishedAt: null,
+          exitCode: null,
+          cwd: workspace,
+          dispatcherCwd: process.cwd(),
+          dispatcherProject: expect.any(String),
         },
-        selection: {
-          requested: { model: null, effort: null },
-          confirmedAt: expect.any(String),
-          confirmed: { model: "standard", effort: "low" },
+      ]);
+      expect(rightSessions).toEqual([
+        {
+          ...leftSessions[0],
+          adapterProcess: { pid: expect.any(Number), pgid: expect.any(Number) },
+          selection: {
+            ...leftSessions[0].selection,
+            confirmedAt: expect.any(String),
+          },
+          timing: {
+            permissionWaitMs: 0,
+            queueWaitMs: 0,
+            slotWaitMs: 0,
+            firstOutputAt: expect.any(String),
+          },
+          dispatcher: rightDispatcher,
+          caller: {
+            host: "codex",
+            conversationId: "right",
+            source: "detected",
+          },
+          id: expect.any(String),
+          acpSessionId: expect.any(String),
+          startedAt: expect.any(String),
+          runStartedAt: expect.any(String),
+          queuedAt: null,
         },
-        selectionConfigIds: { model: "model", effort: "reasoning_effort" },
-        target: "codex",
-        targetId: "codex-acp",
-        launcher: {
-          source: "worktree-override",
-          command: process.execPath,
-          args: [peer, "codex"],
-          version: null,
-        },
-        dispatcher: "left",
-        caller: { host: "codex", conversationId: "unused", source: "detected" },
-        status: "running",
-        startedAt: expect.any(String),
-        runStartedAt: expect.any(String),
-        queuedAt: null,
-        finishedAt: null,
-        exitCode: null,
-        cwd: workspace,
-        dispatcherCwd: process.cwd(),
-        dispatcherProject: expect.any(String),
-      },
-    ]);
-    expect(rightSessions).toEqual([
-      {
-        ...leftSessions[0],
-        adapterProcess: { pid: expect.any(Number), pgid: expect.any(Number) },
-        selection: {
-          ...leftSessions[0].selection,
-          confirmedAt: expect.any(String),
-        },
-        timing: {
-          permissionWaitMs: 0,
-          queueWaitMs: 0,
-          slotWaitMs: 0,
-          firstOutputAt: expect.any(String),
-        },
-        dispatcher: rightDispatcher,
-        caller: { host: "codex", conversationId: "right", source: "detected" },
-        id: expect.any(String),
-        acpSessionId: expect.any(String),
-        startedAt: expect.any(String),
-        runStartedAt: expect.any(String),
-        queuedAt: null,
-      },
-    ]);
-    running = [...leftSessions, ...rightSessions];
-    expect(new Set(running.map(({ id }) => id)).size).toBe(2);
-    expect(new Set(running.map(({ acpSessionId }) => acpSessionId)).size).toBe(
-      2,
-    );
-    expect(allRunning).toHaveLength(2);
-    expect(allRunning).toEqual(expect.arrayContaining(running));
-    expect(allFinished).toEqual([]);
-    expect(leftRunning).toEqual(leftSessions);
-    expect(explicit).toEqual(rightSessions);
+      ]);
+      running = [...leftSessions, ...rightSessions];
+      expect(new Set(running.map(({ id }) => id)).size).toBe(2);
+      expect(
+        new Set(running.map(({ acpSessionId }) => acpSessionId)).size,
+      ).toBe(2);
+      expect(allRunning).toHaveLength(2);
+      expect(allRunning).toEqual(expect.arrayContaining(running));
+      expect(allFinished).toEqual([]);
+      expect(leftRunning).toEqual(leftSessions);
+      expect(explicit).toEqual(rightSessions);
 
-    const invalid = await Promise.all([
-      runCli(["sessions"]),
-      runCli(["sessions"], "", {
-        CODEX_THREAD_ID: "left",
-        CLAUDE_CODE_SESSION_ID: "right",
-      }),
-      runCli(["sessions", "--mine"]),
-      runCli(["sessions", "--status", "running"]),
-      runCli(["sessions", "--mine", "--all"], "", leftEnv),
-      runCli(["sessions", "--mine", "--dispatcher", "left"], "", leftEnv),
-      runCli(["sessions", "--all", "--dispatcher", "left"], "", leftEnv),
-    ]);
-    for (const { status, out, err } of invalid) {
-      expect(status).not.toBe(0);
-      expect(out).toBe("");
-      expect(err).not.toBe("");
+      const invalid = await Promise.all([
+        runCli(["sessions"]),
+        runCli(["sessions"], "", {
+          CODEX_THREAD_ID: "left",
+          CLAUDE_CODE_SESSION_ID: "right",
+        }),
+        runCli(["sessions", "--mine"]),
+        runCli(["sessions", "--status", "running"]),
+        runCli(["sessions", "--mine", "--all"], "", leftEnv),
+        runCli(["sessions", "--mine", "--dispatcher", "left"], "", leftEnv),
+        runCli(["sessions", "--all", "--dispatcher", "left"], "", leftEnv),
+      ]);
+      for (const { status, out, err } of invalid) {
+        expect(status).not.toBe(0);
+        expect(out).toBe("");
+        expect(err).not.toBe("");
+      }
+    } finally {
+      left.kill("SIGTERM");
+      right.kill("SIGTERM");
+      await Promise.all([left.exited, right.exited]);
     }
-  } finally {
-    left.kill("SIGTERM");
-    right.kill("SIGTERM");
-    await Promise.all([left.exited, right.exited]);
-  }
-  expect(await Promise.all([left.exited, right.exited])).toEqual([143, 143]);
-  expect(await list(["--all", "--status", "running"])).toEqual([]);
-  const finished = await list(["--all", "--status", "finished"]);
-  expect(finished).toHaveLength(2);
-  expect(finished).toEqual(
-    expect.arrayContaining(
-      running.map((session) => ({
-        ...session,
-        reportedModelSource: "unavailable",
-        status: "interrupted",
-        finishedAt: expect.any(String),
-        exitCode: 143,
-        error: "interrupted (SIGTERM)",
-      })),
-    ),
-  );
-}, 60_000);
+    expect(await Promise.all([left.exited, right.exited])).toEqual([143, 143]);
+    expect(await list(["--all", "--status", "running"])).toEqual([]);
+    const finished = await list(["--all", "--status", "finished"]);
+    expect(finished).toHaveLength(2);
+    expect(finished).toEqual(
+      expect.arrayContaining(
+        running.map((session) => ({
+          ...session,
+          reportedModelSource: "unavailable",
+          status: "interrupted",
+          finishedAt: expect.any(String),
+          exitCode: 143,
+          error: "interrupted (SIGTERM)",
+        })),
+      ),
+    );
+  },
+  scaled(60_000),
+);
 
-test("dispatches persist completion, failure and cancellation without prompt or output", async () => {
-  const prompt = "private prompt 04d6";
-  const output = "private output 1bf3";
-  const [success, failure, cancellation] = await Promise.all([
-    runCli([...dispatch(), "--dispatcher", "explicit"], prompt, {
-      TAUBE_DISPATCHER: "unused",
-      CODEX_THREAD_ID: "also-unused",
-      CODEX_PATH: output,
-    }),
-    runCli(dispatch(), "exit before completion", {
-      CLAUDE_CODE_SESSION_ID: "failed",
-    }),
-    runCli(dispatch(), "cancelled", {
-      TAUBE_DISPATCHER: "cancelled",
-      GROK_SESSION_ID: "caller",
-    }),
-  ]);
-  expect([success.status, failure.status, cancellation.status]).toEqual([
-    0, 1, 130,
-  ]);
-  expect(success.out).toContain(output);
-  expect(cancellation.out).toBe("partial");
+test(
+  "dispatches persist completion, failure and cancellation without prompt or output",
+  async () => {
+    const prompt = "private prompt 04d6";
+    const output = "private output 1bf3";
+    const [success, failure, cancellation] = await Promise.all([
+      runCli([...dispatch(), "--dispatcher", "explicit"], prompt, {
+        TAUBE_DISPATCHER: "unused",
+        CODEX_THREAD_ID: "also-unused",
+        CODEX_PATH: output,
+      }),
+      runCli(dispatch(), "exit before completion", {
+        CLAUDE_CODE_SESSION_ID: "failed",
+      }),
+      runCli(dispatch(), "cancelled", {
+        TAUBE_DISPATCHER: "cancelled",
+        GROK_SESSION_ID: "caller",
+      }),
+    ]);
+    expect([success.status, failure.status, cancellation.status]).toEqual([
+      0, 1, 130,
+    ]);
+    expect(success.out).toContain(output);
+    expect(cancellation.out).toBe("partial");
 
-  const sessions = await list(["--all", "--status", "finished"]);
-  expect(sessions).toHaveLength(3);
-  const completed = sessions.find(
-    ({ dispatcher }) => dispatcher === "explicit",
-  );
-  expect(
-    sessions.find(({ dispatcher }) => dispatcher === "claude:failed"),
-  ).toMatchObject({
-    status: "failed",
-    exitCode: 1,
-  });
-  expect(
-    sessions.find(({ dispatcher }) => dispatcher === "cancelled"),
-  ).toMatchObject({
-    status: "interrupted",
-    exitCode: 130,
-  });
-  expect(completed).toMatchObject({ status: "completed", exitCode: 0 });
-  const reply = JSON.parse(success.out);
-  expect(reply.sessionId).toBe(completed?.acpSessionId);
-  expect(reply.dispatcher).toBe(completed?.id);
-
-  const nested = await runCli(dispatch(), "nested prompt", {
-    TAUBE_DISPATCHER: reply.dispatcher,
-    CODEX_THREAD_ID: "also-unused",
-  });
-  expect(nested.status).toBe(0);
-  expect(
-    await list(["--mine"], { TAUBE_DISPATCHER: reply.dispatcher }),
-  ).toEqual([
-    expect.objectContaining({ acpSessionId: JSON.parse(nested.out).sessionId }),
-  ]);
-  const state = await readState(stateHome);
-  expect(state).toContain(reply.sessionId);
-  expect(state).not.toContain(prompt);
-  expect(state).not.toContain(output);
-  expect(state).not.toContain("partial");
-}, 25_000);
-
-test("a dispatch whose owner is killed no longer appears as running", async () => {
-  const env = { TAUBE_DISPATCHER: "abrupt-exit", GROK_SESSION_ID: "caller" };
-  const child = startCli(dispatch(), "wait", env);
-  let running: Session[] = [];
-  try {
-    await awaitPrompt(child);
-    running = await list(["--mine", "--status", "running"], env);
-    expect(running).toHaveLength(1);
-  } finally {
-    child.kill("SIGKILL");
-    await child.exited;
-  }
-  expect(await list(["--mine", "--status", "running"], env)).toEqual([]);
-  expect(await list(["--mine", "--status", "finished"], env)).toEqual([
-    expect.objectContaining({
-      id: running[0]?.id,
-      acpSessionId: running[0]?.acpSessionId,
-      status: "interrupted",
-    }),
-  ]);
-}, 25_000);
-
-test("caller discovery reads only the launcher environment and rejects model probes", async () => {
-  const args = ["surfaces", "--caller"];
-  const env = {
-    TAUBE_DISPATCHER: "grok:group",
-    CODEX_THREAD_ID: "actual-thread",
-  };
-  const known = await runCli(args, "", env);
-  expect(known.status, known.err).toBe(0);
-  expect(JSON.parse(known.out)).toEqual({
-    caller: {
-      host: "codex",
-      conversationId: "actual-thread",
-      source: "detected",
-    },
-  });
-  for (const vars of [{}, { ...env, CLAUDE_CODE_SESSION_ID: "ambiguous" }]) {
-    const probe = await runCli(args, "", vars);
-    expect(probe.status, probe.err).toBe(0);
-    expect(JSON.parse(probe.out)).toEqual({
-      caller: { source: "unknown", host: null, conversationId: null },
+    const sessions = await list(["--all", "--status", "finished"]);
+    expect(sessions).toHaveLength(3);
+    const completed = sessions.find(
+      ({ dispatcher }) => dispatcher === "explicit",
+    );
+    expect(
+      sessions.find(({ dispatcher }) => dispatcher === "claude:failed"),
+    ).toMatchObject({
+      status: "failed",
+      exitCode: 1,
     });
-  }
-  for (const extra of [
-    ["--models"],
-    ["--cwd", workspace],
-    ["codex"],
-    ["--caller-harness", "claude"],
-  ]) {
-    expect((await runCli([...args, ...extra])).status).toBe(1);
-  }
-  await expect(readdir(stateHome)).rejects.toMatchObject({ code: "ENOENT" });
-}, 60_000);
+    expect(
+      sessions.find(({ dispatcher }) => dispatcher === "cancelled"),
+    ).toMatchObject({
+      status: "interrupted",
+      exitCode: 130,
+    });
+    expect(completed).toMatchObject({ status: "completed", exitCode: 0 });
+    const reply = JSON.parse(success.out);
+    expect(reply.sessionId).toBe(completed?.acpSessionId);
+    expect(reply.dispatcher).toBe(completed?.id);
+
+    const nested = await runCli(dispatch(), "nested prompt", {
+      TAUBE_DISPATCHER: reply.dispatcher,
+      CODEX_THREAD_ID: "also-unused",
+    });
+    expect(nested.status).toBe(0);
+    expect(
+      await list(["--mine"], { TAUBE_DISPATCHER: reply.dispatcher }),
+    ).toEqual([
+      expect.objectContaining({
+        acpSessionId: JSON.parse(nested.out).sessionId,
+      }),
+    ]);
+    const state = await readState(stateHome);
+    expect(state).toContain(reply.sessionId);
+    expect(state).not.toContain(prompt);
+    expect(state).not.toContain(output);
+    expect(state).not.toContain("partial");
+  },
+  scaled(25_000),
+);
+
+test(
+  "a dispatch whose owner is killed no longer appears as running",
+  async () => {
+    const env = { TAUBE_DISPATCHER: "abrupt-exit", GROK_SESSION_ID: "caller" };
+    const child = startCli(dispatch(), "wait", env);
+    let running: Session[] = [];
+    try {
+      await awaitPrompt(child);
+      running = await list(["--mine", "--status", "running"], env);
+      expect(running).toHaveLength(1);
+    } finally {
+      child.kill("SIGKILL");
+      await child.exited;
+    }
+    expect(await list(["--mine", "--status", "running"], env)).toEqual([]);
+    expect(await list(["--mine", "--status", "finished"], env)).toEqual([
+      expect.objectContaining({
+        id: running[0]?.id,
+        acpSessionId: running[0]?.acpSessionId,
+        status: "interrupted",
+      }),
+    ]);
+  },
+  scaled(25_000),
+);
+
+test(
+  "caller discovery reads only the launcher environment and rejects model probes",
+  async () => {
+    const args = ["surfaces", "--caller"];
+    const env = {
+      TAUBE_DISPATCHER: "grok:group",
+      CODEX_THREAD_ID: "actual-thread",
+    };
+    const known = await runCli(args, "", env);
+    expect(known.status, known.err).toBe(0);
+    expect(JSON.parse(known.out)).toEqual({
+      caller: {
+        host: "codex",
+        conversationId: "actual-thread",
+        source: "detected",
+      },
+    });
+    for (const vars of [{}, { ...env, CLAUDE_CODE_SESSION_ID: "ambiguous" }]) {
+      const probe = await runCli(args, "", vars);
+      expect(probe.status, probe.err).toBe(0);
+      expect(JSON.parse(probe.out)).toEqual({
+        caller: { source: "unknown", host: null, conversationId: null },
+      });
+    }
+    for (const extra of [
+      ["--models"],
+      ["--cwd", workspace],
+      ["codex"],
+      ["--caller-harness", "claude"],
+    ]) {
+      expect((await runCli([...args, ...extra])).status).toBe(1);
+    }
+    await expect(readdir(stateHome)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+  scaled(60_000),
+);
 
 test.each(["foreground", "detached"])(
   "%s dispatch validates the fallback before registration and persists its source",
@@ -448,134 +474,153 @@ test.each(["foreground", "detached"])(
         .session,
     ).toEqual(record);
   },
-  60_000,
+  scaled(60_000),
 );
 
-test("two conversations share a dispatcher and its request namespace", async () => {
-  const group = " codex:operator-chosen ";
-  const alpha = { TAUBE_DISPATCHER: group, CLAUDE_CODE_SESSION_ID: "alpha" };
-  const beta = { TAUBE_DISPATCHER: "other", CLAUDE_CODE_SESSION_ID: "beta" };
-  const named = (name: string) => [...dispatch(), "--request-id", name];
-  const [first, second] = await Promise.all([
-    runCli(
-      [
-        ...named("a"),
+test(
+  "two conversations share a dispatcher and its request namespace",
+  async () => {
+    const group = " codex:operator-chosen ";
+    const alpha = { TAUBE_DISPATCHER: group, CLAUDE_CODE_SESSION_ID: "alpha" };
+    const beta = { TAUBE_DISPATCHER: "other", CLAUDE_CODE_SESSION_ID: "beta" };
+    const named = (name: string) => [...dispatch(), "--request-id", name];
+    const [first, second] = await Promise.all([
+      runCli(
+        [
+          ...named("a"),
+          "--caller-harness",
+          "claude",
+          "--caller-session-id",
+          "alpha",
+        ],
+        "hello",
+        alpha,
+      ),
+      runCli([...named("b"), "--dispatcher", group, "--detach"], "world", beta),
+    ]);
+    expect([first.status, second.status]).toEqual([0, 0]);
+    const reader = { TAUBE_DISPATCHER: group, CODEX_THREAD_ID: "observer" };
+    const waited = await runCli(
+      ["sessions", "wait", "--request-id", "b", "--timeout-ms", "5000"],
+      "",
+      reader,
+    );
+    expect(waited.status, waited.err).toBe(0);
+    const sessions = await list(["--mine"], reader);
+    expect(sessions).toHaveLength(2);
+    for (const [requestId, conversationId] of [
+      ["a", "alpha"],
+      ["b", "beta"],
+    ]) {
+      expect(sessions.find((s) => s.requestId === requestId)).toMatchObject({
+        target: "codex",
+        dispatcher: group,
+        status: "completed",
+        caller: { host: "claude", conversationId, source: "detected" },
+      });
+    }
+    for (const conversationId of ["alpha", "beta"]) {
+      const flags = [
         "--caller-harness",
         "claude",
         "--caller-session-id",
-        "alpha",
-      ],
-      "hello",
-      alpha,
-    ),
-    runCli([...named("b"), "--dispatcher", group, "--detach"], "world", beta),
-  ]);
-  expect([first.status, second.status]).toEqual([0, 0]);
-  const reader = { TAUBE_DISPATCHER: group, CODEX_THREAD_ID: "observer" };
-  const waited = await runCli(
-    ["sessions", "wait", "--request-id", "b", "--timeout-ms", "5000"],
-    "",
-    reader,
-  );
-  expect(waited.status, waited.err).toBe(0);
-  const sessions = await list(["--mine"], reader);
-  expect(sessions).toHaveLength(2);
-  for (const [requestId, conversationId] of [
-    ["a", "alpha"],
-    ["b", "beta"],
-  ]) {
-    expect(sessions.find((s) => s.requestId === requestId)).toMatchObject({
-      target: "codex",
-      dispatcher: group,
-      status: "completed",
-      caller: { host: "claude", conversationId, source: "detected" },
-    });
-  }
-  for (const conversationId of ["alpha", "beta"]) {
-    const flags = [
-      "--caller-harness",
-      "claude",
-      "--caller-session-id",
-      conversationId,
-    ];
-    expect(
-      await list(["list", ...flags, "--status", "completed"], reader),
-    ).toEqual(
-      sessions.filter(
-        (session) => session.caller?.conversationId === conversationId,
-      ),
-    );
-    expect(
-      await list(flags, { ...reader, LOSOFT_TAUBE_HOME: join(home, "empty") }),
-    ).toEqual([]);
-  }
-  const duplicate = await runCli(
-    [...named("a"), "--dispatcher", group],
-    "again",
-    beta,
-  );
-  expect(duplicate.status).toBe(1);
-  expect(duplicate.err).toContain("already exists for this dispatcher");
-}, 60_000);
-
-test("caller filter flags are paired and exclusive on list, turns and wait", async () => {
-  const pair = ["--caller-harness", "claude", "--caller-session-id", "alpha"];
-  for (const command of [["list"], ["turns", "session"], ["wait", "session"]]) {
-    for (const [flags, error] of [
-      [["--caller-harness", "claude"], "together"],
-      [["--caller-session-id", "alpha"], "together"],
-      [[...pair, "--caller-session-id", "alpha"], "exactly once"],
-      [[...pair.slice(0, -1), " "], "nonblank"],
-      [[...pair, "--mine"], "Choose one scope"],
-      [[...pair, "--all"], "Choose one scope"],
-      [[...pair, "--dispatcher", "claude:alpha"], "Choose one scope"],
-    ] as const) {
-      const { status, out, err } = await runCli([
-        "sessions",
-        ...command,
-        ...flags,
-      ]);
-      expect(status).toBe(1);
-      expect(out).toBe("");
-      expect(err).toContain(error);
+        conversationId,
+      ];
+      expect(
+        await list(["list", ...flags, "--status", "completed"], reader),
+      ).toEqual(
+        sessions.filter(
+          (session) => session.caller?.conversationId === conversationId,
+        ),
+      );
+      expect(
+        await list(flags, {
+          ...reader,
+          LOSOFT_TAUBE_HOME: join(home, "empty"),
+        }),
+      ).toEqual([]);
     }
-  }
-  for (const command of [
-    ["watch", "--once"],
-    ["send", "session", "--prompt", "text"],
-    ["prune", "--older-than", "30d"],
-  ]) {
-    const { status, err } = await runCli(["sessions", ...command, ...pair]);
-    expect(status).toBe(1);
-    expect(err).toContain("Unknown option '--caller-harness'");
-  }
-}, 60_000);
+    const duplicate = await runCli(
+      [...named("a"), "--dispatcher", group],
+      "again",
+      beta,
+    );
+    expect(duplicate.status).toBe(1);
+    expect(duplicate.err).toContain("already exists for this dispatcher");
+  },
+  scaled(60_000),
+);
 
-test("a nested dispatch ignores the outer host signals and keeps the parent scope", async () => {
-  const wrapper = join(import.meta.dir, "fixtures/nested-caller.ts");
-  await writeFile(
-    join(workspace, ".acpxrc.json"),
-    JSON.stringify({
-      agents: {
-        codex: { argv: [process.execPath, wrapper, "codex"] },
-        "grok-build": { argv: [process.execPath, peer, "grok"] },
-      },
-    }),
-  );
-  const outer = await runCli(dispatch(), "hello", {
-    CODEX_THREAD_ID: "outer",
-    CODEX_TOOL_CALL_ID: "outer-call",
-  });
-  expect(outer.status, outer.err).toBe(0);
-  const parentId = JSON.parse(outer.out).dispatcher;
-  const children = await list(["--dispatcher", parentId]);
-  expect(children).toHaveLength(1);
-  expect(children.find((s) => s.requestId === "inner")?.caller).toEqual({
-    host: "claude",
-    conversationId: "inner-conversation",
-    source: "detected",
-  });
-}, 60_000);
+test(
+  "caller filter flags are paired and exclusive on list, turns and wait",
+  async () => {
+    const pair = ["--caller-harness", "claude", "--caller-session-id", "alpha"];
+    for (const command of [
+      ["list"],
+      ["turns", "session"],
+      ["wait", "session"],
+    ]) {
+      for (const [flags, error] of [
+        [["--caller-harness", "claude"], "together"],
+        [["--caller-session-id", "alpha"], "together"],
+        [[...pair, "--caller-session-id", "alpha"], "exactly once"],
+        [[...pair.slice(0, -1), " "], "nonblank"],
+        [[...pair, "--mine"], "Choose one scope"],
+        [[...pair, "--all"], "Choose one scope"],
+        [[...pair, "--dispatcher", "claude:alpha"], "Choose one scope"],
+      ] as const) {
+        const { status, out, err } = await runCli([
+          "sessions",
+          ...command,
+          ...flags,
+        ]);
+        expect(status).toBe(1);
+        expect(out).toBe("");
+        expect(err).toContain(error);
+      }
+    }
+    for (const command of [
+      ["watch", "--once"],
+      ["send", "session", "--prompt", "text"],
+      ["prune", "--older-than", "30d"],
+    ]) {
+      const { status, err } = await runCli(["sessions", ...command, ...pair]);
+      expect(status).toBe(1);
+      expect(err).toContain("Unknown option '--caller-harness'");
+    }
+  },
+  scaled(60_000),
+);
+
+test(
+  "a nested dispatch ignores the outer host signals and keeps the parent scope",
+  async () => {
+    const wrapper = join(import.meta.dir, "fixtures/nested-caller.ts");
+    await writeFile(
+      join(workspace, ".acpxrc.json"),
+      JSON.stringify({
+        agents: {
+          codex: { argv: [process.execPath, wrapper, "codex"] },
+          "grok-build": { argv: [process.execPath, peer, "grok"] },
+        },
+      }),
+    );
+    const outer = await runCli(dispatch(), "hello", {
+      CODEX_THREAD_ID: "outer",
+      CODEX_TOOL_CALL_ID: "outer-call",
+    });
+    expect(outer.status, outer.err).toBe(0);
+    const parentId = JSON.parse(outer.out).dispatcher;
+    const children = await list(["--dispatcher", parentId]);
+    expect(children).toHaveLength(1);
+    expect(children.find((s) => s.requestId === "inner")?.caller).toEqual({
+      host: "claude",
+      conversationId: "inner-conversation",
+      source: "detected",
+    });
+  },
+  scaled(60_000),
+);
 
 test.each([
   {},
@@ -636,35 +681,39 @@ test("a launcher failure before ACP startup remains visible to --all", async () 
   ]);
 });
 
-test("watch selects an alias and rejects competing selectors", async () => {
-  const env = {
-    GROK_SESSION_ID: detectedCallerEnv.GROK_SESSION_ID,
-    TAUBE_DISPATCHER: "owner",
-  };
-  const dispatched = await runCli(
-    [
-      ...dispatch(),
-      "--alias",
-      "review",
-      "--prompt",
-      "review",
-      "--output",
-      "json",
-    ],
-    "",
-    env,
-  );
-  expect(dispatched).toMatchObject({ status: 0, err: "" });
-  const id = JSON.parse(dispatched.out).sessionId;
+test(
+  "watch selects an alias and rejects competing selectors",
+  async () => {
+    const env = {
+      GROK_SESSION_ID: detectedCallerEnv.GROK_SESSION_ID,
+      TAUBE_DISPATCHER: "owner",
+    };
+    const dispatched = await runCli(
+      [
+        ...dispatch(),
+        "--alias",
+        "review",
+        "--prompt",
+        "review",
+        "--output",
+        "json",
+      ],
+      "",
+      env,
+    );
+    expect(dispatched).toMatchObject({ status: 0, err: "" });
+    const id = JSON.parse(dispatched.out).sessionId;
 
-  const args = ["sessions", "watch", "--alias", "review", "--once"];
-  const watched = await runCli(args, "", env);
-  expect(watched).toMatchObject({ status: 0, err: "" });
-  expect(JSON.parse(watched.out.trim().split("\n")[0])).toMatchObject({
-    type: "status",
-    session: { id },
-  });
-  const conflict = await runCli([...args, "--id", id], "", env);
-  expect(conflict.status).toBe(1);
-  expect(conflict.err).toContain("Choose one of");
-}, 60_000);
+    const args = ["sessions", "watch", "--alias", "review", "--once"];
+    const watched = await runCli(args, "", env);
+    expect(watched).toMatchObject({ status: 0, err: "" });
+    expect(JSON.parse(watched.out.trim().split("\n")[0])).toMatchObject({
+      type: "status",
+      session: { id },
+    });
+    const conflict = await runCli([...args, "--id", id], "", env);
+    expect(conflict.status).toBe(1);
+    expect(conflict.err).toContain("Choose one of");
+  },
+  scaled(60_000),
+);

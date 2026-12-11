@@ -34,7 +34,7 @@ import {
 } from "../src/worktree.ts";
 import { rewriteWorktreeArgs } from "../src/worktree-args.ts";
 import { noCaller } from "./fixtures/caller-env.ts";
-import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 let tmp: string, root: string, sub: string, home: string;
@@ -870,7 +870,7 @@ test("built watch stream reports both live turns and the terminal sample", async
       "--output",
       "json",
     ],
-    { cwd: root, env, stdout: "pipe", stderr: "pipe", timeout: 20000 },
+    { cwd: root, env, stdout: "pipe", stderr: "pipe", timeout: scaled(20000) },
   );
   const response = new Response(runner.stdout).text();
   const diagnostic = new Response(runner.stderr).text();

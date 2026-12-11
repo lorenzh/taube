@@ -19,6 +19,9 @@ import { projection } from "../src/workflow-result.ts";
 import { runWorkflow } from "../src/workflow-run.ts";
 import { validateWorkflow } from "../src/workflow-validate.ts";
 import { watchDetail, watchList } from "../src/workflow-watch.ts";
+import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 let home: string, old: string | undefined, id: string;
 const launch = {

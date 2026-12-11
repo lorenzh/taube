@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { DEFAULT_AUTH_PROBE_TIMEOUT_MS } from "../src/auth-check.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 import "./fixtures/offline-registry.ts";
-import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 
@@ -78,7 +78,7 @@ async function runNode(
         TAUBE_TEST_AUTH_TRACE: probeLog,
         ...env,
       },
-      timeout: 45_000,
+      timeout: scaled(45_000),
       killSignal: "SIGKILL",
       stdin: new Blob([input]),
       stdout,
@@ -132,37 +132,45 @@ test.each([
     );
     expect(await readFile(probeLog, "utf8")).toBe("initialize\nauth/status\n");
   },
-  15_000,
+  scaled(15_000),
 );
 
-test("auth check records session/new auth_required without an auth capability", async () => {
-  const { status, out, err } = await runCli(authCheck, "", {
-    TAUBE_TEST_AUTH_MODE: "session-auth-required",
-  });
-  expect({ status, err }).toEqual({ status: 1, err: "" });
-  expect(JSON.parse(out)).toEqual({
-    target: "fixture",
-    authenticated: false,
-    state: "unauthenticated",
-    method: "session/new",
-    checkedAt: expect.any(String),
-  });
-  expect(await readFile(probeLog, "utf8")).toBe("initialize\nsession/new\n");
-}, 15_000);
+test(
+  "auth check records session/new auth_required without an auth capability",
+  async () => {
+    const { status, out, err } = await runCli(authCheck, "", {
+      TAUBE_TEST_AUTH_MODE: "session-auth-required",
+    });
+    expect({ status, err }).toEqual({ status: 1, err: "" });
+    expect(JSON.parse(out)).toEqual({
+      target: "fixture",
+      authenticated: false,
+      state: "unauthenticated",
+      method: "session/new",
+      checkedAt: expect.any(String),
+    });
+    expect(await readFile(probeLog, "utf8")).toBe("initialize\nsession/new\n");
+  },
+  scaled(15_000),
+);
 
-test("auth check with an unknown result repairs a damaged cache", async () => {
-  await mkdir(join(home, "auth"));
-  await writeFile(cache("fixture"), "garbage");
-  const { status, out } = await runCli(authCheck, "", {
-    TAUBE_TEST_AUTH_MODE: "session-ready",
-  });
-  expect(status).toBe(0);
-  expect(JSON.parse(out)).toMatchObject({ authenticated: null });
-  expect(JSON.parse(await readFile(cache("fixture"), "utf8"))).toMatchObject({
-    authenticated: false,
-    state: "unknown",
-  });
-}, 60_000);
+test(
+  "auth check with an unknown result repairs a damaged cache",
+  async () => {
+    await mkdir(join(home, "auth"));
+    await writeFile(cache("fixture"), "garbage");
+    const { status, out } = await runCli(authCheck, "", {
+      TAUBE_TEST_AUTH_MODE: "session-ready",
+    });
+    expect(status).toBe(0);
+    expect(JSON.parse(out)).toMatchObject({ authenticated: null });
+    expect(JSON.parse(await readFile(cache("fixture"), "utf8"))).toMatchObject({
+      authenticated: false,
+      state: "unknown",
+    });
+  },
+  scaled(60_000),
+);
 
 test.each([
   ["session-ready", "initialize\nsession/new\nsession/close\n"],
@@ -214,73 +222,88 @@ test.each([
     });
     expect(await readFile(probeLog, "utf8")).toBe(trace);
   },
-  60_000,
+  scaled(60_000),
 );
 
-test("auth check times out and preserves a legacy cached observation", async () => {
-  expect(DEFAULT_AUTH_PROBE_TIMEOUT_MS).toBe(30_000);
-  await mkdir(join(home, "auth"));
-  const previous = { authenticated: true, checkedAt: new Date().toISOString() };
-  await writeFile(cache("fixture"), JSON.stringify(previous));
-  const { status, err } = await runNode(
-    [
-      "--input-type=module",
-      "--eval",
-      `import { checkAuth } from ${JSON.stringify(authCheckModule)};
+test(
+  "auth check times out and preserves a legacy cached observation",
+  async () => {
+    expect(DEFAULT_AUTH_PROBE_TIMEOUT_MS).toBe(30_000);
+    await mkdir(join(home, "auth"));
+    const previous = {
+      authenticated: true,
+      checkedAt: new Date().toISOString(),
+    };
+    await writeFile(cache("fixture"), JSON.stringify(previous));
+    const { status, err } = await runNode(
+      [
+        "--input-type=module",
+        "--eval",
+        `import { checkAuth } from ${JSON.stringify(authCheckModule)};
 await checkAuth("fixture", 7000).catch((error) => {
   console.error(error.message);
   process.exitCode = 1;
 });`,
-    ],
-    "",
-    { TAUBE_TEST_AUTH_MODE: "timeout" },
-  );
-  expect(status).toBe(1);
-  expect(err.trim()).toBe(
-    `Could not check fixture authentication: \`${process.execPath} ${authPeer}\` did not finish within 7 s.`,
-  );
-  expect(await readFile(probeLog, "utf8")).toBe("initialize\nauth/status\n");
-  expect(await surface("fixture")).toEqual(previous);
-}, 60_000);
+      ],
+      "",
+      { TAUBE_TEST_AUTH_MODE: "timeout" },
+    );
+    expect(status).toBe(1);
+    expect(err.trim()).toBe(
+      `Could not check fixture authentication: \`${process.execPath} ${authPeer}\` did not finish within 7 s.`,
+    );
+    expect(await readFile(probeLog, "utf8")).toBe("initialize\nauth/status\n");
+    expect(await surface("fixture")).toEqual(previous);
+  },
+  scaled(60_000),
+);
 
-test("auth check reports the adapter startup exit status", async () => {
-  const { status, err } = await runCli(authCheck, "", {
-    TAUBE_TEST_AUTH_MODE: "startup-exit",
-    TAUBE_DEBUG: undefined,
-  });
-  expect(status).toBe(1);
-  expect(err).toContain("Auth provider configuration is missing");
-  expect(err).toContain(
-    "Could not check fixture authentication: adapter exited with status 17.",
-  );
-}, 15_000);
+test(
+  "auth check reports the adapter startup exit status",
+  async () => {
+    const { status, err } = await runCli(authCheck, "", {
+      TAUBE_TEST_AUTH_MODE: "startup-exit",
+      TAUBE_DEBUG: undefined,
+    });
+    expect(status).toBe(1);
+    expect(err).toContain("Auth provider configuration is missing");
+    expect(err).toContain(
+      "Could not check fixture authentication: adapter exited with status 17.",
+    );
+  },
+  scaled(15_000),
+);
 
-test("dispatch updates authentication for ACP success or auth_required and preserves it on generic errors", async () => {
-  const dispatch = ["dispatch", "codex"];
-  const success = await runCli(dispatch, "complete");
-  expect(success.status).toBe(0);
-  expect(JSON.parse(await readFile(cache("codex"), "utf8"))).toEqual({
-    authenticated: true,
-    state: "authenticated",
-    method: "dispatch",
-    checkedAt: expect.any(String),
-  });
+test(
+  "dispatch updates authentication for ACP success or auth_required and preserves it on generic errors",
+  async () => {
+    const dispatch = ["dispatch", "codex"];
+    const success = await runCli(dispatch, "complete");
+    expect(success.status).toBe(0);
+    expect(JSON.parse(await readFile(cache("codex"), "utf8"))).toEqual({
+      authenticated: true,
+      state: "authenticated",
+      method: "dispatch",
+      checkedAt: expect.any(String),
+    });
 
-  const signedOut = await runCli(dispatch, "complete", {
-    TAUBE_FIXTURE_SIGNED_OUT: "1",
-  });
-  expect(signedOut.status).toBe(1);
-  expect(signedOut.err).toMatch(/sign in/i);
-  const cachedNo = await surface("codex");
-  expect(cachedNo).toEqual({
-    authenticated: false,
-    checkedAt: expect.any(String),
-  });
+    const signedOut = await runCli(dispatch, "complete", {
+      TAUBE_FIXTURE_SIGNED_OUT: "1",
+    });
+    expect(signedOut.status).toBe(1);
+    expect(signedOut.err).toMatch(/sign in/i);
+    const cachedNo = await surface("codex");
+    expect(cachedNo).toEqual({
+      authenticated: false,
+      checkedAt: expect.any(String),
+    });
 
-  const failure = await runCli(dispatch, "exit before completion");
-  expect(failure.status).toBe(1);
-  expect(await surface("codex")).toEqual(cachedNo);
-}, 60_000);
+    const failure = await runCli(dispatch, "exit before completion");
+    expect(failure.status).toBe(1);
+    expect(await surface("codex")).toEqual(cachedNo);
+  },
+  scaled(60_000),
+);
 
 test.each([
   ["copilot", "github-copilot-cli"],
@@ -306,5 +329,5 @@ test.each([
       method: "auth/status",
     });
   },
-  20000,
+  scaled(20000),
 );
