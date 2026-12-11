@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { taubeHome } from "./home.ts";
+import { isRecord } from "./shared/record.ts";
 
 const index =
   "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
@@ -26,23 +27,19 @@ export type Manifest = {
   distribution: Record<string, unknown>;
 };
 
-export function object(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 export function isManifest(
   entry: unknown,
   idPattern = /^[a-z][a-z0-9-]*$/,
 ): entry is Manifest {
   return (
-    object(entry) &&
+    isRecord(entry) &&
     typeof entry.id === "string" &&
     idPattern.test(entry.id) &&
     typeof entry.name === "string" &&
     typeof entry.description === "string" &&
     typeof entry.version === "string" &&
     /^\d+\.\d+\.\d+$/.test(entry.version) &&
-    object(entry.distribution)
+    isRecord(entry.distribution)
   );
 }
 
@@ -57,7 +54,11 @@ function parseIndex(text: string): Manifest[] {
   } catch {
     throw new Error(malformedJson);
   }
-  if (!object(data) || data.version !== "1.0.0" || !Array.isArray(data.agents))
+  if (
+    !isRecord(data) ||
+    data.version !== "1.0.0" ||
+    !Array.isArray(data.agents)
+  )
     throw new Error(unsupportedIndex);
   const ids = new Set<string>();
   for (const entry of data.agents) {
@@ -68,9 +69,9 @@ function parseIndex(text: string): Manifest[] {
 }
 
 function describeFetchFailure(error: unknown) {
-  if (object(error)) {
+  if (isRecord(error)) {
     if (error.name === "TimeoutError") return fetchTimeoutMessage;
-    const causeCode = object(error.cause) ? error.cause.code : undefined;
+    const causeCode = isRecord(error.cause) ? error.cause.code : undefined;
     for (const code of [causeCode, error.code]) {
       if (typeof code === "string" && fetchCode.test(code))
         return `Fetch failed (${code}).`;
@@ -214,8 +215,8 @@ export function platformKey() {
 export function distribution(entry: Manifest, kind: string) {
   const group = entry.distribution[kind];
   const value =
-    kind === "binary" && object(group) ? group[platformKey()] : group;
-  if (!object(value))
+    kind === "binary" && isRecord(group) ? group[platformKey()] : group;
+  if (!isRecord(value))
     throw new Error(
       `No ${kind} distribution for ${entry.id} on ${platformKey()}.`,
     );
@@ -223,7 +224,7 @@ export function distribution(entry: Manifest, kind: string) {
   if (
     !Array.isArray(args) ||
     !args.every((x) => typeof x === "string" && !x.includes("\0")) ||
-    !object(env) ||
+    !isRecord(env) ||
     Object.entries(env).some(
       ([k, v]) =>
         !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) ||

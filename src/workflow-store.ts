@@ -5,7 +5,8 @@ import { type CallerFlags, resolveCaller } from "./caller.ts";
 import { openSessionChannel } from "./session-channel.ts";
 import { currentDispatcher } from "./session-cli.ts";
 import { currentOwner, ownerState, publishJson } from "./sessions.ts";
-import { type Fields, object } from "./workflow-format.ts";
+import { isRecord } from "./shared/record.ts";
+import type { Fields } from "./workflow-format.ts";
 import {
   checkedHistory,
   createRun,
@@ -270,7 +271,9 @@ export async function continueWorkflow(id: string, flags: CallerFlags = {}) {
       edits: m.settings.edits === true,
       callerPermissions,
       caller,
-      stub: object(m.settings.stubReplies) ? m.settings.stubReplies : undefined,
+      stub: isRecord(m.settings.stubReplies)
+        ? m.settings.stubReplies
+        : undefined,
       replay: restore,
     });
   });
@@ -369,7 +372,7 @@ async function continuedProgram(
     throw Error("Only a durably failed workflow can continue.");
   if (
     m.settings.stub &&
-    !object(m.settings.stubReplies) &&
+    !isRecord(m.settings.stubReplies) &&
     !Object.keys(m.workflow.steps ?? {}).every((path) =>
       history.some(
         (e) =>

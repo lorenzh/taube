@@ -26,11 +26,11 @@ import {
   distribution,
   isManifest,
   type Manifest,
-  object,
   pinnedPackage,
   writeCacheFile,
 } from "./registry.ts";
 import { type RegistryEntry, registryIndex } from "./registry-overlay.ts";
+import { isRecord } from "./shared/record.ts";
 
 const run = promisify(execFile);
 
@@ -290,7 +290,7 @@ export type Registration = {
 };
 
 function isInstallation(value: unknown): value is Installation {
-  if (!object(value)) return false;
+  if (!isRecord(value)) return false;
   const { command, args, env, version, binDirectory, managed } = value;
   return (
     typeof command === "string" &&
@@ -298,7 +298,7 @@ function isInstallation(value: unknown): value is Installation {
     !command.includes("\0") &&
     Array.isArray(args) &&
     args.every((arg) => typeof arg === "string" && !arg.includes("\0")) &&
-    object(env) &&
+    isRecord(env) &&
     Object.entries(env).every(
       ([key, val]) =>
         key &&
@@ -336,7 +336,7 @@ export async function registrationForListing(
   } catch {
     return invalid;
   }
-  if (object(record)) {
+  if (isRecord(record)) {
     if (isManifest(record.manifest) && record.manifest.id === id) {
       if (
         record.installation !== undefined &&

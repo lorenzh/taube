@@ -1,9 +1,5 @@
-import {
-  type Fields,
-  fields,
-  object,
-  type Problem,
-} from "./workflow-format.ts";
+import { isRecord } from "./shared/record.ts";
+import { type Fields, fields, type Problem } from "./workflow-format.ts";
 import { parseWorkflowJson } from "./workflow-json.ts";
 export function workflowInputs(
   declarations: Fields,
@@ -18,7 +14,7 @@ export function workflowInputs(
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))
       report(name, "input-name", "Use an identifier for the input name.");
     if (
-      !object(d) ||
+      !isRecord(d) ||
       typeof d.type !== "string" ||
       !Object.hasOwn(d, "default")
     )

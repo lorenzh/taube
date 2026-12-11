@@ -582,7 +582,6 @@
         "!src/installed-target.ts",
         "!src/result-file.ts",
         "!src/session-cli.ts",
-        "!src/sessions-prune.ts",
         "!src/sessions.ts",
         "!src/taube-test-acp.ts",
         "!src/workflow-cli.ts",

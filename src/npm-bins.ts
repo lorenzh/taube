@@ -2,19 +2,15 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { taubeHome } from "./home.ts";
 import bundled from "./npm-bins.json" with { type: "json" };
-import {
-  type Manifest,
-  object,
-  registryPackage,
-  writeCacheFile,
-} from "./registry.ts";
+import { type Manifest, registryPackage, writeCacheFile } from "./registry.ts";
+import { isRecord } from "./shared/record.ts";
 
 type BinMap = Record<string, string>;
 type Cache = Record<string, BinMap>;
 
 function isBinMap(value: unknown): value is BinMap {
   return (
-    object(value) &&
+    isRecord(value) &&
     Object.values(value).every((file) => typeof file === "string")
   );
 }
@@ -22,7 +18,7 @@ function isBinMap(value: unknown): value is BinMap {
 async function readCache(path: string): Promise<Cache> {
   try {
     const cache: unknown = JSON.parse(await readFile(path, "utf8"));
-    if (object(cache))
+    if (isRecord(cache))
       return Object.fromEntries(
         Object.entries(cache).filter((entry): entry is [string, BinMap] =>
           isBinMap(entry[1]),
@@ -40,7 +36,7 @@ export async function fetchNpmBins(name: string, version: string) {
   if (!response.ok)
     throw new Error(`npm manifest ${name}@${version}: HTTP ${response.status}`);
   const pkg: unknown = await response.json();
-  if (!object(pkg) || pkg.name !== name || pkg.version !== version)
+  if (!isRecord(pkg) || pkg.name !== name || pkg.version !== version)
     throw new Error(`Invalid npm manifest for ${name}@${version}.`);
   if (typeof pkg.bin === "string")
     return { [name.slice(name.lastIndexOf("/") + 1)]: pkg.bin };

@@ -4,8 +4,9 @@ import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import { type CallerFlags, callerOptions } from "./caller.ts";
 import { errorMessage } from "./shared/errors.ts";
+import { isRecord } from "./shared/record.ts";
 import { WorkflowEvaluator } from "./workflow-evaluator.ts";
-import { fields, object } from "./workflow-format.ts";
+import { fields } from "./workflow-format.ts";
 import { parseWorkflowJson } from "./workflow-json.ts";
 import { WorkflowStubs } from "./workflow-stubs.ts";
 import {
@@ -30,7 +31,7 @@ async function readStubs(
       throw Error(`Stub ${stub}: ${errorMessage(error)}`, { cause: error });
     }
   }
-  if (!object(data)) throw Error("Supply a stub object keyed by step ID.");
+  if (!isRecord(data)) throw Error("Supply a stub object keyed by step ID.");
   return new WorkflowStubs(
     data,
     fields(program.raw.steps),
@@ -224,7 +225,8 @@ async function evalCommand(args: string[], help: string) {
     values.values === undefined
       ? {}
       : parseWorkflowJson(await readFile(values.values, "utf8"));
-  if (!object(data)) throw Error("Supply a JSON object of variable bindings.");
+  if (!isRecord(data))
+    throw Error("Supply a JSON object of variable bindings.");
   const bindings: Record<string, Json> = Object.create(null);
   bindings.inputs = {};
   for (const [name, value] of Object.entries(data)) {

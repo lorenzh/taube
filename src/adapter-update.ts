@@ -11,13 +11,14 @@ import {
   stageDistribution,
   withAdapterStateLock,
 } from "./install.ts";
-import { newerVersion, object, writeCacheFile } from "./registry.ts";
+import { newerVersion, writeCacheFile } from "./registry.ts";
 import {
   type RegistryEntry,
   registryIndex,
   targetIdPattern,
 } from "./registry-overlay.ts";
 import { isActive, listSessions } from "./sessions.ts";
+import { isRecord } from "./shared/record.ts";
 
 type Check = {
   lastUpdateCheckAt?: string;
@@ -36,10 +37,10 @@ async function readState(id: string): Promise<UpdateState> {
     const value: unknown = JSON.parse(
       await readFile(join(root(id), "update.json"), "utf8"),
     );
-    if (!object(value)) return {};
+    if (!isRecord(value)) return {};
     return {
       ...(value.hintShown === true && { hintShown: true }),
-      ...(object(value.lastUpdateError) &&
+      ...(isRecord(value.lastUpdateError) &&
         typeof value.lastUpdateError.at === "string" &&
         typeof value.lastUpdateError.message === "string" && {
           lastUpdateError: {

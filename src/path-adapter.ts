@@ -12,13 +12,9 @@ import {
 } from "node:path";
 import { executableOnPath } from "./adapter.ts";
 import { latestNpmBins } from "./npm-bins.ts";
-import {
-  binaryMember,
-  distribution,
-  object,
-  registryPackage,
-} from "./registry.ts";
+import { binaryMember, distribution, registryPackage } from "./registry.ts";
 import type { RegistryEntry } from "./registry-overlay.ts";
+import { isRecord } from "./shared/record.ts";
 
 export type PathAdapter = {
   name: string;
@@ -69,7 +65,7 @@ function safeName(name: string) {
 export function packageBin(name: string, bins: unknown) {
   if (typeof bins === "string" && bins.trim() && safeName(basename(name)))
     return { name: basename(name), file: bins };
-  if (!object(bins)) return;
+  if (!isRecord(bins)) return;
   const entries = Object.entries(bins);
   const preferred = entries.find(([bin]) => bin === basename(name));
   const choice =

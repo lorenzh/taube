@@ -42,7 +42,8 @@ Files that run on their own or form the public API stay directly in `src/`: the 
 
 - Look in `shared/` before you write a helper; the [architecture overview](architecture.md#shared-building-blocks) lists what is there. *Review.*
 - When a second module needs a helper, move it to `shared/` with a test instead of copying it. *Review.*
-- Get the message of a caught value with `errorMessage` from `shared/errors.ts`. *Biome: plugin `no-inline-error-message`.*
+- Get the message of a caught value with `errorMessage` from `shared/errors.ts`, also for a plain object with a `message`. *Biome: plugin `no-inline-error-message`.*
+- Narrow an `unknown` to a record with `isRecord` from `shared/record.ts`; do not write a local guard. *Review.*
 
 ## Comments
 
@@ -57,8 +58,10 @@ Biome has no rule for missing comments, so review checks these. No lint rule or 
 
 The last overrides in `biome.json` turn single rules off for files written before these rules, and `biome-plugins` entries exclude such files with `!` globs. These lists only shrink:
 
-- Never add a file to them. New code that breaks a rule is changed, not excepted.
-- When a change makes a listed file pass a rule, remove the file from that list in the same pull request. Biome does not report a stale entry, so run `bun run check` after removing it.
+- Never add a file to them. New code that breaks a rule is changed, not excepted. *Test: `test/biome-exceptions.test.ts`.*
+- When a change makes a listed file pass a rule, remove the file from that list in the same pull request, and remove its line from the baseline `test/fixtures/biome-exceptions.txt` (one line `rule<TAB>path`, sorted bytewise). Biome does not report a stale entry, so run `bun run check` after removing it.
 - When a feature touches a listed file, do not make it worse. Prefer to move the touched part into a module in a folder.
+
+`test/biome-exceptions.test.ts` compares the legacy entries of `biome.json` with the baseline: every `off` override and every `!` path of a plugin. It fails on an entry the baseline lacks, on a baseline line without an entry, and on a baseline path that no longer exists. Exceptions by design (the command modules for `noConsole` and `no-terminal-write`, `src/shared/` for `no-inline-error-message`) are listed in the test, not in the baseline.
 
 The cleanup itself, file by file, is tracked in GitHub issues.

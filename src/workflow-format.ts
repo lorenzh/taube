@@ -1,12 +1,10 @@
 import format from "../schemas/workflow-v1.json" with { type: "json" };
+import { isRecord } from "./shared/record.ts";
 
 export type Fields = Record<string, unknown>;
 export type Problem = { path: string; rule: string; message: string };
-export function object(value: unknown): value is Fields {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 export function fields(value: unknown): Fields {
-  return object(value) ? value : {};
+  return isRecord(value) ? value : {};
 }
 export const limitSpecs = format.$defs.limits.properties;
 export function defaultLimits() {
@@ -38,7 +36,7 @@ const definitions: Record<string, Schema> = format.$defs;
 function matchesType(value: unknown, type: string | string[]): boolean {
   if (Array.isArray(type)) return type.some((t) => matchesType(value, t));
   if (type === "null") return value === null;
-  if (type === "object") return object(value);
+  if (type === "object") return isRecord(value);
   if (type === "array") return Array.isArray(value);
   if (type === "integer") return Number.isInteger(value);
   return typeof value === type;
@@ -46,7 +44,7 @@ function matchesType(value: unknown, type: string | string[]): boolean {
 // JSON object member order has no bearing on uniqueness.
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (object(value))
+  if (isRecord(value))
     return (
       "{" +
       Object.keys(value)
@@ -162,7 +160,7 @@ function check(s: Schema, v: unknown, path: string, report: Report): void {
     report(path, "type", `Use a JSON ${s.type}.`);
   else {
     scalarProblems(s, v, path, report);
-    if (object(v)) objectProblems(s, v, path, report);
+    if (isRecord(v)) objectProblems(s, v, path, report);
     if (Array.isArray(v)) arrayProblems(s, v, path, report);
   }
 }

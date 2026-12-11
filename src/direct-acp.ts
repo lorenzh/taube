@@ -86,6 +86,7 @@ import {
   sessionLimits,
 } from "./session-queue.ts";
 import { initialSelection, startSession } from "./sessions.ts";
+import { errorMessage } from "./shared/errors.ts";
 import type { Target } from "./targets.ts";
 import { readLatestTurnText } from "./turn-history.ts";
 import { openTurnJournal } from "./turn-journal.ts";
@@ -255,10 +256,6 @@ type Placement = {
   limits: Limits;
 };
 
-function errorText(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
-}
-
 function failureOutcome(error: unknown): Outcome {
   return {
     status: "failed",
@@ -269,7 +266,7 @@ function failureOutcome(error: unknown): Outcome {
         : error instanceof DispatchError
           ? error.failure
           : undefined,
-    error: errorText(error) || "Dispatch failed.",
+    error: errorMessage(error) || "Dispatch failed.",
   };
 }
 
@@ -654,7 +651,7 @@ async function closeChannels({ permissionChannel, channel }: Dispatch) {
   } catch (error) {
     console.error(
       "taube: could not close the session channel:",
-      errorText(error),
+      errorMessage(error),
     );
   }
 }
@@ -696,7 +693,7 @@ async function closeJournal(
     interrupts.unpersisted();
     return finishFailure(
       outcome,
-      `could not finish turn journal: ${errorText(error)}`,
+      `could not finish turn journal: ${errorMessage(error)}`,
     );
   }
 }
@@ -712,7 +709,7 @@ async function writeResult({
         : { turnNumber: null };
       console.log(JSON.stringify({ taubeResult: turn }));
     } catch (error) {
-      console.log(JSON.stringify({ taubeResultError: errorText(error) }));
+      console.log(JSON.stringify({ taubeResultError: errorMessage(error) }));
     }
     return noResultFile;
   }
@@ -756,7 +753,7 @@ async function finishRecord(
     interrupts.unpersisted();
     return finishFailure(
       outcome,
-      `could not finish session record: ${errorText(error)}`,
+      `could not finish session record: ${errorMessage(error)}`,
     );
   }
 }
@@ -920,7 +917,7 @@ type TurnStep =
   | { end: false; text: string; messageId: string; handoff?: Reservation };
 
 function launchFailure(error: unknown) {
-  return new DispatchError(errorText(error), {
+  return new DispatchError(errorMessage(error), {
     code: "adapter_launch_failed",
     errno: (error as NodeJS.ErrnoException)?.code,
   });
@@ -1081,7 +1078,7 @@ function restoreError(error: unknown, restore: boolean) {
       error.failure,
     );
   return new Error(
-    `Could not restore the source selection: ${errorText(error)}`,
+    `Could not restore the source selection: ${errorMessage(error)}`,
     { cause: error },
   );
 }
@@ -2046,7 +2043,7 @@ async function runAdapter(
     } catch (failure) {
       interrupts.unpersisted();
       console.error(
-        `taube: could not record the forced stop: ${errorText(failure)}`,
+        `taube: could not record the forced stop: ${errorMessage(failure)}`,
       );
     }
     return {

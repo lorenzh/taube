@@ -30,6 +30,7 @@ import {
   sessionsDirectory,
   sessionWorkerIsGone,
 } from "./sessions.ts";
+import { errorMessage } from "./shared/errors.ts";
 import { neededByWorkflow, pruneWorkflows } from "./workflow-prune.ts";
 import { ownsWorktree, withWorktreeLock } from "./worktree.ts";
 import {
@@ -483,10 +484,6 @@ async function selectCandidates(
   return candidates;
 }
 
-function errorText(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
-}
-
 async function removePermissions(
   permissions: Directory,
   permissionRecords: Map<string, StoredSession>,
@@ -500,7 +497,7 @@ async function removePermissions(
       candidates.delete(id);
       result.failedIds.push(id);
       console.error(
-        `taube: could not prune permission channel for ${id}: ${errorText(error)}`,
+        `taube: could not prune permission channel for ${id}: ${errorMessage(error)}`,
       );
     }
   }
@@ -548,7 +545,7 @@ async function deleteCandidate(run: PruneRun, id: string, name: string) {
     }
   } catch (error) {
     run.result.failedIds.push(id);
-    console.error(`taube: could not prune ${id}: ${errorText(error)}`);
+    console.error(`taube: could not prune ${id}: ${errorMessage(error)}`);
   }
 }
 

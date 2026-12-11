@@ -18,12 +18,7 @@ import {
   type PathAdapter,
   registryBinNames,
 } from "./path-adapter.ts";
-import {
-  distribution,
-  newerVersion,
-  object,
-  pinnedPackage,
-} from "./registry.ts";
+import { distribution, newerVersion, pinnedPackage } from "./registry.ts";
 import {
   canonical,
   type RegistryEntry,
@@ -34,6 +29,7 @@ import {
   targetIdPattern,
   targetTaubeFields,
 } from "./registry-overlay.ts";
+import { isRecord } from "./shared/record.ts";
 
 export type Target = {
   id: string;
@@ -265,10 +261,10 @@ export async function unknownTarget(
       return true;
     const binary = entry.distribution.binary;
     if (
-      object(binary) &&
+      isRecord(binary) &&
       Object.values(binary).some(
         (spec) =>
-          object(spec) &&
+          isRecord(spec) &&
           typeof spec.cmd === "string" &&
           basename(spec.cmd)
             .replace(/\.exe$/i, "")
