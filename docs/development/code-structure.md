@@ -46,11 +46,11 @@ Files that run on their own or form the public API stay directly in `src/`: the 
 
 ## Comments
 
-Biome has no rule for missing comments, so review checks these.
+Biome has no rule for missing comments, so review checks these. No lint rule or test requires a comment on every export, and no file is exempt.
 
 - A new module starts with one or two sentences on what it owns.
-- Every exported function, type and constant has a comment directly above it: what it guarantees, or why it exists. One or two lines are enough.
-- Comment what the code cannot say: an order that matters, a timing or security reason, a workaround with its issue number.
+- Comment what the code cannot say: a constraint, an order that matters, a timing or security reason, a workaround with its issue number. Put it directly above the code it concerns, exported or not.
+- An export whose name and signature say everything needs no comment.
 - Do not restate the code. A comment that repeats the next line is noise.
 
 ## Existing code
