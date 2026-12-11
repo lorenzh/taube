@@ -1,5 +1,58 @@
 # Changelog
 
+## 0.8.0
+
+<!-- release-pr minor dd9665c61fa4a06e56fa89c8024fc63245ddb541 fd82d675287218b9fbc74ce2eb1b59550091e578 -->
+
+## Features
+
+- **hosts**: connect to hosts that need a passphrase, password or host key (#273) (1ab80485aad9)
+- export the stream contract and separate user and development docs (#285) (173a83762737)
+- **dispatch**: classify agent failures with structured codes (#294) (73e2bc7058ca)
+- **dispatch**: switch edit mode and reset allowances on follow-ups (#299) (250ff13efc9c)
+- **dispatch**: add installed-only target resolution (#300) (f7da03dbccd6)
+- **dispatch**: persist prompt delivery by attempt and message (#301) (f16449450bb1)
+- **workflow**: validate version 1 workflows offline (#304) (6553110eff2b)
+- **workflow**: evaluate expressions in a bounded worker (#311) (2bc4116019cf)
+- **workflow**: run agent steps with corrections, spread and loops (#312) (565502f17dd7)
+- **workflow**: enforce run limits and interrupt owned dispatches (#314) (dc18e695c465)
+- **workflow**: journal runs and add status and stop commands (#315) (dfe5cfdeff05)
+- **workflow**: isolate runs and spread elements in owned worktrees (#316) (881a927099b6)
+- **workflow**: stream run progress and bind sessions to issuing steps (#317) (de2c05036e38)
+- **workflow**: carry loop state and run checked sub-workflows (#318) (73570fbfb3f0)
+- **workflow**: add named workflows, eval, spread caps and path stubs (#320) (ce514abb4930)
+- **workflow**: continue failed runs from durable checkpoints (#321) (275eaed76a6c)
+- **workflow**: run detached and collect step permissions (#322) (72ed1b3651ae)
+- **workflow**: recover interrupted runs and prune workflow storage (#323) (00e1bc4dad1f)
+- **workflow**: add authoring reference, skill and executable examples (#333) (fb2a94fd1b35)
+
+## Fixes
+
+- **journal**: take a streamed tool call's title from later updates (#290) (82bc0da84287)
+- **permissions**: ignore stale previews after tool completion (1595da024fa3)
+- **workflow**: identify input errors and verify phase gates (#334) (e99427a5e333)
+
+## Documentation
+
+- rework the README around agent use and Taube Monitor (#276) (4b6b037c8765)
+- remove the Taube Monitor Claude Code plugin from the README (#277) (52118113d653)
+- **skills**: tell agents to ask for taube hosts connect on auth\_required (#275) (1b43f1a9af06)
+- link the Taube Monitor compatibility policy (#293) (2a04a2450528)
+- **structure**: comment what the code cannot say, not every export (#340) (f39b97c52b81)
+
+## Tests
+
+- **lint**: fail when a Biome exception list grows and merge the copied record and error helpers (#341) (c3e58af7108f)
+- **docs**: generate the dispatch option table and test flags, exit codes and fields in the docs (#343) (dd9665c61fa4)
+
+## Build
+
+- **lint**: enforce the code structure rules with Biome (#324) (ef45c3194491)
+
+## CI
+
+- run the plugin tests in plugins/taube/tests and type-check them (#342) (6b5ca9ac0fc9)
+
 ## 0.7.0
 
 <!-- release-pr minor 4876f44f27ad7eaa5a1a1ce6b365dedf42b27d79 1a806701cb32cf78618dcc18c79fdf7bc8b1e3a9 -->
