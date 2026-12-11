@@ -1,7 +1,6 @@
-import { access, mkdir } from "node:fs/promises";
+import { mkdir, open, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
 import { taubeHome } from "./home.ts";
 import { sqliteDatabase } from "./sqlite.ts";
 
@@ -20,6 +19,10 @@ export async function withSessionLock<T>(
   return withFileLock(`${lease}.lock`, work, timeoutMs, existingOnly);
 }
 
+// With existingOnly, a lock file that is missing or removed while the caller
+// waits yields undefined and is never recreated. Node 22.13 cannot open SQLite
+// file: URIs, so this does not rely on SQLite's mode=rw. It pins the file
+// first and checks after the lock that the path still names that file.
 export async function withFileLock<T>(
   path: string,
   work: () => Promise<T>,
@@ -28,33 +31,64 @@ export async function withFileLock<T>(
 ): Promise<T | undefined> {
   if (!existingOnly)
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const { DatabaseSync } = await sqliteDatabase();
-  let lock: InstanceType<typeof DatabaseSync>;
+  const pin = existingOnly ? await openExisting(path) : undefined;
+  if (existingOnly && !pin) return;
   try {
-    lock = new DatabaseSync(
-      existingOnly ? `${pathToFileURL(path).href}?mode=rw` : path,
-    );
-  } catch (error) {
-    // A runner waking after prune must not recreate its deleted lock.
-    if (existingOnly && (await lockFileDeleted(error, path))) return;
-    throw error;
-  }
-  try {
-    if (!(await beginImmediate(lock, timeoutMs))) return;
-    return await work();
+    const { DatabaseSync } = await sqliteDatabase();
+    const lock = new DatabaseSync(path);
+    try {
+      if (!(await acquire(lock, timeoutMs, pin, path))) return;
+      if (pin && !(await sameFile(pin, path))) {
+        // The file went away after the pin; opening the path may have created
+        // an empty replacement, which nothing else uses.
+        await rm(path, { force: true });
+        return;
+      }
+      return await work();
+    } finally {
+      lock.close();
+    }
   } finally {
-    lock.close();
+    await pin?.close();
   }
 }
 
-async function lockFileDeleted(error: unknown, path: string) {
-  if ((error as { errcode?: number }).errcode !== 14) return false;
+// SQLite reports an I/O error to a waiter whose lock file was removed. That
+// means the lock is gone, not that the disk failed.
+async function acquire(
+  lock: { exec(sql: string): void },
+  timeoutMs: number,
+  pin: Parameters<typeof sameFile>[0] | undefined,
+  path: string,
+) {
   try {
-    await access(path);
-  } catch (probe) {
-    if ((probe as NodeJS.ErrnoException).code === "ENOENT") return true;
+    return await beginImmediate(lock, timeoutMs);
+  } catch (error) {
+    if (pin && !(await sameFile(pin, path))) return false;
+    throw error;
   }
-  return false;
+}
+
+async function openExisting(path: string) {
+  try {
+    return await open(path, "r+");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+async function sameFile(
+  pin: { stat(): Promise<{ dev: number; ino: number }> },
+  path: string,
+) {
+  try {
+    const [held, named] = await Promise.all([pin.stat(), stat(path)]);
+    return held.dev === named.dev && held.ino === named.ino;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
 }
 
 async function beginImmediate(
