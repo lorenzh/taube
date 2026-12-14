@@ -41,7 +41,7 @@ DatabaseSync.prototype.exec = function (sql) {
   if (
     phase === "selected" &&
     sql === "BEGIN IMMEDIATE" &&
-    basename(this.location()) === "writer.lock"
+    /^writer\.lock(?:\.[\da-f-]{36})?$/.test(basename(this.location()))
   )
     pause();
   try {
