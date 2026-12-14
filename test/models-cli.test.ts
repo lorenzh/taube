@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import overlay from "../src/registry-overlay.json" with { type: "json" };
-import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 
@@ -120,7 +120,7 @@ async function runSurfaces(cwd: string, ...args: string[]) {
         CODEX_PATH: undefined,
         TAUBE_TEST_MODEL_TRACE: trace,
       },
-      timeout: 10_000,
+      timeout: scaled(10_000),
       killSignal: "SIGKILL",
       stdin: new Blob(["This instruction must not reach an adapter."]),
       stdout,
@@ -234,108 +234,122 @@ test("targeted discovery opens one session in the requested worktree", async () 
   expect(await readdir(state)).toEqual([]);
 });
 
-test("surfaces reports the missing override command without its arguments", async () => {
-  const command = join(workspace, "missing-launcher");
-  await writeFile(
-    join(workspace, ".acpxrc.json"),
-    JSON.stringify({
-      agents: { codex: { argv: [command, "private-argument"] } },
-    }),
-  );
-  const launcher = { ...ordinaryTargets[0].launcher, command };
-  const plain = await runSurfaces(workspace);
-  expect(plain.targets[0].launcher).toEqual(launcher);
-  const result = await runSurfaces(workspace, "codex", "--models");
-  expect(result).toEqual({
-    targets: [
-      {
-        ...ordinaryTargets[0],
-        launcher,
-        installedOnlyEligible: false,
-        modelIds: null,
-        modelError:
-          "Could not start the adapter. Check the launcher and working directory.",
-      },
-    ],
-  });
-  expect(await readdir(trace)).toEqual([]);
-}, 15_000);
-
-test("model discovery reports model IDs and isolates adapter failures", async () => {
-  const response = await runSurfaces(
-    temporary,
-    "--models",
-    "--cwd",
-    relative(temporary, workspace),
-  );
-  const [codex, claude, grok] = ordinaryTargets;
-  expect(response).toEqual({
-    targets: [
-      {
-        ...codex,
-        ...probeDetails,
-        configOptions: expect.arrayContaining([
-          expect.objectContaining({ id: "depth", category: "thought_level" }),
-        ]),
-        effortOption: "depth",
-        effortIds: ["low"],
-        currentModelId: "standard-id",
-        modelIds: ["standard-id", "fast[effort=high]"],
-        modeIds: ["code"],
-      },
-      {
-        ...claude,
-        ...probeDetails,
-        currentModelId: "legacy-id",
-        modelIds: ["legacy-id", "other-id"],
-        modeIds: ["plan", "act"],
-      },
-      {
-        ...grok,
-        modelIds: null,
-        modelError: expect.stringMatching(/auth|sign in/i),
-      },
-    ],
-  });
-  expect((await readdir(trace)).sort()).toEqual(["claude", "codex", "grok"]);
-  const transcripts = await Promise.all(
-    ["claude", "codex", "grok"].map((id) => readFile(join(trace, id), "utf8")),
-  );
-  for (const transcript of transcripts) {
-    expect(transcript).toBe(
-      `spawn ${workspace}\ninitialize\nsession/new ${workspace}\n`,
+test(
+  "surfaces reports the missing override command without its arguments",
+  async () => {
+    const command = join(workspace, "missing-launcher");
+    await writeFile(
+      join(workspace, ".acpxrc.json"),
+      JSON.stringify({
+        agents: { codex: { argv: [command, "private-argument"] } },
+      }),
     );
-  }
-  expect(await readdir(state)).toEqual([]);
-}, 15_000);
+    const launcher = { ...ordinaryTargets[0].launcher, command };
+    const plain = await runSurfaces(workspace);
+    expect(plain.targets[0].launcher).toEqual(launcher);
+    const result = await runSurfaces(workspace, "codex", "--models");
+    expect(result).toEqual({
+      targets: [
+        {
+          ...ordinaryTargets[0],
+          launcher,
+          installedOnlyEligible: false,
+          modelIds: null,
+          modelError:
+            "Could not start the adapter. Check the launcher and working directory.",
+        },
+      ],
+    });
+    expect(await readdir(trace)).toEqual([]);
+  },
+  scaled(15_000),
+);
 
-test("model discovery distinguishes empty advertisements, missing metadata and unavailable launchers", async () => {
-  await configureAdapters({ codex: "empty", claude: "no-advertisement" });
-  const { targets } = await runSurfaces(workspace, "--models");
-  const [codex, claude, grok] = ordinaryTargets;
-  expect(targets[0]).toEqual({
-    ...codex,
-    ...probeDetails,
-    configOptions: expect.any(Array),
-    commandNames: [],
-    currentModelId: "standard-id",
-    modelIds: [],
-  });
-  expect(targets[1]).toEqual({
-    ...claude,
-    ...probeDetails,
-    modelIds: null,
-    modelError: expect.stringMatching(/.+/),
-  });
-  expect(targets[2]).toEqual({
-    ...grok,
-    availability: "install-required",
-    installedOnlyEligible: false,
-    launcher: { command: "grok", onPath: false, source: "unavailable" },
-    modelIds: null,
-    modelError: expect.stringMatching(/install.*grok/i),
-  });
-}, 15_000);
+test(
+  "model discovery reports model IDs and isolates adapter failures",
+  async () => {
+    const response = await runSurfaces(
+      temporary,
+      "--models",
+      "--cwd",
+      relative(temporary, workspace),
+    );
+    const [codex, claude, grok] = ordinaryTargets;
+    expect(response).toEqual({
+      targets: [
+        {
+          ...codex,
+          ...probeDetails,
+          configOptions: expect.arrayContaining([
+            expect.objectContaining({ id: "depth", category: "thought_level" }),
+          ]),
+          effortOption: "depth",
+          effortIds: ["low"],
+          currentModelId: "standard-id",
+          modelIds: ["standard-id", "fast[effort=high]"],
+          modeIds: ["code"],
+        },
+        {
+          ...claude,
+          ...probeDetails,
+          currentModelId: "legacy-id",
+          modelIds: ["legacy-id", "other-id"],
+          modeIds: ["plan", "act"],
+        },
+        {
+          ...grok,
+          modelIds: null,
+          modelError: expect.stringMatching(/auth|sign in/i),
+        },
+      ],
+    });
+    expect((await readdir(trace)).sort()).toEqual(["claude", "codex", "grok"]);
+    const transcripts = await Promise.all(
+      ["claude", "codex", "grok"].map((id) =>
+        readFile(join(trace, id), "utf8"),
+      ),
+    );
+    for (const transcript of transcripts) {
+      expect(transcript).toBe(
+        `spawn ${workspace}\ninitialize\nsession/new ${workspace}\n`,
+      );
+    }
+    expect(await readdir(state)).toEqual([]);
+  },
+  scaled(15_000),
+);
+
+test(
+  "model discovery distinguishes empty advertisements, missing metadata and unavailable launchers",
+  async () => {
+    await configureAdapters({ codex: "empty", claude: "no-advertisement" });
+    const { targets } = await runSurfaces(workspace, "--models");
+    const [codex, claude, grok] = ordinaryTargets;
+    expect(targets[0]).toEqual({
+      ...codex,
+      ...probeDetails,
+      configOptions: expect.any(Array),
+      commandNames: [],
+      currentModelId: "standard-id",
+      modelIds: [],
+    });
+    expect(targets[1]).toEqual({
+      ...claude,
+      ...probeDetails,
+      modelIds: null,
+      modelError: expect.stringMatching(/.+/),
+    });
+    expect(targets[2]).toEqual({
+      ...grok,
+      availability: "install-required",
+      installedOnlyEligible: false,
+      launcher: { command: "grok", onPath: false, source: "unavailable" },
+      modelIds: null,
+      modelError: expect.stringMatching(/install.*grok/i),
+    });
+  },
+  scaled(15_000),
+);
 
 test("model discovery reports an exit status without exposing adapter stderr", async () => {
   await configureAdapters({ codex: "exit-before-session" });

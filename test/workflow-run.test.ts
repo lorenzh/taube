@@ -23,7 +23,7 @@ import {
 import { validateWorkflow } from "../src/workflow-validate.ts";
 import { git } from "../src/worktree.ts";
 import { noCaller } from "./fixtures/caller-env.ts";
-import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 let cwd: string;
@@ -1306,123 +1306,131 @@ test("dynamic workflows share lexical values, defines and budgets, with local co
   });
 });
 
-test("dynamic and loop depth include enclosing execution, and executions share one counter", async () => {
-  const dynamic = (steps: object) => ({
-    workflow: JSON.stringify({ steps }),
-    readOnly: false,
-  });
-  const leaf = { answer: { transform: "42" } };
-  const two = { outer: dynamic({ middle: dynamic(leaf) }) };
-  const run = async (steps: object) =>
-    runWorkflow(
-      await program(steps, { limits: { maxRounds: 20, maxSpread: 50 } }),
-      { cwd, edits: true, stub: {} },
-    );
-  expect((await run(two)).output).toEqual({
-    outer: { middle: { answer: 42 } },
-  });
-  expect((await run({ top: dynamic(two) })).error).toEqual({
-    code: "limit_reached",
-    limit: "dynamicDepth",
-    path: "top/outer/middle",
-  });
-  const loop = (steps: object) => ({ repeat: { max: 20 }, steps });
-  expect(
-    (
-      await run({
-        a: loop({ b: dynamic({ c: loop({ d: loop({ e: loop(leaf) }) }) }) }),
-      })
-    ).error,
-  ).toContain("loop-depth");
-  const result = await run({
-    declared: declareTarget,
-    a: loop({
-      b: dynamic({
-        c: loop({
-          fan: { ...fixtureStep, spread: "[1..30]", worktree: "shared" },
+test(
+  "dynamic and loop depth include enclosing execution, and executions share one counter",
+  async () => {
+    const dynamic = (steps: object) => ({
+      workflow: JSON.stringify({ steps }),
+      readOnly: false,
+    });
+    const leaf = { answer: { transform: "42" } };
+    const two = { outer: dynamic({ middle: dynamic(leaf) }) };
+    const run = async (steps: object) =>
+      runWorkflow(
+        await program(steps, { limits: { maxRounds: 20, maxSpread: 50 } }),
+        { cwd, edits: true, stub: {} },
+      );
+    expect((await run(two)).output).toEqual({
+      outer: { middle: { answer: 42 } },
+    });
+    expect((await run({ top: dynamic(two) })).error).toEqual({
+      code: "limit_reached",
+      limit: "dynamicDepth",
+      path: "top/outer/middle",
+    });
+    const loop = (steps: object) => ({ repeat: { max: 20 }, steps });
+    expect(
+      (
+        await run({
+          a: loop({ b: dynamic({ c: loop({ d: loop({ e: loop(leaf) }) }) }) }),
+        })
+      ).error,
+    ).toContain("loop-depth");
+    const result = await run({
+      declared: declareTarget,
+      a: loop({
+        b: dynamic({
+          c: loop({
+            fan: { ...fixtureStep, spread: "[1..30]", worktree: "shared" },
+          }),
         }),
       }),
-    }),
-  });
-  expect(result.error).toMatchObject({
-    code: "limit_reached",
-    limit: "maxExecutions",
-  });
-}, 60000);
+    });
+    expect(result.error).toMatchObject({
+      code: "limit_reached",
+      limit: "maxExecutions",
+    });
+  },
+  scaled(60000),
+);
 
-test("dynamic agent openings and follow-ups honor inherited edit grants through transforms and loop values", async () => {
-  await installPeer();
-  await writeFile(join(cwd, "capture.cjs"), "");
-  const calls = {
-    steps: {
-      open: { agent: "claude", prompt: "opening" },
-      follow: {
-        continue: "open",
-        prompt: "follow",
-        schema: { type: "object" },
+test(
+  "dynamic agent openings and follow-ups honor inherited edit grants through transforms and loop values",
+  async () => {
+    await installPeer();
+    await writeFile(join(cwd, "capture.cjs"), "");
+    const calls = {
+      steps: {
+        open: { agent: "claude", prompt: "opening" },
+        follow: {
+          continue: "open",
+          prompt: "follow",
+          schema: { type: "object" },
+        },
       },
-    },
-  };
-  const source = JSON.stringify({
-    version: 1,
-    steps: {
-      declared: { agent: "claude", prompt: "unused", when: "false" },
-      generated: { transform: JSON.stringify(calls) },
-      saved: {
-        repeat: { max: 1 },
-        steps: { copy: { transform: "$generated" } },
+    };
+    const source = JSON.stringify({
+      version: 1,
+      steps: {
+        declared: { agent: "claude", prompt: "unused", when: "false" },
+        generated: { transform: JSON.stringify(calls) },
+        saved: {
+          repeat: { max: 1 },
+          steps: { copy: { transform: "$generated" } },
+        },
+        fromTransform: { workflow: "$generated" },
+        fromLoop: { workflow: "$saved.last.copy", readOnly: false },
+        ancestor: {
+          workflow: JSON.stringify({
+            steps: { nested: { workflow: "$generated", readOnly: false } },
+          }),
+        },
       },
-      fromTransform: { workflow: "$generated" },
-      fromLoop: { workflow: "$saved.last.copy", readOnly: false },
-      ancestor: {
-        workflow: JSON.stringify({
-          steps: { nested: { workflow: "$generated", readOnly: false } },
-        }),
-      },
-    },
-  });
-  for (const flags of [["--accept-edits"], []]) {
-    await writeFile(join(cwd, "trace"), "");
-    const { result } = await cli(["-", ...flags], source);
-    expect(result.error).toBeNull();
-    const trace = (await readFile(join(cwd, "trace"), "utf8"))
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    const permitted = flags.length ? "acceptEdits" : "default";
-    expect(trace.map((t) => t.mode)).toEqual([
-      "default",
-      "default",
-      "default",
-      permitted,
-      permitted,
-      permitted,
-      "default",
-      "default",
-      "default",
-    ]);
-    expect(trace.every((t) => !t.inheritedStep)).toBe(true);
-    const [snapshot] = await localCommand(
-      "sessions",
-      "list",
-      "--output",
-      "json",
-      "--dispatcher",
-      result.runId,
-    );
-    expect(
-      snapshot.sessions
-        .map((r: { workflow: { step: string } }) => r.workflow.step)
-        .sort(),
-    ).toEqual(
-      ["fromTransform", "fromLoop", "ancestor/nested"]
-        .flatMap((prefix) =>
-          ["open", "follow", "follow"].map((id) => `${prefix}/${id}`),
-        )
-        .sort(),
-    );
-  }
-}, 60000);
+    });
+    for (const flags of [["--accept-edits"], []]) {
+      await writeFile(join(cwd, "trace"), "");
+      const { result } = await cli(["-", ...flags], source);
+      expect(result.error).toBeNull();
+      const trace = (await readFile(join(cwd, "trace"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const permitted = flags.length ? "acceptEdits" : "default";
+      expect(trace.map((t) => t.mode)).toEqual([
+        "default",
+        "default",
+        "default",
+        permitted,
+        permitted,
+        permitted,
+        "default",
+        "default",
+        "default",
+      ]);
+      expect(trace.every((t) => !t.inheritedStep)).toBe(true);
+      const [snapshot] = await localCommand(
+        "sessions",
+        "list",
+        "--output",
+        "json",
+        "--dispatcher",
+        result.runId,
+      );
+      expect(
+        snapshot.sessions
+          .map((r: { workflow: { step: string } }) => r.workflow.step)
+          .sort(),
+      ).toEqual(
+        ["fromTransform", "fromLoop", "ancestor/nested"]
+          .flatMap((prefix) =>
+            ["open", "follow", "follow"].map((id) => `${prefix}/${id}`),
+          )
+          .sort(),
+      );
+    }
+  },
+  scaled(60000),
+);
 
 test("dynamic boundaries reject invalid values, unmapped read-only targets and unplaced writing spreads", async () => {
   for (const [workflow, grant, error] of [
@@ -2212,7 +2220,7 @@ test.each(["reject", "stop", "expire"])(
       );
     }
   },
-  95000,
+  scaled(95000),
 );
 
 test("wait during a real continuation returns only the new epoch foreground result", async () => {
@@ -2663,7 +2671,7 @@ test.skipIf(process.platform !== "linux")(
         },
       }),
     );
-    const watchdog = setTimeout(() => child.kill("SIGTERM"), 23000);
+    const watchdog = setTimeout(() => child.kill("SIGTERM"), scaled(23000));
     try {
       const { code, result } = await readResult(child);
       expect(code).toBe(1);

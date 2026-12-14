@@ -16,42 +16,46 @@ import {
   verifyUpload,
 } from "../.github/scripts/publish-npm";
 import { prereleaseVersion } from "../.github/scripts/release-pr";
-import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 
-test("the npm package ships the workflow schema and excludes TypeScript test files", () => {
-  const cache = mkdtempSync(join(tmpdir(), "taube-npm-pack-"));
-  try {
-    const result = Bun.spawnSync(
-      [
-        "npm",
-        "pack",
-        "--dry-run",
-        "--ignore-scripts",
-        "--json",
-        "--offline",
-        "--cache",
-        cache,
-      ],
-      { cwd: join(import.meta.dir, "..") },
-    );
-    expect(result.exitCode, result.stderr.toString()).toBe(0);
-    const [pack]: { files: { path: string }[] }[] = JSON.parse(
-      result.stdout.toString(),
-    );
-    expect(pack.files).toContainEqual(
-      expect.objectContaining({ path: "schemas/workflow-v1.json" }),
-    );
-    expect(
-      pack.files
-        .map(({ path }) => path)
-        .filter((path) => path.endsWith(".test.ts")),
-    ).toEqual([]);
-  } finally {
-    rmSync(cache, { force: true, recursive: true });
-  }
-}, 15_000);
+test(
+  "the npm package ships the workflow schema and excludes TypeScript test files",
+  () => {
+    const cache = mkdtempSync(join(tmpdir(), "taube-npm-pack-"));
+    try {
+      const result = Bun.spawnSync(
+        [
+          "npm",
+          "pack",
+          "--dry-run",
+          "--ignore-scripts",
+          "--json",
+          "--offline",
+          "--cache",
+          cache,
+        ],
+        { cwd: join(import.meta.dir, "..") },
+      );
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      const [pack]: { files: { path: string }[] }[] = JSON.parse(
+        result.stdout.toString(),
+      );
+      expect(pack.files).toContainEqual(
+        expect.objectContaining({ path: "schemas/workflow-v1.json" }),
+      );
+      expect(
+        pack.files
+          .map(({ path }) => path)
+          .filter((path) => path.endsWith(".test.ts")),
+      ).toEqual([]);
+    } finally {
+      rmSync(cache, { force: true, recursive: true });
+    }
+  },
+  scaled(15_000),
+);
 
 test("normalizes version churn and dev metadata while preserving consumer files", () => {
   const root = mkdtempSync(join(tmpdir(), "taube-payload-"));
@@ -190,7 +194,7 @@ function runPublish(metadata: (string | null)[]) {
           INTEGRITY: integrity,
           TEST_REGISTRY_METADATA: JSON.stringify(metadata),
         },
-        timeout: 5_000,
+        timeout: scaled(5_000),
       },
     );
     return {
