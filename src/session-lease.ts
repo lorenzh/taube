@@ -1,7 +1,7 @@
-import { access, mkdir } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { link, mkdir, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
 import { taubeHome } from "./home.ts";
 import { sqliteDatabase } from "./sqlite.ts";
 
@@ -20,46 +20,78 @@ export async function withSessionLock<T>(
   return withFileLock(`${lease}.lock`, work, timeoutMs, existingOnly);
 }
 
+// Opening an existing-only lock through a private hard link pins its inode.
+// SQLite only reserves the lock here; these files never contain application data.
 export async function withFileLock<T>(
   path: string,
   work: () => Promise<T>,
   timeoutMs = Infinity,
   existingOnly = false,
 ): Promise<T | undefined> {
+  const { DatabaseSync } = await sqliteDatabase();
   if (!existingOnly)
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const { DatabaseSync } = await sqliteDatabase();
-  let lock: InstanceType<typeof DatabaseSync>;
+  const alias = existingOnly ? `${path}.${randomUUID()}` : undefined;
+  if (alias && !(await linkExisting(path, alias))) return;
   try {
-    lock = new DatabaseSync(
-      existingOnly ? `${pathToFileURL(path).href}?mode=rw` : path,
-    );
-  } catch (error) {
-    // A runner waking after prune must not recreate its deleted lock.
-    if (existingOnly && (await lockFileDeleted(error, path))) return;
-    throw error;
-  }
-  try {
-    if (!(await beginImmediate(lock, timeoutMs))) return;
-    return await work();
+    const lock = await openLock(DatabaseSync, path, alias);
+    if (!lock) return;
+    try {
+      if (!(await beginImmediate(lock, timeoutMs, path, alias))) return;
+      if (alias && !(await sameFile(alias, path))) return;
+      return await work();
+    } finally {
+      lock.close();
+    }
   } finally {
-    lock.close();
+    if (alias) await rm(alias, { force: true });
   }
 }
 
-async function lockFileDeleted(error: unknown, path: string) {
-  if ((error as { errcode?: number }).errcode !== 14) return false;
+async function openLock(
+  DatabaseSync: typeof import("node:sqlite").DatabaseSync,
+  path: string,
+  alias?: string,
+) {
   try {
-    await access(path);
-  } catch (probe) {
-    if ((probe as NodeJS.ErrnoException).code === "ENOENT") return true;
+    return new DatabaseSync(alias ?? path);
+  } catch (error) {
+    // Pruning a workflow moves its entire directory, including the private link.
+    if (
+      alias &&
+      (error as { errcode?: number }).errcode === 14 &&
+      !(await sameFile(alias, path))
+    )
+      return;
+    throw error;
   }
-  return false;
+}
+
+async function linkExisting(path: string, alias: string) {
+  try {
+    await link(path, alias);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function sameFile(alias: string, path: string) {
+  try {
+    const [held, named] = await Promise.all([stat(alias), stat(path)]);
+    return held.dev === named.dev && held.ino === named.ino;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
 }
 
 async function beginImmediate(
   lock: { exec(sql: string): void },
   timeoutMs: number,
+  path: string,
+  alias?: string,
 ) {
   const deadline = performance.now() + timeoutMs;
   for (;;) {
@@ -67,7 +99,11 @@ async function beginImmediate(
       lock.exec("BEGIN IMMEDIATE");
       return true;
     } catch (error) {
-      if ((error as { errcode?: number }).errcode !== 5) throw error;
+      const code = (error as { errcode?: number }).errcode ?? 0;
+      // SQLite extends SQLITE_IOERR (10) with the failing operation.
+      if ((code & 255) === 10 && alias && !(await sameFile(alias, path)))
+        return false;
+      if (code !== 5) throw error;
       if (performance.now() >= deadline) return false;
       await delay(100);
     }
