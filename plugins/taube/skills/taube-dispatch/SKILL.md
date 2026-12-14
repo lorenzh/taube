@@ -1,13 +1,28 @@
 ---
 name: taube-dispatch
-description: Start Taube coding jobs and send follow-up prompts. Use when asked to start or launch a Taube job, dispatch or delegate work through Taube, use Taube with any ACP registry agent, send a prompt with a Taube session or alias, or resume a Taube run. German examples include „mit Taube starten“ and „Starte einen Taube-Job“. Use when orchestrating-agents or orchestrate-agents starts, or when the user asks to coordinate agents in parallel and the dispatch tool is still open.
+description: Start Taube jobs, send follow-ups, monitor permissions and collect results from existing runs. Use when asked to dispatch or resume a job, check finished or pending jobs, wait for the next result, or when orchestrating-agents or orchestrate-agents starts. German examples include „mit Taube starten“, „Taube-Ergebnisse einsammeln“ and „Was haben die Taube-Agenten geliefert?“.
 ---
 
-# Dispatch coding agents with Taube
+# Dispatch jobs and collect results with Taube
 
-Find available coding agents and send an authorized task to the chosen agent.
+For existing jobs, go straight to [Collect existing jobs](#collect-existing-jobs). For parallel planning and integration use [taube-orchestrating](../taube-orchestrating/SKILL.md). For CLI flags, scope and errors use [taube-docs](../taube-docs/SKILL.md).
 
 **Before sending a prompt, check the installed Taube CLI and use the target or existing conversation the caller selected.**
+
+## Choose a dispatch
+
+| What you need | How to run it |
+| --- | --- |
+| Start one agent | `taube dispatch TARGET` reads the brief from stdin. Use `--prompt TEXT` for a short instruction or `--prompt-file FILE` for a file. |
+| Select capabilities | Use `taube surfaces TARGET --models`, then choose advertised `--model ID`, `--effort LEVEL` and optionally `--mode ID`. Use `--installed-only` when downloads, repairs and background updates must be skipped. |
+| Isolate edits | Set the working directory with `--cwd DIR`. Add `--worktree [NAME]` for isolation and `--worktree-base REF` to start from a specific revision. |
+| Run on another machine | Use `--host NAME` for a configured SSH host, or `--host auto` with repeatable `--host-label LABEL` and `--host-wait-ms MS` for placement. Use `--repo URL --ref REF` to fetch committed code into a fresh remote worktree. Remote runs require `--permission-mode deny`. |
+| Set permissions | `--permission-mode caller` sends unmatched requests to the caller. Start the permission wait below on registration. `--allow KIND[:PATTERN]` grants scoped actions up front and `--no-allow` clears allowances. Use `--accept-edits` or `--no-accept-edits` to request the adapter's edit mode on or off. |
+| Run in the background | `--detach` returns a registration receipt. Give the run a unique `--request-id NAME` within its `--dispatcher ID`. Use `--queue-timeout-ms MS` to bound the wait for a dispatch slot. |
+| Send one brief to several agents | Repeat `--target SPEC` with `--detach` and optionally name the `--group NAME`. Give writing agents separate worktrees, or explicitly share a working directory with `--shared-cwd`. |
+| Continue a conversation | Use `dispatch --session ID` or `dispatch --alias NAME`. Give a target when creating a new alias. An alias conflicts with a request ID. For an active turn, `sessions send` queues a message and `sessions send --interrupt` redirects it. |
+| Choose or recover output | `--output text` streams the reply, and `--output json` returns the structured outcome. Use `--result-file PATH` for one answer or `--result-dir DIR` for a group. For existing jobs, use the collection procedure below. |
+| Recover caller scope | If caller detection fails, pass `--caller-harness NAME --caller-session-id ID` together. Reuse the recorded dispatcher for permission decisions and collection. |
 
 ## 1. Discover the dispatch surface
 
@@ -24,6 +39,20 @@ Read `launcher.source` for the effective launch method and `authenticated` with 
 Done when the orchestrator has the available choices or the reason discovery could not return them.
 
 ## 2. Dispatch the task
+
+### Service caller permissions from launch
+
+For a job started with `--permission-mode caller`, a foreground dispatch prints `taube sessions permissions ID` on stderr when a request is pending. Treat the printed command as shorthand. Reuse the original Taube home, caller identity, and dispatcher for permission commands. Repeat any explicit caller or dispatcher flags from dispatch. For a detached caller-mode job, use the session ID from the receipt and keep a permission waiter active until the run finishes.
+
+```sh
+taube sessions permissions ID --wait --include-action --report-finished
+```
+
+Let the harness wake on command completion. A background process whose output is read only on a timer still delays decisions. The command returns as soon as a request is pending. Inspect each returned action against the brief and caller policy. Answer it immediately with `taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel`. Immediately start the next wait after answering or receiving an empty list. An empty list means the 15-second wait expired. `{"finished":true}` ends monitoring for that run. On a command error, check the session state and caller scope.
+
+For several jobs, keep one outstanding permission wait per active ID. Resume on the first completed wait and handle every returned request while the other waits remain active. A result-only wait, a periodic status check, or a sleep between requests can leave a worker blocked until its request expires.
+
+### Launch and follow up
 
 Omit `--host` to run on this machine. Use a remote host only when the user asks for it or the orchestration spreads jobs across hosts. Then read `taube hosts --json` and pass `--host NAME`, or `--host auto` for placement. Add `--host-label LABEL` with `auto` only for a capability the task needs. Remote dispatch, including `auto` and `dispatch --session` follow-ups, requires permission mode `deny`. If the config default is `caller`, pass `--permission-mode deny`. If a host reports `auth_required` or `host_key_unknown`, ask the user to run `taube hosts connect NAME` in a terminal; it asks for a key passphrase, password or host key once and later commands reuse the connection. Never answer that prompt for the user. If `auto` finds no eligible host and `taube hosts --json` shows the target's `authenticated` as `null`, run `taube auth check TARGET` on that host. If the check returns `unknown`, finish one successful dispatch with `--host NAME` first. Pass a fetchable `--repo URL --ref REF` for repository work, in place of `--cwd` and `--worktree`. Only then does the run get its own worktree and Taube push its branch on completion. `--host auto` places one positional target; it fails for a `--group` dispatch. Run a group on one named host, or spread jobs as separate positional dispatches with `--host auto`. If the receipt has a `host`, pass `--host NAME` on every later command for that job. A detached remote dispatch rejects result paths; save the answer with `sessions wait ID --host NAME --result-file PATH`.
 
@@ -60,7 +89,7 @@ Read the group summary even when wait exits 0. Check each member's selection and
 
 To start new conversations in parallel, use `dispatch --detach` and give each dispatch a unique `--request-id NAME` under the same dispatcher. The receipt confirms registration only. Taube sends no separate completion notification for a detached dispatch.
 
-**If the detached work is part of the current task, run `sessions wait --include-result` immediately after registration, or after the last registration in the batch.** On every wait, use the original `--dispatcher ID` and the exact Taube session IDs or `--request-id` values. If the receipt has no dispatcher, use `--all` with the exact Taube session IDs.
+**For caller-mode jobs, start the permission waiter above as soon as each receipt arrives.** For other detached work that is part of the current task, run `sessions wait --include-result` immediately after registration, or after the last registration in the batch. On every wait, use the original `--dispatcher ID` and the exact Taube session IDs or `--request-id` values. If the receipt has no dispatcher, use `--all` with the exact Taube session IDs.
 
 After registering `review-api` and `review-tests`, use the recorded dispatcher in `$dispatcher` to wait for both jobs.
 
@@ -117,8 +146,6 @@ For an authorized editing task in Claude, `--accept-edits` requests Claude’s n
 
 When the calling host’s policy permits delegated permission decisions, use `--permission-mode caller`. In a Claude Code terminal with the native Taube plugin, review a live request with `/taube-permissions SESSION_ID [DISPATCHER]`. Follow-ups inherit the source run’s mode. Use `--permission-mode caller` or `--permission-mode deny` to change it when starting a new run. Review any new requests using that run’s Taube ID.
 
-For a job started with `--permission-mode caller`, a foreground dispatch prints `taube sessions permissions ID` on stderr when a request is pending. Treat the printed command as shorthand. Reuse the original Taube home, caller identity, and dispatcher for permission commands. Repeat any explicit caller or dispatcher flags from dispatch. For a detached job, watch for `permissionPending: true` or poll with `taube sessions permissions ID --wait`.
-
 In Claude Code, the permission commands run through the Bash tool. Without an allow rule, Claude Code asks for approval on every 15-second poll. If the prompts repeat, tell the user to add both rules to the calling session’s Claude Code settings, for example `.claude/settings.json` in the project. Change settings only when the user asks.
 
 ```json
@@ -138,9 +165,23 @@ Add `--include-action` for the structured shell or edit payload. The native Clau
 
 In caller permission mode, `permission_rejected` means the caller selected a reject option and the adapter ended that turn with `cancelled`. If the adapter continues after the rejection, use the eventual run outcome.
 
+## Collect existing jobs
+
+Keep the original Taube home and caller scope. List the current dispatcher’s jobs with `taube sessions --mine`, or specify the recorded `--dispatcher ID`. Across dispatchers in one conversation, use `--caller-harness NAME --caller-session-id ID` with list, wait and turns. A receipt with a null dispatcher needs `--all` and the exact session IDs. For remote jobs, collect separately per host and pass its `--host NAME` to each command.
+
+Select the requested jobs by session ID or by matching their `requestId` in the list. For “collect the next one”, use the IDs still pending from the previous collection. Return an empty selection immediately. For caller-mode jobs you own, keep the permission waits above active while collecting.
+
+Pass all selected IDs, including finished jobs. This returns every finished run in the current snapshot or waits for the first completion:
+
+```sh
+taube sessions wait --mine --exact --any --include-result "$first_id" "$second_id"
+```
+
+Use the selected scope in place of `--mine`. Keep `pendingSessionIds` and `pendingRequestIds` for the next collection. To save answers locally, use `--result-file PATH` for one run or `--result-dir DIR` for a batch, including when collecting from a remote host.
+
 ## 3. Report the result
 
-For a foreground dispatch, read the result when the command exits. For detached work, check each terminal record’s status and exit code, then read `result.text` when available. If you need details, open `sessions turns` in the same scope. Report the result and the agent’s verification. For a failed or interrupted run, report the record’s `error` when present, or use the available stop reason.
+For each collected run, report its ID, request name, target, status and exit code. Label a transcript-derived response with its source. For interrupted or failed runs, report available failure details and interruption history. For a foreground dispatch, read the result when the command exits. For detached work, check each terminal record’s status and exit code, then read `result.text` when available. If you need details, open `sessions turns` in the same scope. Report the result and the agent’s verification. For a failed or interrupted run, report the record’s `error` when present, or use the available stop reason.
 
 If the result output is lost or truncated, recover the matching turn's `response` with `taube sessions turns ID` in the original dispatcher scope. Reuse the recorded response to avoid sending the prompt twice.
 

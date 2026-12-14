@@ -5,6 +5,8 @@ description: Coordinate a task across several Taube agents. Use when asked to or
 
 # Orchestrate agents with Taube
 
+Use [taube-dispatch](../taube-dispatch/SKILL.md) for each job’s launch, permission handling and result collection. Use [taube-cross-family-review](../taube-cross-family-review/SKILL.md) for an independent review. Use [taube-docs](../taube-docs/SKILL.md) for the bundled CLI and permissions references.
+
 Own dispatch, waits, fix rounds and integration. The user steers the work in chat.
 
 ## Split the task
@@ -20,12 +22,18 @@ Use one Taube home and dispatcher for the batch. To spread jobs over configured 
 ```sh
 taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --detach --request-id api --prompt-file api.md
 taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --detach --request-id tests --prompt-file tests.md
-taube sessions wait --request-id api --request-id tests --include-result
 ```
 
 Set permissions at launch. Unmatched requests follow the permission mode: the configured default, otherwise `deny`. Check it with `taube config list --effective --target ID`. Use `--permission-mode caller` for authorized decisions.
 A bare `--allow KIND` grants the whole kind without a path check. Use a narrow `--allow execute:GLOB` for a known command. Follow-ups inherit allowances.
-While waiting in caller mode, monitor `permissionPending` and inspect `taube sessions permissions ID --include-action`. Before `expiresAt`, answer authorized requests with `taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel`. Reuse the original Taube home, caller identity, and dispatcher. See [Answer a live permission request](https://github.com/lorenzh/taube/blob/main/plugins/taube/skills/taube-docs/references/cli.md#answer-a-live-permission-request).
+For each caller-mode receipt, immediately start `taube sessions permissions ID --wait --include-action --report-finished` using its session ID, original Taube home, caller identity, and dispatcher. Keep one wait active per run and handle whichever returns first. Inspect each action, then answer immediately with `taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel` under the caller’s policy. Re-arm the wait immediately after each answer or empty list. On `{"finished":true}`, collect the result. See [Answer a live permission request](https://github.com/lorenzh/taube/blob/main/plugins/taube/skills/taube-docs/references/cli.md#answer-a-live-permission-request).
+
+Collect the completed run or batch:
+
+```sh
+taube sessions wait --request-id api --request-id tests --include-result
+```
+
 
 ## Verify and integrate
 
