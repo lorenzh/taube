@@ -21,6 +21,9 @@ import {
   sessionRecordPath,
 } from "../src/sessions.ts";
 import { pruneSessions } from "../src/sessions-prune.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 let home: string;
 let previous: string | undefined;
@@ -237,5 +240,5 @@ test.skipIf(process.platform === "win32")(
     expect((await readCurrentSession(path, true)).status).toBe("interrupted");
     expect((await stored(path)).failure).toEqual({ code: "owner_lost" });
   },
-  15_000,
+  scaled(15_000),
 );

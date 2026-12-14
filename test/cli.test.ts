@@ -12,7 +12,7 @@ import { join, resolve } from "node:path";
 import manifest from "../package.json" with { type: "json" };
 import { commandHelp } from "../src/cli.ts";
 import { detectedCallerEnv, noCaller } from "./fixtures/caller-env.ts";
-import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 
@@ -57,7 +57,7 @@ function startCli(args: string[], input = "", env?: NodeJS.ProcessEnv) {
         LOSOFT_TAUBE_HOME: join(temporary, "state"),
         ...env,
       },
-      timeout: 30_000,
+      timeout: scaled(30_000),
       killSignal: "SIGKILL",
       stdin: new Blob([input]),
       stdout: "pipe",
@@ -212,7 +212,7 @@ test("help and invalid invocations", async () => {
   ]) {
     expect((await runCli(args)).status).not.toBe(0);
   }
-}, 30_000);
+});
 test.each([
   ["adapters", "taube adapters add <id> [--argv <cmd> [args...]]"],
   ["adapters list", "taube adapters add <id> [--argv <cmd> [args...]]"],
@@ -252,26 +252,30 @@ test("the version flags print the package version", async () => {
   }
 });
 
-test("--print-home prints one resolved path without creating state", async () => {
-  const entries = await readdir(temporary);
-  for (const [canonical, legacy, expected] of [
-    [join(temporary, "absolute home"), undefined, "absolute home"],
-    ["relative home", "ignored legacy home", "relative home"],
-    [undefined, "legacy home", "legacy home"],
-    [" \t", "legacy home", "legacy home"],
-    [undefined, undefined, ".taube"],
-  ] as const) {
-    expect(
-      await runCli(["--print-home"], "", {
-        ...noCaller,
-        TAUBE_DISPATCHER: undefined,
-        LOSOFT_TAUBE_HOME: canonical,
-        LOSOFT_TABE_HOME: legacy,
-      }),
-    ).toEqual({ status: 0, out: `${join(temporary, expected)}\n`, err: "" });
-  }
-  expect(await readdir(temporary)).toEqual(entries);
-}, 15_000);
+test(
+  "--print-home prints one resolved path without creating state",
+  async () => {
+    const entries = await readdir(temporary);
+    for (const [canonical, legacy, expected] of [
+      [join(temporary, "absolute home"), undefined, "absolute home"],
+      ["relative home", "ignored legacy home", "relative home"],
+      [undefined, "legacy home", "legacy home"],
+      [" \t", "legacy home", "legacy home"],
+      [undefined, undefined, ".taube"],
+    ] as const) {
+      expect(
+        await runCli(["--print-home"], "", {
+          ...noCaller,
+          TAUBE_DISPATCHER: undefined,
+          LOSOFT_TAUBE_HOME: canonical,
+          LOSOFT_TABE_HOME: legacy,
+        }),
+      ).toEqual({ status: 0, out: `${join(temporary, expected)}\n`, err: "" });
+    }
+    expect(await readdir(temporary)).toEqual(entries);
+  },
+  scaled(15_000),
+);
 
 test("an unknown command lists every command and global flag", async () => {
   expect(await runCli(["bogus"])).toEqual({
@@ -334,99 +338,111 @@ describe("dispatch", () => {
     },
   );
 
-  test("two isolated homes keep records and turns for the same request ID", async () => {
-    const homes = [
-      join(temporary, "canonical isolated"),
-      join(temporary, "legacy isolated"),
-    ];
-    const args = [...dispatch("codex"), "--request-id", "shared"];
-    const results = await Promise.all([
-      runCli(args, "canonical prompt", {
-        LOSOFT_TAUBE_HOME: homes[0],
-        LOSOFT_TABE_HOME: homes[1],
-      }),
-      runCli(args, "legacy prompt", {
-        LOSOFT_TAUBE_HOME: undefined,
-        LOSOFT_TABE_HOME: homes[1],
-      }),
-    ]);
-    expect(results.map(({ status, err }) => ({ status, err }))).toEqual([
-      { status: 0, err: "" },
-      { status: 0, err: "" },
-    ]);
-    const replies = results.map(({ out }) => JSON.parse(out));
-    for (const [index, home] of homes.entries()) {
-      const { dispatcher: id } = replies[index];
-      expect(replies[index]).toMatchObject({
-        taubeHome: home,
-        hasLegacyHome: false,
-      });
-      const env = {
-        LOSOFT_TAUBE_HOME: home,
-        LOSOFT_TABE_HOME: undefined,
-      };
-      const list = await runCli(["sessions", "--all"], "", env);
-      expect(list.status, list.err).toBe(0);
-      expect(
-        JSON.parse(list.out).sessions.map(
-          (session: { id: string }) => session.id,
-        ),
-      ).toEqual([id]);
-      const history = await runCli(
-        ["sessions", "turns", "--request-id", "shared"],
-        "",
-        env,
-      );
-      expect(history.status, history.err).toBe(0);
-      expect(JSON.parse(history.out).turns).toMatchObject([
-        { prompt: index === 0 ? "canonical prompt" : "legacy prompt" },
+  test(
+    "two isolated homes keep records and turns for the same request ID",
+    async () => {
+      const homes = [
+        join(temporary, "canonical isolated"),
+        join(temporary, "legacy isolated"),
+      ];
+      const args = [...dispatch("codex"), "--request-id", "shared"];
+      const results = await Promise.all([
+        runCli(args, "canonical prompt", {
+          LOSOFT_TAUBE_HOME: homes[0],
+          LOSOFT_TABE_HOME: homes[1],
+        }),
+        runCli(args, "legacy prompt", {
+          LOSOFT_TAUBE_HOME: undefined,
+          LOSOFT_TABE_HOME: homes[1],
+        }),
       ]);
-    }
-  }, 20_000);
-
-  test("targets with effort options work with fresh sessions, including concurrent calls", async () => {
-    const requests = ["codex", "claude", "grok", "codex"];
-    const cases = await Promise.all(
-      requests.map(async (id, index) => {
-        const instruction =
-          index % 2
-            ? `\n  second line\n$HOME '\`' ${index}\n`
-            : '["literal JSON"]';
-        const model = index % 2 ? "alternate[effort=high]" : "alternate";
-        const { status, out, err } = await runCli(
-          [...dispatch(id), "--model", model, "--effort", "high"],
-          instruction,
-          { CODEX_PATH: "custom-codex" },
-        );
-        expect({ status, err }).toEqual({ status: 0, err: "" });
-        const reply = JSON.parse(out);
-        expect(reply.target).toBe(id === "grok" ? "grok-build" : id);
-        expect(reply.instruction).toBe(instruction);
-        expect(reply.cwd).toBe(workspace);
-        expect(reply.codexPath).toBe("custom-codex");
-        expect(reply.selections).toEqual({
-          model,
-          [id === "claude" ? "effort" : "reasoning_effort"]: "high",
-          ...(id === "claude" ? { mode: "default" } : {}),
+      expect(results.map(({ status, err }) => ({ status, err }))).toEqual([
+        { status: 0, err: "" },
+        { status: 0, err: "" },
+      ]);
+      const replies = results.map(({ out }) => JSON.parse(out));
+      for (const [index, home] of homes.entries()) {
+        const { dispatcher: id } = replies[index];
+        expect(replies[index]).toMatchObject({
+          taubeHome: home,
+          hasLegacyHome: false,
         });
-        return reply.sessionId;
-      }),
-    );
-    expect(new Set(cases).size).toBe(requests.length);
-  }, 35_000);
-  test("unsupported model and effort fail before a prompt", async () => {
-    for (const option of ["--model", "--effort"]) {
-      const { status, err, out } = await runCli(
-        [...dispatch("codex"), option, "missing"],
-        "request",
+        const env = {
+          LOSOFT_TAUBE_HOME: home,
+          LOSOFT_TABE_HOME: undefined,
+        };
+        const list = await runCli(["sessions", "--all"], "", env);
+        expect(list.status, list.err).toBe(0);
+        expect(
+          JSON.parse(list.out).sessions.map(
+            (session: { id: string }) => session.id,
+          ),
+        ).toEqual([id]);
+        const history = await runCli(
+          ["sessions", "turns", "--request-id", "shared"],
+          "",
+          env,
+        );
+        expect(history.status, history.err).toBe(0);
+        expect(JSON.parse(history.out).turns).toMatchObject([
+          { prompt: index === 0 ? "canonical prompt" : "legacy prompt" },
+        ]);
+      }
+    },
+    scaled(20_000),
+  );
+
+  test(
+    "targets with effort options work with fresh sessions, including concurrent calls",
+    async () => {
+      const requests = ["codex", "claude", "grok", "codex"];
+      const cases = await Promise.all(
+        requests.map(async (id, index) => {
+          const instruction =
+            index % 2
+              ? `\n  second line\n$HOME '\`' ${index}\n`
+              : '["literal JSON"]';
+          const model = index % 2 ? "alternate[effort=high]" : "alternate";
+          const { status, out, err } = await runCli(
+            [...dispatch(id), "--model", model, "--effort", "high"],
+            instruction,
+            { CODEX_PATH: "custom-codex" },
+          );
+          expect({ status, err }).toEqual({ status: 0, err: "" });
+          const reply = JSON.parse(out);
+          expect(reply.target).toBe(id === "grok" ? "grok-build" : id);
+          expect(reply.instruction).toBe(instruction);
+          expect(reply.cwd).toBe(workspace);
+          expect(reply.codexPath).toBe("custom-codex");
+          expect(reply.selections).toEqual({
+            model,
+            [id === "claude" ? "effort" : "reasoning_effort"]: "high",
+            ...(id === "claude" ? { mode: "default" } : {}),
+          });
+          return reply.sessionId;
+        }),
       );
-      expect(status).not.toBe(0);
-      expect(err.length).toBeGreaterThan(0);
-      if (option === "--model")
-        expect(err).toContain('"alternate[effort=high]"');
-      expect(out).toBe("");
-    }
-  }, 20_000);
+      expect(new Set(cases).size).toBe(requests.length);
+    },
+    scaled(35_000),
+  );
+  test(
+    "unsupported model and effort fail before a prompt",
+    async () => {
+      for (const option of ["--model", "--effort"]) {
+        const { status, err, out } = await runCli(
+          [...dispatch("codex"), option, "missing"],
+          "request",
+        );
+        expect(status).not.toBe(0);
+        expect(err.length).toBeGreaterThan(0);
+        if (option === "--model")
+          expect(err).toContain('"alternate[effort=high]"');
+        expect(out).toBe("");
+      }
+    },
+    scaled(20_000),
+  );
   test("permission denied through a pipe fails visibly", async () => {
     const { status, err, out } = await runCli(dispatch("grok"), "permission");
     expect(status).not.toBe(0);
@@ -488,51 +504,63 @@ describe("dispatch", () => {
       expect(JSON.parse(waited.out).sessions[0]).toMatchObject(expected);
       expect(run.out + run.err + waited.out).not.toContain("PRIVATE");
     },
-    20_000,
+    scaled(20_000),
   );
-  test("detached Claude prompt runs in the requested native mode", async () => {
-    const receipt = await runCli([
-      ...dispatch("claude"),
-      "--detach",
-      "--accept-edits",
-      "--prompt",
-      "test",
-    ]);
-    expect(receipt.status).toBe(0);
-    const waited = await runCli([
-      "sessions",
-      "wait",
-      JSON.parse(receipt.out).sessionId,
-      "--include-response",
-      "--timeout-ms",
-      "5000",
-    ]);
-    const [session] = JSON.parse(waited.out).sessions;
-    expect(session.status).toBe("completed");
-    expect(JSON.parse(session.response).selections.mode).toBe("acceptEdits");
-  }, 20_000);
-  test("partial output survives cancelled and truncated turns", async () => {
-    for (const reason of ["cancelled", "max_tokens"]) {
-      const { status, err, out } = await runCli(dispatch("claude"), reason);
-      expect(status).toBe(reason === "cancelled" ? 130 : 1);
-      expect(out).toBe("partial");
-      expect(err).toContain(reason);
-    }
-  }, 15_000);
-  test("a signal to taube interrupts its own prompt", async () => {
-    const child = startCli(dispatch("grok"), "wait");
-    const reader = child.stdout.getReader();
-    try {
-      expect(new TextDecoder().decode((await reader.read()).value)).toBe(
-        "ready",
-      );
-    } finally {
-      child.kill("SIGTERM");
-      reader.releaseLock();
-    }
-    expect(await child.exited).toBe(143);
-    expect(await new Response(child.stderr).text()).toContain("SIGTERM");
-  }, 15_000);
+  test(
+    "detached Claude prompt runs in the requested native mode",
+    async () => {
+      const receipt = await runCli([
+        ...dispatch("claude"),
+        "--detach",
+        "--accept-edits",
+        "--prompt",
+        "test",
+      ]);
+      expect(receipt.status).toBe(0);
+      const waited = await runCli([
+        "sessions",
+        "wait",
+        JSON.parse(receipt.out).sessionId,
+        "--include-response",
+        "--timeout-ms",
+        "5000",
+      ]);
+      const [session] = JSON.parse(waited.out).sessions;
+      expect(session.status).toBe("completed");
+      expect(JSON.parse(session.response).selections.mode).toBe("acceptEdits");
+    },
+    scaled(20_000),
+  );
+  test(
+    "partial output survives cancelled and truncated turns",
+    async () => {
+      for (const reason of ["cancelled", "max_tokens"]) {
+        const { status, err, out } = await runCli(dispatch("claude"), reason);
+        expect(status).toBe(reason === "cancelled" ? 130 : 1);
+        expect(out).toBe("partial");
+        expect(err).toContain(reason);
+      }
+    },
+    scaled(15_000),
+  );
+  test(
+    "a signal to taube interrupts its own prompt",
+    async () => {
+      const child = startCli(dispatch("grok"), "wait");
+      const reader = child.stdout.getReader();
+      try {
+        expect(new TextDecoder().decode((await reader.read()).value)).toBe(
+          "ready",
+        );
+      } finally {
+        child.kill("SIGTERM");
+        reader.releaseLock();
+      }
+      expect(await child.exited).toBe(143);
+      expect(await new Response(child.stderr).text()).toContain("SIGTERM");
+    },
+    scaled(15_000),
+  );
 });
 
 test.each([
@@ -546,7 +574,7 @@ test.each([
     expect(out).toBe(partial);
     expect(err).not.toBe("");
   },
-  15_000,
+  scaled(15_000),
 );
 
 test("dispatch identifies the target that needs a new login", async () => {
@@ -558,18 +586,26 @@ test("dispatch identifies the target that needs a new login", async () => {
   expect(err).toContain("Sign in to grok");
 });
 
-test("permission commands distinguish invalid sessions from missing channels", async () => {
-  for (const [id, message] of [
-    ["invalid-id", "Expected a Taube session ID."],
-    [
-      "40000000-0000-4000-8000-000000000001",
-      "No live permission channel in this caller and dispatcher scope. The job may have finished, may not have started, or may not use caller permissions.",
-    ],
-  ]) {
-    const result = await runCli(["sessions", "permissions", id]);
-    expect(result).toEqual({ status: 1, out: "", err: `taube: ${message}\n` });
-  }
-}, 15_000);
+test(
+  "permission commands distinguish invalid sessions from missing channels",
+  async () => {
+    for (const [id, message] of [
+      ["invalid-id", "Expected a Taube session ID."],
+      [
+        "40000000-0000-4000-8000-000000000001",
+        "No live permission channel in this caller and dispatcher scope. The job may have finished, may not have started, or may not use caller permissions.",
+      ],
+    ]) {
+      const result = await runCli(["sessions", "permissions", id]);
+      expect(result).toEqual({
+        status: 1,
+        out: "",
+        err: `taube: ${message}\n`,
+      });
+    }
+  },
+  scaled(15_000),
+);
 
 async function findRunningSession(requestId: string) {
   const { out } = await runCli(["sessions", "list", "--status", "running"]);
@@ -745,5 +781,5 @@ test.each(["allow", "stop"])(
       await child.exited;
     }
   },
-  40_000,
+  scaled(40_000),
 );

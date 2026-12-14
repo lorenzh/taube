@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
-import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 
@@ -81,7 +81,7 @@ async function startCli(
         LOSOFT_TAUBE_HOME: join(home, "state"),
         TAUBE_FIXTURE_SIGNED_OUT: signedOut ? "1" : undefined,
       },
-      timeout: 8_000,
+      timeout: scaled(8_000),
       killSignal: "SIGKILL",
       stdin,
       stdout,
@@ -111,162 +111,183 @@ function selectionAdapterArgv(replies: readonly unknown[], exitCode = 0) {
   ];
 }
 
-test("dispatch takes --prompt verbatim without waiting for stdin", async () => {
-  const prompt = '  explicit "prompt" <&>\n\n';
-  const run = await startCli([...dispatch, "--prompt", prompt], {
-    input: "different stdin instruction",
-    holdInput: true,
-  });
-  const { status, out, err } = await result(run);
-  expect({ status, err }).toEqual({ status: 0, err: "" });
-  const reply = JSON.parse(out);
-  expect(reply.instruction).toBe(prompt);
-  expect(out).toBe(JSON.stringify(reply));
-}, 12_000);
+test(
+  "dispatch takes --prompt verbatim without waiting for stdin",
+  async () => {
+    const prompt = '  explicit "prompt" <&>\n\n';
+    const run = await startCli([...dispatch, "--prompt", prompt], {
+      input: "different stdin instruction",
+      holdInput: true,
+    });
+    const { status, out, err } = await result(run);
+    expect({ status, err }).toEqual({ status: 0, err: "" });
+    const reply = JSON.parse(out);
+    expect(reply.instruction).toBe(prompt);
+    expect(out).toBe(JSON.stringify(reply));
+  },
+  scaled(12_000),
+);
 
-test("dispatch --output text streams raw assistant text before the turn ends", async () => {
-  const run = await startCli([...dispatch, "--output", "text"], {
-    input: "wait",
-  });
-  const deadline = Date.now() + 5_000;
-  let out = "";
-  do {
-    out = await run.stdout.text();
-    if (out || run.child.exitCode !== null || run.child.signalCode !== null)
-      break;
-    await Bun.sleep(20);
-  } while (Date.now() < deadline);
-  expect(out).toBe("ready");
-  expect(run.child.exitCode).toBeNull();
-  run.child.kill("SIGTERM");
-  expect((await result(run)).out).toBe("ready");
-}, 12_000);
+test(
+  "dispatch --output text streams raw assistant text before the turn ends",
+  async () => {
+    const run = await startCli([...dispatch, "--output", "text"], {
+      input: "wait",
+    });
+    const deadline = Date.now() + 5_000;
+    let out = "";
+    do {
+      out = await run.stdout.text();
+      if (out || run.child.exitCode !== null || run.child.signalCode !== null)
+        break;
+      await Bun.sleep(20);
+    } while (Date.now() < deadline);
+    expect(out).toBe("ready");
+    expect(run.child.exitCode).toBeNull();
+    run.child.kill("SIGTERM");
+    expect((await result(run)).out).toBe("ready");
+  },
+  scaled(12_000),
+);
 
-test("dispatch --output json preserves stdin and returns the raw text and both session IDs", async () => {
-  const input = "  instruction from stdin\n\n";
-  const { status, out, err } = await result(
-    await startCli(jsonDispatch, { input }),
-  );
-  expect({ status, err }).toEqual({ status: 0, err: "" });
-  const envelope = JSON.parse(out);
-  const assistant = JSON.parse(envelope.text);
-  expect(assistant.instruction).toBe(input);
-  expect(assistant.dispatcher).toEqual(expect.any(String));
-  expect(assistant.sessionId).toEqual(expect.any(String));
-  expect(envelope).toEqual({
-    promptDelivered: true,
-    dispatchDefaults: expect.objectContaining({
-      target: "codex",
-      sources: expect.objectContaining({ output: "cli" }),
-    }),
-    sessionMode: { requested: null, applied: null },
-    resultFile: null,
-    resultFileSource: null,
-    reportedModelSource: "unavailable",
-    target: "codex",
-    sessionId: assistant.dispatcher,
-    acpSessionId: assistant.sessionId,
-    selection: { ...defaults, confirmedAt: expect.any(String) },
-    startedAt: expect.any(String),
-    finishedAt: expect.any(String),
-    timing: expect.any(Object),
-    status: "completed",
-    exitCode: 0,
-    text: JSON.stringify(assistant),
-    error: null,
-  });
-}, 12_000);
-
-test("dispatch --output json reports runtime failures and preserves partial assistant text", async () => {
-  const broken = join(home, "broken");
-  const missingLauncher = join(broken, "missing-launcher");
-  await mkdir(broken);
-  await writeFile(
-    join(broken, ".acpxrc.json"),
-    JSON.stringify({
-      agents: { codex: { argv: [missingLauncher] } },
-    }),
-  );
-  const [cancelled, signedOut, setup, empty, blankPrompt] = await Promise.all([
-    startCli([...jsonDispatch, "--prompt", "cancelled"]).then(result),
-    startCli([...jsonDispatch, "--prompt", "hello"], { signedOut: true }).then(
-      result,
-    ),
-    startCli([...jsonDispatch, "--cwd", broken], {
-      input: "setup failure",
-    }).then(result),
-    startCli(jsonDispatch).then(result),
-    startCli([...jsonDispatch, "--model", "fast", "--prompt", "   "], {
-      input: "must not fall back to this",
-    }).then(result),
-  ]);
-  expect(cancelled.status).toBe(130);
-  expect(JSON.parse(cancelled.out)).toEqual({
-    promptDelivered: true,
-    dispatchDefaults: expect.any(Object),
-    sessionMode: { requested: null, applied: null },
-    target: "codex",
-    sessionId: expect.any(String),
-    acpSessionId: expect.any(String),
-    selection: { ...defaults, confirmedAt: expect.any(String) },
-    startedAt: expect.any(String),
-    finishedAt: expect.any(String),
-    timing: expect.any(Object),
-    status: "interrupted",
-    resultFile: null,
-    resultFileSource: null,
-    reportedModelSource: "unavailable",
-    exitCode: 130,
-    text: "partial",
-    failure: { code: "stop_reason", stopReason: "cancelled" },
-    error: expect.stringMatching(/cancel/i),
-  });
-  for (const [run, sessionId, message, failure] of [
-    [
-      signedOut,
-      expect.any(String),
-      /auth|sign in/i,
-      { code: "auth_required", acpErrorCode: -32000 },
-    ],
-    [
-      setup,
-      expect.any(String),
-      /spawn .*missing-launcher ENOENT/i,
-      { code: "adapter_launch_failed", errno: "ENOENT" },
-    ],
-    [empty, null, /instruction|prompt/i, { code: "prompt_empty" }],
-    [blankPrompt, null, /instruction|prompt/i, { code: "prompt_empty" }],
-  ] as const) {
-    expect(run.status).toBe(1);
-    expect(JSON.parse(run.out)).toEqual({
-      promptDelivered: false,
-      dispatchDefaults: expect.any(Object),
-      target: "codex",
-      sessionId,
-      ...(sessionId
-        ? {
-            sessionMode: { requested: null, applied: null },
-            startedAt: expect.any(String),
-            finishedAt: expect.any(String),
-            timing: expect.any(Object),
-          }
-        : {}),
-      acpSessionId: null,
-      selection: {
-        requested: { model: run === blankPrompt ? "fast" : null, effort: null },
-        confirmed: { model: null, effort: null },
-      },
-      status: "failed",
+test(
+  "dispatch --output json preserves stdin and returns the raw text and both session IDs",
+  async () => {
+    const input = "  instruction from stdin\n\n";
+    const { status, out, err } = await result(
+      await startCli(jsonDispatch, { input }),
+    );
+    expect({ status, err }).toEqual({ status: 0, err: "" });
+    const envelope = JSON.parse(out);
+    const assistant = JSON.parse(envelope.text);
+    expect(assistant.instruction).toBe(input);
+    expect(assistant.dispatcher).toEqual(expect.any(String));
+    expect(assistant.sessionId).toEqual(expect.any(String));
+    expect(envelope).toEqual({
+      promptDelivered: true,
+      dispatchDefaults: expect.objectContaining({
+        target: "codex",
+        sources: expect.objectContaining({ output: "cli" }),
+      }),
+      sessionMode: { requested: null, applied: null },
       resultFile: null,
       resultFileSource: null,
       reportedModelSource: "unavailable",
-      exitCode: 1,
-      text: "",
-      failure,
-      error: expect.stringMatching(message),
+      target: "codex",
+      sessionId: assistant.dispatcher,
+      acpSessionId: assistant.sessionId,
+      selection: { ...defaults, confirmedAt: expect.any(String) },
+      startedAt: expect.any(String),
+      finishedAt: expect.any(String),
+      timing: expect.any(Object),
+      status: "completed",
+      exitCode: 0,
+      text: JSON.stringify(assistant),
+      error: null,
     });
-  }
-}, 12_000);
+  },
+  scaled(12_000),
+);
+
+test(
+  "dispatch --output json reports runtime failures and preserves partial assistant text",
+  async () => {
+    const broken = join(home, "broken");
+    const missingLauncher = join(broken, "missing-launcher");
+    await mkdir(broken);
+    await writeFile(
+      join(broken, ".acpxrc.json"),
+      JSON.stringify({
+        agents: { codex: { argv: [missingLauncher] } },
+      }),
+    );
+    const [cancelled, signedOut, setup, empty, blankPrompt] = await Promise.all(
+      [
+        startCli([...jsonDispatch, "--prompt", "cancelled"]).then(result),
+        startCli([...jsonDispatch, "--prompt", "hello"], {
+          signedOut: true,
+        }).then(result),
+        startCli([...jsonDispatch, "--cwd", broken], {
+          input: "setup failure",
+        }).then(result),
+        startCli(jsonDispatch).then(result),
+        startCli([...jsonDispatch, "--model", "fast", "--prompt", "   "], {
+          input: "must not fall back to this",
+        }).then(result),
+      ],
+    );
+    expect(cancelled.status).toBe(130);
+    expect(JSON.parse(cancelled.out)).toEqual({
+      promptDelivered: true,
+      dispatchDefaults: expect.any(Object),
+      sessionMode: { requested: null, applied: null },
+      target: "codex",
+      sessionId: expect.any(String),
+      acpSessionId: expect.any(String),
+      selection: { ...defaults, confirmedAt: expect.any(String) },
+      startedAt: expect.any(String),
+      finishedAt: expect.any(String),
+      timing: expect.any(Object),
+      status: "interrupted",
+      resultFile: null,
+      resultFileSource: null,
+      reportedModelSource: "unavailable",
+      exitCode: 130,
+      text: "partial",
+      failure: { code: "stop_reason", stopReason: "cancelled" },
+      error: expect.stringMatching(/cancel/i),
+    });
+    for (const [run, sessionId, message, failure] of [
+      [
+        signedOut,
+        expect.any(String),
+        /auth|sign in/i,
+        { code: "auth_required", acpErrorCode: -32000 },
+      ],
+      [
+        setup,
+        expect.any(String),
+        /spawn .*missing-launcher ENOENT/i,
+        { code: "adapter_launch_failed", errno: "ENOENT" },
+      ],
+      [empty, null, /instruction|prompt/i, { code: "prompt_empty" }],
+      [blankPrompt, null, /instruction|prompt/i, { code: "prompt_empty" }],
+    ] as const) {
+      expect(run.status).toBe(1);
+      expect(JSON.parse(run.out)).toEqual({
+        promptDelivered: false,
+        dispatchDefaults: expect.any(Object),
+        target: "codex",
+        sessionId,
+        ...(sessionId
+          ? {
+              sessionMode: { requested: null, applied: null },
+              startedAt: expect.any(String),
+              finishedAt: expect.any(String),
+              timing: expect.any(Object),
+            }
+          : {}),
+        acpSessionId: null,
+        selection: {
+          requested: {
+            model: run === blankPrompt ? "fast" : null,
+            effort: null,
+          },
+          confirmed: { model: null, effort: null },
+        },
+        status: "failed",
+        resultFile: null,
+        resultFileSource: null,
+        reportedModelSource: "unavailable",
+        exitCode: 1,
+        text: "",
+        failure,
+        error: expect.stringMatching(message),
+      });
+    }
+  },
+  scaled(12_000),
+);
 
 test.each([
   ["close stdout during a turn", { code: "transport_closed" }],
@@ -435,28 +456,32 @@ createInterface({ input: process.stdin })
     ).json();
     expect(stored.session).toMatchObject({ status: "completed", exitCode: 0 });
   },
-  15000,
+  scaled(15000),
 );
 
-test("dispatch rejects an invalid output format and malformed flags before registering a session", async () => {
-  const [invalid, malformed] = await Promise.all([
-    startCli([...dispatch, "--output", "invalid"], { input: "hello" }).then(
-      result,
-    ),
-    startCli([...jsonDispatch, "--prompt"], { input: "hello" }).then(result),
-  ]);
-  for (const [run, option] of [
-    [invalid, "--output"],
-    [malformed, "--prompt"],
-  ] as const) {
-    expect(run.status).toBe(1);
-    expect(run.out).toBe("");
-    expect(run.err).toContain(option);
-  }
-  const sessions = await result(await startCli(["sessions", "--all"]));
-  expect(sessions.status).toBe(0);
-  expect(JSON.parse(sessions.out)).toEqual({ sessions: [] });
-}, 12_000);
+test(
+  "dispatch rejects an invalid output format and malformed flags before registering a session",
+  async () => {
+    const [invalid, malformed] = await Promise.all([
+      startCli([...dispatch, "--output", "invalid"], { input: "hello" }).then(
+        result,
+      ),
+      startCli([...jsonDispatch, "--prompt"], { input: "hello" }).then(result),
+    ]);
+    for (const [run, option] of [
+      [invalid, "--output"],
+      [malformed, "--prompt"],
+    ] as const) {
+      expect(run.status).toBe(1);
+      expect(run.out).toBe("");
+      expect(run.err).toContain(option);
+    }
+    const sessions = await result(await startCli(["sessions", "--all"]));
+    expect(sessions.status).toBe(0);
+    expect(JSON.parse(sessions.out)).toEqual({ sessions: [] });
+  },
+  scaled(12_000),
+);
 
 function configOptions(model: string | null, effort: string | null) {
   // Category-based selectors with distinct IDs and display names.
@@ -810,7 +835,7 @@ test.each([
       ...methods,
     ]);
   },
-  15000,
+  scaled(15000),
 );
 
 test.each([
@@ -1006,7 +1031,7 @@ test.each([
       });
     }
   },
-  15000,
+  scaled(15000),
 );
 
 for (const stop of [false, true]) {
@@ -1057,6 +1082,6 @@ for (const stop of [false, true]) {
         }
       }
     },
-    12000,
+    scaled(12000),
   );
 }

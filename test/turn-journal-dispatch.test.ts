@@ -12,7 +12,7 @@ import {
   turnHistory,
 } from "../src/turn-history.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
-import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 
@@ -81,7 +81,7 @@ async function dispatch(
       stdin: "ignore",
       stdout,
       stderr,
-      timeout: 10000,
+      timeout: scaled(10000),
     },
   );
   child = processHandle;
@@ -222,31 +222,35 @@ test.each(["ids", "cancel ids", "chunk ids"])(
       turns[1].finalResponse ?? turns[1].response,
     );
   },
-  12000,
+  scaled(12000),
 );
 
-test("the prompt reply closes capture before the SDK promise resumes", async () => {
-  const preload = resolve(import.meta.dir, "fixtures/delay-prompt-reply.mjs");
-  const result = dispatch(
-    "phases",
-    "json",
-    barrierPeer,
-    [],
-    ["--import", preload],
-  );
-  const id = await waitForText("α");
-  const messageId = await sendTracked(id, "ids");
-  await writeFile(join(home, "release"), "");
-  const [code, out, err] = await result;
-  expect(code, err).toBe(0);
-  expect(JSON.parse(out).finalResponse).toBe("  α🌿2\n");
-  expect(JSON.parse(out).text).not.toContain("outside the prompt");
-  expect(await journalText(id)).not.toContain("outside the prompt");
-  expect((await snapshot()).turns).toMatchObject([
-    { response: "progress\n\n  α🌿1\n\n\ntrailing commentary" },
-    { messageId, response: "progress\n\n  α🌿2\n" },
-  ]);
-}, 12000);
+test(
+  "the prompt reply closes capture before the SDK promise resumes",
+  async () => {
+    const preload = resolve(import.meta.dir, "fixtures/delay-prompt-reply.mjs");
+    const result = dispatch(
+      "phases",
+      "json",
+      barrierPeer,
+      [],
+      ["--import", preload],
+    );
+    const id = await waitForText("α");
+    const messageId = await sendTracked(id, "ids");
+    await writeFile(join(home, "release"), "");
+    const [code, out, err] = await result;
+    expect(code, err).toBe(0);
+    expect(JSON.parse(out).finalResponse).toBe("  α🌿2\n");
+    expect(JSON.parse(out).text).not.toContain("outside the prompt");
+    expect(await journalText(id)).not.toContain("outside the prompt");
+    expect((await snapshot()).turns).toMatchObject([
+      { response: "progress\n\n  α🌿1\n\n\ntrailing commentary" },
+      { messageId, response: "progress\n\n  α🌿2\n" },
+    ]);
+  },
+  scaled(12000),
+);
 
 test.each(["text", "json"])(
   "%s dispatch records only delivered prompts and visible chunks before wait returns",
@@ -366,7 +370,7 @@ test.each(["text", "json"])(
     expect(err).toContain("target stopped with max_tokens");
     expect(err).not.toContain("private stderr");
   },
-  12000,
+  scaled(12000),
 );
 
 test.each([
@@ -427,90 +431,101 @@ test("pre-prompt failure records only the undelivered opening prompt", async () 
   expect(await Bun.file(join(home, "answer")).text()).toBe("keep");
 });
 
-test("permission denial during setup discards a follow-up queued before any turn", async () => {
-  await writeFile(join(home, "permission-before-first-prompt"), "");
-  const result = dispatch("initial", "json", barrierPeer, ["--allow", "edit"]);
-  const id = await waitForText("");
-  const messageId = await sendTracked(id, "early follow-up");
-  expect(await snapshot()).toEqual({
-    sessionId: id,
-    available: true,
-    turns: [],
-    messages: [
+test(
+  "permission denial during setup discards a follow-up queued before any turn",
+  async () => {
+    await writeFile(join(home, "permission-before-first-prompt"), "");
+    const result = dispatch("initial", "json", barrierPeer, [
+      "--allow",
+      "edit",
+    ]);
+    const id = await waitForText("");
+    const messageId = await sendTracked(id, "early follow-up");
+    expect(await snapshot()).toEqual({
+      sessionId: id,
+      available: true,
+      turns: [],
+      messages: [
+        {
+          messageId,
+          prompt: "early follow-up",
+          promptDelivered: false,
+          queuedAt: expect.any(String),
+          status: "queued",
+          turnNumber: null,
+        },
+      ],
+    });
+    await writeFile(join(home, "release"), "");
+    const [code, , err] = await result;
+    expect(code).toBe(1);
+    expect(err).toContain("requested permission");
+    expect(await snapshot()).toEqual({
+      sessionId: id,
+      available: true,
+      turns: [],
+      runEvents: [
+        expect.objectContaining({
+          type: "permission",
+          outcome: "denied",
+          decidedBy: "deny",
+          expiresAt: null,
+          at: expect.any(String),
+          decidedAt: expect.any(String),
+        }),
+      ],
+      messages: [
+        {
+          messageId,
+          prompt: "early follow-up",
+          promptDelivered: false,
+          queuedAt: expect.any(String),
+          status: "discarded",
+          turnNumber: null,
+        },
+      ],
+    });
+  },
+  scaled(12000),
+);
+
+test(
+  "a queued prompt that cannot be written to the adapter has no turn",
+  async () => {
+    const result = dispatch("close input", "json", barrierPeer);
+    const id = await waitForText("α");
+    const messageId = await sendTracked(id, "undeliverable");
+    await writeFile(join(home, "release"), "");
+    const [code] = await result;
+    expect(code).not.toBe(0);
+    const lines = entries(await journalText(id));
+    expect(
+      lines.filter((line) => line.type === "start").map((line) => line.prompt),
+    ).toEqual(["close input"]);
+    expect(lines.at(-1)).toEqual({
+      type: "delivery",
+      messageId,
+      promptDelivered: null,
+    });
+    expect(lines.at(-2)).toEqual({ type: "sending", messageId });
+    expect(lines.at(-3)).toMatchObject({
+      type: "end",
+      number: 1,
+      stopReason: "end_turn",
+    });
+    expect((await snapshot()).messages).toEqual([
       {
         messageId,
-        prompt: "early follow-up",
-        promptDelivered: false,
-        queuedAt: expect.any(String),
-        status: "queued",
-        turnNumber: null,
-      },
-    ],
-  });
-  await writeFile(join(home, "release"), "");
-  const [code, , err] = await result;
-  expect(code).toBe(1);
-  expect(err).toContain("requested permission");
-  expect(await snapshot()).toEqual({
-    sessionId: id,
-    available: true,
-    turns: [],
-    runEvents: [
-      expect.objectContaining({
-        type: "permission",
-        outcome: "denied",
-        decidedBy: "deny",
-        expiresAt: null,
-        at: expect.any(String),
-        decidedAt: expect.any(String),
-      }),
-    ],
-    messages: [
-      {
-        messageId,
-        prompt: "early follow-up",
-        promptDelivered: false,
+        prompt: "undeliverable",
+        promptDelivered: null,
         queuedAt: expect.any(String),
         status: "discarded",
         turnNumber: null,
       },
-    ],
-  });
-}, 12000);
-
-test("a queued prompt that cannot be written to the adapter has no turn", async () => {
-  const result = dispatch("close input", "json", barrierPeer);
-  const id = await waitForText("α");
-  const messageId = await sendTracked(id, "undeliverable");
-  await writeFile(join(home, "release"), "");
-  const [code] = await result;
-  expect(code).not.toBe(0);
-  const lines = entries(await journalText(id));
-  expect(
-    lines.filter((line) => line.type === "start").map((line) => line.prompt),
-  ).toEqual(["close input"]);
-  expect(lines.at(-1)).toEqual({
-    type: "delivery",
-    messageId,
-    promptDelivered: null,
-  });
-  expect(lines.at(-2)).toEqual({ type: "sending", messageId });
-  expect(lines.at(-3)).toMatchObject({
-    type: "end",
-    number: 1,
-    stopReason: "end_turn",
-  });
-  expect((await snapshot()).messages).toEqual([
-    {
-      messageId,
-      prompt: "undeliverable",
-      promptDelivered: null,
-      queuedAt: expect.any(String),
-      status: "discarded",
-      turnNumber: null,
-    },
-  ]);
-}, 12000);
+    ]);
+  },
+  scaled(12000),
+);
 
 test.each(["SIGTERM", "SIGKILL"] as const)(
   "%s preserves live partial text",
@@ -546,35 +561,39 @@ test.each(["SIGTERM", "SIGKILL"] as const)(
       { id, status: "interrupted", response: "ready" },
     ]);
   },
-  12000,
+  scaled(12000),
 );
 
-test("adapter withdrawal replaces the pending permission in place", async () => {
-  const running = dispatch("withdraw permission", "json", peer, [
-    "--permission-mode",
-    "caller",
-  ]);
-  await waitForText('"pending"');
-  const before = (await snapshot()).turns[0].events;
-  expect(before).toMatchObject([
-    {
-      type: "permission",
-      requestId: expect.any(String),
-      expiresAt: expect.any(String),
-      outcome: "pending",
-      decidedAt: null,
-    },
-  ]);
-  await writeFile(join(home, "withdraw"), "");
-  await running;
-  const after = (await snapshot()).turns[0].events;
-  expect(after?.[0]).toMatchObject({
-    ...before?.[0],
-    outcome: "cancelled",
-    decidedBy: "adapter",
-    decidedAt: expect.any(String),
-  });
-}, 12000);
+test(
+  "adapter withdrawal replaces the pending permission in place",
+  async () => {
+    const running = dispatch("withdraw permission", "json", peer, [
+      "--permission-mode",
+      "caller",
+    ]);
+    await waitForText('"pending"');
+    const before = (await snapshot()).turns[0].events;
+    expect(before).toMatchObject([
+      {
+        type: "permission",
+        requestId: expect.any(String),
+        expiresAt: expect.any(String),
+        outcome: "pending",
+        decidedAt: null,
+      },
+    ]);
+    await writeFile(join(home, "withdraw"), "");
+    await running;
+    const after = (await snapshot()).turns[0].events;
+    expect(after?.[0]).toMatchObject({
+      ...before?.[0],
+      outcome: "cancelled",
+      decidedBy: "adapter",
+      decidedAt: expect.any(String),
+    });
+  },
+  scaled(12000),
+);
 
 test("between-turn selection belongs to the next delivered prompt", async () => {
   const running = dispatch("between turns");
