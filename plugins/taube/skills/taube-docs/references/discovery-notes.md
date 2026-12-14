@@ -39,6 +39,8 @@ To list the targets of a configured [remote host](remote-hosts.md), run `taube s
 
 ## Registry and installation
 
+To start a job using only an existing adapter, run `taube dispatch TARGET --installed-only`. Taube skips downloads, repairs and background updates. A known target with no eligible local launcher returns `target_not_installed`.
+
 `taube surfaces --registry` prints the stable ACP index as `version` and `agents`. The index supplies target names, descriptions, versions and distributions. Taube caches the validated index under its home. Catalog lookups refresh the index when the cache is missing or at least one hour old. Refresh requests time out after three seconds. After a failed refresh, Taube reuses any stale index and waits five minutes before trying again. Catalog refreshes leave registered versions and installed executables untouched.
 
 Dispatch resolves targets from cached entries of any age and fills missing IDs from the bundled snapshot. After startup, Taube checks eligible adapters for updates in the background at most once per target per day.

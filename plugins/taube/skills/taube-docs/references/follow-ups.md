@@ -52,6 +52,8 @@ dispatcher. Wait resolves existing aliases immediately and accepts repeated
 `--alias` flags. If a request ID is missing and its name matches an alias in
 scope, Taube exits with a hint to use `--alias`.
 
+Before retrying a prompt, inspect `promptDelivered` on that attempt, or on the queued message in `sessions turns`. A value of `false` confirms it did not reach the adapter. A value of `true` confirms delivery, and `null` leaves delivery uncertain. Retrying in the last two cases can repeat work.
+
 ## Send a follow-up
 
 Use the Taube `id` from `taube sessions --status running`. The current dispatcher is the default scope. Use `--dispatcher ID` or `--all` for another scope.

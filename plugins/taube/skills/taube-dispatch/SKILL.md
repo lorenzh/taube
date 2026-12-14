@@ -110,6 +110,8 @@ Use `sessions send --request-id NAME` for a targeted follow-up and `sessions tur
 
 Done when the foreground dispatch returns, the detached wait has started, or Taube reports a dispatch error. Registration alone suffices only for an explicitly start-only request.
 
+When a dispatch fails, inspect `failure.code` and the attempt’s `promptDelivered` before retrying. For a queued follow-up, check its own message ID in `sessions turns`. A receipt confirms queuing. Only `promptDelivered: false` confirms that the adapter did not receive that prompt.
+
 ## Check your sessions
 
 Run `taube sessions` or `npx --yes @losoft/taube@latest sessions` to see the current dispatcher’s jobs. Use `--dispatcher ID` if the dispatch used a different dispatcher. Add `--status running` for active work or `--status finished` for all terminal outcomes. Read each record’s `status` and `exitCode` before reporting success. Use `--all` when the user asks for an overview across dispatchers. For a read-only request about existing results, collect from the original dispatcher and leave its jobs running.
