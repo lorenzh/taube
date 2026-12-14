@@ -37,7 +37,7 @@ export async function withFileLock<T>(
     const lock = await openLock(DatabaseSync, path, alias);
     if (!lock) return;
     try {
-      if (!(await beginImmediate(lock, timeoutMs))) return;
+      if (!(await beginImmediate(lock, timeoutMs, path, alias))) return;
       if (alias && !(await sameFile(alias, path))) return;
       return await work();
     } finally {
@@ -90,6 +90,8 @@ async function sameFile(alias: string, path: string) {
 async function beginImmediate(
   lock: { exec(sql: string): void },
   timeoutMs: number,
+  path: string,
+  alias?: string,
 ) {
   const deadline = performance.now() + timeoutMs;
   for (;;) {
@@ -97,7 +99,11 @@ async function beginImmediate(
       lock.exec("BEGIN IMMEDIATE");
       return true;
     } catch (error) {
-      if ((error as { errcode?: number }).errcode !== 5) throw error;
+      const code = (error as { errcode?: number }).errcode ?? 0;
+      // SQLite extends SQLITE_IOERR (10) with the failing operation.
+      if ((code & 255) === 10 && alias && !(await sameFile(alias, path)))
+        return false;
+      if (code !== 5) throw error;
       if (performance.now() >= deadline) return false;
       await delay(100);
     }

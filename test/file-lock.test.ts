@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withFileLock } from "../src/session-lease.ts";
@@ -82,6 +82,21 @@ test("a waiting writer leaves a replacement lock in place", async () => {
   });
   expect(await waiter).toBeUndefined();
   expect(await Bun.file(path).text()).toBe("replacement");
+});
+
+test("a waiter exits after prune retires the whole run directory", async () => {
+  const run = join(dir, "run");
+  const retired = join(dir, "retired");
+  const path = join(run, "writer.lock");
+  let waiter: Promise<string | undefined> | undefined;
+  await withFileLock(path, async () => {
+    waiter = withFileLock(path, async () => "ran", scaled(10_000), true);
+    await Bun.sleep(scaled(300));
+    await rename(run, retired);
+    await rm(retired, { recursive: true });
+  });
+  expect(await waiter).toBeUndefined();
+  expect(await exists(run)).toBe(false);
 });
 
 test("an ordinary lock creates its file and directory", async () => {
