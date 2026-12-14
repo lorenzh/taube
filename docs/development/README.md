@@ -74,7 +74,7 @@ The evaluator accepts the expression map from successful workflow validation, th
 
 The worker checks the UTF-8 size of each serialized result before returning it. The limit is 1 MiB (1,048,576 bytes), or 8 MiB (8,388,608 bytes) for a normalized spread list. Node limits each worker's V8 old generation to 256 MiB. Startup fails if Node flags raise the effective heap above the worker budget. Total process RSS includes other allocations.
 
-After building, run the packed worker test with the minimum and CI Node executables. Set `TAUBE_TEST_NODE` to each executable in turn and run `bun test test/workflow-worker-packed.test.ts`. The test uses Node for the worker heap-pressure check.
+After building, run the packed worker test with the minimum and CI Node executables. Set `TAUBE_TEST_NODE` to each executable in turn and run `bun test test/workflow-worker-packed.test.ts`. The test uses Node for the worker heap-pressure check. CI runs `test/file-lock.test.ts` and the packed workflow tests on Node 22.13.0, the minimum in `engines`, so a feature that needs a newer Node fails there.
 
 ### Synthetic adapters
 
