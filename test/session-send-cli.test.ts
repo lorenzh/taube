@@ -14,7 +14,7 @@ import { join, resolve } from "node:path";
 import type { SessionRecord } from "../src/contract.ts";
 import { sendSessionMessage } from "../src/session-channel.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
-import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 
@@ -188,102 +188,110 @@ async function waitForPrompt(
   }
 }
 
-test("a request ID routes follow-ups and watch events and a duplicate leaves the active channel intact", async () => {
-  const requestId = "../review/α";
-  const selector = ["--request-id", requestId];
-  const { running, session } = await startHeldDispatch("json", ...selector);
-  expect(session.requestId).toBe(requestId);
-  expect(session.id).not.toBe(requestId);
-  const send = ["sessions", "send", ...selector, "--prompt", "second turn"];
-  const compact = ["sessions", "compact", ...selector];
-  const watch = [
-    "sessions",
-    "watch",
-    ...selector,
-    "--once",
-    "--status",
-    "finished",
-  ];
-  const duplicate = dispatch("json", ...selector, "--prompt", "duplicate");
-  const collision = await runCli(duplicate, { dispatcher: owner });
-  expect(collision.status).toBe(1);
-  expect(JSON.parse(collision.out)).toMatchObject({
-    requestId,
-    sessionId: null,
-    status: "failed",
-    error: expect.stringMatching(/already exists/i),
-  });
-  const foreign = { dispatcher: "other" };
-  for (const args of [send, watch, compact]) {
-    const missing = await runCli(args, foreign);
-    expect(missing.status).toBe(1);
-    expect(missing.err).toMatch(/not found in the selected scope/i);
-  }
-  const other = await runCli(
-    dispatch("json", ...selector, "--prompt", "other turn"),
-    foreign,
-  );
-  expect(other.status).toBe(0);
-  const otherId = JSON.parse(other.out).sessionId;
-  expect(otherId).not.toBe(session.id);
-  for (const args of [send, watch, compact]) {
-    const ambiguous = await runCli([...args, "--all"]);
-    expect(ambiguous.status).toBe(1);
-    expect(ambiguous.err).toMatch(/ambiguous/i);
-  }
-  const watching = await startCli(watch, {
-    dispatcher: owner,
-    readable: [resolve(import.meta.dir, ".."), home],
-  });
-  const queued = await runCli(send, { dispatcher: owner });
-  expect(queued.status).toBe(0);
-  expect(JSON.parse(queued.out)).toEqual({
-    sessionId: session.id,
-    status: "queued",
-    messageId: messageIdMatcher,
-  });
-  await writeFile(release, "");
-  const completed = await result(running);
-  expect(completed.status).toBe(0);
-  expect(JSON.parse(completed.out)).toMatchObject({
-    sessionId: session.id,
-    requestId,
-    text: `[${initialPrompt}]\n[second turn]`,
-  });
-  expect(await readdir(join(state, "channels"))).toEqual([]);
-  const event = await result(watching);
-  expect(event.status).toBe(0);
-  expect(JSON.parse(event.out)).toMatchObject({
-    type: "status",
-    session: { id: session.id, status: "completed", requestId },
-  });
-  const before = await sessions();
-  expect(before).toHaveLength(2);
-  expect((await runCli(duplicate, { dispatcher: owner })).status).toBe(1);
-  expect(await sessions()).toEqual(before);
-}, 45_000);
+test(
+  "a request ID routes follow-ups and watch events and a duplicate leaves the active channel intact",
+  async () => {
+    const requestId = "../review/α";
+    const selector = ["--request-id", requestId];
+    const { running, session } = await startHeldDispatch("json", ...selector);
+    expect(session.requestId).toBe(requestId);
+    expect(session.id).not.toBe(requestId);
+    const send = ["sessions", "send", ...selector, "--prompt", "second turn"];
+    const compact = ["sessions", "compact", ...selector];
+    const watch = [
+      "sessions",
+      "watch",
+      ...selector,
+      "--once",
+      "--status",
+      "finished",
+    ];
+    const duplicate = dispatch("json", ...selector, "--prompt", "duplicate");
+    const collision = await runCli(duplicate, { dispatcher: owner });
+    expect(collision.status).toBe(1);
+    expect(JSON.parse(collision.out)).toMatchObject({
+      requestId,
+      sessionId: null,
+      status: "failed",
+      error: expect.stringMatching(/already exists/i),
+    });
+    const foreign = { dispatcher: "other" };
+    for (const args of [send, watch, compact]) {
+      const missing = await runCli(args, foreign);
+      expect(missing.status).toBe(1);
+      expect(missing.err).toMatch(/not found in the selected scope/i);
+    }
+    const other = await runCli(
+      dispatch("json", ...selector, "--prompt", "other turn"),
+      foreign,
+    );
+    expect(other.status).toBe(0);
+    const otherId = JSON.parse(other.out).sessionId;
+    expect(otherId).not.toBe(session.id);
+    for (const args of [send, watch, compact]) {
+      const ambiguous = await runCli([...args, "--all"]);
+      expect(ambiguous.status).toBe(1);
+      expect(ambiguous.err).toMatch(/ambiguous/i);
+    }
+    const watching = await startCli(watch, {
+      dispatcher: owner,
+      readable: [resolve(import.meta.dir, ".."), home],
+    });
+    const queued = await runCli(send, { dispatcher: owner });
+    expect(queued.status).toBe(0);
+    expect(JSON.parse(queued.out)).toEqual({
+      sessionId: session.id,
+      status: "queued",
+      messageId: messageIdMatcher,
+    });
+    await writeFile(release, "");
+    const completed = await result(running);
+    expect(completed.status).toBe(0);
+    expect(JSON.parse(completed.out)).toMatchObject({
+      sessionId: session.id,
+      requestId,
+      text: `[${initialPrompt}]\n[second turn]`,
+    });
+    expect(await readdir(join(state, "channels"))).toEqual([]);
+    const event = await result(watching);
+    expect(event.status).toBe(0);
+    expect(JSON.parse(event.out)).toMatchObject({
+      type: "status",
+      session: { id: session.id, status: "completed", requestId },
+    });
+    const before = await sessions();
+    expect(before).toHaveLength(2);
+    expect((await runCli(duplicate, { dispatcher: owner })).status).toBe(1);
+    expect(await sessions()).toEqual(before);
+  },
+  scaled(45_000),
+);
 
-test("read-only wait and turns select a named request with a detected caller", async () => {
-  const selector = ["--request-id", "review"];
-  const completed = await runCli(
-    dispatch("json", ...selector, "--prompt", "review"),
-    { dispatcher: owner },
-  );
-  expect(completed.status, completed.err).toBe(0);
-  const id = JSON.parse(completed.out).sessionId;
-  const [waited, turns] = await Promise.all(
-    ["wait", "turns"].map((command) =>
-      runCli(["sessions", command, ...selector], {
-        dispatcher: owner,
-        readable: [resolve(import.meta.dir, ".."), home],
-      }),
-    ),
-  );
-  expect(waited.status, waited.err).toBe(0);
-  expect(JSON.parse(waited.out).sessions).toMatchObject([{ id }]);
-  expect(turns.status, turns.err).toBe(0);
-  expect(JSON.parse(turns.out).sessionId).toBe(id);
-}, 15_000);
+test(
+  "read-only wait and turns select a named request with a detected caller",
+  async () => {
+    const selector = ["--request-id", "review"];
+    const completed = await runCli(
+      dispatch("json", ...selector, "--prompt", "review"),
+      { dispatcher: owner },
+    );
+    expect(completed.status, completed.err).toBe(0);
+    const id = JSON.parse(completed.out).sessionId;
+    const [waited, turns] = await Promise.all(
+      ["wait", "turns"].map((command) =>
+        runCli(["sessions", command, ...selector], {
+          dispatcher: owner,
+          readable: [resolve(import.meta.dir, ".."), home],
+        }),
+      ),
+    );
+    expect(waited.status, waited.err).toBe(0);
+    expect(JSON.parse(waited.out).sessions).toMatchObject([{ id }]);
+    expect(turns.status, turns.err).toBe(0);
+    expect(JSON.parse(turns.out).sessionId).toBe(id);
+  },
+  scaled(15_000),
+);
 
 test.skipIf(process.platform !== "linux")(
   "read-only scoped observers keep a killed worker's record, journal and channel intact",
@@ -352,7 +360,7 @@ test.skipIf(process.platform !== "linux")(
       contents,
     );
   },
-  15_000,
+  scaled(15_000),
 );
 
 async function expectQueued(id: string, args: string[], options?: CliOptions) {
@@ -450,52 +458,60 @@ test.each(["early", "late"])(
     expect(terminal.status).toBe(1);
     expect(terminal.err).toContain("is completed");
   },
-  25_000,
+  scaled(25_000),
 );
 
-test("compact rejects a replaced early advertisement and ignores another session's commands", async () => {
-  await configureAdapter("withdrawn");
-  const { running, session } = await startHeldDispatch("json");
-  const reply = await runCli(["sessions", "compact", session.id, "--mine"], {
-    dispatcher: owner,
-  });
-  expect(reply.status).toBe(1);
-  expect(reply.out).toBe("");
-  expect(reply.err).toContain("does not advertise /compact");
-  expect((await history(session.id)).messages).toBeUndefined();
-  // Ordinary send still passes arbitrary user text through.
-  await expectQueued(session.id, ["--all", "--prompt", "/compact"]);
-  await writeFile(release, "");
-  expect((await result(running)).status).toBe(0);
-  await expectExchange(session, [initialPrompt, "/compact"]);
-}, 15_000);
+test(
+  "compact rejects a replaced early advertisement and ignores another session's commands",
+  async () => {
+    await configureAdapter("withdrawn");
+    const { running, session } = await startHeldDispatch("json");
+    const reply = await runCli(["sessions", "compact", session.id, "--mine"], {
+      dispatcher: owner,
+    });
+    expect(reply.status).toBe(1);
+    expect(reply.out).toBe("");
+    expect(reply.err).toContain("does not advertise /compact");
+    expect((await history(session.id)).messages).toBeUndefined();
+    // Ordinary send still passes arbitrary user text through.
+    await expectQueued(session.id, ["--all", "--prompt", "/compact"]);
+    await writeFile(release, "");
+    expect((await result(running)).status).toBe(0);
+    await expectExchange(session, [initialPrompt, "/compact"]);
+  },
+  scaled(15_000),
+);
 
-test("a withdrawn compact is discarded while the following message still runs", async () => {
-  await configureAdapter("early");
-  const { running, session } = await startHeldDispatch("json");
-  await expectQueued(session.id, ["--all", "--prompt", "withdraw compact"]);
-  const receipt = await runCli(["sessions", "compact", session.id, "--all"]);
-  expect(receipt.status).toBe(0);
-  const { messageId } = JSON.parse(receipt.out);
-  await expectQueued(session.id, ["--all", "--prompt", "hold next turn"]);
-  await writeFile(release, "");
-  await waitForPrompt("hold next turn", running);
-  expect((await history(session.id)).messages[1]).toMatchObject({
-    messageId,
-    status: "discarded",
-    turnNumber: null,
-  });
-  const rejected = await runCli(["sessions", "compact", session.id, "--all"]);
-  expect(rejected.status).toBe(1);
-  expect(rejected.err).toContain("does not advertise /compact");
-  await writeFile(`${release}-next`, "");
-  expect((await result(running)).status).toBe(0);
-  await expectExchange(session, [
-    initialPrompt,
-    "withdraw compact",
-    "hold next turn",
-  ]);
-}, 15_000);
+test(
+  "a withdrawn compact is discarded while the following message still runs",
+  async () => {
+    await configureAdapter("early");
+    const { running, session } = await startHeldDispatch("json");
+    await expectQueued(session.id, ["--all", "--prompt", "withdraw compact"]);
+    const receipt = await runCli(["sessions", "compact", session.id, "--all"]);
+    expect(receipt.status).toBe(0);
+    const { messageId } = JSON.parse(receipt.out);
+    await expectQueued(session.id, ["--all", "--prompt", "hold next turn"]);
+    await writeFile(release, "");
+    await waitForPrompt("hold next turn", running);
+    expect((await history(session.id)).messages[1]).toMatchObject({
+      messageId,
+      status: "discarded",
+      turnNumber: null,
+    });
+    const rejected = await runCli(["sessions", "compact", session.id, "--all"]);
+    expect(rejected.status).toBe(1);
+    expect(rejected.err).toContain("does not advertise /compact");
+    await writeFile(`${release}-next`, "");
+    expect((await result(running)).status).toBe(0);
+    await expectExchange(session, [
+      initialPrompt,
+      "withdraw compact",
+      "hold next turn",
+    ]);
+  },
+  scaled(15_000),
+);
 
 async function expectExchange(session: SessionRecord, instructions: string[]) {
   const events = (await readFile(trace, "utf8"))
@@ -615,131 +631,139 @@ test.each(["text", "json"] as const)(
       fromStdin,
     );
   },
-  25_000,
+  scaled(25_000),
 );
 
-test("sessions send rejects inaccessible and terminal sessions and stops after a failed turn", async () => {
-  const { running, session } = await startHeldDispatch("json");
-  const unknownId = crypto.randomUUID();
-  const rejected = "rejected follow-up ced4";
-  const send = (id: string, dispatcher?: string) =>
-    runCli(["sessions", "send", id, "--prompt", rejected], { dispatcher });
-  const [unidentified, outOfScope, unknown] = await Promise.all([
-    send(session.id),
-    send(session.id, "another"),
-    send(unknownId, owner),
-  ]);
-  expect(unidentified.err).toMatch(/dispatcher/i);
-  expect(outOfScope.err).toMatch(/session|scope/i);
-  expect(unknown.err).toMatch(/session|scope/i);
-  for (const reply of [unidentified, outOfScope, unknown]) {
-    expect(reply.status).not.toBe(0);
-    expect(reply.out).toBe("");
-  }
-  const failed = "fail queued turn";
-  const abandoned = "queued after failure 5ad7";
-  const sendQueued = (prompt: string) =>
-    expectQueued(session.id, ["--prompt", prompt], { dispatcher: owner });
-  const failedId = await sendQueued(failed);
-  const abandonedId = await sendQueued(abandoned);
+test(
+  "sessions send rejects inaccessible and terminal sessions and stops after a failed turn",
+  async () => {
+    const { running, session } = await startHeldDispatch("json");
+    const unknownId = crypto.randomUUID();
+    const rejected = "rejected follow-up ced4";
+    const send = (id: string, dispatcher?: string) =>
+      runCli(["sessions", "send", id, "--prompt", rejected], { dispatcher });
+    const [unidentified, outOfScope, unknown] = await Promise.all([
+      send(session.id),
+      send(session.id, "another"),
+      send(unknownId, owner),
+    ]);
+    expect(unidentified.err).toMatch(/dispatcher/i);
+    expect(outOfScope.err).toMatch(/session|scope/i);
+    expect(unknown.err).toMatch(/session|scope/i);
+    for (const reply of [unidentified, outOfScope, unknown]) {
+      expect(reply.status).not.toBe(0);
+      expect(reply.out).toBe("");
+    }
+    const failed = "fail queued turn";
+    const abandoned = "queued after failure 5ad7";
+    const sendQueued = (prompt: string) =>
+      expectQueued(session.id, ["--prompt", prompt], { dispatcher: owner });
+    const failedId = await sendQueued(failed);
+    const abandonedId = await sendQueued(abandoned);
 
-  await writeFile(release, "");
-  const reply = await result(running);
-  expect(reply.status).toBe(1);
-  expect(JSON.parse(reply.out)).toEqual({
-    promptDelivered: true,
-    dispatchDefaults: expect.any(Object),
-    resultFile: null,
-    resultFileSource: null,
-    target: "codex",
-    sessionId: session.id,
-    acpSessionId: session.acpSessionId,
-    sessionMode: { requested: null, applied: null },
-    selection: { ...unknownSelection, confirmedAt: expect.any(String) },
-    startedAt: expect.any(String),
-    finishedAt: expect.any(String),
-    timing: expect.any(Object),
-    reportedModelSource: "unavailable",
-    status: "failed",
-    exitCode: 1,
-    text: `[${initialPrompt}]\n[${failed}]`,
-    failure: { code: "stop_reason", stopReason: "max_tokens" },
-    error: expect.stringMatching(/max_tokens/i),
-  });
-  await expectExchange(session, [initialPrompt, failed]);
-  const final = await history(session.id);
-  expect(final.messages).toMatchObject([
-    { messageId: failedId, status: "delivered", turnNumber: 2 },
-    { messageId: abandonedId, status: "discarded", turnNumber: null },
-  ]);
-  expect(final.turns).toHaveLength(2);
-  expect(final.turns[1]).toMatchObject({
-    number: 2,
-    messageId: failedId,
-    prompt: failed,
-    status: "failed",
-    stopReason: "max_tokens",
-  });
-  expect(JSON.stringify(final.turns)).not.toContain(abandoned);
-  const terminal = await send(session.id, owner);
-  expect(terminal.status).not.toBe(0);
-  expect(terminal.out).toBe("");
-  expect(terminal.err).toMatch(/session/i);
-  await expectNoPromptOutsideJournal(rejected, failed, abandoned);
-}, 25_000);
-
-test("turns watch correlates identical prompts by their distinct queued receipts", async () => {
-  const { running, session } = await startHeldDispatch("json");
-  const prompt = "identical follow-up";
-  const watch = await startCli([
-    "sessions",
-    "turns",
-    session.id,
-    "--watch",
-    "--all",
-  ]);
-  const ids = await Promise.all(
-    [1, 2].map(() => expectQueued(session.id, ["--all", "--prompt", prompt])),
-  );
-  expect(new Set(ids).size).toBe(2);
-  const queued = await history(session.id);
-  // Concurrent senders need not reach the receiver in launch order.
-  const ordered: string[] = queued.messages.map(
-    (message: { messageId: string }) => message.messageId,
-  );
-  expect([...ordered].sort()).toEqual([...ids].sort());
-  expect(queued.messages).toMatchObject(
-    ordered.map((messageId) => ({
-      messageId,
-      status: "queued",
-      turnNumber: null,
-    })),
-  );
-  expect(queued.turns).toHaveLength(1);
-  expect(JSON.stringify(queued.turns)).not.toContain(prompt);
-  await writeFile(release, "");
-  expect((await result(running)).status).toBe(0);
-  const watched = await result(watch);
-  expect(watched.status).toBe(0);
-  const final = JSON.parse(watched.out.trimEnd().split("\n").at(-1) ?? "");
-  expect(final).toEqual(await history(session.id));
-  expect(final.messages).toMatchObject(
-    ordered.map((messageId, index) => ({
-      messageId,
-      status: "delivered",
-      turnNumber: index + 2,
-    })),
-  );
-  expect(final.turns).toHaveLength(3);
-  for (const [index, messageId] of ordered.entries()) {
-    expect(final.turns[index + 1]).toMatchObject({
-      number: index + 2,
-      prompt,
-      messageId,
-      status: "completed",
+    await writeFile(release, "");
+    const reply = await result(running);
+    expect(reply.status).toBe(1);
+    expect(JSON.parse(reply.out)).toEqual({
+      promptDelivered: true,
+      dispatchDefaults: expect.any(Object),
+      resultFile: null,
+      resultFileSource: null,
+      target: "codex",
+      sessionId: session.id,
+      acpSessionId: session.acpSessionId,
+      sessionMode: { requested: null, applied: null },
+      selection: { ...unknownSelection, confirmedAt: expect.any(String) },
+      startedAt: expect.any(String),
+      finishedAt: expect.any(String),
+      timing: expect.any(Object),
+      reportedModelSource: "unavailable",
+      status: "failed",
+      exitCode: 1,
+      text: `[${initialPrompt}]\n[${failed}]`,
+      failure: { code: "stop_reason", stopReason: "max_tokens" },
+      error: expect.stringMatching(/max_tokens/i),
     });
-  }
-}, 25_000);
+    await expectExchange(session, [initialPrompt, failed]);
+    const final = await history(session.id);
+    expect(final.messages).toMatchObject([
+      { messageId: failedId, status: "delivered", turnNumber: 2 },
+      { messageId: abandonedId, status: "discarded", turnNumber: null },
+    ]);
+    expect(final.turns).toHaveLength(2);
+    expect(final.turns[1]).toMatchObject({
+      number: 2,
+      messageId: failedId,
+      prompt: failed,
+      status: "failed",
+      stopReason: "max_tokens",
+    });
+    expect(JSON.stringify(final.turns)).not.toContain(abandoned);
+    const terminal = await send(session.id, owner);
+    expect(terminal.status).not.toBe(0);
+    expect(terminal.out).toBe("");
+    expect(terminal.err).toMatch(/session/i);
+    await expectNoPromptOutsideJournal(rejected, failed, abandoned);
+  },
+  scaled(25_000),
+);
+
+test(
+  "turns watch correlates identical prompts by their distinct queued receipts",
+  async () => {
+    const { running, session } = await startHeldDispatch("json");
+    const prompt = "identical follow-up";
+    const watch = await startCli([
+      "sessions",
+      "turns",
+      session.id,
+      "--watch",
+      "--all",
+    ]);
+    const ids = await Promise.all(
+      [1, 2].map(() => expectQueued(session.id, ["--all", "--prompt", prompt])),
+    );
+    expect(new Set(ids).size).toBe(2);
+    const queued = await history(session.id);
+    // Concurrent senders need not reach the receiver in launch order.
+    const ordered: string[] = queued.messages.map(
+      (message: { messageId: string }) => message.messageId,
+    );
+    expect([...ordered].sort()).toEqual([...ids].sort());
+    expect(queued.messages).toMatchObject(
+      ordered.map((messageId) => ({
+        messageId,
+        status: "queued",
+        turnNumber: null,
+      })),
+    );
+    expect(queued.turns).toHaveLength(1);
+    expect(JSON.stringify(queued.turns)).not.toContain(prompt);
+    await writeFile(release, "");
+    expect((await result(running)).status).toBe(0);
+    const watched = await result(watch);
+    expect(watched.status).toBe(0);
+    const final = JSON.parse(watched.out.trimEnd().split("\n").at(-1) ?? "");
+    expect(final).toEqual(await history(session.id));
+    expect(final.messages).toMatchObject(
+      ordered.map((messageId, index) => ({
+        messageId,
+        status: "delivered",
+        turnNumber: index + 2,
+      })),
+    );
+    expect(final.turns).toHaveLength(3);
+    for (const [index, messageId] of ordered.entries()) {
+      expect(final.turns[index + 1]).toMatchObject({
+        number: index + 2,
+        prompt,
+        messageId,
+        status: "completed",
+      });
+    }
+  },
+  scaled(25_000),
+);
 
 test.each(["SIGTERM", "SIGKILL"] as const)(
   "%s after a queue receipt discards the message",
@@ -765,80 +789,84 @@ test.each(["SIGTERM", "SIGKILL"] as const)(
     expect(JSON.stringify(final.turns)).not.toContain(prompt);
     await expectExchange(session, [initialPrompt]);
   },
-  15_000,
+  scaled(15_000),
 );
 
-test("dispatch --prompt-file reads the invocation directory and validates input sources", async () => {
-  const file = "initial prompt.txt";
-  const prompt = "  Führung 雨 🌧️\n\n  second line\n";
-  await Promise.all([
-    writeFile(join(invocation, file), prompt),
-    writeFile(join(workspace, file), "wrong directory"),
-    writeFile(join(invocation, "empty.txt"), "  \n"),
-  ]);
-  const success = await runCli(dispatch("json", "--prompt-file", file), {
-    input: "stdin must not replace the file",
-  });
-  expect({ status: success.status, err: success.err }).toEqual({
-    status: 0,
-    err: "",
-  });
-  expect(JSON.parse(success.out)).toEqual({
-    promptDelivered: true,
-    dispatchDefaults: expect.any(Object),
-    resultFile: null,
-    resultFileSource: null,
-    target: "codex",
-    sessionId: expect.any(String),
-    acpSessionId: expect.any(String),
-    sessionMode: { requested: null, applied: null },
-    selection: { ...unknownSelection, confirmedAt: expect.any(String) },
-    startedAt: expect.any(String),
-    finishedAt: expect.any(String),
-    timing: expect.any(Object),
-    status: "completed",
-    exitCode: 0,
-    reportedModelSource: "unavailable",
-    text: `[${prompt}]`,
-    error: null,
-  });
-
-  const [missing, empty, conflicting] = await Promise.all([
-    runCli(dispatch("json", "--prompt-file", "missing.txt")),
-    runCli(dispatch("json", "--prompt-file", "empty.txt"), {
-      input: "stdin must not replace an empty explicit file",
-    }),
-    runCli(dispatch("json", "--prompt-file", file, "--prompt", "conflict")),
-  ]);
-  for (const [reply, message] of [
-    [missing, /missing\.txt|ENOENT|read/i],
-    [empty, /instruction|prompt|empty/i],
-  ] as const) {
-    expect(reply.status).toBe(1);
-    expect(JSON.parse(reply.out)).toEqual({
-      promptDelivered: false,
+test(
+  "dispatch --prompt-file reads the invocation directory and validates input sources",
+  async () => {
+    const file = "initial prompt.txt";
+    const prompt = "  Führung 雨 🌧️\n\n  second line\n";
+    await Promise.all([
+      writeFile(join(invocation, file), prompt),
+      writeFile(join(workspace, file), "wrong directory"),
+      writeFile(join(invocation, "empty.txt"), "  \n"),
+    ]);
+    const success = await runCli(dispatch("json", "--prompt-file", file), {
+      input: "stdin must not replace the file",
+    });
+    expect({ status: success.status, err: success.err }).toEqual({
+      status: 0,
+      err: "",
+    });
+    expect(JSON.parse(success.out)).toEqual({
+      promptDelivered: true,
       dispatchDefaults: expect.any(Object),
       resultFile: null,
       resultFileSource: null,
       target: "codex",
-      sessionId: null,
-      acpSessionId: null,
-      selection: unknownSelection,
+      sessionId: expect.any(String),
+      acpSessionId: expect.any(String),
+      sessionMode: { requested: null, applied: null },
+      selection: { ...unknownSelection, confirmedAt: expect.any(String) },
+      startedAt: expect.any(String),
+      finishedAt: expect.any(String),
+      timing: expect.any(Object),
+      status: "completed",
+      exitCode: 0,
       reportedModelSource: "unavailable",
-      status: "failed",
-      exitCode: 1,
-      text: "",
-      ...(reply === empty ? { failure: { code: "prompt_empty" } } : {}),
-      error: expect.stringMatching(message),
+      text: `[${prompt}]`,
+      error: null,
     });
-  }
-  expect(conflicting.status).toBe(1);
-  expect(conflicting.out).toBe("");
-  expect(conflicting.err).toContain("--prompt-file");
-  const recorded = await sessions();
-  expect(recorded).toHaveLength(1);
-  await expectExchange(recorded[0], [prompt]);
-}, 15_000);
+
+    const [missing, empty, conflicting] = await Promise.all([
+      runCli(dispatch("json", "--prompt-file", "missing.txt")),
+      runCli(dispatch("json", "--prompt-file", "empty.txt"), {
+        input: "stdin must not replace an empty explicit file",
+      }),
+      runCli(dispatch("json", "--prompt-file", file, "--prompt", "conflict")),
+    ]);
+    for (const [reply, message] of [
+      [missing, /missing\.txt|ENOENT|read/i],
+      [empty, /instruction|prompt|empty/i],
+    ] as const) {
+      expect(reply.status).toBe(1);
+      expect(JSON.parse(reply.out)).toEqual({
+        promptDelivered: false,
+        dispatchDefaults: expect.any(Object),
+        resultFile: null,
+        resultFileSource: null,
+        target: "codex",
+        sessionId: null,
+        acpSessionId: null,
+        selection: unknownSelection,
+        reportedModelSource: "unavailable",
+        status: "failed",
+        exitCode: 1,
+        text: "",
+        ...(reply === empty ? { failure: { code: "prompt_empty" } } : {}),
+        error: expect.stringMatching(message),
+      });
+    }
+    expect(conflicting.status).toBe(1);
+    expect(conflicting.out).toBe("");
+    expect(conflicting.err).toContain("--prompt-file");
+    const recorded = await sessions();
+    expect(recorded).toHaveLength(1);
+    await expectExchange(recorded[0], [prompt]);
+  },
+  scaled(15_000),
+);
 
 test.each([false, true])(
   "dispatch queues exactly once on a running alias (detach=%s)",
@@ -895,43 +923,50 @@ test.each([false, true])(
     expect(await readFile(trace, "utf8")).not.toContain("do not queue");
     expect(await sessions()).toHaveLength(1);
   },
-  20_000,
+  scaled(20_000),
 );
 
-test("send and stop control the running alias in the caller's scope", async () => {
-  const running = await startCli(
-    dispatch("json", "--prompt", initialPrompt, "--alias", "review"),
-    { dispatcher: owner, timeout: 45_000 },
-  );
-  await waitForPrompt(initialPrompt, running, 15_000);
-  const [session] = await sessions();
-  const send = [
-    "sessions",
-    "send",
-    "--alias",
-    "review",
-    "--prompt",
-    "follow-up",
-  ];
-  const [foreign, queued] = await Promise.all([
-    runCli(send, { dispatcher: owner, callerSessionId: "other-conversation" }),
-    runCli(send),
-  ]);
-  expect(foreign.status).toBe(1);
-  expect(foreign.err).toContain("selected scope");
-  expect(queued).toMatchObject({ status: 0, err: "" });
-  expect(JSON.parse(queued.out)).toMatchObject({
-    sessionId: session.id,
-    status: "queued",
-  });
-  const stopped = await runCli(["sessions", "stop", "--alias", "review"]);
-  expect(stopped).toMatchObject({ status: 0, err: "" });
-  expect(JSON.parse(stopped.out)).toEqual({
-    sessionId: session.id,
-    status: "stopping",
-  });
-  expect((await result(running)).status).toBe(130);
-}, 20_000);
+test(
+  "send and stop control the running alias in the caller's scope",
+  async () => {
+    const running = await startCli(
+      dispatch("json", "--prompt", initialPrompt, "--alias", "review"),
+      { dispatcher: owner, timeout: 45_000 },
+    );
+    await waitForPrompt(initialPrompt, running, 15_000);
+    const [session] = await sessions();
+    const send = [
+      "sessions",
+      "send",
+      "--alias",
+      "review",
+      "--prompt",
+      "follow-up",
+    ];
+    const [foreign, queued] = await Promise.all([
+      runCli(send, {
+        dispatcher: owner,
+        callerSessionId: "other-conversation",
+      }),
+      runCli(send),
+    ]);
+    expect(foreign.status).toBe(1);
+    expect(foreign.err).toContain("selected scope");
+    expect(queued).toMatchObject({ status: 0, err: "" });
+    expect(JSON.parse(queued.out)).toMatchObject({
+      sessionId: session.id,
+      status: "queued",
+    });
+    const stopped = await runCli(["sessions", "stop", "--alias", "review"]);
+    expect(stopped).toMatchObject({ status: 0, err: "" });
+    expect(JSON.parse(stopped.out)).toEqual({
+      sessionId: session.id,
+      status: "stopping",
+    });
+    expect((await result(running)).status).toBe(130);
+  },
+  scaled(20_000),
+);
 
 test.each(["json", "text"] as const)(
   "sessions stop interrupts the foreground process and preserves its %s output",
@@ -991,58 +1026,66 @@ test.each(["json", "text"] as const)(
       })),
     );
   },
-  15_000,
+  scaled(15_000),
 );
 
-test("a fenced dispatch aborts its active adapter and preserves the orphan record", async () => {
-  await configureAdapter("partial");
-  const { running, session } = await startHeldDispatch("json");
-  const queued = await runCli(
-    ["sessions", "send", session.id, "--prompt", "hold next turn"],
-    { dispatcher: owner },
-  );
-  expect(queued.status).toBe(0);
-  const path = join(state, "sessions", `${session.id}.json`);
-  const record = JSON.parse(await readFile(path, "utf8"));
-  record.owner.pidNamespace = "foreign";
-  await writeFile(path, JSON.stringify(record));
-  await utimes(join(state, "leases", session.id), new Date(0), new Date(0));
-  const stopped = await runCli(["sessions", "stop", session.id, "--all"]);
-  expect(JSON.parse(stopped.out)).toEqual({
-    sessionId: session.id,
-    status: "interrupted",
-  });
-  const orphan = await readFile(path, "utf8");
-  // Starting the queued turn writes timing; its prompt would wait indefinitely.
-  await writeFile(release, "");
-  const ended = await result(running);
-  expect(ended.status).toBe(130);
-  expect(JSON.parse(ended.out)).toMatchObject({
-    failure: { code: "owner_lost" },
-  });
-  expect(await readFile(path, "utf8")).toBe(orphan);
-}, 20_000);
+test(
+  "a fenced dispatch aborts its active adapter and preserves the orphan record",
+  async () => {
+    await configureAdapter("partial");
+    const { running, session } = await startHeldDispatch("json");
+    const queued = await runCli(
+      ["sessions", "send", session.id, "--prompt", "hold next turn"],
+      { dispatcher: owner },
+    );
+    expect(queued.status).toBe(0);
+    const path = join(state, "sessions", `${session.id}.json`);
+    const record = JSON.parse(await readFile(path, "utf8"));
+    record.owner.pidNamespace = "foreign";
+    await writeFile(path, JSON.stringify(record));
+    await utimes(join(state, "leases", session.id), new Date(0), new Date(0));
+    const stopped = await runCli(["sessions", "stop", session.id, "--all"]);
+    expect(JSON.parse(stopped.out)).toEqual({
+      sessionId: session.id,
+      status: "interrupted",
+    });
+    const orphan = await readFile(path, "utf8");
+    // Starting the queued turn writes timing; its prompt would wait indefinitely.
+    await writeFile(release, "");
+    const ended = await result(running);
+    expect(ended.status).toBe(130);
+    expect(JSON.parse(ended.out)).toMatchObject({
+      failure: { code: "owner_lost" },
+    });
+    expect(await readFile(path, "utf8")).toBe(orphan);
+  },
+  scaled(20_000),
+);
 
-test("stop rejects a runner without the capability and preserves its completed result", async () => {
-  const { running, session } = await startHeldDispatch("json");
-  const path = join(state, "channels", `${session.id}.json`);
-  const descriptor = JSON.parse(await readFile(path, "utf8"));
-  delete descriptor.stopRequests;
-  await writeFile(path, JSON.stringify(descriptor));
-  const stop = ["sessions", "stop", session.id, "--all"];
-  const unsupported = await runCli(stop);
-  expect(unsupported.status).toBe(1);
-  expect(unsupported.out).toBe("");
-  expect(unsupported.err).toContain("does not support stop");
-  await writeFile(release, "");
-  expect((await result(running)).status).toBe(0);
-  const completed = await runCli(stop);
-  expect(completed.status).toBe(1);
-  expect(completed.out).toBe("");
-  expect(completed.err).toContain("is completed");
-  await expectExchange(session, [initialPrompt]);
-  expect((await sessions())[0]).toMatchObject({
-    status: "completed",
-    exitCode: 0,
-  });
-}, 15_000);
+test(
+  "stop rejects a runner without the capability and preserves its completed result",
+  async () => {
+    const { running, session } = await startHeldDispatch("json");
+    const path = join(state, "channels", `${session.id}.json`);
+    const descriptor = JSON.parse(await readFile(path, "utf8"));
+    delete descriptor.stopRequests;
+    await writeFile(path, JSON.stringify(descriptor));
+    const stop = ["sessions", "stop", session.id, "--all"];
+    const unsupported = await runCli(stop);
+    expect(unsupported.status).toBe(1);
+    expect(unsupported.out).toBe("");
+    expect(unsupported.err).toContain("does not support stop");
+    await writeFile(release, "");
+    expect((await result(running)).status).toBe(0);
+    const completed = await runCli(stop);
+    expect(completed.status).toBe(1);
+    expect(completed.out).toBe("");
+    expect(completed.err).toContain("is completed");
+    await expectExchange(session, [initialPrompt]);
+    expect((await sessions())[0]).toMatchObject({
+      status: "completed",
+      exitCode: 0,
+    });
+  },
+  scaled(15_000),
+);

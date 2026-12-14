@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 
@@ -42,7 +42,7 @@ function run(args: string[], cwd: string, env: NodeJS.ProcessEnv) {
       env,
       stdout: out,
       stderr: err,
-      timeout: 10_000,
+      timeout: scaled(10_000),
     });
     const output = readFileSync(stdout, "utf8");
     if (result.exitCode !== 0) {

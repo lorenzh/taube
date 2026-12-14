@@ -26,6 +26,7 @@ import {
   stopSession,
 } from "../src/session-channel.ts";
 import { openTurnJournal } from "../src/turn-journal.ts";
+import { scaled } from "./fixtures/timeouts.ts";
 
 let home: string;
 let previous: string | undefined;
@@ -83,25 +84,29 @@ test("private channel acknowledges exact text, enforces byte limits, and reports
   );
 });
 
-test("closing during acceptance flushes the receipt and disconnects idle clients", async () => {
-  let stopping: Promise<void> | undefined;
-  const channel = await openSessionChannel(id, () => {
-    stopping = channel.close();
-    return true;
-  });
-  const { port } = JSON.parse(await readFile(endpoint(), "utf8"));
-  const idle = connect(port, "127.0.0.1");
-  try {
-    await once(idle, "connect");
-    const ended = once(idle, "close");
-    await sendSessionMessage(id, "last message");
-    await stopping;
-    await ended;
-  } finally {
-    idle.destroy();
-    await channel.close();
-  }
-}, 3_000);
+test(
+  "closing during acceptance flushes the receipt and disconnects idle clients",
+  async () => {
+    let stopping: Promise<void> | undefined;
+    const channel = await openSessionChannel(id, () => {
+      stopping = channel.close();
+      return true;
+    });
+    const { port } = JSON.parse(await readFile(endpoint(), "utf8"));
+    const idle = connect(port, "127.0.0.1");
+    try {
+      await once(idle, "connect");
+      const ended = once(idle, "close");
+      await sendSessionMessage(id, "last message");
+      await stopping;
+      await ended;
+    } finally {
+      idle.destroy();
+      await channel.close();
+    }
+  },
+  scaled(3_000),
+);
 
 test("the legacy endpoint format yields a queue receipt without claiming a tracked ID", async () => {
   const received: string[] = [];
@@ -188,39 +193,43 @@ test("a stale port receives no plaintext and cannot forge a queue receipt", asyn
   }
 });
 
-test("oversized frames are rejected and a slow sender has a fixed deadline", async () => {
-  const received: string[] = [];
-  const channel = await openSessionChannel(id, (request) => {
-    if (request.type !== "message") throw new Error("Expected text");
-    received.push(request.text);
-    return true;
-  });
-  const { port } = JSON.parse(await readFile(endpoint(), "utf8"));
-  const oversized = connect(port, "127.0.0.1");
-  const slow = connect(port, "127.0.0.1");
-  let trickle: ReturnType<typeof setInterval> | undefined;
-  try {
-    await Promise.all([once(oversized, "connect"), once(slow, "connect")]);
-    const bothClosed = Promise.all([
-      once(oversized, "close"),
-      once(slow, "close"),
-    ]);
-    oversized.write(Buffer.alloc(4, 0xff));
-    const header = Buffer.alloc(4);
-    header.writeUInt32BE(4096);
-    slow.write(header);
-    trickle = setInterval(() => slow.write(Buffer.alloc(1)), 750);
-    await bothClosed;
-    expect(received).toEqual([]);
-    await sendSessionMessage(id, "new client");
-    expect(received).toEqual(["new client"]);
-  } finally {
-    clearInterval(trickle);
-    oversized.destroy();
-    slow.destroy();
-    await channel.close();
-  }
-}, 12_000);
+test(
+  "oversized frames are rejected and a slow sender has a fixed deadline",
+  async () => {
+    const received: string[] = [];
+    const channel = await openSessionChannel(id, (request) => {
+      if (request.type !== "message") throw new Error("Expected text");
+      received.push(request.text);
+      return true;
+    });
+    const { port } = JSON.parse(await readFile(endpoint(), "utf8"));
+    const oversized = connect(port, "127.0.0.1");
+    const slow = connect(port, "127.0.0.1");
+    let trickle: ReturnType<typeof setInterval> | undefined;
+    try {
+      await Promise.all([once(oversized, "connect"), once(slow, "connect")]);
+      const bothClosed = Promise.all([
+        once(oversized, "close"),
+        once(slow, "close"),
+      ]);
+      oversized.write(Buffer.alloc(4, 0xff));
+      const header = Buffer.alloc(4);
+      header.writeUInt32BE(4096);
+      slow.write(header);
+      trickle = setInterval(() => slow.write(Buffer.alloc(1)), 750);
+      await bothClosed;
+      expect(received).toEqual([]);
+      await sendSessionMessage(id, "new client");
+      expect(received).toEqual(["new client"]);
+    } finally {
+      clearInterval(trickle);
+      oversized.destroy();
+      slow.destroy();
+      await channel.close();
+    }
+  },
+  scaled(12_000),
+);
 
 test("a closed endpoint port reports the channel unreachable", async () => {
   const channel = await openSessionChannel(id, () => true);
@@ -239,48 +248,55 @@ test("a closed endpoint port reports the channel unreachable", async () => {
 
 const actor = { dispatcher: "lead" };
 
-test("an interrupt waits for the runner's typed receipt past the send deadline", async () => {
-  const received: unknown[] = [];
-  const channel = await openSessionChannel(id, async (request, messageId) => {
-    received.push(request);
-    await new Promise((resolve) => setTimeout(resolve, 5_500));
-    return {
-      status: "delivered",
-      turn: 2,
-      interrupted: { turn: 1, at: messageId },
-      discarded: [],
-    };
-  });
-  try {
-    expect(JSON.parse(await readFile(endpoint(), "utf8"))).toMatchObject({
-      interruptRequests: true,
+test(
+  "an interrupt waits for the runner's typed receipt past the send deadline",
+  async () => {
+    const received: unknown[] = [];
+    const channel = await openSessionChannel(id, async (request, messageId) => {
+      received.push(request);
+      await new Promise((resolve) => setTimeout(resolve, scaled(5_500)));
+      return {
+        status: "delivered",
+        turn: 2,
+        interrupted: { turn: 1, at: messageId },
+        discarded: [],
+      };
     });
-    const text = "next\u0000 step é";
-    const result = await interruptSession(id, {
-      text,
-      discardQueued: true,
-      timeoutMs: 1_000,
-      actor: { dispatcher: null, caller: { host: "h", conversationId: "c" } },
-    });
-    expect(result.reply).toEqual({
-      status: "delivered",
-      turn: 2,
-      interrupted: { turn: 1, at: result.messageId },
-      discarded: [],
-    });
-    expect(received).toEqual([
-      {
-        type: "interrupt",
+    try {
+      expect(JSON.parse(await readFile(endpoint(), "utf8"))).toMatchObject({
+        interruptRequests: true,
+      });
+      const text = "next\u0000 step é";
+      const result = await interruptSession(id, {
         text,
         discardQueued: true,
         timeoutMs: 1_000,
         actor: { dispatcher: null, caller: { host: "h", conversationId: "c" } },
-      },
-    ]);
-  } finally {
-    await channel.close();
-  }
-}, 15_000);
+      });
+      expect(result.reply).toEqual({
+        status: "delivered",
+        turn: 2,
+        interrupted: { turn: 1, at: result.messageId },
+        discarded: [],
+      });
+      expect(received).toEqual([
+        {
+          type: "interrupt",
+          text,
+          discardQueued: true,
+          timeoutMs: 1_000,
+          actor: {
+            dispatcher: null,
+            caller: { host: "h", conversationId: "c" },
+          },
+        },
+      ]);
+    } finally {
+      await channel.close();
+    }
+  },
+  scaled(15_000),
+);
 
 test("an interrupt to a runner without the endpoint flag is unsupported and sends nothing", async () => {
   let connections = 0;

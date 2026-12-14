@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { watchSessions } from "../src/session-watch.ts";
 import { startSession } from "../src/sessions.ts";
-import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 
@@ -148,47 +148,51 @@ test("once returns a known terminal outcome, rejects impossible matches and resp
   ).rejects.toThrow("not found in the selected scope");
 });
 
-test("a watcher detects a killed owner without a filesystem notification", async () => {
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      "-e",
-      `
+test(
+  "a watcher detects a killed owner without a filesystem notification",
+  async () => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `
     import { startSession } from "./src/sessions.ts";
     await startSession("grok", ".", "child");
     console.log("ready");
     setInterval(() => {}, 60_000);
   `,
-    ],
-    {
-      cwd: join(import.meta.dir, ".."),
-      env: { ...process.env, LOSOFT_TAUBE_HOME: home },
-      stdout: "pipe",
-    },
-  );
-  try {
-    const reader = child.stdout.getReader();
-    expect(new TextDecoder().decode((await reader.read()).value).trim()).toBe(
-      "ready",
+      ],
+      {
+        cwd: join(import.meta.dir, ".."),
+        env: { ...process.env, LOSOFT_TAUBE_HOME: home },
+        stdout: "pipe",
+      },
     );
-    reader.releaseLock();
-    const events = watchSessions({ dispatcher: null, signal: abort.signal });
-    expect((await events.next()).value).toMatchObject({
-      type: "snapshot",
-      sessions: [{ dispatcher: "child", status: "running" }],
-    });
-    child.kill("SIGKILL");
-    await child.exited;
-    expect((await events.next()).value).toMatchObject({
-      type: "status",
-      session: { dispatcher: "child", status: "interrupted" },
-    });
-    await events.return();
-  } finally {
-    child.kill();
-    await child.exited;
-  }
-}, 15_000);
+    try {
+      const reader = child.stdout.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value).trim()).toBe(
+        "ready",
+      );
+      reader.releaseLock();
+      const events = watchSessions({ dispatcher: null, signal: abort.signal });
+      expect((await events.next()).value).toMatchObject({
+        type: "snapshot",
+        sessions: [{ dispatcher: "child", status: "running" }],
+      });
+      child.kill("SIGKILL");
+      await child.exited;
+      expect((await events.next()).value).toMatchObject({
+        type: "status",
+        session: { dispatcher: "child", status: "interrupted" },
+      });
+      await events.return();
+    } finally {
+      child.kill();
+      await child.exited;
+    }
+  },
+  scaled(15_000),
+);
 
 test("replaces a monitor snapshot when a terminal record disappears", async () => {
   const flight = await startSession("codex", home, "mine");

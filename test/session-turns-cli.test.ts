@@ -14,7 +14,11 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { sessionRecordPath, startSession } from "../src/sessions.ts";
 import { noCaller } from "./fixtures/caller-env.ts";
-import { cliTestTimeoutMs, useCliTestTimeout } from "./fixtures/timeouts.ts";
+import {
+  cliTestTimeoutMs,
+  scaled,
+  useCliTestTimeout,
+} from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 
@@ -100,76 +104,80 @@ const end = (number: number) => ({
 const directory = () => join(home, "turns");
 const journal = (id: string) => join(directory(), `${id}.ndjson`);
 
-test("scoped snapshots preserve full text, UTF-8, turn order and terminal outcomes", async () => {
-  const session = await startSession("grok", ".", "owner");
-  await mkdir(directory(), { recursive: true });
-  const prompt = "  🚲\n".repeat(220_000);
-  const response = '  "\r\n🌱'.repeat(190_000);
-  await writeFile(
-    journal(session.id),
-    ndjson(
-      start(1, prompt),
-      text(1, response),
-      text(1, "end "),
-      end(1),
-      start(2, "next\n"),
-      text(2, "partial"),
-    ),
-  );
-  await session.finish("failed", 1);
+test(
+  "scoped snapshots preserve full text, UTF-8, turn order and terminal outcomes",
+  async () => {
+    const session = await startSession("grok", ".", "owner");
+    await mkdir(directory(), { recursive: true });
+    const prompt = "  🚲\n".repeat(220_000);
+    const response = '  "\r\n🌱'.repeat(190_000);
+    await writeFile(
+      journal(session.id),
+      ndjson(
+        start(1, prompt),
+        text(1, response),
+        text(1, "end "),
+        end(1),
+        start(2, "next\n"),
+        text(2, "partial"),
+      ),
+    );
+    await session.finish("failed", 1);
 
-  const args = ["turns", session.id];
-  const snapshot = await once([...args, "--mine"]);
-  expect(snapshot.status).toEqual(ok);
-  expect(JSON.parse(snapshot.out)).toEqual({
-    sessionId: session.id,
-    available: true,
-    turns: [
-      {
-        number: 1,
-        firstOutputAt: null,
-        omittedEvents: 0,
-        promptDelivered: null,
-        prompt,
-        response: `${response}end `,
-        startedAt: start(1, "").startedAt,
-        finishedAt: end(1).finishedAt,
-        status: "completed",
-        stopReason: "end_turn",
-      },
-      {
-        number: 2,
-        firstOutputAt: null,
-        omittedEvents: 0,
-        promptDelivered: null,
-        prompt: "next\n",
-        response: "partial",
-        startedAt: start(2, "").startedAt,
-        finishedAt: expect.any(String),
-        status: "failed",
-        stopReason: null,
-      },
-    ],
-  });
-  const wrong = await once(args, "other");
-  expect(wrong.out).toBe("");
-  expect(wrong.status).toEqual({
-    code: 1,
-    err: expect.stringContaining("selected scope"),
-  });
-  for (const args of [
-    ["list", "--all"],
-    ["watch", "--all", "--once", "--id", session.id],
-    ["wait", "--all", session.id],
-  ]) {
-    const result = await once(args);
-    expect(result.status).toEqual(ok);
-    expect(result.out).not.toContain('"prompt"');
-    expect(result.out).not.toContain("🚲");
-    expect(result.out).not.toContain("response");
-    expect(result.out).not.toContain("🌱");
-  }
-}, 15_000);
+    const args = ["turns", session.id];
+    const snapshot = await once([...args, "--mine"]);
+    expect(snapshot.status).toEqual(ok);
+    expect(JSON.parse(snapshot.out)).toEqual({
+      sessionId: session.id,
+      available: true,
+      turns: [
+        {
+          number: 1,
+          firstOutputAt: null,
+          omittedEvents: 0,
+          promptDelivered: null,
+          prompt,
+          response: `${response}end `,
+          startedAt: start(1, "").startedAt,
+          finishedAt: end(1).finishedAt,
+          status: "completed",
+          stopReason: "end_turn",
+        },
+        {
+          number: 2,
+          firstOutputAt: null,
+          omittedEvents: 0,
+          promptDelivered: null,
+          prompt: "next\n",
+          response: "partial",
+          startedAt: start(2, "").startedAt,
+          finishedAt: expect.any(String),
+          status: "failed",
+          stopReason: null,
+        },
+      ],
+    });
+    const wrong = await once(args, "other");
+    expect(wrong.out).toBe("");
+    expect(wrong.status).toEqual({
+      code: 1,
+      err: expect.stringContaining("selected scope"),
+    });
+    for (const args of [
+      ["list", "--all"],
+      ["watch", "--all", "--once", "--id", session.id],
+      ["wait", "--all", session.id],
+    ]) {
+      const result = await once(args);
+      expect(result.status).toEqual(ok);
+      expect(result.out).not.toContain('"prompt"');
+      expect(result.out).not.toContain("🚲");
+      expect(result.out).not.toContain("response");
+      expect(result.out).not.toContain("🌱");
+    }
+  },
+  scaled(15_000),
+);
 
 test("request IDs select terminal transcripts within the chosen dispatcher", async () => {
   const requestId = "named/job";
@@ -225,92 +233,99 @@ const callerFilter = [
 ];
 const savedCaller = { host: "claude", conversationId: "-alpha" };
 
-test("caller-scoped list and turns agree across dispatchers and legacy records", async () => {
-  const canonical = "claude:-alpha";
-  const records = [
-    { dispatcher: "shared", caller: { ...savedCaller, source: "detected" } },
-    { dispatcher: null, caller: { ...savedCaller, source: "provided" } },
-    { dispatcher: canonical },
-    {
-      dispatcher: "shared",
-      caller: { ...savedCaller, conversationId: "beta", source: "detected" },
-    },
-    {
-      dispatcher: canonical,
-      caller: { ...savedCaller, host: "codex", source: "provided" },
-    },
-    { dispatcher: canonical, caller: { ...savedCaller, source: "unknown" } },
-    { dispatcher: canonical, caller: savedCaller },
-    { dispatcher: canonical, caller: null },
-    { dispatcher: `${canonical}-other` },
-  ].map((record, index) => ({
-    id: randomUUID(),
-    requestId: index < 2 ? "reused" : `job-${index}`,
-    target: "grok",
-    cwd: ".",
-    status: "completed",
-    startedAt: "2026-03-01T10:00:00Z",
-    finishedAt: "2026-03-01T10:05:00Z",
-    exitCode: 0,
-    ...record,
-  }));
-  await mkdir(join(home, "sessions"));
-  await mkdir(directory());
-  for (const session of records) {
-    await writeFile(sessionRecordPath(session), JSON.stringify({ session }));
-    await writeFile(journal(session.id), ndjson(start(1, session.id), end(1)));
-  }
-  const allowed = records.slice(0, 3);
-  const listed = await once(["list", ...callerFilter], "unrelated");
-  expect(listed.status).toEqual(ok);
-  expect(
-    JSON.parse(listed.out)
-      .sessions.map((row: { id: string }) => row.id)
-      .sort(),
-  ).toEqual(allowed.map(({ id }) => id).sort());
+test(
+  "caller-scoped list and turns agree across dispatchers and legacy records",
+  async () => {
+    const canonical = "claude:-alpha";
+    const records = [
+      { dispatcher: "shared", caller: { ...savedCaller, source: "detected" } },
+      { dispatcher: null, caller: { ...savedCaller, source: "provided" } },
+      { dispatcher: canonical },
+      {
+        dispatcher: "shared",
+        caller: { ...savedCaller, conversationId: "beta", source: "detected" },
+      },
+      {
+        dispatcher: canonical,
+        caller: { ...savedCaller, host: "codex", source: "provided" },
+      },
+      { dispatcher: canonical, caller: { ...savedCaller, source: "unknown" } },
+      { dispatcher: canonical, caller: savedCaller },
+      { dispatcher: canonical, caller: null },
+      { dispatcher: `${canonical}-other` },
+    ].map((record, index) => ({
+      id: randomUUID(),
+      requestId: index < 2 ? "reused" : `job-${index}`,
+      target: "grok",
+      cwd: ".",
+      status: "completed",
+      startedAt: "2026-03-01T10:00:00Z",
+      finishedAt: "2026-03-01T10:05:00Z",
+      exitCode: 0,
+      ...record,
+    }));
+    await mkdir(join(home, "sessions"));
+    await mkdir(directory());
+    for (const session of records) {
+      await writeFile(sessionRecordPath(session), JSON.stringify({ session }));
+      await writeFile(
+        journal(session.id),
+        ndjson(start(1, session.id), end(1)),
+      );
+    }
+    const allowed = records.slice(0, 3);
+    const listed = await once(["list", ...callerFilter], "unrelated");
+    expect(listed.status).toEqual(ok);
+    expect(
+      JSON.parse(listed.out)
+        .sessions.map((row: { id: string }) => row.id)
+        .sort(),
+    ).toEqual(allowed.map(({ id }) => id).sort());
 
-  for (const { id } of allowed) {
-    const result = await once(["turns", id, ...callerFilter], "unrelated");
-    expect(result.status).toEqual(ok);
-    expect(JSON.parse(result.out)).toMatchObject({
-      sessionId: id,
-      turns: [{ prompt: id }],
-    });
-  }
-  for (const { id, requestId } of records.slice(3)) {
-    const notFound = {
-      out: "",
-      status: { code: 1, err: expect.stringContaining("selected scope") },
-    };
-    const positional = await once(["turns", id, ...callerFilter, "--watch"]);
-    expect(positional).toEqual(notFound);
-    const named = await once([
+    for (const { id } of allowed) {
+      const result = await once(["turns", id, ...callerFilter], "unrelated");
+      expect(result.status).toEqual(ok);
+      expect(JSON.parse(result.out)).toMatchObject({
+        sessionId: id,
+        turns: [{ prompt: id }],
+      });
+    }
+    for (const { id, requestId } of records.slice(3)) {
+      const notFound = {
+        out: "",
+        status: { code: 1, err: expect.stringContaining("selected scope") },
+      };
+      const positional = await once(["turns", id, ...callerFilter, "--watch"]);
+      expect(positional).toEqual(notFound);
+      const named = await once([
+        "turns",
+        "--request-id",
+        requestId,
+        ...callerFilter,
+      ]);
+      expect(named).toEqual(notFound);
+    }
+    const legacy = await once([
       "turns",
       "--request-id",
-      requestId,
+      "job-2",
       ...callerFilter,
     ]);
-    expect(named).toEqual(notFound);
-  }
-  const legacy = await once([
-    "turns",
-    "--request-id",
-    "job-2",
-    ...callerFilter,
-  ]);
-  expect(legacy.status).toEqual(ok);
-  expect(JSON.parse(legacy.out).sessionId).toBe(allowed[2].id);
-  const ambiguous = await once([
-    "turns",
-    "--request-id",
-    "reused",
-    ...callerFilter,
-  ]);
-  expect(ambiguous).toEqual({
-    out: "",
-    status: { code: 1, err: expect.stringContaining("is ambiguous") },
-  });
-}, 15_000);
+    expect(legacy.status).toEqual(ok);
+    expect(JSON.parse(legacy.out).sessionId).toBe(allowed[2].id);
+    const ambiguous = await once([
+      "turns",
+      "--request-id",
+      "reused",
+      ...callerFilter,
+    ]);
+    expect(ambiguous).toEqual({
+      out: "",
+      status: { code: 1, err: expect.stringContaining("is ambiguous") },
+    });
+  },
+  scaled(15_000),
+);
 
 test("caller-scoped turn watch stops if refreshed metadata no longer matches", async () => {
   const session = await startSession("grok", ".", "shared", undefined, {
@@ -413,81 +428,89 @@ test("completed legacy and empty journals give a single final snapshot and EOF",
   expect(JSON.parse(empty.out)).toEqual({ ...expected, available: true });
 });
 
-test("watch follows a late journal across partial UTF-8 records and drains a named session on finish", async () => {
-  const session = await startSession("grok", ".", "owner", undefined, {
-    requestId: "named/job",
-  });
-  await rm(directory(), { recursive: true, force: true });
-  const { lines, done, next } = run([
-    "turns",
-    "--request-id",
-    "named/job",
-    "--all",
-    "--watch",
-  ]);
-  expect(await next()).toEqual({
-    sessionId: session.id,
-    available: false,
-    turns: [],
-  });
+test(
+  "watch follows a late journal across partial UTF-8 records and drains a named session on finish",
+  async () => {
+    const session = await startSession("grok", ".", "owner", undefined, {
+      requestId: "named/job",
+    });
+    await rm(directory(), { recursive: true, force: true });
+    const { lines, done, next } = run([
+      "turns",
+      "--request-id",
+      "named/job",
+      "--all",
+      "--watch",
+    ]);
+    expect(await next()).toEqual({
+      sessionId: session.id,
+      available: false,
+      turns: [],
+    });
 
-  // Any accidental rescan of the entire store will now fail.
-  await writeFile(join(home, "sessions", "unrelated.json"), "{");
-  await mkdir(directory());
-  const path = journal(session.id);
-  const at = new Date().toISOString();
-  const bytes = Buffer.from(ndjson({ ...text(1, "🌱\n"), at }));
-  const split = bytes.indexOf(Buffer.from("🌱")) + 1;
-  await writeFile(
-    path,
-    Buffer.concat([
-      Buffer.from(ndjson(start(1, "live"))),
-      bytes.subarray(0, split),
-    ]),
-  );
-  expect((await next()).turns).toEqual([
-    expect.objectContaining({
-      prompt: "live",
-      response: "",
-      status: "running",
-    }),
-  ]);
-  await appendFile(path, bytes.subarray(split));
-  expect((await next()).turns[0]).toMatchObject({
-    response: "🌱\n",
-    firstOutputAt: at,
-    events: [{ type: "text", text: "🌱\n", at }],
-  });
+    // Any accidental rescan of the entire store will now fail.
+    await writeFile(join(home, "sessions", "unrelated.json"), "{");
+    await mkdir(directory());
+    const path = journal(session.id);
+    const at = new Date().toISOString();
+    const bytes = Buffer.from(ndjson({ ...text(1, "🌱\n"), at }));
+    const split = bytes.indexOf(Buffer.from("🌱")) + 1;
+    await writeFile(
+      path,
+      Buffer.concat([
+        Buffer.from(ndjson(start(1, "live"))),
+        bytes.subarray(0, split),
+      ]),
+    );
+    expect((await next()).turns).toEqual([
+      expect.objectContaining({
+        prompt: "live",
+        response: "",
+        status: "running",
+      }),
+    ]);
+    await appendFile(path, bytes.subarray(split));
+    expect((await next()).turns[0]).toMatchObject({
+      response: "🌱\n",
+      firstOutputAt: at,
+      events: [{ type: "text", text: "🌱\n", at }],
+    });
 
-  await appendFile(path, `${ndjson(text(1, "last"), end(1))}{"unfinished":`);
-  await session.finish("completed", 0);
-  let final: { turns: unknown[] } | undefined;
-  for await (const line of lines) final = JSON.parse(line);
-  expect(final?.turns).toEqual([
-    expect.objectContaining({
-      response: "🌱\nlast",
-      finishedAt: end(1).finishedAt,
-      status: "completed",
-      stopReason: "end_turn",
-    }),
-  ]);
-  expect(await done).toEqual(ok);
-}, 10_000);
+    await appendFile(path, `${ndjson(text(1, "last"), end(1))}{"unfinished":`);
+    await session.finish("completed", 0);
+    let final: { turns: unknown[] } | undefined;
+    for await (const line of lines) final = JSON.parse(line);
+    expect(final?.turns).toEqual([
+      expect.objectContaining({
+        response: "🌱\nlast",
+        finishedAt: end(1).finishedAt,
+        status: "completed",
+        stopReason: "end_turn",
+      }),
+    ]);
+    expect(await done).toEqual(ok);
+  },
+  scaled(10_000),
+);
 
-test("watch prints the final snapshot once when the session finishes unchanged", async () => {
-  const session = await startSession("grok", ".", "owner");
-  await mkdir(directory(), { recursive: true });
-  await writeFile(journal(session.id), ndjson(start(1, "live")));
-  const { lines, done, next } = run(["turns", session.id, "--watch"]);
-  expect((await next()).turns[0].status).toBe("running");
-  await appendFile(journal(session.id), ndjson(text(1, "done"), end(1)));
-  expect((await next()).turns).toEqual([
-    expect.objectContaining({ response: "done", status: "completed" }),
-  ]);
-  await session.finish("completed", 0);
-  expect((await lines.next()).done).toBe(true);
-  expect(await done).toEqual(ok);
-}, 10_000);
+test(
+  "watch prints the final snapshot once when the session finishes unchanged",
+  async () => {
+    const session = await startSession("grok", ".", "owner");
+    await mkdir(directory(), { recursive: true });
+    await writeFile(journal(session.id), ndjson(start(1, "live")));
+    const { lines, done, next } = run(["turns", session.id, "--watch"]);
+    expect((await next()).turns[0].status).toBe("running");
+    await appendFile(journal(session.id), ndjson(text(1, "done"), end(1)));
+    expect((await next()).turns).toEqual([
+      expect.objectContaining({ response: "done", status: "completed" }),
+    ]);
+    await session.finish("completed", 0);
+    expect((await lines.next()).done).toBe(true);
+    expect(await done).toEqual(ok);
+  },
+  scaled(10_000),
+);
 
 test("watch of a finished session prints one snapshot", async () => {
   const session = await startSession("grok", ".", "owner");
@@ -514,116 +537,125 @@ test("watch of a finished session prints one snapshot", async () => {
   ]);
 });
 
-test("watch notices owner death with no journal or status write", async () => {
-  const id = randomUUID();
-  const owner = Bun.spawn(
-    [
-      process.execPath,
-      "-e",
-      `
+test(
+  "watch notices owner death with no journal or status write",
+  async () => {
+    const id = randomUUID();
+    const owner = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `
     import { startSession } from "./src/sessions.ts";
     await startSession("grok", ".", "owner", process.argv[1]);
     console.log("ready");
     setInterval(() => {}, 60000);
   `,
-      id,
-    ],
-    {
-      cwd: resolve(import.meta.dir, ".."),
-      env: { ...process.env, LOSOFT_TAUBE_HOME: home },
-      stdout: "pipe",
-    },
-  );
-  try {
-    expect((await owner.stdout.getReader().read()).done).toBe(false);
-    await mkdir(directory(), { recursive: true });
-    const inflight = randomUUID();
-    await writeFile(
-      journal(id),
-      ndjson(
-        permission(0),
-        start(1, "live"),
-        text(1, "visible"),
-        permission(1),
-        { type: "queued", messageId: inflight },
-        { type: "sending", messageId: inflight },
-      ),
+        id,
+      ],
+      {
+        cwd: resolve(import.meta.dir, ".."),
+        env: { ...process.env, LOSOFT_TAUBE_HOME: home },
+        stdout: "pipe",
+      },
     );
-    const deltas = run(["turns", id, "--watch", "--deltas"]);
-    const replay = deltaReader(deltas);
-    await replay.next();
-    const { lines, done, next } = run(["turns", id, "--watch"]);
-    expect((await next()).turns[0].status).toBe("running");
-    const messageId = randomUUID();
-    await appendFile(journal(id), ndjson({ type: "queued", messageId }));
-    expect((await next()).messages).toEqual([
-      {
-        messageId: inflight,
-        promptDelivered: null,
-        status: "queued",
-        turnNumber: null,
-      },
-      { messageId, promptDelivered: null, status: "queued", turnNumber: null },
-    ]);
-    expect((await replay.next()).message.messageId).toBe(messageId);
-    await writeFile(join(home, "sessions", "unrelated.json"), "{");
-    owner.kill("SIGKILL");
-    await owner.exited;
-    const terminal = await next();
-    expect(terminal.messages).toEqual([
-      {
-        messageId: inflight,
-        promptDelivered: null,
-        status: "unknown",
-        turnNumber: null,
-      },
-      {
-        messageId,
-        promptDelivered: null,
-        status: "discarded",
-        turnNumber: null,
-      },
-    ]);
-    expect(terminal.turns).toEqual([
-      expect.objectContaining({
-        response: "visible",
-        status: "interrupted",
-        finishedAt: expect.any(String),
-        stopReason: null,
-      }),
-    ]);
-    expect((await lines.next()).done).toBe(true);
-    expect(await done).toEqual(ok);
-    const changes = [];
-    let line: Awaited<ReturnType<typeof replay.next>>;
-    do {
-      line = await replay.next();
-      changes.push(line);
-    } while (line.type !== "session");
-    expect(changes.filter((l) => l.type === "event")).toEqual(
-      expect.arrayContaining(
-        [null, 1].map((turn) =>
-          expect.objectContaining({
-            turn,
-            index: 0,
-            event: expect.objectContaining({
-              outcome: "cancelled",
-              decidedBy: "runner",
-              decidedAt: expect.any(String),
-            }),
-          }),
+    try {
+      expect((await owner.stdout.getReader().read()).done).toBe(false);
+      await mkdir(directory(), { recursive: true });
+      const inflight = randomUUID();
+      await writeFile(
+        journal(id),
+        ndjson(
+          permission(0),
+          start(1, "live"),
+          text(1, "visible"),
+          permission(1),
+          { type: "queued", messageId: inflight },
+          { type: "sending", messageId: inflight },
         ),
-      ),
-    );
-    expect(line.status).toBe("interrupted");
-    expect(replay.state).toEqual(terminal);
-    expect((await deltas.lines.next()).done).toBe(true);
-    expect(await deltas.done).toEqual(ok);
-  } finally {
-    owner.kill();
-    await owner.exited;
-  }
-}, 10_000);
+      );
+      const deltas = run(["turns", id, "--watch", "--deltas"]);
+      const replay = deltaReader(deltas);
+      await replay.next();
+      const { lines, done, next } = run(["turns", id, "--watch"]);
+      expect((await next()).turns[0].status).toBe("running");
+      const messageId = randomUUID();
+      await appendFile(journal(id), ndjson({ type: "queued", messageId }));
+      expect((await next()).messages).toEqual([
+        {
+          messageId: inflight,
+          promptDelivered: null,
+          status: "queued",
+          turnNumber: null,
+        },
+        {
+          messageId,
+          promptDelivered: null,
+          status: "queued",
+          turnNumber: null,
+        },
+      ]);
+      expect((await replay.next()).message.messageId).toBe(messageId);
+      await writeFile(join(home, "sessions", "unrelated.json"), "{");
+      owner.kill("SIGKILL");
+      await owner.exited;
+      const terminal = await next();
+      expect(terminal.messages).toEqual([
+        {
+          messageId: inflight,
+          promptDelivered: null,
+          status: "unknown",
+          turnNumber: null,
+        },
+        {
+          messageId,
+          promptDelivered: null,
+          status: "discarded",
+          turnNumber: null,
+        },
+      ]);
+      expect(terminal.turns).toEqual([
+        expect.objectContaining({
+          response: "visible",
+          status: "interrupted",
+          finishedAt: expect.any(String),
+          stopReason: null,
+        }),
+      ]);
+      expect((await lines.next()).done).toBe(true);
+      expect(await done).toEqual(ok);
+      const changes = [];
+      let line: Awaited<ReturnType<typeof replay.next>>;
+      do {
+        line = await replay.next();
+        changes.push(line);
+      } while (line.type !== "session");
+      expect(changes.filter((l) => l.type === "event")).toEqual(
+        expect.arrayContaining(
+          [null, 1].map((turn) =>
+            expect.objectContaining({
+              turn,
+              index: 0,
+              event: expect.objectContaining({
+                outcome: "cancelled",
+                decidedBy: "runner",
+                decidedAt: expect.any(String),
+              }),
+            }),
+          ),
+        ),
+      );
+      expect(line.status).toBe("interrupted");
+      expect(replay.state).toEqual(terminal);
+      expect((await deltas.lines.next()).done).toBe(true);
+      expect(await deltas.done).toEqual(ok);
+    } finally {
+      owner.kill();
+      await owner.exited;
+    }
+  },
+  scaled(10_000),
+);
 
 test("invalid IDs, malformed complete records and journal file errors fail cleanly", async () => {
   const session = await startSession("grok", ".", "owner");

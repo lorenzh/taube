@@ -15,7 +15,7 @@ import type { SessionRecord } from "../src/contract.ts";
 import { openSessionChannel } from "../src/session-channel.ts";
 import { sessionRecordName } from "../src/sessions.ts";
 import { noCaller } from "./fixtures/caller-env.ts";
-import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
 
@@ -263,7 +263,7 @@ test("dispatch reports the adapter stderr tail on initialization failure", async
   );
   expect(err).not.toContain("fixture startup chatter");
   expect(Buffer.byteLength(err)).toBeLessThan(9 * 1024);
-}, 30_000);
+});
 
 test("detached adapter failure leaves the registration receipt quiet", async () => {
   await configure("broken-config");
@@ -286,7 +286,7 @@ test("detached adapter failure leaves the registration receipt quiet", async () 
   expect(JSON.parse(waited.out).sessions).toMatchObject([
     { id: receipt.sessionId, status: "failed", exitCode: 23 },
   ]);
-}, 30_000);
+});
 
 test("successful resume only forwards adapter stderr in debug mode", async () => {
   await configure("noisy");
@@ -305,7 +305,7 @@ test("successful resume only forwards adapter stderr in debug mode", async () =>
   const debug = await run(JSON.parse(quiet.out).sessionId, "1");
   expect(debug.code).toBe(0);
   expect(debug.err.trim()).toBe("fixture adapter diagnostic");
-}, 30_000);
+});
 
 const savedSelection = { model: "fixture/v1", effort: "deep thought" };
 const selectionFlags = [
@@ -339,7 +339,7 @@ test("setup text keeps its session, order and keys across new and load, excludin
     expect(run.timing.firstOutputAt).toBe(rows[1].at);
     expect(run.finalResponse).toBe(prompt);
   }
-}, 30_000);
+});
 
 test.each(["--session", "--alias", "resume", "continue"])(
   "%s restores confirmed selection before the next prompt",
@@ -389,7 +389,7 @@ test.each(["--session", "--alias", "resume", "continue"])(
       ["session/prompt", undefined],
     ]);
   },
-  30_000,
+  scaled(30_000),
 );
 
 test.each(["unsupported", "unconfirmed"])(
@@ -428,7 +428,7 @@ test.each(["unsupported", "unconfirmed"])(
       JSON.parse(await record(result.sessionId)).session.selection,
     ).toEqual(result.selection);
   },
-  30_000,
+  scaled(30_000),
 );
 
 test.each(["unsupported", "unconfirmed", "auth", "model-drift"])(
@@ -477,7 +477,7 @@ test.each(["unsupported", "unconfirmed", "auth", "model-drift"])(
         .map((e) => e.params.prompt[0].text),
     ).toEqual(["first", "recovered"]);
   },
-  30_000,
+  scaled(30_000),
 );
 
 test.each(["no saved selector", "bare setter acknowledgement"])(
@@ -508,7 +508,7 @@ test.each(["no saved selector", "bare setter acknowledgement"])(
         : ["session/load", "session/set_config_option"],
     );
   },
-  30_000,
+  scaled(30_000),
 );
 
 test.skipIf(process.platform === "win32")(
@@ -586,7 +586,7 @@ test.skipIf(process.platform === "win32")(
       ["session/prompt", undefined],
     ]);
   },
-  25_000,
+  scaled(25_000),
 );
 
 test.skipIf(process.platform === "win32")(
@@ -662,7 +662,7 @@ test.skipIf(process.platform === "win32")(
       ["session/prompt", undefined],
     ]);
   },
-  25_000,
+  scaled(25_000),
 );
 
 test.skipIf(process.platform === "win32")(
@@ -702,7 +702,7 @@ test.skipIf(process.platform === "win32")(
       selection: { requested: savedSelection, confirmed: savedSelection },
     });
   },
-  25_000,
+  scaled(25_000),
 );
 
 test("continue after a resumed turn fails uses its mid-turn selection", async () => {
@@ -731,7 +731,7 @@ test("continue after a resumed turn fails uses its mid-turn selection", async ()
     requested: savedSelection,
     confirmed: savedSelection,
   });
-}, 30_000);
+});
 
 test("resume uses the latest confirmed settings and leaves matching settings in place", async () => {
   await configure("selection-change");
@@ -758,7 +758,7 @@ test("resume uses the latest confirmed settings and leaves matching settings in 
     "session/load",
     "session/prompt",
   ]);
-}, 30_000);
+});
 
 test("resume of a legacy record accepts the loaded selection", async () => {
   const source = await dispatch();
@@ -783,7 +783,7 @@ test("resume of a legacy record accepts the loaded selection", async () => {
       (event) => event.method === "session/set_config_option",
     ),
   ).toBe(false);
-}, 30_000);
+});
 
 test.each(["--session", "--alias", "resume", "continue"])(
   "%s inherits permission mode and allowances and records explicit overrides",
@@ -841,136 +841,146 @@ test.each(["--session", "--alias", "resume", "continue"])(
       expect(run.resumedFromSessionId).toBe(parent);
     }
   },
-  20_000,
+  scaled(20_000),
 );
 
-test("continue can answer a permission request after a caller-mode failure", async () => {
-  const initial = await start(
-    [
-      "dispatch",
-      "claude",
-      "--detach",
-      "--prompt",
-      "request permission",
-      "--permission-mode",
-      "caller",
-    ],
-    "",
-    cliEnv(),
-  ).result;
-  expect(initial.code, initial.err).toBe(0);
-  const initialId = JSON.parse(initial.out).sessionId;
-  async function pendingPermission(id: string) {
-    const pending = await start(["sessions", "permissions", id, "--wait"])
-      .result;
-    expect(pending.code, pending.err).toBe(0);
-    const { requests } = JSON.parse(pending.out);
-    expect(requests).toHaveLength(1);
-    return requests[0].requestId as string;
-  }
-  const first = await pendingPermission(initialId);
-  for (const flag of ["--accept-edits", "--no-accept-edits", "--no-allow"]) {
-    const refused = await start([
+test(
+  "continue can answer a permission request after a caller-mode failure",
+  async () => {
+    const initial = await start(
+      [
+        "dispatch",
+        "claude",
+        "--detach",
+        "--prompt",
+        "request permission",
+        "--permission-mode",
+        "caller",
+      ],
+      "",
+      cliEnv(),
+    ).result;
+    expect(initial.code, initial.err).toBe(0);
+    const initialId = JSON.parse(initial.out).sessionId;
+    async function pendingPermission(id: string) {
+      const pending = await start(["sessions", "permissions", id, "--wait"])
+        .result;
+      expect(pending.code, pending.err).toBe(0);
+      const { requests } = JSON.parse(pending.out);
+      expect(requests).toHaveLength(1);
+      return requests[0].requestId as string;
+    }
+    const first = await pendingPermission(initialId);
+    for (const flag of ["--accept-edits", "--no-accept-edits", "--no-allow"]) {
+      const refused = await start([
+        "dispatch",
+        "--session",
+        initialId,
+        flag,
+        "--prompt",
+        "queued",
+      ]).result;
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain("running session");
+    }
+    const changedAllow = await start([
       "dispatch",
       "--session",
       initialId,
-      flag,
+      "--allow",
+      "execute",
       "--prompt",
       "queued",
     ]).result;
-    expect(refused.code).toBe(1);
-    expect(refused.err).toContain("running session");
-  }
-  const changedAllow = await start([
-    "dispatch",
-    "--session",
-    initialId,
-    "--allow",
-    "execute",
-    "--prompt",
-    "queued",
-  ]).result;
-  expect(changedAllow.code).toBe(1);
-  expect(changedAllow.err).toContain(
-    "Cannot change --allow for a running session.",
-  );
-  const conflicting = await start([
-    "dispatch",
-    "--session",
-    initialId,
-    "--prompt",
-    "queued",
-    "--permission-mode",
-    "deny",
-  ]).result;
-  expect(conflicting.code).toBe(1);
-  expect(conflicting.err).toContain("running session");
-  const cancel = await start([
-    "sessions",
-    "permission",
-    initialId,
-    first,
-    "--cancel",
-  ]).result;
-  expect(cancel.code, cancel.err).toBe(0);
-  const failed = await start([
-    "sessions",
-    "wait",
-    initialId,
-    "--timeout-ms",
-    "5000",
-  ]).result;
-  expect(failed.code, failed.err).toBe(0);
-  expect(JSON.parse(failed.out).sessions[0]).toMatchObject({
-    id: initialId,
-    status: "failed",
-    permissionMode: "caller",
-    failure: { code: "permission_required" },
-  });
+    expect(changedAllow.code).toBe(1);
+    expect(changedAllow.err).toContain(
+      "Cannot change --allow for a running session.",
+    );
+    const conflicting = await start([
+      "dispatch",
+      "--session",
+      initialId,
+      "--prompt",
+      "queued",
+      "--permission-mode",
+      "deny",
+    ]).result;
+    expect(conflicting.code).toBe(1);
+    expect(conflicting.err).toContain("running session");
+    const cancel = await start([
+      "sessions",
+      "permission",
+      initialId,
+      first,
+      "--cancel",
+    ]).result;
+    expect(cancel.code, cancel.err).toBe(0);
+    const failed = await start([
+      "sessions",
+      "wait",
+      initialId,
+      "--timeout-ms",
+      "5000",
+    ]).result;
+    expect(failed.code, failed.err).toBe(0);
+    expect(JSON.parse(failed.out).sessions[0]).toMatchObject({
+      id: initialId,
+      status: "failed",
+      permissionMode: "caller",
+      failure: { code: "permission_required" },
+    });
 
-  const retry = start(continueRun(initialId, "--prompt", "request permission"));
-  await waitFor("session/load", undefined, 15_000);
-  const listed = await start(["sessions", "list", "--status", "running"])
-    .result;
-  expect(listed.code, listed.err).toBe(0);
-  const { sessions } = JSON.parse(listed.out);
-  expect(sessions).toHaveLength(1);
-  const nextId = sessions[0].id;
-  const requestId = await pendingPermission(nextId);
-  const allow = await start([
-    "sessions",
-    "permission",
-    nextId,
-    requestId,
-    "--option",
-    "once",
-  ]).result;
-  expect(allow.code, allow.err).toBe(0);
-  const completed = await retry.result;
-  expect(completed.code, completed.err).toBe(0);
-  expect(JSON.parse(completed.out)).toMatchObject({
-    sessionId: nextId,
-    resumedFromSessionId: initialId,
-    text: "request permissionselected",
-  });
-}, 45_000);
+    const retry = start(
+      continueRun(initialId, "--prompt", "request permission"),
+    );
+    await waitFor("session/load", undefined, 15_000);
+    const listed = await start(["sessions", "list", "--status", "running"])
+      .result;
+    expect(listed.code, listed.err).toBe(0);
+    const { sessions } = JSON.parse(listed.out);
+    expect(sessions).toHaveLength(1);
+    const nextId = sessions[0].id;
+    const requestId = await pendingPermission(nextId);
+    const allow = await start([
+      "sessions",
+      "permission",
+      nextId,
+      requestId,
+      "--option",
+      "once",
+    ]).result;
+    expect(allow.code, allow.err).toBe(0);
+    const completed = await retry.result;
+    expect(completed.code, completed.err).toBe(0);
+    expect(JSON.parse(completed.out)).toMatchObject({
+      sessionId: nextId,
+      resumedFromSessionId: initialId,
+      text: "request permissionselected",
+    });
+  },
+  scaled(45_000),
+);
 
-test("follow-ups of older records without a permission mode default to deny", async () => {
-  const source = await dispatch();
-  const stored = JSON.parse(await record(source.sessionId));
-  delete stored.session.permissionMode;
-  await writeFile(
-    join(state, "sessions", `${source.sessionId}.json`),
-    JSON.stringify(stored),
-  );
-  const next = await json(
-    resume(source.sessionId, "--prompt", "request permission"),
-  );
-  expect(next.failure.code).toBe("permission_required");
-  expect(JSON.parse(await record(next.sessionId)).session.permissionMode).toBe(
-    "deny",
-  );
-}, 15_000);
+test(
+  "follow-ups of older records without a permission mode default to deny",
+  async () => {
+    const source = await dispatch();
+    const stored = JSON.parse(await record(source.sessionId));
+    delete stored.session.permissionMode;
+    await writeFile(
+      join(state, "sessions", `${source.sessionId}.json`),
+      JSON.stringify(stored),
+    );
+    const next = await json(
+      resume(source.sessionId, "--prompt", "request permission"),
+    );
+    expect(next.failure.code).toBe("permission_required");
+    expect(
+      JSON.parse(await record(next.sessionId)).session.permissionMode,
+    ).toBe("deny");
+  },
+  scaled(15_000),
+);
 
 test.each(["resume", "continue"])(
   "%s validates the invoking caller and accepts a fallback without changing the source",
@@ -1035,7 +1045,7 @@ test.each(["resume", "continue"])(
     });
     expect(await record(source.sessionId)).toBe(original);
   },
-  30_000,
+  scaled(30_000),
 );
 
 test.each(["resume", "continue"])(
@@ -1125,7 +1135,7 @@ test.each(["resume", "continue"])(
     });
     expect(await readdir(join(state, "sessions"))).toHaveLength(2);
   },
-  15000,
+  scaled(15000),
 );
 
 test.each(["resume", "continue"])(
@@ -1240,7 +1250,7 @@ test.each(["resume", "continue"])(
       .result;
     expect(next).toMatchObject({ code: 0, out: "third" });
   },
-  20_000,
+  scaled(20_000),
 );
 
 test.each(["unsupported", "missing", "method-missing", "dispatch-unsupported"])(
@@ -1301,120 +1311,140 @@ test.each(["unsupported", "missing", "method-missing", "dispatch-unsupported"])(
     await configure();
     expect((await json(call)).status).toBe("completed");
   },
-  20_000,
+  scaled(20_000),
 );
 
-test("rejects foreign, missing, running and unattached sources before spawning", async () => {
-  const source = await dispatch();
-  const call = resume(source.sessionId, "--prompt", "second");
-  const events = await trace();
-  expect((await json([...call, "--dispatcher", "other"])).error).toMatch(
-    /not found in the selected scope/,
-  );
-  expect(
-    (await json(resume("--request-id", "missing", "--prompt", "x"))).error,
-  ).toMatch(/not found/);
-  const stored = JSON.parse(await record(source.sessionId));
-  const path = join(state, "sessions", `${source.sessionId}.json`);
-  for (const status of ["running", "interrupted", "failed"]) {
+test(
+  "rejects foreign, missing, running and unattached sources before spawning",
+  async () => {
+    const source = await dispatch();
+    const call = resume(source.sessionId, "--prompt", "second");
+    const events = await trace();
+    expect((await json([...call, "--dispatcher", "other"])).error).toMatch(
+      /not found in the selected scope/,
+    );
+    expect(
+      (await json(resume("--request-id", "missing", "--prompt", "x"))).error,
+    ).toMatch(/not found/);
+    const stored = JSON.parse(await record(source.sessionId));
+    const path = join(state, "sessions", `${source.sessionId}.json`);
+    for (const status of ["running", "interrupted", "failed"]) {
+      await writeFile(
+        path,
+        JSON.stringify({ session: { ...stored.session, status } }),
+      );
+      expect((await json(call)).error).toContain(`is ${status}`);
+    }
     await writeFile(
       path,
-      JSON.stringify({ session: { ...stored.session, status } }),
+      JSON.stringify({ session: { ...stored.session, acpSessionId: null } }),
     );
-    expect((await json(call)).error).toContain(`is ${status}`);
-  }
-  await writeFile(
-    path,
-    JSON.stringify({ session: { ...stored.session, acpSessionId: null } }),
-  );
-  expect((await json(call)).error).toContain("no ACP session ID");
-  expect(await trace()).toEqual(events);
-}, 20_000);
+    expect((await json(call)).error).toContain("no ACP session ID");
+    expect(await trace()).toEqual(events);
+  },
+  scaled(20_000),
+);
 
-test("native lock precedes spawn across source aliases and releases on a pre-prompt crash", async () => {
-  const source = await dispatch();
-  const alias = await failedDispatch("--dispatcher", "other");
-  await configure("hold-load");
-  const held = start(resume(source.sessionId, "--prompt", "hold"));
-  await waitFor("session/load");
-  const events = await trace();
-  const call = continueRun(
-    alias.sessionId,
-    "--dispatcher",
-    "other",
-    "--prompt",
-    "retry",
-  );
-  const busy = await json(call);
-  expect(busy).toMatchObject({
-    status: "failed",
-    sessionId: null,
-    error: expect.stringMatching(/another resume is active/i),
-  });
-  expect(await trace()).toEqual(events);
-  held.child.kill("SIGKILL");
-  await held.result;
-  await configure();
-  expect((await json(call)).status).toBe("completed");
-}, 25_000);
+test(
+  "native lock precedes spawn across source aliases and releases on a pre-prompt crash",
+  async () => {
+    const source = await dispatch();
+    const alias = await failedDispatch("--dispatcher", "other");
+    await configure("hold-load");
+    const held = start(resume(source.sessionId, "--prompt", "hold"));
+    await waitFor("session/load");
+    const events = await trace();
+    const call = continueRun(
+      alias.sessionId,
+      "--dispatcher",
+      "other",
+      "--prompt",
+      "retry",
+    );
+    const busy = await json(call);
+    expect(busy).toMatchObject({
+      status: "failed",
+      sessionId: null,
+      error: expect.stringMatching(/another resume is active/i),
+    });
+    expect(await trace()).toEqual(events);
+    held.child.kill("SIGKILL");
+    await held.result;
+    await configure();
+    expect((await json(call)).status).toBe("completed");
+  },
+  scaled(25_000),
+);
 
-test("a crash after prompt delivery prevents retry from the previous checkpoint", async () => {
-  const source = await dispatch();
-  const held = start(resume(source.sessionId, "--prompt", "hold-prompt"));
-  await waitFor("session/prompt", source.sessionId);
-  held.child.kill("SIGKILL");
-  await held.result;
-  const events = await trace();
-  expect(
-    (await json(resume(source.sessionId, "--prompt", "retry"))).status,
-  ).toBe("failed");
-  expect(await trace()).toEqual(events);
-  const history = await start(["sessions", "list", "--mine"]).result;
-  const interrupted = JSON.parse(history.out).sessions.find(
-    (entry: SessionRecord) => entry.resumedFromSessionId === source.sessionId,
-  );
-  expect(interrupted.status).toBe("interrupted");
-  const continued = await json(continueRun(interrupted.id));
-  expect(continued).toMatchObject({
-    status: "completed",
-    resumedFromSessionId: interrupted.id,
-    acpSessionId: source.acpSessionId,
-    text: expect.stringMatching(/check.*partial work/i),
-  });
-}, 20_000);
+test(
+  "a crash after prompt delivery prevents retry from the previous checkpoint",
+  async () => {
+    const source = await dispatch();
+    const held = start(resume(source.sessionId, "--prompt", "hold-prompt"));
+    await waitFor("session/prompt", source.sessionId);
+    held.child.kill("SIGKILL");
+    await held.result;
+    const events = await trace();
+    expect(
+      (await json(resume(source.sessionId, "--prompt", "retry"))).status,
+    ).toBe("failed");
+    expect(await trace()).toEqual(events);
+    const history = await start(["sessions", "list", "--mine"]).result;
+    const interrupted = JSON.parse(history.out).sessions.find(
+      (entry: SessionRecord) => entry.resumedFromSessionId === source.sessionId,
+    );
+    expect(interrupted.status).toBe("interrupted");
+    const continued = await json(continueRun(interrupted.id));
+    expect(continued).toMatchObject({
+      status: "completed",
+      resumedFromSessionId: interrupted.id,
+      acpSessionId: source.acpSessionId,
+      text: expect.stringMatching(/check.*partial work/i),
+    });
+  },
+  scaled(20_000),
+);
 
-test("continue rejects ineligible sources and ambiguous selectors before spawning", async () => {
-  const source = await failedDispatch();
-  const events = await trace();
-  for (const selectors of [
-    [],
-    [source.sessionId, "--request-id", "name"],
-    ["--request-id", "a", "--request-id", "b"],
-  ]) {
-    expect((await json(continueRun(...selectors))).error).toContain("Usage");
-  }
-  expect(
-    (await json(continueRun(source.sessionId, "--dispatcher", "other"))).error,
-  ).toContain("not found");
-  expect((await json(continueRun("missing"))).error).toContain("not found");
-  expect((await json(resume(source.sessionId))).error).toContain("is failed");
-  const path = join(state, "sessions", `${source.sessionId}.json`);
-  const { session } = JSON.parse(await record(source.sessionId));
-  for (const status of ["running", "completed"]) {
-    await writeFile(path, JSON.stringify({ session: { ...session, status } }));
+test(
+  "continue rejects ineligible sources and ambiguous selectors before spawning",
+  async () => {
+    const source = await failedDispatch();
+    const events = await trace();
+    for (const selectors of [
+      [],
+      [source.sessionId, "--request-id", "name"],
+      ["--request-id", "a", "--request-id", "b"],
+    ]) {
+      expect((await json(continueRun(...selectors))).error).toContain("Usage");
+    }
+    expect(
+      (await json(continueRun(source.sessionId, "--dispatcher", "other")))
+        .error,
+    ).toContain("not found");
+    expect((await json(continueRun("missing"))).error).toContain("not found");
+    expect((await json(resume(source.sessionId))).error).toContain("is failed");
+    const path = join(state, "sessions", `${source.sessionId}.json`);
+    const { session } = JSON.parse(await record(source.sessionId));
+    for (const status of ["running", "completed"]) {
+      await writeFile(
+        path,
+        JSON.stringify({ session: { ...session, status } }),
+      );
+      expect((await json(continueRun(source.sessionId))).error).toContain(
+        `is ${status}`,
+      );
+    }
+    await writeFile(
+      path,
+      JSON.stringify({ session: { ...session, acpSessionId: null } }),
+    );
     expect((await json(continueRun(source.sessionId))).error).toContain(
-      `is ${status}`,
+      "no ACP session ID",
     );
-  }
-  await writeFile(
-    path,
-    JSON.stringify({ session: { ...session, acpSessionId: null } }),
-  );
-  expect((await json(continueRun(source.sessionId))).error).toContain(
-    "no ACP session ID",
-  );
-  expect(await trace()).toEqual(events);
-}, 20_000);
+    expect(await trace()).toEqual(events);
+  },
+  scaled(20_000),
+);
 
 test.each(["unsupported", "missing"])(
   "continue reports %s native load and permits retry with piped input",
@@ -1440,28 +1470,32 @@ test.each(["unsupported", "missing"])(
       text: prompt,
     });
   },
-  20_000,
+  scaled(20_000),
 );
 
-test("continue validates explicit prompts and defaults on blank stdin", async () => {
-  const source = await failedDispatch();
-  const call = continueRun(source.sessionId, "--mine");
-  expect((await json([...call, "--prompt", " "])).error).toContain(
-    "non-empty instruction",
-  );
-  await writeFile(join(caller, "empty.txt"), "");
-  expect((await json([...call, "--prompt-file", "empty.txt"])).error).toContain(
-    "non-empty instruction",
-  );
-  expect(
-    (await json([...call, "--prompt", "x", "--prompt-file", "empty.txt"]))
-      .error,
-  ).toContain("Choose either");
-  expect(await json(call, "  \n")).toMatchObject({
-    status: "completed",
-    text: expect.stringMatching(/check.*partial work/i),
-  });
-}, 20_000);
+test(
+  "continue validates explicit prompts and defaults on blank stdin",
+  async () => {
+    const source = await failedDispatch();
+    const call = continueRun(source.sessionId, "--mine");
+    expect((await json([...call, "--prompt", " "])).error).toContain(
+      "non-empty instruction",
+    );
+    await writeFile(join(caller, "empty.txt"), "");
+    expect(
+      (await json([...call, "--prompt-file", "empty.txt"])).error,
+    ).toContain("non-empty instruction");
+    expect(
+      (await json([...call, "--prompt", "x", "--prompt-file", "empty.txt"]))
+        .error,
+    ).toContain("Choose either");
+    expect(await json(call, "  \n")).toMatchObject({
+      status: "completed",
+      text: expect.stringMatching(/check.*partial work/i),
+    });
+  },
+  scaled(20_000),
+);
 
 test("continue sends the default on an open terminal without waiting for input", async () => {
   const source = await failedDispatch();
@@ -1471,7 +1505,7 @@ test("continue sends the default on an open terminal without waiting for input",
       env: cliEnv(),
       cwd: caller,
       terminal: { data() {} },
-      timeout: 4000,
+      timeout: scaled(4000),
     },
   );
   children.push(child);
@@ -1491,102 +1525,110 @@ test("continue sends the default on an open terminal without waiting for input",
   }
 });
 
-test("dispatch creates a missing alias and follows its latest native run", async () => {
-  const followUp = (selector: string[], prompt: string) =>
-    json(["dispatch", ...selector, "--prompt", prompt, "--output", "json"]);
-  const initial = await followUp(["claude", "--alias", "review"], "first");
-  expect(initial).toMatchObject({ status: "completed", requestId: "review" });
+test(
+  "dispatch creates a missing alias and follows its latest native run",
+  async () => {
+    const followUp = (selector: string[], prompt: string) =>
+      json(["dispatch", ...selector, "--prompt", prompt, "--output", "json"]);
+    const initial = await followUp(["claude", "--alias", "review"], "first");
+    expect(initial).toMatchObject({ status: "completed", requestId: "review" });
 
-  const resumed = await followUp(["--alias", "review"], "second");
-  expect(resumed).toMatchObject({
-    status: "completed",
-    resumedFromSessionId: initial.sessionId,
-    acpSessionId: initial.acpSessionId,
-  });
-  const third = await followUp(
-    ["--session", initial.sessionId, "--request-id", "third-turn"],
-    "third",
-  );
-  expect(third).toMatchObject({
-    status: "completed",
-    requestId: "third-turn",
-    resumedFromSessionId: resumed.sessionId,
-    acpSessionId: initial.acpSessionId,
-  });
-  const events = await trace();
-  expect(events.filter((event) => event.method === "session/new")).toHaveLength(
-    1,
-  );
-  expect(
-    events.filter((event) => event.method === "session/load"),
-  ).toHaveLength(2);
-  const mismatch = await start([
-    "dispatch",
-    "codex",
-    "--alias",
-    "review",
-    "--prompt",
-    "wrong",
-  ]).result;
-  expect(mismatch.code).toBe(1);
-  expect(mismatch.err).toContain("uses claude");
-  const missing = await start([
-    "dispatch",
-    "--alias",
-    "other",
-    "--prompt",
-    "no target",
-  ]).result;
-  expect(missing.code).toBe(1);
-  expect(missing.err).toContain("Supply a target");
-}, 20_000);
+    const resumed = await followUp(["--alias", "review"], "second");
+    expect(resumed).toMatchObject({
+      status: "completed",
+      resumedFromSessionId: initial.sessionId,
+      acpSessionId: initial.acpSessionId,
+    });
+    const third = await followUp(
+      ["--session", initial.sessionId, "--request-id", "third-turn"],
+      "third",
+    );
+    expect(third).toMatchObject({
+      status: "completed",
+      requestId: "third-turn",
+      resumedFromSessionId: resumed.sessionId,
+      acpSessionId: initial.acpSessionId,
+    });
+    const events = await trace();
+    expect(
+      events.filter((event) => event.method === "session/new"),
+    ).toHaveLength(1);
+    expect(
+      events.filter((event) => event.method === "session/load"),
+    ).toHaveLength(2);
+    const mismatch = await start([
+      "dispatch",
+      "codex",
+      "--alias",
+      "review",
+      "--prompt",
+      "wrong",
+    ]).result;
+    expect(mismatch.code).toBe(1);
+    expect(mismatch.err).toContain("uses claude");
+    const missing = await start([
+      "dispatch",
+      "--alias",
+      "other",
+      "--prompt",
+      "no target",
+    ]).result;
+    expect(missing.code).toBe(1);
+    expect(missing.err).toContain("Supply a target");
+  },
+  scaled(20_000),
+);
 
-test("send by alias queues on a continuation while its adapter loads", async () => {
-  const selector = ["--alias", "review"];
-  const parent = await json([
-    "dispatch",
-    "claude",
-    ...selector,
-    "--prompt",
-    "first",
-    "--output",
-    "json",
-  ]);
-  expect(parent.status).toBe("completed");
+test(
+  "send by alias queues on a continuation while its adapter loads",
+  async () => {
+    const selector = ["--alias", "review"];
+    const parent = await json([
+      "dispatch",
+      "claude",
+      ...selector,
+      "--prompt",
+      "first",
+      "--output",
+      "json",
+    ]);
+    expect(parent.status).toBe("completed");
 
-  await configure("hold-load");
-  const held = start(
-    ["dispatch", ...selector, "--prompt", "hold"],
-    "",
-    {},
-    workspace,
-    45_000,
-  );
-  await waitFor("session/load", undefined, 15_000);
-  const inProject = (args: string[]) =>
-    start(["sessions", ...args], "", cliEnv(true), workspace).result;
-  const running = await inProject(["list", "--status", "running"]);
-  expect(running.code, running.err).toBe(0);
-  const [continuation] = JSON.parse(running.out).sessions;
-  expect(continuation).toMatchObject({
-    resumedFromSessionId: parent.sessionId,
-    acpSessionId: null,
-  });
+    await configure("hold-load");
+    const held = start(
+      ["dispatch", ...selector, "--prompt", "hold"],
+      "",
+      {},
+      workspace,
+      45_000,
+    );
+    await waitFor("session/load", undefined, 15_000);
+    const inProject = (args: string[]) =>
+      start(["sessions", ...args], "", cliEnv(true), workspace).result;
+    const running = await inProject(["list", "--status", "running"]);
+    expect(running.code, running.err).toBe(0);
+    const [continuation] = JSON.parse(running.out).sessions;
+    expect(continuation).toMatchObject({
+      resumedFromSessionId: parent.sessionId,
+      acpSessionId: null,
+    });
 
-  const queued = await inProject([
-    "send",
-    ...selector,
-    "--prompt",
-    "follow-up",
-  ]);
-  expect(queued.code, queued.err).toBe(0);
-  expect(JSON.parse(queued.out)).toMatchObject({
-    sessionId: continuation.id,
-    status: "queued",
-  });
-  held.child.kill("SIGKILL");
-  await held.result;
-}, 20_000);
+    const queued = await inProject([
+      "send",
+      ...selector,
+      "--prompt",
+      "follow-up",
+    ]);
+    expect(queued.code, queued.err).toBe(0);
+    expect(JSON.parse(queued.out)).toMatchObject({
+      sessionId: continuation.id,
+      status: "queued",
+    });
+    held.child.kill("SIGKILL");
+    await held.result;
+  },
+  scaled(20_000),
+);
 
 test.each(["alias", "parent ID"])(
   "alias recovery after a failed load retried by %s",
@@ -1635,219 +1677,248 @@ test.each(["alias", "parent ID"])(
       resumedFromSessionId: retry.sessionId,
     });
   },
-  20_000,
+  scaled(20_000),
 );
 
-test("the same alias can start separate conversations by caller and project", async () => {
-  await configure("unique");
-  const args = [
-    "dispatch",
-    "claude",
-    "--cwd",
-    workspace,
-    "--alias",
-    "review",
-    "--prompt",
-    "first",
-    "--output",
-    "json",
-  ];
-  const results = await Promise.all([
-    start(args).result,
-    start(args, "", { CODEX_THREAD_ID: "another-caller" }).result,
-    start(args, "", {}, caller).result,
-  ]);
-  const ids = results.map(({ code, out, err }) => {
-    expect({ code, err }).toEqual({ code: 0, err: "" });
-    return JSON.parse(out).sessionId;
-  });
-  expect(new Set(ids).size).toBe(3);
-  for (const [index, env, cwd] of [
-    [0, {}, workspace],
-    [1, { CODEX_THREAD_ID: "another-caller" }, workspace],
-    [2, {}, caller],
-  ] as const) {
-    const followUp = await start(
-      ["dispatch", "--alias", "review", "--prompt", "next", "--output", "json"],
-      "",
-      env,
-      cwd,
-    ).result;
-    expect({ code: followUp.code, err: followUp.err }).toEqual({
-      code: 0,
-      err: "",
+test(
+  "the same alias can start separate conversations by caller and project",
+  async () => {
+    await configure("unique");
+    const args = [
+      "dispatch",
+      "claude",
+      "--cwd",
+      workspace,
+      "--alias",
+      "review",
+      "--prompt",
+      "first",
+      "--output",
+      "json",
+    ];
+    const results = await Promise.all([
+      start(args).result,
+      start(args, "", { CODEX_THREAD_ID: "another-caller" }).result,
+      start(args, "", {}, caller).result,
+    ]);
+    const ids = results.map(({ code, out, err }) => {
+      expect({ code, err }).toEqual({ code: 0, err: "" });
+      return JSON.parse(out).sessionId;
     });
-    expect(JSON.parse(followUp.out).resumedFromSessionId).toBe(ids[index]);
-  }
-}, 20_000);
+    expect(new Set(ids).size).toBe(3);
+    for (const [index, env, cwd] of [
+      [0, {}, workspace],
+      [1, { CODEX_THREAD_ID: "another-caller" }, workspace],
+      [2, {}, caller],
+    ] as const) {
+      const followUp = await start(
+        [
+          "dispatch",
+          "--alias",
+          "review",
+          "--prompt",
+          "next",
+          "--output",
+          "json",
+        ],
+        "",
+        env,
+        cwd,
+      ).result;
+      expect({ code: followUp.code, err: followUp.err }).toEqual({
+        code: 0,
+        err: "",
+      });
+      expect(JSON.parse(followUp.out).resumedFromSessionId).toBe(ids[index]);
+    }
+  },
+  scaled(20_000),
+);
 
-test("user target probes, dispatches and loads the native session in scope", async () => {
-  await mkdir(state);
-  const argv = [
-    process.execPath,
-    peer,
-    "catalog",
-    "",
-    "$HOME",
-    "a 'quoted' argument",
-  ];
-  await writeFile(
-    join(state, "config.json"),
-    JSON.stringify({ agents: { lab: { argv } } }),
-  );
-  await writeFile(
-    join(workspace, ".acpxrc.json"),
-    JSON.stringify({
-      agents: { lab: { argv: ["wrong-project-command"] }, other: { argv } },
-    }),
-  );
-  const plain = await start(["surfaces"], "", {}, workspace).result;
-  expect(
-    JSON.parse(plain.out).targets.map((entry: { id: string }) => entry.id),
-  ).toEqual(["codex", "claude", "grok", "lab"]);
-  expect(await readdir(workspace)).not.toContain("trace");
-  const probe = await start(["surfaces", "lab", "--models", "--cwd", workspace])
-    .result;
-  expect(JSON.parse(probe.out).targets).toMatchObject([
-    {
-      id: "lab",
-      launcher: { source: "user-config" },
-      modelIds: ["fixture/v1"],
-      effortOption: "depth",
-      effortIds: ["deep thought"],
-      modeIds: null,
-      commandNames: ["inspect"],
-      agentCapabilities: { loadSession: true },
-    },
-  ]);
-  const source = await json([
-    "dispatch",
-    "lab",
-    "--model",
-    "fixture/v1",
-    "--effort",
-    "deep thought",
-    "--prompt",
-    "first",
-    "--output",
-    "json",
-  ]);
-  expect(source).toMatchObject({
-    target: "lab",
-    status: "completed",
-    text: "first",
-    selection: { confirmed: { model: "fixture/v1", effort: "deep thought" } },
-  });
-  const denied = await json(
-    resume(source.sessionId, "--dispatcher", "different", "--prompt", "next"),
-  );
-  expect(denied.error).toContain("selected scope");
-  const next = await json(resume(source.sessionId, "--prompt", "next"));
-  expect(next).toMatchObject({
-    target: "lab",
-    status: "completed",
-    acpSessionId: source.acpSessionId,
-    text: "next",
-  });
-  const calls = await trace();
-  expect(next.selection.confirmed).toEqual(savedSelection);
-  const loaded = calls.findIndex((e) => e.method === "session/load");
-  expect(calls.slice(loaded).map((e) => [e.method, e.params.configId])).toEqual(
-    [
+test(
+  "user target probes, dispatches and loads the native session in scope",
+  async () => {
+    await mkdir(state);
+    const argv = [
+      process.execPath,
+      peer,
+      "catalog",
+      "",
+      "$HOME",
+      "a 'quoted' argument",
+    ];
+    await writeFile(
+      join(state, "config.json"),
+      JSON.stringify({ agents: { lab: { argv } } }),
+    );
+    await writeFile(
+      join(workspace, ".acpxrc.json"),
+      JSON.stringify({
+        agents: { lab: { argv: ["wrong-project-command"] }, other: { argv } },
+      }),
+    );
+    const plain = await start(["surfaces"], "", {}, workspace).result;
+    expect(
+      JSON.parse(plain.out).targets.map((entry: { id: string }) => entry.id),
+    ).toEqual(["codex", "claude", "grok", "lab"]);
+    expect(await readdir(workspace)).not.toContain("trace");
+    const probe = await start([
+      "surfaces",
+      "lab",
+      "--models",
+      "--cwd",
+      workspace,
+    ]).result;
+    expect(JSON.parse(probe.out).targets).toMatchObject([
+      {
+        id: "lab",
+        launcher: { source: "user-config" },
+        modelIds: ["fixture/v1"],
+        effortOption: "depth",
+        effortIds: ["deep thought"],
+        modeIds: null,
+        commandNames: ["inspect"],
+        agentCapabilities: { loadSession: true },
+      },
+    ]);
+    const source = await json([
+      "dispatch",
+      "lab",
+      "--model",
+      "fixture/v1",
+      "--effort",
+      "deep thought",
+      "--prompt",
+      "first",
+      "--output",
+      "json",
+    ]);
+    expect(source).toMatchObject({
+      target: "lab",
+      status: "completed",
+      text: "first",
+      selection: { confirmed: { model: "fixture/v1", effort: "deep thought" } },
+    });
+    const denied = await json(
+      resume(source.sessionId, "--dispatcher", "different", "--prompt", "next"),
+    );
+    expect(denied.error).toContain("selected scope");
+    const next = await json(resume(source.sessionId, "--prompt", "next"));
+    expect(next).toMatchObject({
+      target: "lab",
+      status: "completed",
+      acpSessionId: source.acpSessionId,
+      text: "next",
+    });
+    const calls = await trace();
+    expect(next.selection.confirmed).toEqual(savedSelection);
+    const loaded = calls.findIndex((e) => e.method === "session/load");
+    expect(
+      calls.slice(loaded).map((e) => [e.method, e.params.configId]),
+    ).toEqual([
       ["session/load", undefined],
       ["session/set_config_option", "engine"],
       ["session/prompt", undefined],
-    ],
-  );
-  expect(
-    calls.every(
-      (e) =>
-        JSON.stringify(e.argv) === JSON.stringify(argv.slice(2)) &&
-        e.cwd === workspace,
-    ),
-  ).toBe(true);
-}, 15000);
+    ]);
+    expect(
+      calls.every(
+        (e) =>
+          JSON.stringify(e.argv) === JSON.stringify(argv.slice(2)) &&
+          e.cwd === workspace,
+      ),
+    ).toBe(true);
+  },
+  scaled(15000),
+);
 
-test("configured adapter advertising only session/resume handles a scoped follow-up", async () => {
-  await mkdir(state);
-  await writeFile(
-    join(state, "config.json"),
-    JSON.stringify({
-      agents: { lab: { argv: [process.execPath, peer, "resume-only"] } },
-    }),
-  );
-  const source = await json([
-    "dispatch",
-    "lab",
-    "--prompt",
-    "first",
-    "--output",
-    "json",
-  ]);
-  const next = await json([
-    "dispatch",
-    "--session",
-    source.sessionId,
-    "--prompt",
-    "follow-up",
-    "--output",
-    "json",
-  ]);
-  expect(next).toMatchObject({
-    status: "completed",
-    text: "follow-up",
-    acpSessionId: source.acpSessionId,
-  });
-  expect((await trace()).map((event) => event.method)).toEqual([
-    "initialize",
-    "session/new",
-    "session/prompt",
-    "initialize",
-    "session/resume",
-    "session/prompt",
-  ]);
-}, 15000);
-
-test("a follow-up keeps the source run's interruptNote, not the current config", async () => {
-  await mkdir(state);
-  const configure = (interruptNote: boolean) =>
-    writeFile(
+test(
+  "configured adapter advertising only session/resume handles a scoped follow-up",
+  async () => {
+    await mkdir(state);
+    await writeFile(
       join(state, "config.json"),
       JSON.stringify({
         agents: { lab: { argv: [process.execPath, peer, "resume-only"] } },
-        defaults: { interruptNote },
       }),
     );
-  const stored = async (id: string) =>
-    JSON.parse(await readFile(join(state, "sessions", `${id}.json`), "utf8"))
-      .session;
-  await configure(false);
-  const source = await json([
-    "dispatch",
-    "lab",
-    "--prompt",
-    "first",
-    "--output",
-    "json",
-  ]);
-  expect(source.dispatchDefaults).toMatchObject({
-    values: { interruptNote: false },
-    sources: { interruptNote: "defaults" },
-  });
-  expect((await stored(source.sessionId)).interruptNote).toBe(false);
-  await configure(true);
-  const next = await json([
-    "dispatch",
-    "--session",
-    source.sessionId,
-    "--prompt",
-    "follow-up",
-    "--output",
-    "json",
-  ]);
-  expect(next.dispatchDefaults.values.interruptNote).toBe(false);
-  expect((await stored(next.sessionId)).interruptNote).toBe(false);
-}, 15000);
+    const source = await json([
+      "dispatch",
+      "lab",
+      "--prompt",
+      "first",
+      "--output",
+      "json",
+    ]);
+    const next = await json([
+      "dispatch",
+      "--session",
+      source.sessionId,
+      "--prompt",
+      "follow-up",
+      "--output",
+      "json",
+    ]);
+    expect(next).toMatchObject({
+      status: "completed",
+      text: "follow-up",
+      acpSessionId: source.acpSessionId,
+    });
+    expect((await trace()).map((event) => event.method)).toEqual([
+      "initialize",
+      "session/new",
+      "session/prompt",
+      "initialize",
+      "session/resume",
+      "session/prompt",
+    ]);
+  },
+  scaled(15000),
+);
+
+test(
+  "a follow-up keeps the source run's interruptNote, not the current config",
+  async () => {
+    await mkdir(state);
+    const configure = (interruptNote: boolean) =>
+      writeFile(
+        join(state, "config.json"),
+        JSON.stringify({
+          agents: { lab: { argv: [process.execPath, peer, "resume-only"] } },
+          defaults: { interruptNote },
+        }),
+      );
+    const stored = async (id: string) =>
+      JSON.parse(await readFile(join(state, "sessions", `${id}.json`), "utf8"))
+        .session;
+    await configure(false);
+    const source = await json([
+      "dispatch",
+      "lab",
+      "--prompt",
+      "first",
+      "--output",
+      "json",
+    ]);
+    expect(source.dispatchDefaults).toMatchObject({
+      values: { interruptNote: false },
+      sources: { interruptNote: "defaults" },
+    });
+    expect((await stored(source.sessionId)).interruptNote).toBe(false);
+    await configure(true);
+    const next = await json([
+      "dispatch",
+      "--session",
+      source.sessionId,
+      "--prompt",
+      "follow-up",
+      "--output",
+      "json",
+    ]);
+    expect(next.dispatchDefaults.values.interruptNote).toBe(false);
+    expect((await stored(next.sessionId)).interruptNote).toBe(false);
+  },
+  scaled(15000),
+);
 
 test.each(["--request-id", "--alias"])(
   "one wait collects two detached follow-ups by %s",
@@ -1938,7 +2009,7 @@ test.each(["--request-id", "--alias"])(
         }),
       );
   },
-  30_000,
+  scaled(30_000),
 );
 
 test("follow-ups reject new-conversation options and alias with request ID", async () => {

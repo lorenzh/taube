@@ -11,6 +11,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { noCaller } from "./fixtures/caller-env.ts";
 import { unpackCli } from "./fixtures/packed-cli.ts";
+import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 async function packed(dir: string) {
   const cli = await unpackCli(dir);
@@ -25,7 +28,7 @@ async function packed(dir: string) {
       {
         cwd,
         stdin: Buffer.from(input),
-        timeout: 12000,
+        timeout: scaled(12000),
         maxBuffer: 4 * 1024 * 1024,
         env: {
           ...process.env,
@@ -76,7 +79,7 @@ test("packed workflow eval uses transform validation, timeout and serialized JSO
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}, 30000);
+});
 
 test("named run and validate share the invocation project even with a different execution cwd", async () => {
   const dir = await mkdtemp(join(tmpdir(), "workflow-name-"));
@@ -130,7 +133,7 @@ test("named run and validate share the invocation project even with a different 
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}, 30000);
+});
 
 test("bundled workflows execute review rounds and verify spread elements with stubs", async () => {
   const dir = await mkdtemp(join(tmpdir(), "workflow-examples-"));
@@ -208,4 +211,4 @@ test("bundled workflows execute review rounds and verify spread elements with st
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}, 30000);
+});
