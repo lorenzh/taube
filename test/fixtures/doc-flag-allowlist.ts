@@ -9,7 +9,6 @@ const grok = "a flag of grok plugin install";
 
 export const otherToolFlags: Record<string, Record<string, string>> = {
   "README.md": { "--trust": grok, "--demo": monitor, "--yes": npx },
-  [`${skills}/taube-collect/SKILL.md`]: { "--yes": npx },
   [`${skills}/taube-dispatch/SKILL.md`]: {
     "--yes": npx,
     "--test": "a flag of node inside an --allow pattern",

@@ -5,6 +5,8 @@ description: Taube help and offline CLI, plugin, and session documentation. Use 
 
 # Taube documentation
 
+When the user wants an action, use `taube-dispatch` to start or collect jobs, `taube-orchestrating` to coordinate parallel agents, `taube-cross-family-review` for independent reviews and `taube-workflow` to author workflows.
+
 **Open the relevant bundled guide before answering a Taube question.**
 
 Use the paths relative to this file. The guides work without a checkout or an installed CLI. For a question about local behavior, compare the guide with the installed command's help.

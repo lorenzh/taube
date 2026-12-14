@@ -59,3 +59,19 @@ test("the generated block needs both markers", () => {
     "cli.md needs the markers",
   );
 });
+
+test("the dispatch skill exposes every advertised dispatch option", async () => {
+  const skill = await Bun.file(
+    new URL(
+      "../../plugins/taube/skills/taube-dispatch/SKILL.md",
+      import.meta.url,
+    ),
+  ).text();
+  const overview =
+    skill.split("## Choose a dispatch")[1]?.split("\n## ")[0] ?? "";
+  const documented = new Set(overview.match(/--[a-z][a-z-]*/g));
+  const options = dispatchOptionRows.flatMap(
+    (row) => row.option.match(/--[a-z][a-z-]*/g) ?? [],
+  );
+  expect(options.filter((flag) => !documented.has(flag))).toEqual([]);
+});

@@ -20,7 +20,6 @@ const plugin = join(repo, "plugins", "taube");
 const workflows = ["taube-cross-family-review", "taube-orchestrating"];
 const referencesPath = "plugins/taube/skills/taube-docs/references";
 const skillNames = [
-  "taube-collect",
   "taube-dispatch",
   "taube-docs",
   "taube-workflow",
@@ -267,11 +266,14 @@ test.each(workflows)(
 
 test("collection lists the dispatcher’s jobs and waits for results from the selected IDs", () => {
   const skill = readFileSync(
-    join(plugin, "skills/taube-collect/SKILL.md"),
+    join(plugin, "skills/taube-dispatch/SKILL.md"),
     "utf8",
   );
   expect(skill).toContain("`taube sessions --mine`");
-  const example = skill.split("```sh\n")[1]?.split("\n```")[0];
+  const example = skill
+    .split("## Collect existing jobs")[1]
+    ?.split("```sh\n")[1]
+    ?.split("\n```")[0];
   expect(example).toMatch(/^taube sessions wait /);
   expect(example?.split(" ")).toEqual(
     expect.arrayContaining([

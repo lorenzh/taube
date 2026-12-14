@@ -5,6 +5,8 @@ description: Review an implementation with a Taube agent from another model fami
 
 # Review across model families with Taube
 
+Use [taube-dispatch](../taube-dispatch/SKILL.md) to start the reviewer, service its permission requests and collect the verdict. Use [taube-docs](../taube-docs/SKILL.md) for the bundled CLI and permissions references.
+
 Keep the implementation and review in separate conversations. Start, wait for and collect every round on the user's behalf.
 
 ## Select the reviewer
@@ -21,13 +23,19 @@ In the original Taube home and dispatcher scope, launch a fresh conversation and
 
 ```sh
 taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --detach --request-id review-1 --prompt-file review.md
-taube sessions wait --request-id review-1 --include-result
 ```
 
 Before launch, run `taube config list --effective --target ID --output json`. Configured allowances and mode apply even with `--permission-mode deny`, and CLI flags cannot remove allowances. For a read-only review, `allow` may contain only read, search, think or fetch, plus narrow verification commands. Override a configured write mode such as `acceptEdits` with an advertised read-only `--mode ID`. If the config still grants writes, report it and ask the user before launch.
 Pass `--permission-mode deny`, or `--permission-mode caller` when the caller can decide. A configured default can otherwise set `caller`.
 Grant only authorized operations. A bare `--allow KIND` covers the whole kind without a path check. Prefer a narrow `--allow execute:GLOB` for a verification command. Follow-ups inherit allowances.
-Monitor `permissionPending` during the wait. Read `taube sessions permissions ID --include-action`. Before `expiresAt`, answer authorized requests with `taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel`. Reuse the original Taube home, caller identity, and dispatcher. See [Answer a live permission request](https://github.com/lorenzh/taube/blob/main/plugins/taube/skills/taube-docs/references/cli.md#answer-a-live-permission-request).
+For each caller-mode receipt, immediately start `taube sessions permissions ID --wait --include-action --report-finished` using its session ID, original Taube home, caller identity, and dispatcher. Keep one wait active per run and handle whichever returns first. Inspect each action, then answer immediately with `taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel` under the caller’s policy. Re-arm the wait immediately after each answer or empty list. On `{"finished":true}`, collect the result. See [Answer a live permission request](https://github.com/lorenzh/taube/blob/main/plugins/taube/skills/taube-docs/references/cli.md#answer-a-live-permission-request).
+
+Collect the completed run or batch:
+
+```sh
+taube sessions wait --request-id review-1 --include-result
+```
+
 
 Check status, exit code and the reviewer's recorded model evidence. Confirm the families differ before attributing an independent verdict.
 Wait follows the newest run from any run ID or request ID, including a failed follow-up superseded by a retry. Read the returned `id`, run-local `turnNumber` and optional `followedFrom`. Use `--exact` for the originally selected run.

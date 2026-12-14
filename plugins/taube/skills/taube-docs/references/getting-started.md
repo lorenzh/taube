@@ -43,10 +43,10 @@ Start a new session in your agent so that it loads the plugin. Each plugin bring
 
 | Skill | What your agent does with it |
 | --- | --- |
-| `taube-dispatch` | Finds the agents on your machine and sends a task to one. |
-| `taube-collect` | Collects finished results or waits for the next job to finish. |
+| `taube-dispatch` | Starts jobs, handles permission requests and collects results from new or existing runs. |
 | `taube-orchestrating` | Splits a task among parallel agents and verifies their results. |
 | `taube-cross-family-review` | Asks another model family to review a change and rechecks the fixes. |
+| `taube-workflow` | Authors, validates and runs workflow files. |
 | `taube-docs` | Looks up commands, flags and follow-ups offline. |
 
 ### 3. Ask for a dispatch
