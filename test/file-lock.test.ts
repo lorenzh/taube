@@ -66,6 +66,24 @@ test("an existing-only waiter does not recreate a lock that prune removed", asyn
   expect(await exists(path)).toBe(false);
 });
 
+test("a waiting writer leaves a replacement lock in place", async () => {
+  const path = join(dir, "writer.lock");
+  await writeFile(path, "");
+  let waiter: Promise<string | undefined> | undefined;
+  await withFileLock(path, async () => {
+    waiter = withFileLock(path, async () => "ran", scaled(10_000), true);
+    // Wait until the contender has pinned the original lock.
+    const deadline = Date.now() + scaled(5_000);
+    while ((await stat(path)).nlink === 1 && Date.now() < deadline)
+      await Bun.sleep(10);
+    expect((await stat(path)).nlink).toBeGreaterThan(1);
+    await rm(path);
+    await writeFile(path, "replacement");
+  });
+  expect(await waiter).toBeUndefined();
+  expect(await Bun.file(path).text()).toBe("replacement");
+});
+
 test("an ordinary lock creates its file and directory", async () => {
   const path = join(dir, "nested", "a.lock");
   expect(await withFileLock(path, async () => "ran", 0)).toBe("ran");
