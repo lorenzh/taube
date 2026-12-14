@@ -130,6 +130,7 @@ Your agent runs these features for you. Each link leads to the details.
 
 ### Delegate and run in parallel
 
+- Use [JSON workflows](plugins/taube/skills/taube-docs/references/workflow.md) for dependent steps, bounded review loops and parallel checks. Validate the file, try it with stub replies, then run it with installed agents.
 - Split an implementation into parallel jobs with `taube-orchestrating`, or ask another model family to verify changes and fixes with `taube-cross-family-review`. Both skills ship with the Codex, Claude Code and Grok plugins. [Workflow skills](plugins/taube/skills/taube-docs/references/installation.md#install-standalone-skills)
 - Start several jobs in parallel and keep working. [Parallel jobs](plugins/taube/skills/taube-docs/references/parallel-jobs.md#coordinate-parallel-dispatches)
 - Send the same brief to several agents as one group and compare their answers. [Groups](plugins/taube/skills/taube-docs/references/parallel-jobs.md#send-the-same-brief-to-a-group)
@@ -157,6 +158,7 @@ Your agent runs these features for you. Each link leads to the details.
 - Find the agents installed on your machine, their models and efforts, and their login status. [Surface discovery](plugins/taube/skills/taube-docs/references/discovery-notes.md)
 - Allow tools or commands up front, or answer an agent's permission requests while it runs. [Permissions](plugins/taube/skills/taube-docs/references/permissions.md)
 - Set default model, effort, permissions and output per target with `taube config`. [Dispatch defaults](plugins/taube/skills/taube-docs/references/configuration.md#configure-dispatch-defaults)
+- Use `--installed-only` for jobs that must use an existing local adapter. [Dispatch options](plugins/taube/skills/taube-docs/references/cli.md#dispatch-options)
 - Review a delegated permission request in Claude Code. [Permissions relay](plugins/taube/skills/taube-docs/references/permissions.md#review-a-delegated-permission-in-claude-code)
 - Test a dispatch locally without a model or credentials. [Local test adapter](plugins/taube/skills/taube-docs/references/test-adapter.md)
 - Show help for one command with `-h`, for example `taube sessions wait -h`. [CLI reference](plugins/taube/skills/taube-docs/references/cli.md)
@@ -182,6 +184,8 @@ npx --yes @losoft/taube dispatch TARGET --prompt 'Summarize this repository.' \
 
 Taube streams the reply in your terminal. See the [CLI reference](plugins/taube/skills/taube-docs/references/cli.md) for all commands, [dispatch defaults](plugins/taube/skills/taube-docs/references/configuration.md#configure-dispatch-defaults) and the [caller guide](plugins/taube/skills/taube-docs/references/cli.md#identify-the-calling-conversation).
 
+For programs consuming session events, import the [public stream contract](plugins/taube/skills/taube-docs/references/cli.md#stream-contract) to read the versioned watch and turn records.
+
 ## Documentation
 
 Read the manual online at [taube.losoft.dev](https://taube.losoft.dev), together with use cases and best practices for Taube and Taube Monitor.
@@ -193,6 +197,7 @@ Read the manual online at [taube.losoft.dev](https://taube.losoft.dev), together
 | [Installation](plugins/taube/skills/taube-docs/references/installation.md) | npm, GitHub, native plugins, and standalone skills |
 | [Authentication and permissions](plugins/taube/skills/taube-docs/references/permissions.md) | Login checks, allowances, live permission requests, and the Claude Code relay |
 | [Parallel jobs and groups](plugins/taube/skills/taube-docs/references/parallel-jobs.md) | Background jobs, request IDs, groups, waiting, and results |
+| [Workflows](plugins/taube/skills/taube-docs/references/workflow.md) | Validate and run JSON workflows, collect step results, and continue interrupted runs |
 | [Follow-ups and interrupts](plugins/taube/skills/taube-docs/references/follow-ups.md) | Prompts to an existing conversation, queued messages, and interrupts |
 | [Resume a native session](plugins/taube/skills/taube-docs/references/resume.md) | Resuming completed work and continuing failed or interrupted runs |
 | [Configuration](plugins/taube/skills/taube-docs/references/configuration.md) | Dispatch defaults, `taube config`, and session limits |
