@@ -302,9 +302,13 @@ test(
     );
     await waitForOutput(run, (out) => out === "ready");
     const watching = await startCli(watch, "owner");
-    const initial = await waitForOutput(watching, (out) => out.includes("\n"));
-    const [snapshot] = lines(initial).map((line) => JSON.parse(line));
-    const [session]: SessionRecord[] = snapshot.sessions;
+    // The adapter can print "ready" before Taube persists prompt delivery.
+    const initial = await waitForOutput(watching, (out) =>
+      out.includes('"promptDelivered":true'),
+    );
+    const initialEvents = lines(initial).map((line) => JSON.parse(line));
+    const last = initialEvents.at(-1);
+    const session: SessionRecord = last.session ?? last.sessions[0];
     expect(session.status).toBe("running");
     expect(session).not.toHaveProperty("contextWindow");
     const waiting = await startCli(
@@ -318,12 +322,11 @@ test(
 
     await writeFile(join(workspace, "report-context"), "");
     const live = { ...session, contextWindow: { used: 0, size: 128 } };
-    const changed = await waitForOutput(
-      watching,
-      (out) => out.split("\n").length >= 3,
+    const changed = await waitForOutput(watching, (out) =>
+      out.includes('"contextWindow":'),
     );
     expect(lines(changed).map((line) => JSON.parse(line))).toEqual([
-      snapshot,
+      ...initialEvents,
       { type: "status", session: live },
     ]);
     const listed = await result(await startCli(["sessions", "list"], "owner"));
