@@ -156,6 +156,6 @@ The package installs a local test adapter that echoes the prompt. It uses no mod
 | Send another prompt or redirect a running agent | [Follow-ups and interrupts](follow-ups.md) |
 | Pick up a finished, failed or interrupted run | [Resume a native session](resume.md) |
 | Set a default model, effort or permission mode | [Configuration](configuration.md) |
-| Run jobs on another machine | [Remote hosts](remote-hosts.md) |
+| Run jobs on another machine | [**Experimental**](remote-hosts.md#remote-hosts) remote hosts |
 | Look up a command, flag or exit code | [CLI reference](cli.md) |
 | Fix an error | [Troubleshooting](troubleshooting.md) |

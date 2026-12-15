@@ -130,7 +130,7 @@ A forced stop prints `status: "forced_stop"` and `"next":"taube sessions continu
 
 ## A remote host fails
 
-See [Remote hosts](remote-hosts.md).
+[**Experimental**](remote-hosts.md#remote-hosts). Ordinary SSH operations run in batch mode. Use `taube hosts connect NAME` for interactive authentication.
 
 | Message | Cause | Remedy |
 | --- | --- | --- |

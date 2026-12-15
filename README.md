@@ -136,7 +136,7 @@ Your agent runs these features for you. Each link leads to the details.
 - Send the same brief to several agents as one group and compare their answers. [Groups](plugins/taube/skills/taube-docs/references/parallel-jobs.md#send-the-same-brief-to-a-group)
 - Give each job its own Git worktree and branch so parallel edits stay apart. [Worktrees](plugins/taube/skills/taube-docs/references/cli.md#dispatch-in-a-git-worktree)
 - Limit how many agents run at once. Extra jobs wait in a queue until a slot is free. [Session queue](plugins/taube/skills/taube-docs/references/configuration.md#limit-concurrent-sessions)
-- Run jobs on other machines over SSH, or let Taube pick a free host. [Remote hosts](plugins/taube/skills/taube-docs/references/remote-hosts.md)
+- [**Experimental**](plugins/taube/skills/taube-docs/references/remote-hosts.md#remote-hosts). Run jobs on other machines over SSH, or let Taube pick a free host.
 
 ### Steer a running job
 
@@ -201,7 +201,7 @@ Read the manual online at [taube.losoft.dev](https://taube.losoft.dev), together
 | [Follow-ups and interrupts](plugins/taube/skills/taube-docs/references/follow-ups.md) | Prompts to an existing conversation, queued messages, and interrupts |
 | [Resume a native session](plugins/taube/skills/taube-docs/references/resume.md) | Resuming completed work and continuing failed or interrupted runs |
 | [Configuration](plugins/taube/skills/taube-docs/references/configuration.md) | Dispatch defaults, `taube config`, and session limits |
-| [Remote hosts](plugins/taube/skills/taube-docs/references/remote-hosts.md) | SSH hosts, automatic placement, and remote results |
+| [Remote hosts](plugins/taube/skills/taube-docs/references/remote-hosts.md) | **Experimental**. SSH hosts, automatic placement, and remote results |
 | [Surface discovery](plugins/taube/skills/taube-docs/references/discovery-notes.md) | Adapter discovery and installation |
 | [Local test adapter](plugins/taube/skills/taube-docs/references/test-adapter.md) | Echo replies and scripted test scenarios |
 | [CLI reference](plugins/taube/skills/taube-docs/references/cli.md) | Commands, flags, output, and exit status |

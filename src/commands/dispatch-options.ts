@@ -8,12 +8,12 @@
 export const flagHelp = {
   "installed-only":
     "  --installed-only  Require a verified local launcher. Skip downloads and updates.",
-  host: "  --host NAME       Run on a configured SSH host. Use auto only with a positional dispatch target.",
-  repo: "  --repo URL --ref REF   Fetch a committed ref into a fresh worktree.",
+  host: "  --host NAME       Experimental. Run on a configured SSH host. Use auto only with a positional dispatch target.",
+  repo: "  --repo URL --ref REF   Experimental. Fetch a committed ref into a fresh worktree.",
   "host-label":
-    "  --host-label LABEL   Require this label for placement (repeatable).",
+    "  --host-label LABEL   Experimental. Require this label for placement (repeatable).",
   "host-wait-ms":
-    "  --host-wait-ms MS    Wait for placement capacity (default 0).",
+    "  --host-wait-ms MS    Experimental. Wait for placement capacity (default 0).",
   "result-file": "  --result-file PATH  Save the latest turn’s answer to PATH.",
   "result-dir":
     "  --result-dir DIR    Save each returned session’s answer in DIR.",
@@ -219,19 +219,19 @@ export const dispatchOptionRows: OptionRow[] = [
     flags: ["host"],
     option: "`--host NAME\\|auto`",
     default: "Local",
-    doc: "Run on a configured SSH host. Use `auto` with a positional target to let Taube pick a host. See [Remote hosts](remote-hosts.md).",
+    doc: "[**Experimental**](remote-hosts.md#remote-hosts). Run on a configured SSH host. Use `auto` with a positional target to let Taube pick a host.",
   },
   {
     flags: ["host-label", "host-wait-ms"],
     option: "`--host-label LABEL`, `--host-wait-ms MS`",
     default: "No label, `0`",
-    doc: "With `--host auto`, require a host label (repeatable) or wait for a free slot.",
+    doc: "[**Experimental**](remote-hosts.md#remote-hosts). With `--host auto`, require a host label (repeatable) or wait for a free slot.",
   },
   {
     flags: ["repo"],
     option: "`--repo URL --ref REF`",
     default: "Unset",
-    doc: "Fetch a committed ref into a fresh worktree on the receiving host. Use it in place of `--cwd` and `--worktree`.",
+    doc: "[**Experimental**](remote-hosts.md#remote-hosts). Fetch a committed ref into a fresh worktree on the receiving host. Use it in place of `--cwd` and `--worktree`.",
   },
   {
     flags: ["caller-harness"],
