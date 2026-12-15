@@ -8,7 +8,7 @@ import {
 } from "./dispatch-defaults.ts";
 import { describe, hostInfo, hostList } from "./host-status.ts";
 import { parseAllowances, parsePermissionMode } from "./permission.ts";
-import { mismatch, place } from "./placement.ts";
+import { place } from "./placement.ts";
 import { remoteResults } from "./remote-results.ts";
 import { relay, sshConnect, sshDisconnect } from "./ssh.ts";
 import { defaultsTarget } from "./targets.ts";
@@ -87,21 +87,55 @@ async function connectHost(args: string[]) {
   );
   return 0;
 }
-const hostHint: Record<
-  string,
-  (h: { name: string; ssh?: string | null }) => string
-> = {
-  auth_required: (h) => `auth_required (run: taube hosts connect ${h.name})`,
-  host_key_unknown: (h) =>
-    `host_key_unknown (run: taube hosts connect ${h.name} to confirm the host key)`,
-};
+type Host = Awaited<ReturnType<typeof describe>>;
+
+function fixCommand(fix: NonNullable<Host["fix"]>) {
+  return fix.argv
+    .map((arg) =>
+      /^[\w./@-]+$/.test(arg) || arg === "~/.local"
+        ? arg
+        : `'${arg.replaceAll("'", "'\\''")}'`,
+    )
+    .join(" ");
+}
+
+function fixHint(fix: NonNullable<Host["fix"]>, name: string) {
+  const where = fix.runOn === "host" ? ` on ${name}` : "";
+  return ` (run${where}: ${fixCommand(fix)})`;
+}
+
+function hostDiagnostic(h: Host) {
+  switch (h.errorCode) {
+    case "host_key_changed":
+      return "host_key_changed: verify the host fingerprint independently";
+    case "host_key_verification_failed":
+      return "host_key_verification_failed";
+    case "incompatible_protocol":
+      return "incompatible host protocol";
+    case "max_sessions_mismatch":
+      return `maxSessions mismatch for ${h.name}`;
+    case "remote_command_failed":
+      return `remote_command_failed: check hosts.${h.name}.command (${h.error})`;
+    default:
+      return h.error ?? JSON.stringify(h.status);
+  }
+}
+
 function printHosts(hosts: Awaited<ReturnType<typeof hostList>>["hosts"]) {
   for (const h of hosts) {
-    const hint = h.error ? hostHint[h.error] : undefined;
-    const state = hint ? hint(h) : (h.error ?? JSON.stringify(h.status));
-    console.log(
-      `${h.name} ${h.description ?? ""} ${h.labels.join(",")} ${state}`,
+    const state = hostDiagnostic(h).replace(
+      /^unreachable: /,
+      h.errorCode === "unreachable" ? "$&" : `${h.errorCode}: `,
     );
+    console.log(
+      `${h.name} ${h.description ?? ""} ${h.labels.join(",")} ${state}${h.fix ? fixHint(h.fix, h.name) : ""}`,
+    );
+    for (const adapter of h.status?.adapters ?? []) {
+      if (adapter.errorCode === "adapter_missing" && adapter.fix)
+        console.log(
+          `  ${adapter.id}: ${adapter.errorCode}${fixHint(adapter.fix, h.name)}`,
+        );
+    }
   }
 }
 export async function showHosts(command: string, args: string[]) {
@@ -240,33 +274,41 @@ function format(cmd: string, p: Parsed, d: DispatchDefaults) {
     ? "lines"
     : "json";
 }
+class RemotePreflightError extends Error {
+  readonly errorCode: string;
+  constructor(message: string, errorCode: string) {
+    super(message);
+    this.errorCode = errorCode;
+  }
+}
+
 async function checkHost(
   name: string,
-  output: "text" | "json",
   config: NonNullable<Awaited<ReturnType<typeof readConfig>>["hosts"]>,
+  target: Awaited<ReturnType<typeof defaultsTarget>> | undefined,
 ) {
-  if (!Object.hasOwn(config, name)) throw new Error(`Unknown host ${name}.`);
+  if (!Object.hasOwn(config, name))
+    throw new RemotePreflightError(`Unknown host ${name}.`, "unknown_host");
   const h = await describe(name, config[name]);
-  if (!h.reachable) {
-    const error = new Error(
-      h.error === "auth_required" || h.error === "host_key_unknown"
-        ? `${h.error}: run taube hosts connect ${name} in a terminal`
-        : (h.error ?? "unreachable"),
-    );
-    if (output === "json") {
-      const { printPreflightFailure } = await import("./session-cli.ts");
-      printPreflightFailure(
-        error,
-        h.error === "auth_required" || h.error === "host_key_unknown"
-          ? h.error
-          : "unreachable",
-      );
-    }
-    throw error;
+  if (h.errorCode) {
+    const message =
+      h.fix?.runOn === "local"
+        ? `${h.errorCode}: run ${fixCommand(h.fix)} in a terminal`
+        : hostDiagnostic(h) + (h.fix ? fixHint(h.fix, name) : "");
+    throw new RemotePreflightError(message, h.errorCode);
   }
-  if (!h.compatible) throw new Error("incompatible host protocol");
-  if (mismatch(h, config[name]))
-    throw new Error(`maxSessions mismatch for ${name}`);
+  if (!target) return;
+  const adapters = h.status?.adapters ?? [];
+  const adapter =
+    adapters.find((a) => a.id === target.typedId) ??
+    adapters.find((a) => a.id === target.id);
+  if (adapter?.errorCode === "adapter_missing") {
+    const hint = adapter.fix ? fixHint(adapter.fix, name) : "";
+    throw new RemotePreflightError(
+      `Adapter ${adapter.id} is missing on ${name}${hint}`,
+      adapter.errorCode,
+    );
+  }
 }
 function placementArgs(p: Parsed, name: string) {
   const labels = p.values.get("host-label") ?? [];
@@ -286,39 +328,81 @@ function forwarded(command: string, p: Parsed) {
     throw new Error("Choose --prompt or --prompt-file");
   return { args, file };
 }
-async function destination(command: string, p: Parsed, name: string) {
+
+function remoteOptions(
+  command: string,
+  p: Parsed,
+  name: string,
+  d: DispatchDefaults,
+) {
+  if (!name) throw new Error("Specify --host NAME or --host auto.");
   const placement = placementArgs(p, name);
   const repo = repository(p);
   if (command !== "dispatch" && (name === "auto" || repo))
     throw new Error("Automatic placement and --repo require dispatch.");
+  if (command === "dispatch" && d.values.permissionMode === "caller")
+    throw new Error(
+      "Remote dispatch requires --permission-mode deny; caller cannot relay across SSH.",
+    );
+  return { placement, repo };
+}
 
-  const { hosts = {}, defaults = {} } = await readConfig();
-  const target = command === "dispatch" ? p.positionals[0] : undefined;
-  const d = effectiveDefaults(
-    defaults,
-    target ? await defaultsTarget(target) : undefined,
-    {
+async function reportRemotePreflight(
+  command: string,
+  output: string | undefined,
+  error: unknown,
+) {
+  if (command !== "dispatch" || output !== "json") return;
+  const { printPreflightFailure } = await import("./session-cli.ts");
+  printPreflightFailure(
+    error,
+    error instanceof RemotePreflightError
+      ? error.errorCode
+      : "remote_preflight_failed",
+  );
+}
+
+async function destination(command: string, p: Parsed, name: string) {
+  let output = p.get("output");
+  try {
+    const { hosts = {}, defaults = {} } = await readConfig();
+    const id = command === "dispatch" ? p.positionals[0] : undefined;
+    const target = id ? await defaultsTarget(id) : undefined;
+    const d = effectiveDefaults(defaults, target, {
       permissionMode: parsePermissionMode(p.values.get("permission-mode")),
       allow: parseAllowances(p.values.get("allow"), p.values.has("no-allow")),
       model: p.get("model"),
       effort: p.get("effort"),
       mode: p.get("mode"),
       output: p.get("output") as "text" | "json" | undefined,
-    },
-  );
-  if (command === "dispatch" && d.values.permissionMode === "caller")
-    throw new Error(
-      "Remote dispatch requires --permission-mode deny; caller cannot relay across SSH.",
-    );
-  if (name !== "auto" && name !== "local" && command === "dispatch")
-    await checkHost(name, d.values.output, hosts);
-  const reservation =
-    name === "auto"
-      ? await place({ hosts, target: target ?? "", ...placement })
-      : undefined;
-  const host = reservation?.host ?? name;
-  return { repo, hosts, defaults, reservation, host, d };
+    });
+    output = d.values.output;
+    const { placement, repo } = remoteOptions(command, p, name, d);
+    if (name !== "auto" && name !== "local" && command === "dispatch")
+      await checkHost(name, hosts, target);
+    const reservation =
+      name === "auto"
+        ? await place({ hosts, target: id ?? "", ...placement })
+        : undefined;
+    const host = reservation?.host ?? name;
+    return { repo, hosts, defaults, reservation, host, d };
+  } catch (error) {
+    await reportRemotePreflight(command, output, error);
+    throw error;
+  }
 }
+async function prepareForward(command: string, p: Parsed, d: DispatchDefaults) {
+  try {
+    return {
+      ...forwarded(command, p),
+      results: remoteResults(command, p.positionals, p.values),
+    };
+  } catch (error) {
+    await reportRemotePreflight(command, d.values.output, error);
+    throw error;
+  }
+}
+
 async function forwardRemote(
   command: string,
   p: Parsed,
@@ -328,8 +412,7 @@ async function forwardRemote(
   d: DispatchDefaults,
 ) {
   if (!Object.hasOwn(hosts, host)) throw new Error(`Unknown host ${host}.`);
-  const { args, file } = forwarded(command, p);
-  const results = remoteResults(command, p.positionals, p.values);
+  const { args, file, results } = await prepareForward(command, p, d);
   if (results) args.push(...results.flags);
   const env = {
     ...callerEnv(),
@@ -357,7 +440,6 @@ export async function remoteCommand(
 ) {
   const p = options(argv),
     name = p.get("host") ?? "local";
-  if (!name) throw new Error("Specify --host NAME or --host auto.");
   if (name === "local" && !p.get("repo") && !p.get("ref")) {
     placementArgs(p, name);
     return local([command, ...p.args]);

@@ -143,6 +143,9 @@ export function currentDispatcher(
 }
 
 export function printPreflightFailure(error: unknown, errorCode?: string) {
+  let failure: { code: string } | undefined;
+  if (error instanceof CallerError) failure = { code: error.code };
+  if (error instanceof DispatchError) failure = error.failure;
   console.log(
     JSON.stringify({
       sessionId: null,
@@ -153,13 +156,8 @@ export function printPreflightFailure(error: unknown, errorCode?: string) {
       status: "failed",
       exitCode: exitCodes.failure,
       error: error instanceof Error ? error.message : String(error),
-      failure:
-        error instanceof CallerError
-          ? { code: error.code }
-          : error instanceof DispatchError
-            ? error.failure
-            : undefined,
-      errorCode: error instanceof CallerError ? error.code : errorCode,
+      failure,
+      errorCode: failure?.code ?? errorCode ?? "preflight_failed",
       text: "",
     }),
   );

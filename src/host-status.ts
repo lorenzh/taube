@@ -4,9 +4,13 @@ import { join } from "node:path";
 import manifest from "../package.json" with { type: "json" };
 import { type HostConfig, readConfig } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
+import { recordTargetId } from "./registry-overlay.ts";
+import { snapshot } from "./registry-snapshot.ts";
 import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
-import { sshProbe } from "./ssh.ts";
+import { errorMessage } from "./shared/errors.ts";
+import { isRecord } from "./shared/record.ts";
+import { SshProbeError, sshProbe } from "./ssh.ts";
 import { sessionTargetAliases, surfaces } from "./targets.ts";
 import { optionalGit, repositoriesDirectory } from "./worktree.ts";
 
@@ -80,10 +84,35 @@ function poolStatus(
   }
   return { targetPools, targetSlots };
 }
+type Fix = { argv: string[]; runOn: "host" | "local" };
+
+function adapterFix(
+  id: string,
+  distribution: { npx?: unknown; binary?: unknown; uvx?: unknown } | undefined,
+): Fix | null {
+  const method = ["npx", "binary", "uvx"].find(
+    (kind) => distribution && Object.hasOwn(distribution, kind),
+  );
+  return method
+    ? { argv: ["taube", "install", id, method], runOn: "host" }
+    : null;
+}
+
+function adapterFinding(fix: Fix | null) {
+  return { errorCode: "adapter_missing" as const, fix };
+}
+
+function legacyAdapterFix(id: string) {
+  const entry = snapshot.agents.find(
+    (entry) => recordTargetId(entry.id) === id,
+  );
+  return adapterFix(id, entry?.distribution);
+}
+
 export async function hostInfo(tracking: string[] = []) {
   const [config, { targets }, sessions, aliases, repos] = await Promise.all([
     readConfig(),
-    surfaces({ cached: true }),
+    surfaces({ cached: true, full: true }),
     listSessions(),
     sessionTargetAliases(),
     repositories(),
@@ -102,6 +131,8 @@ export async function hostInfo(tracking: string[] = []) {
     id: t.id,
     available: t.launcher.source !== "unavailable",
     authenticated: t.checkedAt ? t.authenticated : null,
+    ...(t.launcher.source === "unavailable" &&
+      adapterFinding(adapterFix(t.id, t.registry?.distribution))),
   }));
   return {
     ...(tracking.length && {
@@ -127,6 +158,75 @@ export async function hostInfo(tracking: string[] = []) {
   };
 }
 export type Info = Awaited<ReturnType<typeof hostInfo>>;
+
+const installTaube: Fix = {
+  argv: [
+    "npm",
+    "i",
+    "-g",
+    "--prefix",
+    "~/.local",
+    `${manifest.name}@${manifest.version}`,
+  ],
+  runOn: "host",
+};
+
+function describeInfo(info: Info, config?: HostConfig) {
+  const compatible = info.protocolVersion === 1;
+  const status = compatible
+    ? {
+        ...info.status,
+        adapters: info.status.adapters.map((adapter) =>
+          adapter.available || adapter.errorCode === "adapter_missing"
+            ? adapter
+            : { ...adapter, ...adapterFinding(legacyAdapterFix(adapter.id)) },
+        ),
+      }
+    : null;
+  const limit = status?.slots.limit;
+  const mismatch =
+    config?.maxSessions != null &&
+    limit != null &&
+    limit !== config.maxSessions;
+  const capacityError = mismatch ? ("max_sessions_mismatch" as const) : null;
+  return {
+    reachable: true,
+    compatible,
+    taubeVersion: info.taubeVersion ?? null,
+    error: null,
+    errorCode: compatible ? capacityError : ("incompatible_protocol" as const),
+    fix: compatible ? null : installTaube,
+    status,
+  };
+}
+
+function parseHostInfo(raw: string): Info {
+  const info: unknown = JSON.parse(raw);
+  if (!isRecord(info) || typeof info.protocolVersion !== "number")
+    throw new Error("Invalid host info");
+  if (info.protocolVersion === 1) {
+    const status = info.status;
+    if (
+      !isRecord(status) ||
+      !isRecord(status.slots) ||
+      !isRecord(status.targetSlots) ||
+      !isRecord(status.targetPools) ||
+      !Array.isArray(status.adapters) ||
+      !status.adapters.every(
+        (adapter) => isRecord(adapter) && typeof adapter.id === "string",
+      )
+    )
+      throw new Error("Invalid host info status");
+  }
+  return info as Info;
+}
+
+function failureFix(name: string, code: string): Fix | null {
+  if (code === "auth_required" || code === "host_key_unknown")
+    return { argv: ["taube", "hosts", "connect", name], runOn: "local" };
+  return code === "taube_missing" ? installTaube : null;
+}
+
 export async function describe(
   name: string,
   config?: HostConfig,
@@ -138,29 +238,34 @@ export async function describe(
     labels: config?.labels ?? [],
     description: config?.description ?? null,
   };
+  let errorCode: "unreachable" | "taube_failed" | "invalid_host_info" = config
+    ? "unreachable"
+    : "taube_failed";
   try {
-    const info: Info = config
-      ? JSON.parse(await sshProbe(config, tracking))
-      : await hostInfo(tracking);
+    let info: Info;
+    if (config) {
+      const raw = await sshProbe(config, tracking);
+      errorCode = "invalid_host_info";
+      info = parseHostInfo(raw);
+    } else info = await hostInfo(tracking);
     return {
       ...common,
       ...(tracking.length && {
         registered: info.registered ?? [],
         missing: info.missing ?? [],
       }),
-      reachable: true,
-      compatible: info.protocolVersion === 1,
-      taubeVersion: info.taubeVersion ?? null,
-      error: null,
-      status: info.protocolVersion === 1 ? info.status : null,
+      ...describeInfo(info, config),
     };
   } catch (e) {
+    const code = e instanceof SshProbeError ? e.errorCode : errorCode;
     return {
       ...common,
       reachable: false,
       compatible: null,
       taubeVersion: null,
-      error: (e as Error).message,
+      error: errorMessage(e),
+      errorCode: code,
+      fix: failureFix(name, code),
       status: null,
     };
   }
@@ -170,7 +275,7 @@ export async function hostList(
   cached: boolean,
 ) {
   const file = join(taubeHome(), "host-status.json");
-  const key = JSON.stringify(config);
+  const key = JSON.stringify([1, config]);
   if (cached) {
     try {
       const prior = JSON.parse(await readFile(file, "utf8"));

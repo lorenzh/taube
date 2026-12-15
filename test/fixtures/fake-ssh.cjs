@@ -43,6 +43,12 @@ function main() {
   const errors = {
     denied: "Permission denied (password).",
     down: "ssh: connection refused",
+    unverified: "Host key verification failed.",
+    unknown: options.includes("StrictHostKeyChecking=yes")
+      ? "No ED25519 host key is known for unknown and you have requested strict checking.\nHost key verification failed."
+      : "Host key verification failed.",
+    changed:
+      "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.",
   };
   if (errors[destination]) {
     console.error(errors[destination]);
@@ -56,12 +62,38 @@ function main() {
     console.log(JSON.stringify({ protocolVersion: 2, taubeVersion: "older" }));
     return;
   }
-  const child = spawnSync("sh", ["-c", command], {
-    cwd: join(process.env.FAKE_ROOT, destination),
+  if (destination === "partial") {
+    if (command.includes("'dispatch' 'codex'")) {
+      console.log(
+        JSON.stringify({ sessionId: "fixture-session", status: "completed" }),
+      );
+      return;
+    }
+    console.log(
+      JSON.stringify({
+        protocolVersion: 1,
+        taubeVersion: "fixture",
+        status: {
+          slots: { limit: null },
+          targetSlots: {},
+          targetPools: {},
+          adapters: [
+            { id: "codex", available: true, authenticated: true },
+            { id: "claude", available: false, authenticated: null },
+          ],
+        },
+      }),
+    );
+    return;
+  }
+  const cwd = join(process.env.FAKE_ROOT, destination);
+  const child = spawnSync("/bin/sh", ["-c", command], {
+    cwd,
     stdio: "inherit",
     env: {
       ...process.env,
-      LOSOFT_TAUBE_HOME: join(process.env.FAKE_ROOT, destination),
+      LOSOFT_TAUBE_HOME: cwd,
+      ...(destination.startsWith("launcher-") && { PATH: cwd }),
     },
   });
   process.exit(child.status ?? 1);

@@ -34,12 +34,6 @@ function alive(r: Reservation) {
   }
 }
 type Host = Awaited<ReturnType<typeof describe>>;
-export function mismatch(host: Host, config?: HostConfig) {
-  const limit = host.status?.slots.limit;
-  return (
-    config?.maxSessions != null && limit != null && limit !== config.maxSessions
-  );
-}
 function candidate(
   host: Host,
   target: string,
@@ -48,7 +42,7 @@ function candidate(
   config?: HostConfig,
 ) {
   const s = host.status;
-  if (!host.compatible || !s || mismatch(host, config)) return;
+  if (!s || host.errorCode) return;
   const pool = s.targetPools[target];
   if (
     !pool ||
