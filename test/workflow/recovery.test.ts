@@ -1,0 +1,352 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { defaultLimits } from "../../src/workflow-format.ts";
+import { createRun } from "../../src/workflow-journal.ts";
+import { commitOutcome } from "../../src/workflow-store.ts";
+import { noCaller } from "../fixtures/caller-env.ts";
+import { useCliTestTimeout } from "../fixtures/timeouts.ts";
+
+useCliTestTimeout();
+let cwd: string, root: string;
+const original = process.env.LOSOFT_TAUBE_HOME;
+const definition = {
+  version: 1,
+  settings: {
+    who: { type: "agent", default: "absent" },
+    model: { type: "model", required: true },
+    effort: { type: "effort", default: "low" },
+  },
+  inputs: { who: "string" },
+  steps: {
+    review: {
+      agent: { $setting: "who" },
+      model: { $setting: "model" },
+      effort: { $setting: "effort" },
+      prompt: "Read $" + "{$inputs.who}",
+    },
+  },
+};
+const resolvedSettings = {
+  who: "peer",
+  model: "alternate[effort=high]",
+  effort: "high",
+};
+const flags = Object.entries(resolvedSettings).flatMap(([k, v]) => [
+  "--set",
+  `${k}=${v}`,
+]);
+beforeEach(async () => {
+  cwd = await mkdtemp(join(tmpdir(), "workflow-live-"));
+  root = join(cwd, "workflows");
+  process.env.LOSOFT_TAUBE_HOME = cwd;
+  const argv = [
+    Bun.which("node"),
+    resolve(import.meta.dir, "../../fixtures/agent.ts"),
+    "claude",
+  ];
+  await writeFile(
+    join(cwd, ".acpxrc.json"),
+    JSON.stringify({
+      agents: { peer: { argv }, silent: { argv: [...argv, "unconfirmed"] } },
+    }),
+  );
+  await mkdir(root);
+  await writeFile(join(root, "audit.json"), JSON.stringify(definition));
+});
+afterEach(async () => {
+  if (original === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+  else process.env.LOSOFT_TAUBE_HOME = original;
+  await rm(cwd, { recursive: true, force: true });
+});
+
+function cli(...args: string[]) {
+  const child = Bun.spawnSync(
+    ["node", resolve(import.meta.dir, "../../src/cli.ts"), "workflow", ...args],
+    {
+      cwd,
+      env: {
+        ...process.env,
+        ...noCaller,
+        HOME: cwd,
+        CODEX_THREAD_ID: "test",
+        TAUBE_OFFLINE: "1",
+      },
+    },
+  );
+  const out = child.stdout.toString();
+  return {
+    code: child.exitCode,
+    err: child.stderr.toString(),
+    result: out ? JSON.parse(out) : undefined,
+  };
+}
+
+test.skipIf(process.platform !== "linux")(
+  "an interrupted CLI run keeps its default agent, required model and overridden effort",
+  async () => {
+    const file = join(root, "audit.json");
+    const settings = {
+      ...definition.settings,
+      who: { type: "agent", default: "peer" },
+    };
+    await writeFile(file, JSON.stringify({ ...definition, settings }));
+    // Pause evaluation of the first prompt after the manifest is durable.
+    const invocation = join(cwd, "startup-stall");
+    await mkdir(invocation);
+    const child = Bun.spawn(
+      [
+        "node",
+        "--require",
+        resolve(import.meta.dir, "../fixtures/workflow-worker-barrier.cjs"),
+        resolve(import.meta.dir, "../../src/cli.ts"),
+        "workflow",
+        "run",
+        "audit",
+        "--cwd",
+        cwd,
+        "--accept-edits",
+        "--input",
+        "who=before",
+        "--set",
+        `model=${resolvedSettings.model}`,
+        "--set",
+        "effort=high",
+      ],
+      {
+        cwd: invocation,
+        env: {
+          ...process.env,
+          ...noCaller,
+          HOME: cwd,
+          TAUBE_OFFLINE: "1",
+          CODEX_THREAD_ID: "test",
+        },
+        stderr: "pipe",
+      },
+    );
+    const ready = () => Bun.file(join(invocation, "generations")).exists();
+    try {
+      for (
+        let i = 0;
+        i < 250 && child.exitCode === null && !(await ready());
+        i++
+      )
+        await Bun.sleep(20);
+    } finally {
+      if (child.exitCode === null) child.kill("SIGKILL");
+      await child.exited;
+    }
+    expect(await ready(), await new Response(child.stderr).text()).toBe(true);
+    const [id] = (await readdir(root)).filter((name) => name.startsWith("wf-"));
+    const manifest = await Bun.file(join(root, id, "run.json")).json();
+    expect(manifest.resolvedSettings).toEqual(resolvedSettings);
+    expect(await readdir(cwd)).not.toContain("sessions");
+    await writeFile(file, "{}");
+    const resumed = cli("continue", id);
+    expect(resumed.code, resumed.err).toBe(0);
+    expect(JSON.parse(resumed.result.output.review)).toMatchObject({
+      instruction: "Read before",
+      selections: { model: resolvedSettings.model, effort: "high" },
+    });
+  },
+);
+
+test("live mode checks use the effective target before any run, while stub runs remain offline", async () => {
+  const args = ["run", "audit", "--input", "who=file", ...flags];
+  const rejected = cli(...args);
+  expect(rejected.code).toBe(2);
+  expect(rejected.result.problems[0]).toMatchObject({
+    path: "steps.review.readOnly",
+    message: expect.stringContaining("peer"),
+  });
+  expect(await readdir(root)).toEqual(["audit.json"]);
+  const stub = cli(...args, "--stub");
+  expect(stub.code).toBe(0);
+  expect(stub.result.totals.dispatches).toBe(0);
+});
+
+test("dynamic children preflight all effective outer targets before the first prompt", async () => {
+  const steps = {
+    ...definition.steps,
+    plan: { workflow: "$error('must not evaluate')" },
+  };
+  await writeFile(
+    join(root, "audit.json"),
+    JSON.stringify({ ...definition, steps }),
+  );
+  const rejected = cli(
+    "run",
+    "audit",
+    "--input",
+    "who=file",
+    "--accept-edits",
+    ...flags,
+  );
+  expect(rejected.code).toBe(2);
+  expect(rejected.result.problems[0]).toMatchObject({
+    path: "steps.review.readOnly",
+    message: expect.stringContaining("setting who"),
+  });
+  expect(await readdir(root)).toEqual(["audit.json"]);
+  expect(await readdir(cwd)).not.toContain("sessions");
+});
+
+test("actual child dispatch confirms an opaque model ID and effort, with independent inputs and unchanged launch flags", async () => {
+  for (const command of ["validate", "run"]) {
+    const missing = cli(
+      command,
+      "audit",
+      "--input",
+      "who=file",
+      "--set",
+      "who=peer",
+    );
+    expect(missing.code).toBe(2);
+    expect(missing.result.problems[0].path).toBe("steps.review.model");
+  }
+  expect(await readdir(root)).toEqual(["audit.json"]);
+  const check = cli("validate", "audit", ...flags);
+  expect(check.code).toBe(0);
+  expect(check.result.warnings[0]).toContain("unverified");
+  const run = cli(
+    "run",
+    "audit",
+    "--input",
+    "who=file",
+    "--accept-edits",
+    ...flags,
+  );
+  expect(run.code, JSON.stringify(run)).toBe(0);
+  expect(JSON.parse(run.result.output.review)).toMatchObject({
+    instruction: "Read file",
+    selections: {
+      model: resolvedSettings.model,
+      effort: "high",
+      mode: "acceptEdits",
+    },
+  });
+  const manifest = JSON.parse(
+    await readFile(join(run.result.journal, "run.json"), "utf8"),
+  );
+  expect(manifest.resolvedSettings).toEqual(resolvedSettings);
+  expect(manifest.workflow).toEqual(definition);
+  expect(manifest.inputs).toEqual({ who: "file" });
+  expect(manifest.settings).toEqual({
+    name: "audit",
+    file: join(root, "audit.json"),
+    edits: true,
+    stub: false,
+  });
+  expect(JSON.stringify(cli("status", "--all").result)).not.toContain(
+    resolvedSettings.model,
+  );
+});
+
+test("unsupported and unconfirmed selections fail before prompting, and leave the workflow discoverable", async () => {
+  for (const [key, value] of [
+    ["model", "missing"],
+    ["effort", "unsupported"],
+    ["who", "silent"],
+  ]) {
+    const args = Object.entries({ ...resolvedSettings, [key]: value }).flatMap(
+      ([k, v]) => ["--set", `${k}=${v}`],
+    );
+    const run = cli(
+      "run",
+      "audit",
+      "--input",
+      "who=file",
+      "--accept-edits",
+      ...args,
+    );
+    expect(run.code, JSON.stringify(run)).toBe(1);
+    const field = key === "model" ? "model" : "effort";
+    expect(run.result.error).toContain(
+      `review.${field} on ${key === "who" ? "silent" : "peer"}`,
+    );
+    expect(run.result.error).toContain(`--set ${field}=`);
+    const events = (
+      await readFile(join(run.result.journal, "events.jsonl"), "utf8")
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const end = events.find((e) => e.type === "dispatch_finished");
+    expect(end.data.promptDelivered).toBe(false);
+    expect(end.data.failure.code).toBe(
+      key === "model" ? "model_unavailable" : "effort_unavailable",
+    );
+  }
+  expect(cli("list", "--json").result.workflows).toEqual([
+    { name: "audit", description: "" },
+  ]);
+});
+
+test("continue rejects damaged saved selections and restores the original overrides before any new dispatch", async () => {
+  const id = `wf-${randomUUID()}`;
+  const file = join(root, "audit.json");
+  await createRun(
+    id,
+    {
+      workflow: definition,
+      inputs: { who: "saved" },
+      resolvedSettings,
+      cwd,
+      limits: defaultLimits(),
+      settings: { name: "audit", file, edits: true, stub: false },
+      ownerDispatcher: null,
+      caller: { source: "unknown", host: null, conversationId: null },
+    },
+    async (journal) =>
+      commitOutcome(journal, {
+        status: "interrupted",
+        error: "interrupted",
+        totals: { dispatches: 0, retries: 0, schemaRetries: 0, ms: 1 },
+      }),
+  );
+  await writeFile(file, "{}");
+  const path = join(root, id, "run.json");
+  const manifest = JSON.parse(await readFile(path, "utf8"));
+  expect(cli("continue", id, "--set", "who=peer").code).toBe(1);
+  for (const snapshot of [
+    undefined,
+    null,
+    [],
+    { ...resolvedSettings, effort: undefined },
+    { ...resolvedSettings, model: 1 },
+    { ...resolvedSettings, extra: "x" },
+    { ...resolvedSettings, who: "unknown-agent" },
+    { ...resolvedSettings, model: "bad\0id" },
+  ]) {
+    await writeFile(
+      path,
+      JSON.stringify({ ...manifest, resolvedSettings: snapshot }),
+    );
+    const rejected = cli("continue", id);
+    expect(rejected.code, rejected.err).toBe(1);
+    expect(rejected.err).toMatch(
+      /resolvedSettings|unknown-agent|steps.review.model/,
+    );
+  }
+  expect(await readdir(cwd)).not.toContain("sessions");
+  await writeFile(path, JSON.stringify(manifest));
+  const resumed = cli("continue", id);
+  expect(resumed.code, resumed.err).toBe(0);
+  expect(JSON.parse(resumed.result.output.review)).toMatchObject({
+    instruction: "Read saved",
+    selections: { model: resolvedSettings.model, effort: "high" },
+  });
+  expect(JSON.parse(await readFile(path, "utf8")).settings).toEqual(
+    manifest.settings,
+  );
+});

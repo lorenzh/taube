@@ -449,7 +449,7 @@ class Run {
         scope.conversations.set(
           id,
           conv ?? {
-            target: String(s.agent),
+            target: String((this.program.effectiveSteps.get(s) ?? s).agent),
             native: id,
             sessionId: id,
             cwd: this.options.cwd,
@@ -688,6 +688,7 @@ class Run {
           error: message(error),
         });
       signal.throwIfAborted();
+      if (error instanceof TerminalFailure) throw error.atStep(turn, s);
       throw error;
     } finally {
       clearTimeout(timer);
@@ -713,6 +714,7 @@ class Run {
     prompt: string,
     conv?: Conversation,
   ): WorkflowTurn {
+    const selection = this.program.effectiveSteps.get(s) ?? s;
     return {
       caller: this.options.caller,
       runId: this.id,
@@ -721,9 +723,9 @@ class Run {
       depth: this.depth,
       cwd: conv?.cwd ?? this.options.cwd,
       sessionId: conv?.sessionId,
-      target: conv?.target ?? String(s.agent),
-      model: s.model as string | undefined,
-      effort: s.effort as string | undefined,
+      target: conv?.target ?? String(selection.agent),
+      model: selection.model as string | undefined,
+      effort: selection.effort as string | undefined,
       prompt,
       callerPermissions: this.options.callerPermissions && s.readOnly !== true,
       edits: this.options.edits && s.readOnly !== true,

@@ -1,18 +1,18 @@
-import { readFile, realpath, stat } from "node:fs/promises";
-import { resolve, sep } from "node:path";
-import { text } from "node:stream/consumers";
+import { readFile, stat } from "node:fs/promises";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type CallerFlags, callerOptions } from "./caller.ts";
 import { errorMessage } from "./shared/errors.ts";
 import { exitCodes } from "./shared/exit-codes.ts";
 import { isRecord } from "./shared/record.ts";
+import { DiscoveryError, loadDefinition } from "./workflow/definitions.ts";
 import { WorkflowEvaluator } from "./workflow-evaluator.ts";
 import { fields } from "./workflow-format.ts";
 import { parseWorkflowJson } from "./workflow-json.ts";
 import { WorkflowStubs } from "./workflow-stubs.ts";
 import {
   validateTransform,
-  validateWorkflow,
+  type validateWorkflow,
   validationResult,
 } from "./workflow-validate.ts";
 import { asJson, type Json, serialized, valueBytes } from "./workflow-value.ts";
@@ -54,6 +54,7 @@ function parseRunArgs(args: string[], run: boolean) {
       allowPositionals: true,
       options: {
         cwd: { type: "string" },
+        set: { type: "string", multiple: true },
         input: { type: "string", multiple: true },
         help: { type: "boolean", short: "h" },
         worktree: { type: "boolean" },
@@ -77,6 +78,10 @@ export async function workflowCommand(
   help: string,
   detachedWorker = false,
 ) {
+  if (command === "list" || command === "show") {
+    const { inspectCommand } = await import("./commands/workflow-inspect.ts");
+    return inspectCommand(command, args, help);
+  }
   if (command === "continue") return continueCommand(args, help);
   if (command === "watch") return readCommand(command, args, help);
   const run = command === "run";
@@ -109,8 +114,9 @@ export async function workflowCommand(
     result.problems.push({
       path: "",
       rule: "usage",
-      message: e instanceof Error ? e.message : String(e),
+      message: errorMessage(e),
     });
+    return printValidationResult(result, run, e);
   }
   return printValidationResult(result, run);
 }
@@ -149,6 +155,7 @@ async function executeRun(
 function printValidationResult(
   result: ReturnType<typeof validationResult>,
   run: boolean,
+  error?: unknown,
 ) {
   console.log(
     JSON.stringify(
@@ -166,6 +173,7 @@ function printValidationResult(
         : result,
     ),
   );
+  if (error instanceof DiscoveryError) return exitCodes.failure;
   return result.ok ? exitCodes.success : exitCodes.invalidWorkflow;
 }
 
@@ -180,28 +188,6 @@ function checkPermissionMode(mode: unknown, run: boolean) {
     throw Error(
       "Use --permission-mode deny or start caller mode with --detach. Use --accept-edits to permit edit mode.",
     );
-}
-
-async function workflowSource(
-  arg: string,
-  cwd: string,
-): Promise<{ name?: string; file?: string }> {
-  if (arg === "-") return {};
-  if (arg.includes("/") || arg.endsWith(".json"))
-    return { file: resolve(cwd, arg) };
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(arg))
-    throw Error(
-      "Use an identifier for the workflow name, or supply a file path.",
-    );
-  const { findDispatcherProject } = await import("./session-cli.ts");
-  const project = await realpath(await findDispatcherProject(process.cwd()));
-  const dir = resolve(project, ".taube/workflows");
-  const file = await realpath(resolve(dir, `${arg}.json`));
-  if (!file.startsWith(dir + sep))
-    throw Error(
-      "Named workflows must reside in the project's .taube/workflows directory.",
-    );
-  return { name: arg, file };
 }
 
 async function evalCommand(args: string[], help: string) {
@@ -257,24 +243,26 @@ async function loadProgram(
   run: boolean,
 ) {
   if (positionals.length !== 1)
-    throw Error("Supply one workflow name, file or - for stdin.");
+    throw Error(
+      "Supply one workflow name, file or - for stdin. Example: taube workflow run './flows/mine.json'.",
+    );
   const cwd = resolve(values.cwd ?? ".");
   if (values.cwd !== undefined && !(await stat(cwd)).isDirectory())
     throw Error(`Expected a directory for --cwd: ${cwd}`);
-  const { name, file } = await workflowSource(positionals[0], cwd);
-  const source = file
-    ? await readFile(file, "utf8")
-    : await text(process.stdin);
-  return {
-    cwd,
-    name,
-    file,
-    program: await validateWorkflow(source, cwd, values.input, run, {
+  return loadDefinition(positionals[0], cwd, {
+    inputs: values.input,
+    run,
+    policy: {
+      overrides: values.set,
+      live:
+        run && values.stub === undefined
+          ? { edits: !!values["accept-edits"] }
+          : undefined,
       worktree: !!values.worktree,
       writes:
         !!values["accept-edits"] || values["permission-mode"] === "caller",
-    }),
-  };
+    },
+  });
 }
 
 async function readCommand(command: string, args: string[], help: string) {
@@ -325,7 +313,7 @@ async function continueCommand(args: string[], help: string) {
     const { PublicationFailure } = await import("./workflow-result.ts");
     if (error instanceof PublicationFailure)
       console.log(JSON.stringify(error.result));
-    console.error(error instanceof Error ? error.message : String(error));
+    console.error(errorMessage(error));
     return 1;
   }
 }

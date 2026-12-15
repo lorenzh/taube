@@ -28,7 +28,8 @@ function options() {
     name: id,
     type: "select",
     category: id === "model" || id === "mode" ? id : "thought_level",
-    currentValue,
+    currentValue:
+      agentInfoName === "unconfirmed" && id === "effort" ? "" : currentValue,
     options: (id === "model"
       ? models
       : id === "mode"

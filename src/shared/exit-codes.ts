@@ -8,7 +8,7 @@ export const exitCodes = {
   adapterStoppedEarly: 1,
   // `sessions send --interrupt` needed a forced stop.
   forcedStop: 2,
-  // `workflow validate` or `workflow run` found an invalid workflow or input.
+  // Workflow inspection, validation or execution found an invalid definition or input.
   invalidWorkflow: 2,
   // `sessions stop`, SIGINT or `workflow stop` ended the run.
   stopRequested: 130,

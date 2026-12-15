@@ -12,3 +12,22 @@ Read the [workflow reference](../taube-docs/references/workflow.md). Choose inpu
 1. Run `taube workflow validate FILE --cwd DIR` with the inputs and grants intended for execution. Resolve each reported problem.
 2. Run `taube workflow run FILE --cwd DIR --stub REPLIES.json`. Check the output, including empty inputs, joins and loop termination where applicable.
 3. Run the same command with the authorized grants and without the stub. Inspect the result and use the run ID for the journal or step values.
+
+## Discover and configure workflows
+
+From a repository root, create a personal workflow and a project workflow, then inspect and run them.
+
+```sh
+personal="$(taube --print-home)/workflows"
+mkdir -p "$personal" .taube/workflows
+printf '%s\n' '{"version":1,"description":"Personal answer","steps":{"answer":{"transform":"42"}}}' > "$personal/answer.json"
+printf '%s\n' '{"version":1,"description":"Project answer","steps":{"value":{"transform":"6 * 7"}}}' > .taube/workflows/projectAnswer.json
+taube workflow list
+taube workflow show projectAnswer --json
+taube workflow run answer
+taube workflow run projectAnswer
+```
+
+Short names search the invocation project before the effective Taube home. Outside Git the invocation directory acts as the project. Check shadowed sources with `taube workflow show NAME`. Use `taube workflow run './flows/my-task.json'` for names outside the identifier grammar. An explicit `name` must match the filename without `.json`.
+
+With Taube 0.9.0+, pin agent, model or effort with a literal, or reference a matching top-level setting. For example, declare `"settings":{"review.effort":{"type":"effort","default":"medium"}}` and set the prompt’s `"effort":{"$setting":"review.effort"}`. Use `"required":true` in place of a default to require a value. Pass `--set review.effort=high` to both validate and run. Keep `--input` for workflow data. Inspect unverified selections against the effective adapter’s advertised IDs. Continuation restores saved settings.

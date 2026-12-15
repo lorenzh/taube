@@ -823,11 +823,15 @@ test.skipIf(process.platform !== "linux")(
   },
 );
 test("inherited depth two refuses invocation before a dispatch", async () => {
+  await installPeer();
   await writeFile(join(cwd, "capture.cjs"), "");
   const { code, result } = await readResult(
     startCli(
       ["-"],
-      JSON.stringify({ version: 1, steps: { a: promptStep } }),
+      JSON.stringify({
+        version: 1,
+        steps: { a: { agent: "claude", prompt: "hello" } },
+      }),
       "2",
     ),
   );

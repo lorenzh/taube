@@ -3,7 +3,7 @@
 Taube starts target adapters directly and talks to them over the Agent Client Protocol (ACP).
 A new dispatch opens a fresh target session. A follow-up can continue an existing conversation.
 
-This page is the reference for commands, flags, output and exit status. New to Taube? Start with [Getting started](getting-started.md) and [Concepts](concepts.md). The task guides cover [configuration](configuration.md), [permissions](permissions.md), [parallel jobs and groups](parallel-jobs.md), [follow-ups and interrupts](follow-ups.md), [resume and continue](resume.md), [remote hosts](remote-hosts.md) and the [local test adapter](test-adapter.md). If a command fails, see [Troubleshooting](troubleshooting.md).
+This page is the reference for commands, flags, output and exit status. New to Taube? Start with [Getting started](getting-started.md) and [Concepts](concepts.md). The task guides cover [configuration](configuration.md), [permissions](permissions.md), [parallel jobs and groups](parallel-jobs.md), [follow-ups and interrupts](follow-ups.md), [resume and continue](resume.md), [experimental remote hosts](remote-hosts.md#remote-hosts) and the [local test adapter](test-adapter.md). If a command fails, see [Troubleshooting](troubleshooting.md).
 
 | Command | What it does |
 | --- | --- |
@@ -33,9 +33,9 @@ This page is the reference for commands, flags, output and exit status. New to T
 | `npx @losoft/taube sessions watch [options]` | Streams session changes as newline-delimited JSON by default. |
 | `taube config get [KEY]`, `set KEY VALUE`, `unset KEY`, `add KEY VALUE`, `remove KEY VALUE` | Reads or changes `config.json` in the Taube home. See [Configure dispatch defaults](configuration.md#configure-dispatch-defaults). |
 | `taube config list [--effective [--target ID]]` | Prints the file, or the values and sources a dispatch to that target would use. |
-| `taube hosts [--json]` | Lists the local host and configured SSH hosts with reachability, load and free slots. See [Remote hosts](remote-hosts.md). |
-| `taube hosts connect NAME [--persist DURATION\|forever]`, `taube hosts disconnect NAME [--force]` | Opens or closes a reusable SSH connection to a configured host, asking in the terminal for a key passphrase, password or host key. See [Remote hosts](remote-hosts.md). |
-| `taube host-info [--json]` | Prints this machine's host protocol version and status. Taube runs it on a remote host over SSH. |
+| `taube hosts [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Lists the local host and configured SSH hosts with reachability, load and free slots. |
+| `taube hosts connect NAME [--persist DURATION\|forever]`, `taube hosts disconnect NAME [--force]` | [**Experimental**](remote-hosts.md#remote-hosts). Open or close a reusable SSH connection to a configured host. Connect can ask in the terminal for a key passphrase, password or host key. |
+| `taube host-info [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Prints this machine's host protocol version and status. Taube runs it on a remote host over SSH. |
 | `npx @losoft/taube auth check <target>` | Checks a target’s login status over ACP and saves the result. |
 | `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
 | `npx @losoft/taube --print-home` | Prints the absolute Taube home path on one line. |
@@ -95,9 +95,9 @@ With this flag, Taube skips adapter downloads, repairs, and background update ch
 | `--mode ID` | Configured target mode, otherwise the adapter default | Request an advertised session mode. Choose one mode flag. |
 | `--result-file PATH` | Unset | Save the latest turn’s answer to PATH. See [Wait and collect results](parallel-jobs.md#wait-and-collect-results). |
 | `--worktree [NAME]` | Off | Run the new conversation in its own Git worktree. See [Dispatch in a git worktree](#dispatch-in-a-git-worktree). |
-| `--host NAME\|auto` | Local | Run on a configured SSH host, or let Taube pick one with `auto`. See [Remote hosts](remote-hosts.md). |
-| `--host-label LABEL`, `--host-wait-ms MS` | No label, `0` | With `--host auto`, require a host label (repeatable) or wait for a free slot. |
-| `--repo URL --ref REF` | Unset | Fetch a committed ref into a fresh worktree on the receiving host. Use it in place of `--cwd` and `--worktree`. |
+| `--host NAME\|auto` | Local | [**Experimental**](remote-hosts.md#remote-hosts). Run on a configured SSH host, or let Taube pick one with `auto`. |
+| `--host-label LABEL`, `--host-wait-ms MS` | No label, `0` | [**Experimental**](remote-hosts.md#remote-hosts). With `--host auto`, require a host label (repeatable) or wait for a free slot. |
+| `--repo URL --ref REF` | Unset | [**Experimental**](remote-hosts.md#remote-hosts). Fetch a committed ref into a fresh worktree on the receiving host. Use it in place of `--cwd` and `--worktree`. |
 | `--caller-harness NAME --caller-session-id ID` | Automatic detection | Supply the calling harness and its conversation ID together after `caller_required` or `caller_ambiguous`. Also available on `sessions resume` and `sessions continue`. |
 | `--installed-only` | Off | Require a local launcher and skip downloads, repairs and background update checks. The text above the table lists what counts as installed. |
 | `--session ID` | Unset | Send a follow-up to an existing Taube conversation. Give no target and choose one of `--session` and `--alias`. See [Follow-ups and interrupts](follow-ups.md#send-a-prompt-to-an-existing-conversation). |
@@ -620,7 +620,7 @@ Some adapters put provider errors in the answer and report a complete turn.
 | --- | --- |
 | `0` | The command succeeded. For `dispatch`, the adapter reported `end_turn`. |
 | `1` | Taube rejected the request, the dispatch failed with `permission_required` or `permission_rejected`, or the adapter stopped early, for example at the token limit. |
-| `2` | `sessions send --interrupt` ended in a forced stop (see [Interrupt the running turn](follow-ups.md#interrupt-the-running-turn)), or `workflow validate` or `workflow run` found an invalid workflow or invalid workflow input. A usage error exits 1. |
+| `2` | `sessions send --interrupt` ended in a forced stop (see [Interrupt the running turn](follow-ups.md#interrupt-the-running-turn)), or `workflow list`, `workflow show`, `workflow validate` or `workflow run` found an invalid workflow or invalid workflow input. A usage error exits 1. |
 | `130` | The dispatch was stopped by `sessions stop` or `SIGINT`, the adapter cancelled the turn on its own, the runner lost its session record (`owner_lost`), or an interrupt needed a forced stop (`interrupt_timeout`, as recorded in the session). |
 | Other nonzero status | An adapter exited with an error or the process received another signal. Taube reports signal exits as `128` plus the signal number. |
 
@@ -630,13 +630,17 @@ If Taube reports an empty instruction, send a non-empty brief on stdin. If the a
 
 ## Remote hosts
 
-Configure SSH hosts under `hosts` in `config.json`, list them with `taube hosts` and dispatch with `--host NAME` or `--host auto`. See [Remote hosts](remote-hosts.md).
+> **Experimental** — Remote-host flags, JSON fields and configuration keys may change without a major version. For unattended use, authenticate with an SSH key loaded into an agent. For interactive authentication, run `taube hosts connect NAME` in a terminal.
+
+Configure SSH hosts under `hosts.NAME` in `config.json`, list them with `taube hosts` and dispatch with `--host NAME` or `--host auto`. For remote discovery and session commands, pass the named host with `--host NAME`. See the [remote-host guide](remote-hosts.md#remote-hosts) for setup and placement.
 
 [Installation](installation.md) · [Getting started](getting-started.md) · [Concepts](concepts.md) · [Troubleshooting](troubleshooting.md)
 
 ## Workflows
 
-`taube workflow validate (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR]` checks a version-1 JSON workflow. A bare identifier such as `audit` reads `.taube/workflows/audit.json` under the invocation’s Git project root, or its invocation directory outside Git. An argument containing `/` or ending in `.json` selects a file path. Relative paths and launcher overrides use `--cwd`. Use `-` to read stdin. Supply each input at most once. Validation also checks workflows with missing required inputs.
+`taube workflow list` lists effective definitions. `taube workflow show NAME` includes sources, settings and step selections. Both accept `--output text|json` or `--json`. See [Discover definitions](workflow.md#discover-definitions) for examples.
+
+`taube workflow validate (FILE | NAME | -) [--input NAME=VALUE ...] [--set KEY=VALUE ...] [--cwd DIR]` checks a version-1 JSON workflow. A bare identifier such as `audit` reads `.taube/workflows/audit.json` under the invocation’s Git project root, or its invocation directory outside Git. A missing entry falls back to the effective Taube home’s `workflows/audit.json`. An argument containing `/` or ending in `.json` selects a file path. Relative paths and launcher overrides use `--cwd`. Use `-` to read stdin. Supply each input at most once. Validation allows missing required inputs. Both commands require values for required dispatch settings. Use `--set KEY=VALUE` to override a declared default.
 
 The npm package ships `schemas/workflow-v1.json`. Write steps in execution order. Use JSONata variables such as `$inputs.issue` and `$review` to read declared inputs and earlier steps. A prompt accepts text or lines with `${expression}` placeholders. Write `$${` for a literal opening delimiter. Move placeholder comments and regular expressions containing quotes or braces into a transform.
 
@@ -644,7 +648,7 @@ Validation prints one JSON document. Exit 0 indicates success. Exit 2 includes p
 
 Try a transform with `taube workflow eval EXPRESSION [--values FILE]`. Supply a JSON object of variable bindings, for example `{"score":4}` for `$score + 1`. The command prints the JSON value, including `null`. An empty result, timeout or oversized value produces an error under the same rules as a transform.
 
-Run a validated workflow with `taube workflow run (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--detach] [--permission-mode deny|caller] [--stub [FILE]]`. Use `-` for stdin. Run requires all declared inputs. A stub file maps step IDs to JSON values reused on every element and round. Without a file, stubs use a schema-matching value or fixed text. Stub runs perform zero dispatches.
+Run a validated workflow with `taube workflow run (FILE | NAME | -) [--input NAME=VALUE ...] [--set KEY=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--detach] [--permission-mode deny|caller] [--stub [FILE]]`. Use `-` for stdin. Run requires all declared inputs. A stub file maps step IDs to JSON values reused on every element and round. Without a file, stubs use a schema-matching value or fixed text. Stub runs perform zero dispatches.
 
 To override individual replies, supply both maps in a versioned stub file:
 
