@@ -289,9 +289,18 @@ function verifyValue(
 export function verifySelection(
   { requested, confirmed }: Selection,
   restore = false,
+  workflowTarget?: string,
 ) {
-  verifyValue("model", requested.model, confirmed.model, restore);
-  verifyValue("effort", requested.effort, confirmed.effort, restore);
+  for (const key of ["model", "effort"] as const) {
+    const value = requested[key];
+    if (workflowTarget && value !== null && confirmed[key] === null)
+      throw selectionError(
+        key,
+        value,
+        `${workflowTarget} did not confirm workflow ${key} ${JSON.stringify(value)}. Choose an advertised value.`,
+      );
+    verifyValue(key, value, confirmed[key], restore);
+  }
 }
 
 function selectorConfigIds(options: SessionConfigOption[]) {

@@ -185,6 +185,7 @@ export async function storedWorkflow(
       {
         workflow: program.raw,
         inputs: program.inputs,
+        resolvedSettings: program.resolvedSettings,
         cwd: options.cwd,
         limits: program.result.limits,
         settings: {
@@ -388,17 +389,7 @@ async function continuedProgram(
   const { error } = last.data;
   if (typeof error === "object" && error && "limit" in error)
     throw Error(`Workflow limit reached: ${JSON.stringify(error)}`);
-  const program = await validateWorkflow(
-    JSON.stringify(m.workflow),
-    m.cwd,
-    [],
-    false,
-    {
-      worktree: m.settings.worktree === true,
-      writes:
-        m.settings.edits === true || m.settings.permissionMode === "caller",
-    },
-  );
+  const program = await restoreDefinition(m);
   if (!program.result.ok) throw Error(JSON.stringify(program.result.problems));
   program.inputs = m.inputs;
   for (const [name, value] of Object.entries(m.limits)) {
@@ -407,6 +398,15 @@ async function continuedProgram(
     program.result.limits[name] = value;
   }
   return program;
+}
+
+function restoreDefinition(m: Manifest) {
+  return validateWorkflow(JSON.stringify(m.workflow), m.cwd, [], false, {
+    saved: m.resolvedSettings,
+    live: m.settings.stub ? undefined : { edits: m.settings.edits === true },
+    worktree: m.settings.worktree === true,
+    writes: m.settings.edits === true || m.settings.permissionMode === "caller",
+  });
 }
 
 function continuationCaller(

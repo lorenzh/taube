@@ -19,14 +19,17 @@ import type { Fields } from "./workflow-format.ts";
 import { checkJournalBytes, journalByteLimit } from "./workflow-lifecycle.ts";
 
 export const runsDirectory = () => join(taubeHome(), "workflows");
+export function isWorkflowRunId(id: string) {
+  return /^wf-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
+}
 export function runDirectory(id: string) {
-  if (!/^wf-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))
-    throw Error("Invalid workflow run ID.");
+  if (!isWorkflowRunId(id)) throw Error("Invalid workflow run ID.");
   return join(runsDirectory(), id);
 }
 type Launch = {
   workflow: Fields;
   inputs: Fields;
+  resolvedSettings?: Record<string, string>;
   cwd: string;
   settings: Fields;
   limits: Fields;
@@ -70,7 +73,8 @@ function validRecord(e: WorkflowEvent, id: string) {
     Number.isSafeInteger(e.seq) &&
     Number.isSafeInteger(e.epoch) &&
     typeof e.type === "string" &&
-    (e.path === null || typeof e.path === "string") &&
+    (e.path === null ||
+      (typeof e.path === "string" && !e.path.includes("*"))) &&
     isRecord(e.data) &&
     new Date(e.at).toISOString() === e.at
   );

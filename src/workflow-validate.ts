@@ -1,7 +1,6 @@
-import { mappedAdapter } from "./adapter-mode.ts";
-import { DispatchError } from "./dispatch-error.ts";
-import { installedAdapter, installedTarget } from "./installed-target.ts";
 import { errorMessage } from "./shared/errors.ts";
+import { Selections, type SettingSource } from "./workflow/selections.ts";
+import { resolveTargets } from "./workflow/targets.ts";
 import {
   compileExpression,
   functions,
@@ -55,27 +54,23 @@ export function validationResult() {
   };
 }
 type WorktreePolicy = { worktree?: boolean; writes?: boolean };
+export type ValidationOptions = WorktreePolicy &
+  SettingSource & { live?: { edits: boolean } };
 class Validator {
-  policy: WorktreePolicy;
-  cwd: string;
-  constructor(cwd: string, policy: WorktreePolicy) {
+  policy?: WorktreePolicy;
+  constructor(policy?: WorktreePolicy) {
     this.policy = policy;
-    this.cwd = cwd;
   }
   result = validationResult();
   expressions = new Map<string, Compiled>();
   definitions = new Set<string>();
   seen = new Set<string>();
   enclosingLoops = 0;
-  allowedTargets?: ReadonlySet<string>;
+  selections = new Selections(this.result.problems);
   forceReadOnly = false;
   stepCount = 0;
   inputNames = new Set<string>();
-  agents = new Map<string, { target: string; spread: boolean }>();
-  targetCache = new Map<
-    string,
-    Awaited<ReturnType<typeof targetEligibility>>
-  >();
+  continuable = new Set<string>();
   problem = (path: string, rule: string, message: string) => {
     this.result.problems.push({ path, rule, message });
   };
@@ -163,7 +158,7 @@ class Validator {
       this.definitions.add(id);
     }
   }
-  async level(steps: Fields, path: string, scope: Scope, factor: number) {
+  level(steps: Fields, path: string, scope: Scope, factor: number) {
     const list: StepSummary[] = [];
     for (const id of Object.keys(steps)) scope.later.add(id);
     for (const [id, v] of workflowEntries(steps)) {
@@ -178,31 +173,28 @@ class Validator {
         );
       this.seen.add(id);
       scope.later.delete(id);
-      list.push(await this.step(id, fields(v), p, scope, factor));
+      list.push(this.step(id, fields(v), p, scope, factor));
       scope.names.add(id);
     }
     return list;
   }
-  async step(
+  step(
     id: string,
     s: Fields,
     p: string,
     scope: Scope,
     factor: number,
-  ): Promise<StepSummary> {
+  ): StepSummary {
+    this.selections.inspect(p, s);
     this.expression(`${p}.when`, s.when, scope);
     const summary = { id, when: lines(s.when) };
     if (Object.hasOwn(s, "prompt"))
-      return {
-        ...summary,
-        kind: "agent",
-        ...(await this.agent(id, s, p, scope, factor)),
-      };
+      return Object.assign(this.agent(id, s, p, scope, factor), summary);
     if (Object.hasOwn(s, "repeat"))
       return {
         ...summary,
         kind: "loop",
-        ...(await this.loop(s, p, scope, factor)),
+        ...this.loop(s, p, scope, factor),
       };
     if (Object.hasOwn(s, "workflow")) {
       this.result.dispatchBound = null;
@@ -212,7 +204,7 @@ class Validator {
     this.expression(`${p}.transform`, s.transform, scope);
     return { ...summary, kind: "transform" };
   }
-  async loop(s: Fields, p: string, scope: Scope, factor: number) {
+  loop(s: Fields, p: string, scope: Scope, factor: number) {
     const repeat = fields(s.repeat);
     const max = typeof repeat.max === "number" ? repeat.max : 0;
     if (max > this.result.limits.maxRounds)
@@ -235,7 +227,7 @@ class Validator {
       this.problem(p, "loop-depth", "Use at most three nested loops.");
       return { max };
     }
-    const steps = await this.level(
+    const steps = this.level(
       fields(s.steps),
       `${p}.steps`,
       inner,
@@ -271,14 +263,15 @@ class Validator {
           "continue",
           "Use self-continuation only inside a loop.",
         );
-      if (typeof s.agent === "string" && s.agent.trim()) return s.agent;
+      if (
+        (typeof s.agent === "string" && s.agent.trim()) ||
+        typeof fields(s.agent).$setting === "string"
+      )
+        return;
       this.problem(`${p}.agent`, "agent", "Supply a target ID.");
     } else return this.continued(s, p, follows);
-    return "";
   }
   continued(s: Fields, p: string, follows: unknown) {
-    const earlier =
-      typeof follows === "string" ? this.agents.get(follows) : undefined;
     for (const k of ["agent", "model", "effort"])
       if (Object.hasOwn(s, k))
         this.problem(
@@ -286,35 +279,12 @@ class Validator {
           "continue-inherits",
           `Remove inherited ${k}.`,
         );
-    if (earlier && !earlier.spread) return earlier.target;
+    if (typeof follows === "string" && this.continuable.has(follows)) return;
     this.problem(
       `${p}.continue`,
       "continue",
       "Name an earlier agent step without spread.",
     );
-    return "";
-  }
-  async target(id: string, p: string, ro: boolean) {
-    if (!id) return;
-    if (this.allowedTargets && !this.allowedTargets.has(id))
-      return this.problem(
-        p,
-        "target",
-        "Use a target declared by the outer workflow.",
-      );
-    let info = this.targetCache.get(id);
-    if (!info) {
-      info = await targetEligibility(id, this.cwd);
-      this.targetCache.set(id, info);
-      this.result.targets.push(id);
-    }
-    if (info.error) this.problem(p, info.code, info.error);
-    else if (ro && !info.mapped)
-      this.problem(
-        p.replace(/\.(agent|continue)$/, ".readOnly"),
-        "readonly-mode-unavailable",
-        "Choose an installed adapter with an explicit safe off mapping.",
-      );
   }
   agentOptions(s: Fields, p: string) {
     if (
@@ -326,7 +296,12 @@ class Validator {
         "timeout",
         "Use a timeout at or below limits.stepTimeout.",
       );
-    if (s.spread !== undefined && s.worktree === true && !this.policy.worktree)
+    if (
+      s.spread !== undefined &&
+      s.worktree === true &&
+      this.policy &&
+      !this.policy.worktree
+    )
       this.problem(
         `${p}.worktree`,
         "worktree",
@@ -334,7 +309,7 @@ class Validator {
       );
     if (
       s.spread !== undefined &&
-      this.policy.writes &&
+      this.policy?.writes &&
       !s.readOnly &&
       s.worktree === undefined
     )
@@ -356,7 +331,7 @@ class Validator {
       if (s[k] !== undefined && s.spread === undefined)
         this.problem(`${p}.${k}`, "spread", `Use ${k} only on a spread step.`);
   }
-  async agent(id: string, s: Fields, p: string, scope: Scope, factor: number) {
+  agent(id: string, s: Fields, p: string, scope: Scope, factor: number) {
     const spread = s.spread !== undefined;
     const inner = spread
       ? { ...scope, names: new Set([...scope.names, "item", "index"]) }
@@ -364,14 +339,9 @@ class Validator {
     this.expression(`${p}.spread`, s.spread, scope);
     this.prompt(`${p}.prompt`, s, inner);
     this.agentOptions(s, p);
-    const target = this.conversation(id, s, p, scope);
+    this.conversation(id, s, p, scope);
     const readOnly = this.forceReadOnly || s.readOnly === true;
-    await this.target(
-      target,
-      p + (s.agent === undefined ? ".continue" : ".agent"),
-      readOnly,
-    );
-    this.agents.set(id, { target, spread });
+    if (!spread) this.continuable.add(id);
     const l = this.result.limits;
     const schema = s.schema !== undefined;
     if (this.result.dispatchBound !== null)
@@ -380,44 +350,25 @@ class Validator {
         (spread ? Number(s.maxItems ?? l.maxSpread) : 1) *
         (1 + l.retries) *
         (schema ? 1 + l.schemaRetries : 1);
-    return {
-      agent: target,
+    const summary = {
+      kind: "agent",
+      agent: "",
       continue: s.continue,
       readOnly,
       schema,
       spread: lines(s.spread),
     };
+    this.selections.prompts.push({ id, path: p, step: s, summary });
+    return summary;
   }
 }
-async function targetEligibility(id: string, cwd: string) {
-  try {
-    const t = await installedTarget(id, cwd);
-    const adapter = await installedAdapter(t, cwd);
-    return {
-      mapped: mappedAdapter(t.registryId, adapter.launcher.source),
-      code: "",
-      error: "",
-    };
-  } catch (e) {
-    const code = e instanceof DispatchError ? e.failure.code : "target";
-    return {
-      mapped: undefined,
-      code,
-      error:
-        e instanceof DispatchError && code === "target_unknown"
-          ? `${e.message} Choose an installed target.`
-          : errorMessage(e),
-    };
-  }
-}
-export async function validateWorkflow(
+export function inspectWorkflow(
   text: string,
-  cwd: string,
   pairs: string[] = [],
   requireInputs = false,
-  policy: WorktreePolicy = {},
+  policy?: WorktreePolicy,
 ) {
-  const v = new Validator(cwd, policy);
+  const v = new Validator(policy);
   const result = v.result;
   let inputs: Fields = {};
   let raw: Fields = {};
@@ -425,6 +376,7 @@ export async function validateWorkflow(
     const parsed = parseWorkflowJson(text);
     checkFormat(parsed, v.problem);
     raw = fields(parsed);
+    v.selections.declare(fields(raw.settings));
     const limits = fields(raw.limits);
     for (const k of Object.keys(result.limits))
       if (Number.isInteger(limits[k])) result.limits[k] = Number(limits[k]);
@@ -437,7 +389,7 @@ export async function validateWorkflow(
       later: new Set<string>(),
       depth: 0,
     };
-    result.steps = await v.level(fields(raw.steps), "steps", scope, 1);
+    result.steps = v.level(fields(raw.steps), "steps", scope, 1);
     v.expression("output", raw.output, scope);
     if (v.stepCount > 200)
       v.problem("steps", "step-count", "Use at most 200 step definitions.");
@@ -454,7 +406,39 @@ export async function validateWorkflow(
       v.problem("", "json", `Supply valid workflow JSON. ${errorMessage(e)}`);
   }
   result.ok = !result.problems.length;
-  return { result, inputs, raw, expressions: v.expressions };
+  const { selections } = v;
+  const detail = {
+    steps: selections.steps,
+    settings: [...selections.settings.values()],
+  };
+  return {
+    result,
+    inputs,
+    raw,
+    expressions: v.expressions,
+    selections,
+    detail,
+  };
+}
+
+export async function validateWorkflow(
+  text: string,
+  cwd: string,
+  pairs: string[] = [],
+  requireInputs = false,
+  policy: ValidationOptions = {},
+) {
+  const program = inspectWorkflow(text, pairs, requireInputs, policy);
+  const { selections, result } = program;
+  const resolvedSettings = result.ok ? selections.values(policy) : {};
+  const effectiveSteps = await resolveTargets(
+    selections,
+    resolvedSettings,
+    result,
+    { cwd, live: policy.live },
+  );
+  result.ok = !result.problems.length;
+  return { ...program, resolvedSettings, effectiveSteps };
 }
 
 function checkRequiredInputs(v: Validator, inputs: Fields) {
@@ -469,7 +453,7 @@ function checkRequiredInputs(v: Validator, inputs: Fields) {
 }
 
 export function validateTransform(source: string, values: Fields) {
-  const v = new Validator(process.cwd(), {});
+  const v = new Validator();
   const names = new Set(Object.keys(values));
   for (const name of names) {
     if (!["inputs", "round", "item", "index", "state"].includes(name))
@@ -489,20 +473,23 @@ export async function validateSubworkflow(
   cwd: string,
   policy: WorktreePolicy,
 ) {
-  const v = new Validator(cwd, policy);
+  const v = new Validator(policy);
   checkSubworkflow(raw, v.problem);
   const { steps, output } = fields(raw);
   if (!v.result.problems.length) {
     v.result.limits = outer.result.limits;
-    v.allowedTargets = new Set(outer.result.targets);
     v.forceReadOnly = !policy.writes;
     v.enclosingLoops = enclosingLoops;
     v.definitions = new Set(Object.keys(fields(outer.raw.define)));
     v.inputNames = new Set(Object.keys(fields(outer.raw.inputs)));
     v.seen = new Set(names);
     const scope = { names, later: new Set<string>(), depth: 0 };
-    await v.level(fields(steps), "steps", scope, 1);
+    v.level(fields(steps), "steps", scope, 1);
     v.expression("output", output, scope);
+    await resolveTargets(v.selections, {}, v.result, {
+      cwd,
+      allowed: outer.result.targets,
+    });
     if (v.stepCount > 200)
       v.problem("steps", "step-count", "Use at most 200 step definitions.");
   }

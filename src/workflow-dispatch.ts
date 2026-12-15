@@ -2,6 +2,7 @@ import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { text } from "node:stream/consumers";
 import { taubeChildEnv } from "./home.ts";
 import type { WorktreeClaim } from "./workflow-claims.ts";
+import { type Fields, fields } from "./workflow-format.ts";
 import { DispatchChild, type RunLifecycle } from "./workflow-lifecycle.ts";
 import type { CheckoutIdentity } from "./worktree.ts";
 export type WorkflowTurn = {
@@ -27,8 +28,8 @@ function childArgs(turn: WorkflowTurn) {
   const selector = turn.sessionId
     ? ["--session", turn.sessionId]
     : [turn.target, "--cwd", turn.cwd];
-  if (!turn.sessionId && turn.model) selector.push("--model", turn.model);
-  if (!turn.sessionId && turn.effort) selector.push("--effort", turn.effort);
+  if (!turn.sessionId && turn.model) selector.push(`--model=${turn.model}`);
+  if (!turn.sessionId && turn.effort) selector.push(`--effort=${turn.effort}`);
   return [
     "dispatch",
     ...selector,
@@ -142,6 +143,21 @@ export class TerminalFailure extends Error {
     super(message);
     this.code = code;
     this.promptDelivered = promptDelivered;
+  }
+  atStep(turn: WorkflowTurn, declaration: Fields) {
+    for (const field of ["model", "effort"] as const) {
+      if (this.code !== `${field}_unavailable`) continue;
+      const setting = fields(declaration[field]).$setting;
+      const fix = setting
+        ? `Supply --set ${setting}=VALUE`
+        : `Choose an advertised ${field}`;
+      return new TerminalFailure(
+        `${turn.step}.${field} on ${turn.target}: ${this.message} ${fix} compatible with this target.`,
+        this.code,
+        this.promptDelivered,
+      );
+    }
+    return this;
   }
   get retryable() {
     return (
