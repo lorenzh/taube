@@ -24,6 +24,8 @@ import type { RemoteRequest } from "./remote-cli.ts";
 import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
 let remoteRequest: RemoteRequest | undefined;
+// --host auto also sets remoteRequest when it selects a local checkout.
+const sshForwarded = !!process.env.TAUBE_REMOTE_REQUEST;
 const callerPair = "--caller-harness NAME --caller-session-id ID";
 const installedAdaptersHelp = "Installed adapters appear in taube surfaces.";
 const fallbackUsage = `[${callerPair}]`;
@@ -927,6 +929,7 @@ async function dispatchGroupCommand(
       installedOnly: settings["installed-only"],
       repository: remoteRequest?.repository,
       remote: !!remoteRequest,
+      sshForwarded,
       ...provenance,
       dispatcher,
       cwd: settings.cwd,
@@ -1052,6 +1055,7 @@ async function routeDispatch(context: DispatchContext) {
     relayResult: remoteRequest?.relayResult,
     resultFile: request.resultFile,
     repository: remoteRequest?.repository,
+    sshForwarded,
     memberId: remoteRequest?.reservation,
     queueTimeoutMs: request.queueTimeoutMs,
     worktree: settings.worktree,
