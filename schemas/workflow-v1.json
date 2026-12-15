@@ -205,8 +205,15 @@
           "$ref": "#/$defs/lines"
         },
         "agent": {
-          "type": "string",
-          "minLength": 1
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "$ref": "#/$defs/reference"
+            }
+          ]
         },
         "schema": {
           "$ref": "#/$defs/outputSchema",
@@ -243,10 +250,24 @@
           ]
         },
         "model": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/reference"
+            }
+          ]
         },
         "effort": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/reference"
+            }
+          ]
         },
         "readOnly": {
           "type": "boolean"
@@ -259,7 +280,19 @@
       "required": [
         "prompt"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": {
+        "not": {
+          "required": [
+            "continue"
+          ]
+        }
+      },
+      "then": {
+        "required": [
+          "agent"
+        ]
+      }
     },
     "transform": {
       "type": "object",
@@ -376,6 +409,56 @@
         "steps"
       ],
       "additionalProperties": false
+    },
+    "setting": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "agent",
+            "model",
+            "effort"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "default": {
+          "type": "string"
+        },
+        "required": {
+          "const": true
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "default"
+          ]
+        },
+        {
+          "required": [
+            "required"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    },
+    "reference": {
+      "type": "object",
+      "properties": {
+        "$setting": {
+          "type": "string",
+          "pattern": "^[^\\s=]+$"
+        }
+      },
+      "required": [
+        "$setting"
+      ],
+      "additionalProperties": false
     }
   },
   "type": "object",
@@ -403,6 +486,21 @@
     },
     "output": {
       "$ref": "#/$defs/lines"
+    },
+    "name": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "settings": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[^\\s=]+$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/setting"
+      }
     }
   },
   "required": [
