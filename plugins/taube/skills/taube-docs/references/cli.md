@@ -95,7 +95,7 @@ With this flag, Taube skips adapter downloads, repairs, and background update ch
 | `--mode ID` | Configured target mode, otherwise the adapter default | Request an advertised session mode. Choose one mode flag. |
 | `--result-file PATH` | Unset | Save the latest turn’s answer to PATH. See [Wait and collect results](parallel-jobs.md#wait-and-collect-results). |
 | `--worktree [NAME]` | Off | Run the new conversation in its own Git worktree. See [Dispatch in a git worktree](#dispatch-in-a-git-worktree). |
-| `--host NAME\|auto` | Local | Run on a configured SSH host, or let Taube pick one with `auto`. See [Remote hosts](remote-hosts.md). |
+| `--host NAME\|auto` | Local | Run on a configured SSH host. Use `auto` with a positional target to let Taube pick a host. See [Remote hosts](remote-hosts.md). |
 | `--host-label LABEL`, `--host-wait-ms MS` | No label, `0` | With `--host auto`, require a host label (repeatable) or wait for a free slot. |
 | `--repo URL --ref REF` | Unset | Fetch a committed ref into a fresh worktree on the receiving host. Use it in place of `--cwd` and `--worktree`. |
 | `--caller-harness NAME --caller-session-id ID` | Automatic detection | Supply the calling harness and its conversation ID together after `caller_required` or `caller_ambiguous`. Also available on `sessions resume` and `sessions continue`. |

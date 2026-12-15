@@ -8,7 +8,7 @@
 export const flagHelp = {
   "installed-only":
     "  --installed-only  Require a verified local launcher. Skip downloads and updates.",
-  host: "  --host NAME       Run on a configured SSH host. Use auto for placement.",
+  host: "  --host NAME       Run on a configured SSH host. Use auto only with a positional dispatch target.",
   repo: "  --repo URL --ref REF   Fetch a committed ref into a fresh worktree.",
   "host-label":
     "  --host-label LABEL   Require this label for placement (repeatable).",
@@ -219,7 +219,7 @@ export const dispatchOptionRows: OptionRow[] = [
     flags: ["host"],
     option: "`--host NAME\\|auto`",
     default: "Local",
-    doc: "Run on a configured SSH host, or let Taube pick one with `auto`. See [Remote hosts](remote-hosts.md).",
+    doc: "Run on a configured SSH host. Use `auto` with a positional target to let Taube pick a host. See [Remote hosts](remote-hosts.md).",
   },
   {
     flags: ["host-label", "host-wait-ms"],
