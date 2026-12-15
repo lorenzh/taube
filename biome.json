@@ -449,7 +449,6 @@
         "src/turn-history.ts",
         "src/workflow-replay.ts",
         "src/workflow-run.ts",
-        "src/workflow-validate.ts",
         "src/worktree.ts"
       ],
       "linter": {
@@ -584,7 +583,6 @@
         "!src/session-cli.ts",
         "!src/sessions.ts",
         "!src/taube-test-acp.ts",
-        "!src/workflow-cli.ts",
         "!src/workflow-run.ts"
       ]
     }

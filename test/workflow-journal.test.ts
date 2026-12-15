@@ -56,6 +56,17 @@ afterEach(async () => {
   else process.env.LOSOFT_TAUBE_HOME = old;
   await rm(home, { recursive: true, force: true });
 });
+test("display-only declaration paths cannot be recorded as executions", async () => {
+  await createRun(id, launch, async (writer) => {
+    for (const path of ["rounds#*.review", "inspectDocs[*]"])
+      expect(() => writer.append("step_started", path, {})).toThrow(
+        "transition",
+      );
+    expect(writer.append("step_started", "rounds#1.review", {}).seq).toBe(2);
+    return true;
+  });
+});
+
 test("exclusive writer, private files and append-linear step history", async () => {
   await createRun(id, launch, async (writer) => {
     await expect(lockedRun(id, async () => true)).rejects.toThrow("busy");

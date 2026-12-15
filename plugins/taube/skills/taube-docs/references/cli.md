@@ -616,7 +616,7 @@ Some adapters put provider errors in the answer and report a complete turn.
 | --- | --- |
 | `0` | The command succeeded. For `dispatch`, the adapter reported `end_turn`. |
 | `1` | Taube rejected the request, the dispatch failed with `permission_required` or `permission_rejected`, or the adapter stopped early, for example at the token limit. |
-| `2` | `sessions send --interrupt` ended in a forced stop (see [Interrupt the running turn](follow-ups.md#interrupt-the-running-turn)), or `workflow validate` or `workflow run` found an invalid workflow or invalid workflow input. A usage error exits 1. |
+| `2` | `sessions send --interrupt` ended in a forced stop (see [Interrupt the running turn](follow-ups.md#interrupt-the-running-turn)), or `workflow list`, `workflow show`, `workflow validate` or `workflow run` found an invalid workflow or invalid workflow input. A usage error exits 1. |
 | `130` | The dispatch was stopped by `sessions stop` or `SIGINT`, the adapter cancelled the turn on its own, the runner lost its session record (`owner_lost`), or an interrupt needed a forced stop (`interrupt_timeout`, as recorded in the session). |
 | Other nonzero status | An adapter exited with an error or the process received another signal. Taube reports signal exits as `128` plus the signal number. |
 
@@ -634,7 +634,9 @@ Configure SSH hosts under `hosts.NAME` in `config.json`, list them with `taube h
 
 ## Workflows
 
-`taube workflow validate (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR]` checks a version-1 JSON workflow. A bare identifier such as `audit` reads `.taube/workflows/audit.json` under the invocation’s Git project root, or its invocation directory outside Git. An argument containing `/` or ending in `.json` selects a file path. Relative paths and launcher overrides use `--cwd`. Use `-` to read stdin. Supply each input at most once. Validation also checks workflows with missing required inputs.
+`taube workflow list` lists effective definitions. `taube workflow show NAME` includes sources, settings and step selections. Both accept `--output text|json` or `--json`. See [Discover definitions](workflow.md#discover-definitions) for examples.
+
+`taube workflow validate (FILE | NAME | -) [--input NAME=VALUE ...] [--set KEY=VALUE ...] [--cwd DIR]` checks a version-1 JSON workflow. A bare identifier such as `audit` reads `.taube/workflows/audit.json` under the invocation’s Git project root, or its invocation directory outside Git. A missing entry falls back to the effective Taube home’s `workflows/audit.json`. An argument containing `/` or ending in `.json` selects a file path. Relative paths and launcher overrides use `--cwd`. Use `-` to read stdin. Supply each input at most once. Validation allows missing required inputs. Both commands require values for required dispatch settings. Use `--set KEY=VALUE` to override a declared default.
 
 The npm package ships `schemas/workflow-v1.json`. Write steps in execution order. Use JSONata variables such as `$inputs.issue` and `$review` to read declared inputs and earlier steps. A prompt accepts text or lines with `${expression}` placeholders. Write `$${` for a literal opening delimiter. Move placeholder comments and regular expressions containing quotes or braces into a transform.
 
@@ -642,7 +644,7 @@ Validation prints one JSON document. Exit 0 indicates success. Exit 2 includes p
 
 Try a transform with `taube workflow eval EXPRESSION [--values FILE]`. Supply a JSON object of variable bindings, for example `{"score":4}` for `$score + 1`. The command prints the JSON value, including `null`. An empty result, timeout or oversized value produces an error under the same rules as a transform.
 
-Run a validated workflow with `taube workflow run (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--detach] [--permission-mode deny|caller] [--stub [FILE]]`. Use `-` for stdin. Run requires all declared inputs. A stub file maps step IDs to JSON values reused on every element and round. Without a file, stubs use a schema-matching value or fixed text. Stub runs perform zero dispatches.
+Run a validated workflow with `taube workflow run (FILE | NAME | -) [--input NAME=VALUE ...] [--set KEY=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--detach] [--permission-mode deny|caller] [--stub [FILE]]`. Use `-` for stdin. Run requires all declared inputs. A stub file maps step IDs to JSON values reused on every element and round. Without a file, stubs use a schema-matching value or fixed text. Stub runs perform zero dispatches.
 
 To override individual replies, supply both maps in a versioned stub file:
 

@@ -47,6 +47,8 @@ const sessionOutputHelp =
 export const commandHelp: Record<string, HelpEntry> = {
   workflow: {
     usage: [
+      "  taube workflow list [--output text|json | --json]",
+      "  taube workflow show (FILE | NAME | -) [--cwd DIR] [--output text|json | --json]",
       "  taube workflow watch [--once] [--dispatcher ID | --mine | --all] [--id RUN]",
       "  taube workflow status [RUN] [--values] [--mine | --all | --dispatcher ID] [--limit N]",
       "  taube workflow stop RUN",
@@ -55,8 +57,20 @@ export const commandHelp: Record<string, HelpEntry> = {
       "  taube workflow continue RUN",
       "  taube workflow journal RUN [--tail N]",
       "  taube workflow eval EXPRESSION [--values FILE]",
-      "  taube workflow validate (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits]",
-      "  taube workflow run (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--detach] [--permission-mode deny|caller] [--stub [FILE]]",
+      "  taube workflow validate (FILE | NAME | -) [--input NAME=VALUE ...] [--set KEY=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits]",
+      "  taube workflow run (FILE | NAME | -) [--input NAME=VALUE ...] [--set KEY=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--detach] [--permission-mode deny|caller] [--stub [FILE]]",
+    ],
+    prose: [
+      "Names search the invocation project’s .taube/workflows before the Taube home’s workflows. Use taube workflow run './flows/mine.json' for an explicit path.",
+      "Use workflow show NAME to inspect settings. Override one with --set review.effort=high.",
+      "Create and run a personal and a project workflow from a repository root.",
+      '    personal="$(taube --print-home)/workflows"',
+      '    mkdir -p "$personal" .taube/workflows',
+      `    echo '{"version":1,"steps":{"answer":{"transform":"42"}}}' > "$personal/answer.json"`,
+      `    echo '{"version":1,"steps":{"twice":{"transform":"21 * 2"}}}' > .taube/workflows/double.json`,
+      "    taube workflow list",
+      "    taube workflow run answer",
+      "    taube workflow run double",
     ],
     flags: [],
   },
