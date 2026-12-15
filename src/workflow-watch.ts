@@ -20,6 +20,18 @@ class Cursor {
   constructor(m: Manifest, detail: boolean) {
     this.projection = new RunProjection(m, detail);
   }
+  async observe(m: Manifest, dispatcher: string | null) {
+    const events = await this.batch(m);
+    let run = await this.projection.sample();
+    // The continuation event is durable before the owner manifest is replaced.
+    // An owner can also exit after our journal read, having written its outcome.
+    if (run.epoch !== m.epoch || run.status === "interrupted") {
+      const current = await scopedManifest(m.runId, dispatcher);
+      for (const line of await this.batch(current)) events.push(line);
+      run = await this.projection.sample();
+    }
+    return { events, run };
+  }
   async batch(m: Manifest) {
     const batch = this.last
       ? journalAppendix(m.runId, this.bytes, this.last)
@@ -51,12 +63,14 @@ export async function* watchDetail(
   interval = 500,
 ): AsyncGenerator<WorkflowStreamLine> {
   let cursor: Cursor | undefined;
+  let previous: string | undefined;
   for (;;) {
     const m = await scopedManifest(id, dispatcher);
     const first = !cursor;
     cursor ??= new Cursor(m, true);
-    const events = await cursor.batch(m);
-    if (first)
+    const { events, run } = await cursor.observe(m, dispatcher);
+    const serialized = JSON.stringify(run);
+    if (first) {
       yield {
         version: 1,
         type: "tree",
@@ -64,17 +78,20 @@ export async function* watchDetail(
         throughSeq: cursor.last?.seq ?? 0,
         nodes: structuredClone(cursor.projection.tree.roots),
       };
-    yield* events;
-    let run = await cursor.projection.sample();
-    if (run.status === "interrupted" && cursor.last?.type !== "run_finished") {
-      // A writer may finish and exit while the reader is emitting replay.
-      const current = await scopedManifest(id, dispatcher);
-      yield* await cursor.batch(current);
-      run = await cursor.projection.sample();
+      yield { version: 1, type: "run", run };
+      previous = serialized;
     }
+    yield* events;
     if (run.status !== "running") {
+      // Recheck after replay, which may have paused while a continuation began.
+      if (events.length) continue;
+      yield { version: 1, type: "run", run };
       yield { version: 1, type: "end", runId: id, status: run.status };
       return;
+    }
+    if (serialized !== previous) {
+      yield { version: 1, type: "run", run };
+      previous = serialized;
     }
     if (once) return;
     await delay(interval);
@@ -92,13 +109,13 @@ export async function* watchList(
     for (const m of await scopedManifests(dispatcher)) {
       const cursor = cursors.get(m.runId) ?? new Cursor(m, false);
       try {
-        await cursor.batch(m);
+        const { run } = await cursor.observe(m, dispatcher);
+        runs.push(run);
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code === "ENOENT") continue;
         throw e;
       }
       cursors.set(m.runId, cursor);
-      runs.push(await cursor.projection.sample());
     }
     const current = new Map(
       runs.map((run) => [run.runId, JSON.stringify(run)]),

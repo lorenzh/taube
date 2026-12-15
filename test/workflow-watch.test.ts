@@ -68,12 +68,15 @@ function records(w: WorkflowJournal) {
     nested: { secret: "RAW_EXTRA" },
   });
   w.append("dispatch_finished", "outer", {
+    harness: "fixture",
     status: "failed",
     failure: { code: "adapter_exited", details: "RAW_DETAIL" },
     error: "RAW_DIAG",
     reply: "RAW_REPLY",
     promptDelivered: false,
   });
+  w.append("dispatch_finished", "outer", { harness: "fixture" });
+  w.append("dispatch_finished", "outer", { harness: "second" });
   w.append("state_changed", "outer", { last: { text: "RAW_STATE" } });
   w.append("spread_element_started", "outer[0]", {
     index: 0,
@@ -95,7 +98,8 @@ async function collect(stream: AsyncGenerator<WorkflowStreamLine>) {
   return lines;
 }
 test("a reconnect builds a fresh checked tree and journal watermark; public replay and live events use the same allowlists", async () => {
-  await createRun(id, launch, async (w) => {
+  const limits = { maxDispatches: 7, runTimeout: 23, concurrency: 2 };
+  await createRun(id, { ...launch, cwd: home, limits }, async (w) => {
     const live = watchDetail(id, "shared", false, 1);
     const initial = (await live.next()).value;
     expect(initial).toMatchObject({
@@ -103,10 +107,25 @@ test("a reconnect builds a fresh checked tree and journal watermark; public repl
       throughSeq: 1,
       nodes: [{ status: "pending" }, { reads: ["outer"] }],
     });
+    const initialSummary = (await live.next()).value;
+    const running = {
+      status: "running",
+      epoch: 1,
+      limits,
+      cwd: home,
+      harnesses: [],
+    };
+    expect(initialSummary).toMatchObject({ type: "run", run: running });
+    const [snapshot] = await collect(watchList("shared", true));
+    expect(snapshot).toMatchObject({ type: "snapshot", runs: [running] });
     records(w);
-    const watermark = w.append("run_finished", null, end).seq;
-    const liveLines = await collect(live);
-    const [tree, ...replayed] = await collect(watchDetail(id, "shared"));
+    w.append("run_finished", null, end);
+    const journal = replay(id).events;
+    const watermark = journal.at(-1)?.seq;
+    const liveLines = [initialSummary, ...(await collect(live))];
+    const [tree, reopened, ...replayed] = await collect(
+      watchDetail(id, "shared"),
+    );
     expect(tree).toMatchObject({ type: "tree", throughSeq: watermark });
     if (tree?.type !== "tree") throw Error("missing tree");
     expect(tree.nodes[0].children).toContainEqual(
@@ -116,7 +135,26 @@ test("a reconnect builds a fresh checked tree and journal watermark; public repl
         parent: "outer",
       }),
     );
-    expect(replayed).toEqual(liveLines);
+    const publicEvents = (lines: typeof liveLines) =>
+      lines.flatMap((line) => (line?.type === "event" ? [line.event] : []));
+    const historicalEvents = publicEvents(replayed);
+    expect(historicalEvents).toEqual(publicEvents(liveLines));
+    expect(historicalEvents.map((e) => e.seq)).toEqual(
+      journal.filter((e) => e.type !== "future_event").map((e) => e.seq),
+    );
+    const finished = {
+      ...running,
+      status: "completed",
+      harnesses: ["fixture", "second"],
+      totals: end.totals,
+    };
+    const terminal = replayed.at(-2);
+    if (terminal?.type !== "run") throw Error("missing terminal summary");
+    expect(terminal.run).toMatchObject(finished);
+    expect(reopened).toEqual(terminal);
+    expect(liveLines.at(-2)).toEqual(terminal);
+    const [historyList] = await collect(watchList(null, true));
+    expect(historyList).toMatchObject({ type: "snapshot", runs: [finished] });
     expect(replayed.at(-1)).toEqual({
       version: 1,
       type: "end",
@@ -145,7 +183,7 @@ test("a reconnect builds a fresh checked tree and journal watermark; public repl
         }),
       }),
     );
-    for (const batch of [liveLines, replayed, [tree]])
+    for (const batch of [liveLines, replayed, [tree, reopened, historyList]])
       expect(JSON.stringify(batch)).not.toContain("RAW_");
     expect(JSON.stringify(replayed)).not.toContain("future_event");
     return true;
@@ -306,6 +344,23 @@ test("CLI selects the launching dispatcher across callers, refuses mixed flags a
   expect(
     cli("--dispatcher", "second", "--id", selected.runs[0].runId).exitCode,
   ).not.toBe(0);
+  const selectedId = selected.runs[0].runId;
+  expect(cli("--dispatcher", selectedId, "--id", selectedId).exitCode).not.toBe(
+    0,
+  );
+  const allDetail = cli("--all", "--id", selectedId);
+  expect(allDetail.exitCode).toBe(0);
+  expect(JSON.parse(allDetail.stdout.toString().split("\n")[1])).toMatchObject({
+    type: "run",
+    run: {
+      runId: selectedId,
+      dispatcher: selectedId,
+      ownerDispatcher: "shared",
+    },
+  });
+  expect(
+    JSON.parse(cli("--dispatcher", selectedId).stdout.toString()).runs,
+  ).toEqual([]);
 });
 test.each(["maxItems", "maxDispatches"])(
   "live run reports loop and spread progress and a bounded %s diagnostic",
@@ -377,6 +432,85 @@ test("dead owner ends detail as interrupted; incompatible journal major versions
     `${JSON.stringify({ v: 2, runId: id, epoch: 1, seq: 2, at: new Date().toISOString(), path: null, type: "step_started", data: {} })}\n`,
   );
   await expect(collect(watchDetail(id, null, true))).rejects.toThrow("journal");
+});
+
+test("a continued epoch outpaces owner publication without ending the live detail", async () => {
+  await createRun(id, launch, async (w) =>
+    w.append("run_finished", null, {
+      ...end,
+      status: "failed",
+      error: "RAW_TERMINAL",
+    }),
+  );
+  const list = watchList("shared", false, 1);
+  expect((await list.next()).value).toMatchObject({
+    type: "snapshot",
+    runs: [{ epoch: 1, status: "failed" }],
+  });
+  const detail = watchDetail(id, "shared", false, 1);
+  expect((await detail.next()).value).toMatchObject({
+    type: "tree",
+    throughSeq: 2,
+  });
+  const failed = (await detail.next()).value;
+  expect(failed).toMatchObject({
+    type: "run",
+    run: { epoch: 1, status: "failed" },
+  });
+  expect(JSON.stringify(failed)).not.toContain("RAW_TERMINAL");
+
+  const directory = runDirectory(id);
+  const manifestPath = join(directory, "run.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  const owner = manifest.owner;
+  await writeFile(
+    manifestPath,
+    JSON.stringify({
+      ...manifest,
+      owner: { ...owner, pid: 2147483647 },
+    }),
+  );
+  const append = (seq: number, type: string, data: object) =>
+    appendFile(
+      join(directory, "events.jsonl"),
+      `${JSON.stringify({
+        v: 1,
+        runId: id,
+        epoch: 2,
+        seq,
+        at: new Date().toISOString(),
+        path: null,
+        type,
+        data,
+      })}\n`,
+    );
+  await append(3, "run_continued", {});
+  const [unpublished] = await collect(watchList("shared", true));
+  const running = { type: "run", run: { epoch: 2, status: "running" } };
+  expect(unpublished).toMatchObject({ type: "snapshot", runs: [running.run] });
+  for (const seq of [1, 2, 3])
+    expect((await detail.next()).value).toMatchObject({
+      type: "event",
+      event: { seq },
+    });
+  expect((await detail.next()).value).toMatchObject(running);
+
+  await writeFile(
+    manifestPath,
+    JSON.stringify({ ...manifest, epoch: 2, lastSeq: 3 }),
+  );
+  await append(4, "run_finished", end);
+  const completed = { type: "run", run: { epoch: 2, status: "completed" } };
+  const [snapshot] = await collect(watchList("shared", true));
+  expect(snapshot).toMatchObject({ type: "snapshot", runs: [completed.run] });
+  expect((await list.next()).value).toMatchObject(completed);
+  const tail = await collect(detail);
+  expect(tail).toMatchObject([
+    { type: "event", event: { seq: 4, epoch: 2 } },
+    completed,
+    { type: "end", status: "completed" },
+  ]);
+  await list.return(undefined);
 });
 
 test("watch expands a running generated spread and reconnects before the next child starts", async () => {
@@ -460,10 +594,9 @@ test("watch expands a running generated spread and reconnects before the next ch
           { path: "loop#1.make/later", status: "pending" },
         ]);
         expect(
-          prefix.every(
-            (line) =>
-              line.type === "event" && line.event.seq <= tree.throughSeq,
-          ),
+          prefix
+            .filter((line) => line.type === "event")
+            .every((line) => line.event.seq <= tree.throughSeq),
         ).toBe(true);
         release.resolve();
         const outcome = await run;

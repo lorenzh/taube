@@ -291,6 +291,18 @@ export type RunSummary = {
   ownerDispatcher: string | null;
   caller: Caller;
   workflow: { name: string | null; file: string | null };
+  /** Effective limits saved at launch. runTimeout is in seconds. */
+  limits?: {
+    maxDispatches?: number;
+    runTimeout?: number;
+    concurrency?: number;
+  };
+  /** Invocation directory, visible within the same scope as workflow.file. */
+  cwd?: string;
+  /** Distinct harness names observed in dispatch receipts across the run. */
+  harnesses?: string[];
+  /** Latest observed journal epoch, starting at 1. */
+  epoch?: number;
   status: WorkflowStatus;
   stub: boolean;
   startedAt: string;

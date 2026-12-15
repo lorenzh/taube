@@ -25,6 +25,16 @@ import {
 } from "./workflow-public-event.ts";
 import { verifyCheckout } from "./worktree.ts";
 
+function effectiveLimits(saved: Manifest["limits"] | undefined) {
+  const limits: NonNullable<RunSummary["limits"]> = {};
+  for (const key of ["maxDispatches", "runTimeout", "concurrency"] as const) {
+    const value = saved?.[key];
+    if (typeof value === "number" && Number.isSafeInteger(value) && value > 0)
+      limits[key] = value;
+  }
+  if (Object.keys(limits).length) return limits;
+}
+
 function initial(m: Manifest): RunSummary {
   const { runId, ownerDispatcher, startedAt } = m;
   const { host, conversationId, source } = m.caller;
@@ -32,6 +42,7 @@ function initial(m: Manifest): RunSummary {
     source === "unknown"
       ? { source, host: null, conversationId: null }
       : { host, conversationId, source };
+  const limits = effectiveLimits(m.limits);
   return {
     runId,
     dispatcher: runId,
@@ -42,6 +53,8 @@ function initial(m: Manifest): RunSummary {
       name: typeof m.settings.name === "string" ? m.settings.name : null,
       file: typeof m.settings.file === "string" ? m.settings.file : null,
     },
+    ...(limits && { limits }),
+    ...(typeof m.cwd === "string" && { cwd: m.cwd }),
     stub: m.settings.stub === true,
     status: "running",
     finishedAt: null,
@@ -125,6 +138,7 @@ export class RunProjection {
   failurePath: string | null = null;
   detail: boolean;
   private epochStart: string;
+  private harnesses = new Set<string>();
   constructor(m: Manifest, detail: boolean) {
     this.manifest = m;
     this.epochStart = m.startedAt;
@@ -133,6 +147,7 @@ export class RunProjection {
     if (detail) this.tree.definitions(fields(m.workflow.steps));
   }
   async apply(e: WorkflowEvent): Promise<WorkflowPublicEvent | undefined> {
+    this.summary.epoch = e.epoch;
     if (e.type === "run_continued") {
       this.epochStart = e.at;
       this.continued();
@@ -250,6 +265,8 @@ export class RunProjection {
         else if (data.correction) run.totals.schemaRetries++;
         break;
       case "dispatch_finished":
+        if (typeof data.harness === "string" && data.harness.length)
+          this.harnesses.add(data.harness);
         this.failureCode = failure(data.failure);
         break;
       case "step_finished":
@@ -281,8 +298,10 @@ export class RunProjection {
   }
   async sample() {
     const run = structuredClone(this.summary);
+    run.harnesses = [...this.harnesses];
     if (
       run.status === "running" &&
+      run.epoch === this.manifest.epoch &&
       (await ownerState(this.manifest.owner)) === "dead"
     )
       run.status = "interrupted";
