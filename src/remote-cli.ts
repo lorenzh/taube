@@ -362,6 +362,12 @@ async function reportRemotePreflight(
   );
 }
 
+function usesReceiverProject(p: Parsed) {
+  return ["repo", "cwd", "worktree", "session", "alias"].some((key) =>
+    p.values.has(key),
+  );
+}
+
 async function destination(command: string, p: Parsed, name: string) {
   let output = p.get("output");
   try {
@@ -378,8 +384,11 @@ async function destination(command: string, p: Parsed, name: string) {
     });
     output = d.values.output;
     const { placement, repo } = remoteOptions(command, p, name, d);
-    if (name !== "auto" && name !== "local" && command === "dispatch")
-      await checkHost(name, hosts, target);
+    if (name !== "auto" && name !== "local" && command === "dispatch") {
+      // Host inventory describes its probe cwd. A project may supply its own
+      // adapter after the receiver opens the requested directory or session.
+      await checkHost(name, hosts, usesReceiverProject(p) ? undefined : target);
+    }
     const reservation =
       name === "auto"
         ? await place({ hosts, target: id ?? "", ...placement })

@@ -29,6 +29,67 @@ function parse(args) {
     else return { options, flags };
   }
 }
+function partialInventory(command, legacy) {
+  if (
+    command.includes("'dispatch' 'codex'") ||
+    (legacy && command.includes("'dispatch' 'claude'"))
+  ) {
+    console.log(
+      JSON.stringify({ sessionId: "fixture-session", status: "completed" }),
+    );
+    return;
+  }
+  console.log(
+    JSON.stringify({
+      protocolVersion: 1,
+      taubeVersion: "fixture",
+      status: {
+        slots: { limit: null },
+        targetSlots: {},
+        targetPools: {},
+        adapters: [
+          {
+            id: "codex",
+            available: true,
+            authenticated: true,
+            ...(!legacy && {
+              availability: "installed",
+              launcherSource: "path",
+              installedOnlyEligible: true,
+            }),
+          },
+          {
+            id: "claude",
+            available: false,
+            authenticated: null,
+            ...(!legacy && {
+              availability: "install-required",
+              launcherSource: "unavailable",
+              installedOnlyEligible: false,
+              fix: {
+                argv: ["taube", "install", "claude", "npx"],
+                runOn: "host",
+              },
+            }),
+          },
+          ...(!legacy
+            ? [
+                {
+                  id: "pi-acp",
+                  available: false,
+                  authenticated: null,
+                  availability: "install-required",
+                  launcherSource: "unavailable",
+                  installedOnlyEligible: false,
+                },
+              ]
+            : []),
+        ],
+      },
+    }),
+  );
+  return;
+}
 function main() {
   const args = process.argv.slice(2);
   fs.appendFileSync(
@@ -62,29 +123,14 @@ function main() {
     console.log(JSON.stringify({ protocolVersion: 2, taubeVersion: "older" }));
     return;
   }
-  if (destination === "partial") {
-    if (command.includes("'dispatch' 'codex'")) {
-      console.log(
-        JSON.stringify({ sessionId: "fixture-session", status: "completed" }),
-      );
-      return;
-    }
-    console.log(
-      JSON.stringify({
-        protocolVersion: 1,
-        taubeVersion: "fixture",
-        status: {
-          slots: { limit: null },
-          targetSlots: {},
-          targetPools: {},
-          adapters: [
-            { id: "codex", available: true, authenticated: true },
-            { id: "claude", available: false, authenticated: null },
-          ],
-        },
-      }),
-    );
-    return;
+  const projectProbe =
+    destination === "project-only" && command.includes("'host-info'");
+  if (
+    destination === "partial" ||
+    destination === "partial-legacy" ||
+    projectProbe
+  ) {
+    return partialInventory(command, destination === "partial-legacy");
   }
   const cwd = join(process.env.FAKE_ROOT, destination);
   const child = spawnSync("/bin/sh", ["-c", command], {

@@ -47,7 +47,11 @@ function candidate(
   if (
     !pool ||
     !s.adapters.some(
-      (a) => [target, adapter].includes(a.id) && a.available && a.authenticated,
+      (a) =>
+        [target, adapter].includes(a.id) &&
+        a.launcherSource !== undefined &&
+        a.available &&
+        a.authenticated === true,
     )
   )
     return;

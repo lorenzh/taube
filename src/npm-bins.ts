@@ -57,13 +57,16 @@ export function latestNpmBins(name: string, bins: Record<string, unknown>) {
   return latest ? bins[latest] : undefined;
 }
 
-export async function npmBins(
-  entries: Iterable<Manifest>,
-  forListing: boolean,
-) {
+export async function cachedNpmBins() {
   const path = join(taubeHome(), "cache", "npm-bins.json");
   const cached: Cache = { ...bundled, ...(await readCache(path)) };
-  if (!forListing || process.env.TAUBE_OFFLINE === "1") return cached;
+  return cached;
+}
+
+export async function refreshNpmBins(entries: Iterable<Manifest>) {
+  if (process.env.TAUBE_OFFLINE === "1") return;
+  const path = join(taubeHome(), "cache", "npm-bins.json");
+  const cached = await cachedNpmBins();
   const missing = new Map<string, Promise<BinMap>>();
   for (const entry of entries) {
     if (!entry.distribution.npx) continue;
@@ -89,7 +92,5 @@ export async function npmBins(
   if (Object.keys(updates).length) {
     const merged = { ...updates, ...(await readCache(path)) };
     await writeCacheFile(path, JSON.stringify(merged)).catch(() => {});
-    return { ...cached, ...merged };
   }
-  return cached;
 }

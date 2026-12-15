@@ -34,17 +34,22 @@ Run these commands from a repository root. The first file is personal. The secon
 ```sh
 personal="$(taube --print-home)/workflows"
 mkdir -p "$personal" .taube/workflows
-printf '%s\n' '{"version":1,"description":"Return the answer","steps":{"answer":{"transform":"42"}}}' > "$personal/answer.json"
-printf '%s\n' '{"version":1,"name":"double","description":"Double a number","inputs":{"n":"number"},"steps":{"twice":{"transform":"$inputs.n * 2"}}}' > .taube/workflows/double.json
+printf '%s\n' '{"version":1,"description":"Return the answer","steps":{"answer":{"transform":"42"}}}' > "$personal/return-answer.json"
+printf '%s\n' '{"version":1,"name":"double-number","description":"Double a number","inputs":{"n":"number"},"steps":{"twice":{"transform":"$inputs.n * 2"}}}' > .taube/workflows/double-number.json
 taube workflow list
-taube workflow show double --json
-taube workflow run answer
-taube workflow run double --input n=21
+taube workflow show double-number --json
+taube workflow validate double-number --input n=21
+taube workflow run return-answer
+taube workflow run double-number --input n=21
 ```
 
-A short name matches `[A-Za-z_][A-Za-z0-9_]*` exactly, including case. Taube searches the invocation repository’s `.taube/workflows/` first. Outside Git it uses the invocation directory’s `.taube/workflows/`. Only a missing entry falls through to the effective Taube home’s `workflows/`. Fix an invalid project file or supply the personal file’s path explicitly. A symlinked root sets the real directory boundary for its files.
+Use lowercase ASCII words separated by single hyphens for new workflow names (`[a-z]+(-[a-z]+)*`). Legacy short names matching `[A-Za-z_][A-Za-z0-9_]*` still work. Taube matches names exactly, including case, so `double-number` and `double_number` can coexist. Step IDs and expression identifiers follow their own rules.
+
+Taube searches the invocation repository’s `.taube/workflows/` first. Outside Git it uses the invocation directory’s `.taube/workflows/`. Only a missing entry falls through to the effective Taube home’s `workflows/`. Fix an invalid project file or supply the personal file’s path explicitly. A symlinked root sets the real directory boundary for its files.
 
 A slash or a final `.json` selects a path relative to `--cwd` or an absolute path. Use `taube workflow run './flows/my-task.json'` for names outside the grammar. Changing `--cwd` changes the execution directory and leaves short-name lookup in place. A file’s optional string `name` must match its basename without the final `.json`. A dash reads stdin, where the name defaults to `<stdin>`. An omitted description is empty.
+
+To rename a workflow, rename its file (for example, `double_number.json` to `double-number.json`), update its `name` field if present, and update commands, scripts, and other callers that use the old short name or path.
 
 `taube workflow list` shows names and descriptions. `taube workflow status` lists runs. Both list and show for definitions accept `--output text` (default), `--output json` or `--json`. The JSON list preserves description whitespace in `workflows` and reports invalid winners in `invalid`. Invalid definitions produce diagnostics and exit 2 while other rows remain visible. Explicit-path hints alone exit 0.
 

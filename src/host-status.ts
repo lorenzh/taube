@@ -1,16 +1,19 @@
-import { mkdir, readdir, readFile, statfs } from "node:fs/promises";
+import { readdir, readFile, statfs } from "node:fs/promises";
 import { availableParallelism, freemem, loadavg } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import manifest from "../package.json" with { type: "json" };
 import { type HostConfig, readConfig } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
-import { recordTargetId } from "./registry-overlay.ts";
-import { snapshot } from "./registry-snapshot.ts";
 import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
 import { isRecord } from "./shared/record.ts";
 import { SshProbeError, sshProbe } from "./ssh.ts";
+import {
+  compactAdapter,
+  type HostAdapter,
+  readHostAdapter,
+} from "./targets/availability.ts";
 import { sessionTargetAliases, surfaces } from "./targets.ts";
 import { optionalGit, repositoriesDirectory } from "./worktree.ts";
 
@@ -85,12 +88,13 @@ function poolStatus(
   return { targetPools, targetSlots };
 }
 type Fix = { argv: string[]; runOn: "host" | "local" };
+const installMethods = ["npx", "binary", "uvx"];
 
 function adapterFix(
   id: string,
   distribution: { npx?: unknown; binary?: unknown; uvx?: unknown } | undefined,
 ): Fix | null {
-  const method = ["npx", "binary", "uvx"].find(
+  const method = installMethods.find(
     (kind) => distribution && Object.hasOwn(distribution, kind),
   );
   return method
@@ -98,27 +102,33 @@ function adapterFix(
     : null;
 }
 
-function adapterFinding(fix: Fix | null) {
-  return { errorCode: "adapter_missing" as const, fix };
-}
-
-function legacyAdapterFix(id: string) {
-  const entry = snapshot.agents.find(
-    (entry) => recordTargetId(entry.id) === id,
-  );
-  return adapterFix(id, entry?.distribution);
+// A cold home may have several missing ancestors on a different volume from cwd.
+async function homeDisk() {
+  let directory = taubeHome();
+  for (;;) {
+    try {
+      return await statfs(directory);
+    } catch (error) {
+      const parent = dirname(directory);
+      if (
+        (error as NodeJS.ErrnoException).code !== "ENOENT" ||
+        parent === directory
+      )
+        throw error;
+      directory = parent;
+    }
+  }
 }
 
 export async function hostInfo(tracking: string[] = []) {
   const [config, { targets }, sessions, aliases, repos] = await Promise.all([
     readConfig(),
-    surfaces({ cached: true, full: true }),
+    surfaces({ full: true }),
     listSessions(),
     sessionTargetAliases(),
     repositories(),
   ]);
-  await mkdir(taubeHome(), { recursive: true, mode: 0o700 });
-  const disk = await statfs(taubeHome());
+  const disk = await homeDisk();
   const limits = (config.maxSessionsPerTarget ?? {}) as Record<string, number>;
   const running = sessions.filter((s) => s.status === "running");
   const { targetPools, targetSlots } = poolStatus(
@@ -127,13 +137,17 @@ export async function hostInfo(tracking: string[] = []) {
     limits,
     running,
   );
-  const adapters = targets.map((t) => ({
-    id: t.id,
-    available: t.launcher.source !== "unavailable",
-    authenticated: t.checkedAt ? t.authenticated : null,
-    ...(t.launcher.source === "unavailable" &&
-      adapterFinding(adapterFix(t.id, t.registry?.distribution))),
-  }));
+  const adapters = targets.map((target) => {
+    const adapter = compactAdapter(target);
+    return adapter.available
+      ? adapter
+      : {
+          ...adapter,
+          ...adapterFinding(
+            adapterFix(adapter.id, target.registry?.distribution),
+          ),
+        };
+  });
   return {
     ...(tracking.length && {
       missing: tracking.filter((id) => !sessions.some((s) => s.id === id)),
@@ -157,7 +171,44 @@ export async function hostInfo(tracking: string[] = []) {
     },
   };
 }
-export type Info = Awaited<ReturnType<typeof hostInfo>>;
+type Inspection = Awaited<ReturnType<typeof hostInfo>>;
+type AdapterProjection = HostAdapter &
+  Partial<ReturnType<typeof adapterFinding>>;
+export type Info = Omit<Inspection, "status"> & {
+  status: Omit<Inspection["status"], "adapters"> & {
+    adapters: AdapterProjection[];
+  };
+};
+
+function adapterFinding(fix: Fix | null) {
+  return { errorCode: "adapter_missing" as const, fix };
+}
+
+function readAdapterFix(id: string, value: unknown): Fix | null {
+  if (!isRecord(value) || value.runOn !== "host" || !Array.isArray(value.argv))
+    return null;
+  const [taube, install, target, method] = value.argv;
+  if (
+    value.argv.length !== 4 ||
+    taube !== "taube" ||
+    install !== "install" ||
+    target !== id ||
+    typeof method !== "string" ||
+    !installMethods.includes(method)
+  )
+    return null;
+  return { argv: ["taube", "install", id, method], runOn: "host" };
+}
+
+function readStatus(status: Info["status"]) {
+  const adapters = status.adapters.map((input): AdapterProjection => {
+    const adapter = readHostAdapter(input);
+    return adapter.launcherSource === "unavailable"
+      ? { ...adapter, ...adapterFinding(readAdapterFix(adapter.id, input.fix)) }
+      : adapter;
+  });
+  return { ...status, adapters };
+}
 
 const installTaube: Fix = {
   argv: [
@@ -173,16 +224,7 @@ const installTaube: Fix = {
 
 function describeInfo(info: Info, config?: HostConfig) {
   const compatible = info.protocolVersion === 1;
-  const status = compatible
-    ? {
-        ...info.status,
-        adapters: info.status.adapters.map((adapter) =>
-          adapter.available || adapter.errorCode === "adapter_missing"
-            ? adapter
-            : { ...adapter, ...adapterFinding(legacyAdapterFix(adapter.id)) },
-        ),
-      }
-    : null;
+  const status = compatible ? readStatus(info.status) : null;
   const limit = status?.slots.limit;
   const mismatch =
     config?.maxSessions != null &&
@@ -275,15 +317,19 @@ export async function hostList(
   cached: boolean,
 ) {
   const file = join(taubeHome(), "host-status.json");
-  const key = JSON.stringify([1, config]);
+  const key = JSON.stringify([2, config]);
   if (cached) {
     try {
       const prior = JSON.parse(await readFile(file, "utf8"));
       if (
         prior.key === key &&
         Date.now() - Date.parse(prior.result.checkedAt) < 5000
-      )
-        return prior.result as Result;
+      ) {
+        const { result }: { result: Result } = prior;
+        for (const host of result.hosts)
+          if (host.status) host.status = readStatus(host.status);
+        return result;
+      }
     } catch {}
   }
   const hosts = await Promise.all([
