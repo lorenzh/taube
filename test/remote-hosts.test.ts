@@ -168,6 +168,9 @@ test("parallel probes, protocol, authentication, cache, deadlines and private co
   expect(hosts[1].status.adapters).toContainEqual({
     id: "fixture",
     available: true,
+    availability: "installed",
+    installedOnlyEligible: true,
+    launcherSource: "user-config",
     authenticated: null,
   });
   expect(hosts[1].status.slots).toEqual({ limit: null, free: null, used: 0 });
@@ -603,4 +606,49 @@ test("remote text dispatch streams the answer and reports local write failures",
   const log = await readFile(join(dir, "calls"), "utf8");
   expect(log).not.toContain("--result-file");
   expect(log).not.toContain("--result-dir");
+});
+
+test("protocol 1 inventory retains legacy flags but automatic placement needs launch evidence", async () => {
+  const legacy = JSON.parse(
+    await readFile(join(root, "test/fixtures/host-info-v1.json"), "utf8"),
+  );
+  const slots = { limit: null, free: null, used: 0 };
+  Object.assign(legacy.status, {
+    slots,
+    targetPools: { codex: "codex" },
+    targetSlots: { codex: slots },
+    freeMemoryBytes: 1,
+  });
+  await localConfig({
+    legacy: {
+      ...host("pi5"),
+      command: [
+        "node",
+        "-e",
+        `console.log(${JSON.stringify(JSON.stringify(legacy))})`,
+        "--",
+      ],
+    },
+  });
+  for (let i = 0; i < 2; i++) {
+    const info = await call("hosts", "--json");
+    expect(info.hosts[1].compatible).toBe(true);
+    expect(info.hosts[1].status.adapters).toEqual(legacy.status.adapters);
+  }
+  expect(await run(["hosts"])).toContain('"authenticated":false');
+  expect(
+    await run(
+      [
+        "dispatch",
+        "codex",
+        "--host",
+        "auto",
+        "--host-label",
+        "unix",
+        "--prompt",
+        "x",
+      ],
+      false,
+    ),
+  ).toContain("No eligible host");
 });

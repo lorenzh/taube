@@ -16,6 +16,7 @@ import {
   currentModelId,
   GenericAcpClient,
 } from "./direct-session.ts";
+import { inspectPlan } from "./installed-target.ts";
 import type { Target } from "./targets.ts";
 
 const discoveryTimeout = 15_000;
@@ -159,16 +160,15 @@ export async function discoverModels(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let modelError =
     "Could not resolve the adapter. Check the launcher and .acpxrc.json.";
-  let source: Adapter["source"] | "unavailable" = "unavailable";
-  let worktreeCommand: string | undefined;
-  let installedVersion: string | undefined;
+  let launch: ReturnType<typeof inspectPlan> = {
+    source: "unavailable",
+    installedOnlyEligible: false,
+  };
   let details: ReturnType<typeof sessionSurfaces> | undefined;
   try {
     signal?.throwIfAborted();
     const adapter = await resolveAdapter(target, directory, { signal });
-    source = adapter.source;
-    if (source === "worktree-override") worktreeCommand = adapter.command;
-    installedVersion = adapter.installedVersion;
+    launch = inspectPlan(target, directory, adapter);
     signal?.throwIfAborted();
     signal?.addEventListener("abort", onAbort, { once: true });
     timer = setTimeout(() => failure.reject(timeoutError), discoveryTimeout);
@@ -180,22 +180,18 @@ export async function discoverModels(
     const modelIds = advertisedModelIds(session);
     return modelIds === null
       ? {
-          source,
-          worktreeCommand,
-          installedVersion,
+          ...launch,
           ...details,
           modelIds,
           modelError: "The adapter did not advertise model IDs.",
         }
-      : { source, worktreeCommand, installedVersion, ...details, modelIds };
+      : { ...launch, ...details, modelIds };
   } catch (error) {
     modelError = signal?.aborted
       ? "Model discovery was interrupted."
       : (discoveryError(error, timeoutError, target) ?? modelError);
     return {
-      source,
-      worktreeCommand,
-      installedVersion,
+      ...launch,
       ...details,
       modelIds: null,
       modelError,
