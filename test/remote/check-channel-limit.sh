@@ -89,6 +89,10 @@ test "$watch_connection" = "$(connection_for hold-channel <<<"$starts")"
 test "$master" = "$(master_check)"
 echo 'Watch and holder started on the same connection; the master PID is unchanged.'
 
+refusal_count() {
+  observe "awk '/^no more sessions[[:space:]]*\$/ { count++ } END { print count+0 }' /run/channel-sshd.log"
+}
+refusals_before=$(refusal_count)
 phase='attempt a relay and a dispatch while both channels are occupied'
 relay_status=0
 dispatch_status=0
@@ -103,6 +107,8 @@ timeout -k 2s 10s taube dispatch fixture --host limited --prompt overflow \
   dispatch_status=$?
 echo "Overflow dispatch exit=$dispatch_status elapsed=${SECONDS}s"
 cat overflow-dispatch.err
+refusals_after=$(refusal_count)
+echo "Overflow receiver refusals: $((refusals_after - refusals_before))"
 starts=$(observe 'cat /run/channel-starts')
 relay_starts=$(count_starts sessions-list <<<"$starts")
 probe_starts=$(count_starts host-info <<<"$starts")
@@ -140,7 +146,10 @@ phase='check bounded refusal and zero overflow starts'
 for status in "$relay_status" "$dispatch_status"; do
   (( status > 0 && status < 124 ))
 done
+grep -q '^taube: ssh_channel_refused\.' overflow-list.err
+grep -q '^taube: ssh_channel_refused\.' overflow-dispatch.err
+test "$((refusals_after - refusals_before))" -eq 2
 test "$relay_starts" -eq 0
 test "$probe_starts" -eq 0
 test "$dispatch_starts" -eq 0
-echo 'PASS bounded overflow with no receiver starts; check the captured diagnostics for the refusal cause.'
+echo 'PASS both overflow calls reported ssh_channel_refused after sshd refused their channels without starting a receiver command.'

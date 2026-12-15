@@ -5,8 +5,22 @@ const { spawnSync } = require("node:child_process");
 // Master connection control: a marker file stands for the socket.
 function master(options, flags, destination) {
   const marker = join(process.env.FAKE_ROOT, `master-${destination}`);
-  if (flags.includes("-O check")) process.exit(fs.existsSync(marker) ? 0 : 255);
+  if (flags.includes("-O check")) {
+    if (fs.existsSync(marker)) process.exit(0);
+    const socket = options.find((option) => option.startsWith("ControlPath="));
+    const path = socket?.slice('ControlPath="'.length, -1);
+    console.error(
+      `Control socket connect(${path}): ${fs.existsSync(path) ? "Connection refused" : "No such file or directory"}`,
+    );
+    process.exit(255);
+  }
   if (flags.includes("-O exit") || flags.includes("-O stop")) {
+    if (
+      fs.existsSync(
+        join(process.env.FAKE_ROOT, `fail-disconnect-${destination}`),
+      )
+    )
+      process.exit(255);
     if (!fs.existsSync(marker)) process.exit(255);
     fs.rmSync(marker);
     process.exit(0);

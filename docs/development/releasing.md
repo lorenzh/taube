@@ -79,10 +79,9 @@ extra session list and dispatch while a watch and a holder occupy the master.
 After releasing the holder, it checks that a new dispatch starts once on the
 same master and the original watch sees it.
 
-Keep the output even if the check fails. Compare the receiver's sshd log
-with the client diagnostics and start counts to see whether sshd refused a
-channel and whether OpenSSH opened a separate connection. A nonzero exit
-and zero receiver starts alone do not establish channel refusal.
+The check requires `ssh_channel_refused` from both overflow calls, two new
+`no more sessions` entries in the receiver's sshd log, and zero overflow
+receiver starts. Keep the output even if the check fails.
 
 ### After merge
 
