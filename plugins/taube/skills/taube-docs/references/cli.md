@@ -3,7 +3,7 @@
 Taube starts target adapters directly and talks to them over the Agent Client Protocol (ACP).
 A new dispatch opens a fresh target session. A follow-up can continue an existing conversation.
 
-This page is the reference for commands, flags, output and exit status. New to Taube? Start with [Getting started](getting-started.md) and [Concepts](concepts.md). The task guides cover [configuration](configuration.md), [permissions](permissions.md), [parallel jobs and groups](parallel-jobs.md), [follow-ups and interrupts](follow-ups.md), [resume and continue](resume.md), [remote hosts](remote-hosts.md) and the [local test adapter](test-adapter.md). If a command fails, see [Troubleshooting](troubleshooting.md).
+This page is the reference for commands, flags, output and exit status. New to Taube? Start with [Getting started](getting-started.md) and [Concepts](concepts.md). The task guides cover [configuration](configuration.md), [permissions](permissions.md), [parallel jobs and groups](parallel-jobs.md), [follow-ups and interrupts](follow-ups.md), [resume and continue](resume.md), [experimental remote hosts](remote-hosts.md#remote-hosts) and the [local test adapter](test-adapter.md). If a command fails, see [Troubleshooting](troubleshooting.md).
 
 | Command | What it does |
 | --- | --- |
@@ -33,9 +33,9 @@ This page is the reference for commands, flags, output and exit status. New to T
 | `npx @losoft/taube sessions watch [options]` | Streams session changes as newline-delimited JSON by default. |
 | `taube config get [KEY]`, `set KEY VALUE`, `unset KEY`, `add KEY VALUE`, `remove KEY VALUE` | Reads or changes `config.json` in the Taube home. See [Configure dispatch defaults](configuration.md#configure-dispatch-defaults). |
 | `taube config list [--effective [--target ID]]` | Prints the file, or the values and sources a dispatch to that target would use. |
-| `taube hosts [--json]` | Lists the local host and configured SSH hosts with reachability, load and free slots. See [Remote hosts](remote-hosts.md). |
-| `taube hosts connect NAME [--persist DURATION\|forever]`, `taube hosts disconnect NAME [--force]` | Opens or closes a reusable SSH connection to a configured host, asking in the terminal for a key passphrase, password or host key. See [Remote hosts](remote-hosts.md). |
-| `taube host-info [--json]` | Prints this machine's host protocol version and status. Taube runs it on a remote host over SSH. |
+| `taube hosts [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Lists the local host and configured SSH hosts with reachability, load and free slots. |
+| `taube hosts connect NAME [--persist DURATION\|forever]`, `taube hosts disconnect NAME [--force]` | [**Experimental**](remote-hosts.md#remote-hosts). Open or close a reusable SSH connection to a configured host. Connect can ask in the terminal for a key passphrase, password or host key. |
+| `taube host-info [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Prints this machine's host protocol version and status. Taube runs it on a remote host over SSH. |
 | `npx @losoft/taube auth check <target>` | Checks a target’s login status over ACP and saves the result. |
 | `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
 | `npx @losoft/taube --print-home` | Prints the absolute Taube home path on one line. |
@@ -95,9 +95,9 @@ With this flag, Taube skips adapter downloads, repairs, and background update ch
 | `--mode ID` | Configured target mode, otherwise the adapter default | Request an advertised session mode. Choose one mode flag. |
 | `--result-file PATH` | Unset | Save the latest turn’s answer to PATH. See [Wait and collect results](parallel-jobs.md#wait-and-collect-results). |
 | `--worktree [NAME]` | Off | Run the new conversation in its own Git worktree. See [Dispatch in a git worktree](#dispatch-in-a-git-worktree). |
-| `--host NAME\|auto` | Local | Run on a configured SSH host, or let Taube pick one with `auto`. See [Remote hosts](remote-hosts.md). |
-| `--host-label LABEL`, `--host-wait-ms MS` | No label, `0` | With `--host auto`, require a host label (repeatable) or wait for a free slot. |
-| `--repo URL --ref REF` | Unset | Fetch a committed ref into a fresh worktree on the receiving host. Use it in place of `--cwd` and `--worktree`. |
+| `--host NAME\|auto` | Local | [**Experimental**](remote-hosts.md#remote-hosts). Run on a configured SSH host, or let Taube pick one with `auto`. |
+| `--host-label LABEL`, `--host-wait-ms MS` | No label, `0` | [**Experimental**](remote-hosts.md#remote-hosts). With `--host auto`, require a host label (repeatable) or wait for a free slot. |
+| `--repo URL --ref REF` | Unset | [**Experimental**](remote-hosts.md#remote-hosts). Fetch a committed ref into a fresh worktree on the receiving host. Use it in place of `--cwd` and `--worktree`. |
 | `--caller-harness NAME --caller-session-id ID` | Automatic detection | Supply the calling harness and its conversation ID together after `caller_required` or `caller_ambiguous`. Also available on `sessions resume` and `sessions continue`. |
 | `--installed-only` | Off | Require a local launcher and skip downloads, repairs and background update checks. The text above the table lists what counts as installed. |
 | `--session ID` | Unset | Send a follow-up to an existing Taube conversation. Give no target and choose one of `--session` and `--alias`. See [Follow-ups and interrupts](follow-ups.md#send-a-prompt-to-an-existing-conversation). |
@@ -626,7 +626,9 @@ If Taube reports an empty instruction, send a non-empty brief on stdin. If the a
 
 ## Remote hosts
 
-Configure SSH hosts under `hosts` in `config.json`, list them with `taube hosts` and dispatch with `--host NAME` or `--host auto`. See [Remote hosts](remote-hosts.md).
+> **Experimental** — Remote-host flags, JSON fields and configuration keys may change without a major version. For unattended use, authenticate with an SSH key loaded into an agent. For interactive authentication, run `taube hosts connect NAME` in a terminal.
+
+Configure SSH hosts under `hosts.NAME` in `config.json`, list them with `taube hosts` and dispatch with `--host NAME` or `--host auto`. For remote discovery and session commands, pass the named host with `--host NAME`. See the [remote-host guide](remote-hosts.md#remote-hosts) for setup and placement.
 
 [Installation](installation.md) · [Getting started](getting-started.md) · [Concepts](concepts.md) · [Troubleshooting](troubleshooting.md)
 
