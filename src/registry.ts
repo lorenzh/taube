@@ -145,8 +145,8 @@ async function fetchCatalog(
     throw error;
   });
   if (!forUpdate) {
-    const { npmBins } = await import("./npm-bins.ts");
-    await npmBins(agents, true);
+    const { refreshNpmBins } = await import("./npm-bins.ts");
+    await refreshNpmBins(agents);
   }
   try {
     await writeCacheFile(path, text);

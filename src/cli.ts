@@ -579,6 +579,12 @@ async function runEarly(
   targetId: string | undefined,
   args: string[],
 ): Promise<number | undefined> {
+  // Older receivers reject this entry before executing any host inspection.
+  if (command === "_inspect-host-v1" && targetId === undefined) {
+    const { hostInfo } = await import("./host-status.ts");
+    console.log(JSON.stringify(await hostInfo()));
+    return 0;
+  }
   if (command === "_workflow-worker" && process.send && targetId) {
     const { workflowCommand } = await import("./workflow-cli.ts");
     return workflowCommand("run", [targetId, ...args], "", true);
