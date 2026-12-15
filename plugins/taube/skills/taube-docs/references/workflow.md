@@ -1,6 +1,6 @@
 # Workflow reference
 
-Write a JSON object with `version: 1`, a `steps` object keyed by step ID, and optional `inputs`, `limits`, `define` and `output`. Steps run in the order their keys appear in the file. Step IDs match `[A-Za-z_][A-Za-z0-9_]*` and are unique throughout the file. Reserve inputs, item, index, round, state, `__proto__`, prototype, constructor, function names (including json and chunk) and all define names. Duplicate keys, built-in function names, reserved variables and dangerous object keys are rejected.
+Write a JSON object with `version: 1`, a `steps` object keyed by step ID, and optional `name`, `description`, `settings`, `inputs`, `limits`, `define` and `output`. Steps run in the order their keys appear in the file. Step IDs match `[A-Za-z_][A-Za-z0-9_]*` and are unique throughout the file. Reserve inputs, item, index, round, state, `__proto__`, prototype, constructor, function names (including json and chunk) and all define names. Duplicate keys, built-in function names, reserved variables and dangerous object keys are rejected.
 
 | Step | Fields and result |
 | --- | --- |
@@ -27,9 +27,74 @@ A repeat executes its body before testing `until`. In the loop body (including p
 
 An ordinary prompt opens a fresh conversation. Inside a local loop, set both `continue` to the step's own ID and `agent` to open once and follow up on later rounds. To continue another earlier non-spread prompt, omit agent/model/effort. After a loop, continue may name an inner prompt and follow its latest conversation. A skipped source without a conversation cannot be continued. Spreads cannot continue or be continued. Dynamic invocations start fresh conversations, inherit outer values and defines, share run counters and can use only targets named by outer-file agent steps. With no such steps, generated prompts cannot dispatch. Child IDs must avoid outer names in scope and all defines. A dynamic child can start one further child; entering a third level fails with limit_reached. Continue cannot cross that boundary. Dynamic grants intersect at every level. The default is read-only and an inner false cannot widen an ancestor's grant.
 
+## Discover definitions
+
+Run these commands from a repository root. The first file is personal. The second can travel with the project in Git.
+
+```sh
+personal="$(taube --print-home)/workflows"
+mkdir -p "$personal" .taube/workflows
+printf '%s\n' '{"version":1,"description":"Return the answer","steps":{"answer":{"transform":"42"}}}' > "$personal/return-answer.json"
+printf '%s\n' '{"version":1,"name":"double-number","description":"Double a number","inputs":{"n":"number"},"steps":{"twice":{"transform":"$inputs.n * 2"}}}' > .taube/workflows/double-number.json
+taube workflow list
+taube workflow show double-number --json
+taube workflow validate double-number --input n=21
+taube workflow run return-answer
+taube workflow run double-number --input n=21
+```
+
+Use lowercase ASCII words separated by single hyphens for new workflow names (`[a-z]+(-[a-z]+)*`). Legacy short names matching `[A-Za-z_][A-Za-z0-9_]*` still work. Taube matches names exactly, including case, so `double-number` and `double_number` can coexist. Step IDs and expression identifiers follow their own rules.
+
+Taube searches the invocation repository’s `.taube/workflows/` first. Outside Git it uses the invocation directory’s `.taube/workflows/`. Only a missing entry falls through to the effective Taube home’s `workflows/`. Fix an invalid project file or supply the personal file’s path explicitly. A symlinked root sets the real directory boundary for its files.
+
+A slash or a final `.json` selects a path relative to `--cwd` or an absolute path. Use `taube workflow run './flows/my-task.json'` for names outside the grammar. Changing `--cwd` changes the execution directory and leaves short-name lookup in place. A file’s optional string `name` must match its basename without the final `.json`. A dash reads stdin, where the name defaults to `<stdin>`. An omitted description is empty.
+
+To rename a workflow, rename its file (for example, `double_number.json` to `double-number.json`), update its `name` field if present, and update commands, scripts, and other callers that use the old short name or path.
+
+`taube workflow list` shows names and descriptions. `taube workflow status` lists runs. Both list and show for definitions accept `--output text` (default), `--output json` or `--json`. The JSON list preserves description whitespace in `workflows` and reports invalid winners in `invalid`. Invalid definitions produce diagnostics and exit 2 while other rows remain visible. Explicit-path hints alone exit 0.
+
+`taube workflow show NAME` also accepts a file or stdin. It shows the effective source, any shadowed file, settings and their consumers, and the fixed, defaulted, required or omitted fields of each step. Inspection needs no installed agent or supplied values. It leaves generated children unevaluated. Paths like `rounds#*.review` and `inspectDocs[*]` describe declarations only. Use concrete paths for stub replies.
+
+## Configure roles
+
+Metadata, settings and references require Taube 0.9.0 or later. They extend v1. Older strict readers reject these fields. For example, save this as `.taube/workflows/review.json` and use IDs advertised by your installed adapter.
+
+```json
+{
+  "version": 1,
+  "settings": {
+    "review.agent": {"type": "agent", "default": "claude"},
+    "review.model": {"type": "model", "required": true},
+    "review.effort": {"type": "effort", "description": "Review depth", "default": "medium"}
+  },
+  "steps": {
+    "review": {
+      "agent": {"$setting": "review.agent"},
+      "model": {"$setting": "review.model"},
+      "effort": {"$setting": "review.effort"},
+      "prompt": "Review README.md for broken links."
+    }
+  }
+}
+```
+
+```sh
+taube workflow show review
+taube workflow validate review --set review.model=opus --set review.effort=high
+taube workflow run review --set review.model=opus --set review.effort=high
+```
+
+Use a literal string to pin a field. Reference a setting of the same type to make it configurable. Each setting has exactly one string default or `"required": true` and may have a string description. Prefer `role.field` keys. Keys must be nonempty and contain neither whitespace nor `=`. Repeat bodies share the outer settings and several prompts can use the same key. Fresh and self-continuing prompts need an agent. The opening turn sets the conversation’s selections. Omit all three fields to inherit another prompt’s conversation.
+
+Pass each `--set KEY=VALUE` once. The first equals sign separates the key and value. Other settings keep their defaults. Inputs and settings can share a key. Only `--input` supplies expression data. Generated prompts use literals and may select only effective outer targets. Generated workflows cannot declare inputs or settings.
+
+Validation checks required settings and installed targets offline. A warning identifies selections awaiting live confirmation. The adapter must confirm the selected model and effort before the prompt. A live run checks mode support on the effective targets first. If the workflow invokes a dynamic child, every outer target must support read-only mode because the child may request it.
+
+Continuation uses the saved definition and resolved settings, even if the file changes. It accepts no replacement overrides.
+
 ## Validate and run
 
-Use an installed target. A safe bare NAME selects only the invocation project's `.taube/workflows/NAME.json`. A slash or .json suffix selects a path relative to --cwd (absolute paths also work). Bare a.b is invalid; use ./a.b for a file. A dash reads stdin. Use identical execution cwd, inputs and grant/worktree flags throughout:
+Use an installed target. Keep the same execution directory, inputs, settings and grant or worktree flags across commands.
 
 ```sh
 taube workflow validate FILE --cwd DIR

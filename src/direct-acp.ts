@@ -2220,7 +2220,12 @@ async function runAdapter(
   ) {
     try {
       record.restoringSelection = restoringSelection;
-      verifySelection(record.selection, resume !== undefined);
+      // Workflow selections must be confirmed even on the opening turn.
+      verifySelection(
+        record.selection,
+        resume !== undefined,
+        workflow && target.id,
+      );
       record.restoringSelection = false;
       if (restoringSelection) {
         // Later selections of this run are confirmed ones, so the prompt

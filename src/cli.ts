@@ -49,6 +49,8 @@ const sessionOutputHelp =
 export const commandHelp: Record<string, HelpEntry> = {
   workflow: {
     usage: [
+      "  taube workflow list [--output text|json | --json]",
+      "  taube workflow show (FILE | NAME | -) [--cwd DIR] [--output text|json | --json]",
       "  taube workflow watch [--once] [--dispatcher ID | --mine | --all] [--id RUN]",
       "  taube workflow status [RUN] [--values] [--mine | --all | --dispatcher ID] [--limit N]",
       "  taube workflow stop RUN",
@@ -57,23 +59,41 @@ export const commandHelp: Record<string, HelpEntry> = {
       "  taube workflow continue RUN",
       "  taube workflow journal RUN [--tail N]",
       "  taube workflow eval EXPRESSION [--values FILE]",
-      "  taube workflow validate (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits]",
-      "  taube workflow run (FILE | NAME | -) [--input NAME=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--detach] [--permission-mode deny|caller] [--stub [FILE]]",
+      "  taube workflow validate (FILE | NAME | -) [--input NAME=VALUE ...] [--set KEY=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits]",
+      "  taube workflow run (FILE | NAME | -) [--input NAME=VALUE ...] [--set KEY=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--detach] [--permission-mode deny|caller] [--stub [FILE]]",
+    ],
+    prose: [
+      "Use lowercase ASCII words separated by single hyphens for new workflow names.",
+      "Names search the invocation project’s .taube/workflows before the Taube home’s workflows. Use taube workflow run './flows/mine.json' for an explicit path.",
+      "Use workflow show NAME to inspect settings. Override one with --set review.effort=high.",
+      "Create and run a personal and a project workflow from a repository root.",
+      '    personal="$(taube --print-home)/workflows"',
+      '    mkdir -p "$personal" .taube/workflows',
+      `    echo '{"version":1,"steps":{"answer":{"transform":"42"}}}' > "$personal/return-answer.json"`,
+      `    echo '{"version":1,"name":"double-number","inputs":{"n":"number"},"steps":{"twice":{"transform":"$inputs.n * 2"}}}' > .taube/workflows/double-number.json`,
+      "    taube workflow list",
+      "    taube workflow show double-number --json",
+      "    taube workflow validate double-number --input n=21",
+      "    taube workflow run return-answer",
+      "    taube workflow run double-number --input n=21",
     ],
     flags: [],
   },
   hosts: {
     usage: [
-      "  taube hosts [--json]",
-      "  taube hosts connect NAME [--persist DURATION|forever] [--json]",
-      "  taube hosts disconnect NAME [--force] [--json]",
+      "  taube hosts [--json] (Experimental)",
+      "  taube hosts connect NAME [--persist DURATION|forever] [--json] (Experimental)",
+      "  taube hosts disconnect NAME [--force] [--json] (Experimental)",
     ],
     flags: [],
     prose: [
       "connect opens an SSH connection in the terminal, so OpenSSH can ask for a key passphrase, a password or a host key. Later Taube calls reuse it until it has been idle for DURATION (default 8h), or until it closes with forever. disconnect lets running commands finish and then closes it; --force closes it at once.",
     ],
   },
-  "host-info": { usage: ["  taube host-info [--json]"], flags: [] },
+  "host-info": {
+    usage: ["  taube host-info [--json] (Experimental)"],
+    flags: [],
+  },
   config: {
     usage: [
       "  taube config get [KEY] | set KEY VALUE | unset KEY | add KEY VALUE | remove KEY VALUE",
@@ -581,6 +601,12 @@ async function runEarly(
   targetId: string | undefined,
   args: string[],
 ): Promise<number | undefined> {
+  // Older receivers reject this entry before executing any host inspection.
+  if (command === "_inspect-host-v1" && targetId === undefined) {
+    const { hostInfo } = await import("./host-status.ts");
+    console.log(JSON.stringify(await hostInfo()));
+    return 0;
+  }
   if (command === "_workflow-worker" && process.send && targetId) {
     const { workflowCommand } = await import("./workflow-cli.ts");
     return workflowCommand("run", [targetId, ...args], "", true);

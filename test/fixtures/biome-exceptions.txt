@@ -8,7 +8,6 @@ no-inline-error-message	src/result-file.ts
 no-inline-error-message	src/session-cli.ts
 no-inline-error-message	src/sessions.ts
 no-inline-error-message	src/taube-test-acp.ts
-no-inline-error-message	src/workflow-cli.ts
 no-inline-error-message	src/workflow-run.ts
 no-terminal-write	src/acp-process.ts
 no-terminal-write	src/detach.ts
@@ -42,7 +41,6 @@ noExcessiveLinesPerFile	src/targets.ts
 noExcessiveLinesPerFile	src/turn-history.ts
 noExcessiveLinesPerFile	src/workflow-replay.ts
 noExcessiveLinesPerFile	src/workflow-run.ts
-noExcessiveLinesPerFile	src/workflow-validate.ts
 noExcessiveLinesPerFile	src/worktree.ts
 noExcessiveLinesPerFunction	src/auth-check.ts
 noExcessiveLinesPerFunction	src/direct-acp.ts

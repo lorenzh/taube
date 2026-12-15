@@ -34,6 +34,10 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `cli.ts` | Entry point. Help texts, the command table, the early flags `--version` and `--print-home`, the internal worker entries, argument parsing for `dispatch` and routing to the other modules. |
 | `commands/dispatch-options.ts` | Data only: the help line of every flag and the rows of the dispatch option table in the CLI guide. `cli.ts` renders its help from it, and `bun run docs:generate` writes the table from it. It imports no other module. |
 | `session-cli.ts` | The `sessions` subcommands: list, watch, wait, turns, send, compact, stop, resume, continue, permissions, permission and prune. Also `runDispatch` and `dispatchToSession`, which decide between a foreground run, a detached run, a queued follow-up and a resume. |
+| `commands/workflow-inspect.ts` | Render definition lists and details in text or JSON. |
+| `workflow/definitions.ts` | Discover project and personal definitions, enforce containment and load metadata. |
+| `workflow/selections.ts` | Inspect step fields and resolve typed settings from overrides or a saved snapshot. |
+| `workflow/targets.ts` | Check effective launcher eligibility and restrict dynamic children to outer targets. |
 | `workflow-cli.ts` | Read a workflow file or stdin, parse validation flags, and print the report. |
 | `workflow-watch.ts`, `workflow-projection.ts`, `workflow-nodes.ts`, `workflow-public-event.ts` | Stream scoped summaries, step trees and public journal metadata. |
 | `workflow-journal.ts`, `workflow-store.ts`, `workflow-result.ts`, `workflow-commands.ts`, `workflow-trees.ts` (owned run checkouts and spread placement), `workflow-claims.ts`, `workflow-prune.ts` | Persist workflow events, bind worktree claims, publish epoch results and implement run inspection and stop. |
@@ -43,7 +47,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `workflow-replay.ts` | Restore workflow checkpoints and reconcile failed attempts before continuation. |
 | `workflow-stubs.ts` | Resolve stub replies against checked step definitions and execution paths. |
 | `workflow-schema.ts` | Extract and check structured replies and construct schema stubs. |
-| `workflow-validate.ts` | Validate workflow scopes, offline launcher eligibility, and the dispatch bound. |
+| `workflow-validate.ts` | Walk workflow scopes and compute the dispatch bound before target resolution. |
 | `workflow-format.ts` | Check workflow structure against the shipped v1 schema. |
 | `workflow-json.ts`, `workflow-input.ts` | Reject duplicate JSON keys and check declared and supplied inputs. |
 | `workflow-expression.ts`, `workflow-template.ts` | Compile JSONata and collect lexical reads from expressions and prompt placeholders. |
@@ -67,6 +71,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 
 | File | Owns |
 | --- | --- |
+| `targets/availability.ts` | Maps launcher sources to availability and reads protocol 1 adapter evidence. |
 | `targets.ts` | Finds a target by name or alias and builds the `surfaces` listing. |
 | `registry.ts` | Fetches, validates and caches the ACP registry index. Picks the distribution for the current platform. |
 | `registry-snapshot.ts`, `registry-snapshot.json` | The bundled registry index for offline use. `bun run registry:snapshot` refreshes the JSON. |
@@ -143,7 +148,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | File | Owns |
 | --- | --- |
 | `ssh.ts` | Builds the `ssh` command line, relays a remote command and manages the control connections of `hosts connect`. |
-| `host-status.ts` | The status of a host: slots, adapters, repositories and disk. `host-info` prints it for the local machine; `describe` reads it from a remote host. |
+| `host-status.ts` | The status of a host: slots, adapters, repositories and disk. `host-info` and the internal read-only entry `_inspect-host-v1` print it for the local machine; `describe` reads it from a remote host. |
 | `placement.ts` | `--host auto`: chooses a host and holds a reservation for it. |
 | `remote-results.ts` | Receives the result that a remote run relays and writes the local result file. |
 
@@ -216,6 +221,7 @@ The session record, the journal and the worktree of a remote run live in the Tau
 | Path | Content | Module |
 | --- | --- | --- |
 | `config.json` | Defaults, hosts and session limits. | `dispatch-defaults.ts` |
+| `workflows/` | Personal definition files and private run journals in separate `wf-<uuid>/` directories. | `workflow/definitions.ts`, `workflow-journal.ts` |
 | `sessions/` | One JSON file per run: the session record with its owner. The name is `ID.json`, or `request-HASH.json` for a run with a request ID or alias. | `sessions.ts` |
 | `leases/` | Per run a lease file that the runner touches every 15 seconds, and its lock file. | `sessions.ts`, `session-lease.ts` |
 | `turns/` | `ID.ndjson`, the turn journal of a run. | `turn-journal.ts` |
