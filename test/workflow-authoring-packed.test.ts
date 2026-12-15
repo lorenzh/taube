@@ -180,6 +180,26 @@ test("bundled workflows execute review rounds and verify spread elements with st
         },
       },
       {
+        file: "review-ownership.json",
+        flags: ["--accept-edits"],
+        replies: {
+          byStep: {
+            implement: "implemented",
+            verify: { ready: false, instruction: "repair link" },
+            repair: "repaired",
+          },
+          byPath: { "rounds#2.verify": { ready: true, instruction: "" } },
+        },
+        output: {
+          count: 2,
+          done: true,
+          last: {
+            implement: "implemented",
+            verify: { ready: true, instruction: "" },
+          },
+        },
+      },
+      {
         file: "verify-sections.json",
         flags: [],
         replies: {

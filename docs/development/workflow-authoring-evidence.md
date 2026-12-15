@@ -33,6 +33,19 @@ The numbered topics below follow the user-supplied excerpts from section (b) of 
 
 Source filenames above refer to src/ and test/ unless a directory is given.
 
+## Conversation ownership walkthrough
+
+These are manual dry walkthroughs of the [workflow skill](../../plugins/taube/skills/taube-workflow/SKILL.md#choose-conversation-ownership). The linked definitions record the selected answers for validation.
+
+| Request | Choices offered | Resulting workflow |
+| --- | --- | --- |
+| Keep the implementer across rounds, use a fresh blind verifier, and send findings back to the original implementer. | Zero questions. Summarize the three choices. | [Implement, verify and repair](../../plugins/taube/skills/taube-docs/references/examples/review-ownership.json) |
+| Run two Claude reviews per round, with conversation policies unspecified. | One question. “Should `firstReview` start fresh each round or continue its own conversation? Should `secondReview` start fresh for an independent opinion, continue its own conversation across rounds, or continue `firstReview` for a recheck?” | Select self-continuation for `firstReview` and an inherited recheck for `secondReview`. See “review and recheck” in the [validation fixtures](../../test/workflow/conversations.test.ts). |
+| Review each file in a spread every round. | Zero questions. `inspectFiles` must start fresh because it is a spread. | See “independent review spread” in the [validation fixtures](../../test/workflow/conversations.test.ts). |
+| Start a fresh Claude review and use Codex to recheck in that same conversation. | Explain that continuation inherits Claude. With Codex still required, ask “Should `secondReview` start fresh each round or keep its own Codex conversation across rounds?” | Select fresh Codex. See “independent second reviewer on a different agent” and “recheck requests a different agent” in the [validation fixtures](../../test/workflow/conversations.test.ts). |
+
+The packed CLI stub checks the implement, verify and repair example over two rounds. Live skill authoring and ACP conversation IDs and outgoing messages remain to be checked. The instrumented check needs #357.
+
 ## First reference-only measurement (v1)
 
 All four cases used commit `e02dbbb` and reference SHA-256 `f5072d2f9b8ec3f90603ddf3e447894f573967cd77dfbb32128b77d3ab562763`. All starts include stub and native workflow runs. Elapsed time, dispatches and corrections below refer to the final native run in each case.
