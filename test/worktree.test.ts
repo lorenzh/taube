@@ -277,6 +277,12 @@ test("a broken source HEAD is a Git error even with a valid explicit base", asyn
   await writeFile(join(root, ".git/refs/heads/broken"), `${"a".repeat(40)}\n`);
   await expect(worktreeSnapshot(sub, "main")).rejects.toThrow("HEAD^{commit}");
 });
+test("a non-commit branch tip is not an unborn checkout", async () => {
+  const blob = await git(root, "rev-parse", "main:sub/tracked");
+  await git(root, "symbolic-ref", "HEAD", "refs/heads/blob");
+  await writeFile(join(root, ".git/refs/heads/blob"), blob);
+  await expect(worktreeSnapshot(sub, "main")).rejects.toThrow("HEAD^{commit}");
+});
 test("different-base dispatch leaves edits behind and preserves false on reuse", async () => {
   const oldBase = (await git(root, "rev-parse", "HEAD")).trim();
   await commit(root);

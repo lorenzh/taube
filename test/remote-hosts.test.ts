@@ -346,9 +346,9 @@ test("repository runs fetch into one bare repo, push fresh branches and report r
     ),
   ).toContain("rejected");
 });
-test("SSH-forwarded worktrees report false from a dirty receiver checkout", async () => {
-  const checkout = join(dir, "pi5");
-  await git(checkout, "init", "-b", "main");
+async function dirtyCheckout() {
+  const checkout = join(dir, "checkout");
+  await git(dir, "init", "-b", "main", checkout);
   await git(
     checkout,
     "-c",
@@ -360,11 +360,42 @@ test("SSH-forwarded worktrees report false from a dirty receiver checkout", asyn
     "-m",
     "base",
   );
-  const base = await git(checkout, "rev-parse", "HEAD");
-  expect(await git(checkout, "status", "--porcelain")).toContain(
-    "?? config.json",
+  await writeFile(join(checkout, "untracked"), "local edit");
+  expect(await git(checkout, "status", "--porcelain")).toBe("?? untracked");
+  return checkout;
+}
+test("auto placement on the local host reports a dirty checkout", async () => {
+  const checkout = await dirtyCheckout();
+  await receiver("local", { hosts: {} });
+  await json(join(home, "auth/fixture.json"), {
+    authenticated: true,
+    checkedAt: new Date().toISOString(),
+  });
+  const result = await call(
+    "dispatch",
+    "fixture",
+    "--host",
+    "auto",
+    "--cwd",
+    checkout,
+    "--worktree=local",
+    "--prompt",
+    "test",
+    "--output",
+    "json",
   );
-  const result = await dispatch("--worktree=ssh", "--worktree-base", "main");
+  expect(result.worktree.dirtyAtStart).toBe(true);
+});
+test("SSH-forwarded worktrees report false from a dirty receiver checkout", async () => {
+  const checkout = await dirtyCheckout();
+  const base = await git(checkout, "rev-parse", "HEAD");
+  const result = await dispatch(
+    "--cwd",
+    checkout,
+    "--worktree=ssh",
+    "--worktree-base",
+    "main",
+  );
   expect(result.worktree).toMatchObject({
     base,
     baseRef: "main",
@@ -374,6 +405,8 @@ test("SSH-forwarded worktrees report false from a dirty receiver checkout", asyn
     "dispatch",
     "--host",
     "a",
+    "--cwd",
+    checkout,
     "--target",
     "fixture",
     "--target",

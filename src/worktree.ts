@@ -157,12 +157,18 @@ async function checkoutHead(cwd: string) {
   } catch (error) {
     if ((error as { code: unknown }).code !== 1) throw error;
     const branch = await optionalGit(cwd, 1, "symbolic-ref", "-q", "HEAD");
-    // Check ref existence without resolving the object. A broken or
-    // non-commit HEAD must not be mistaken for an unborn branch.
+    // Read the raw ref without peeling it. A missing object or a non-commit
+    // still has an object ID, unlike an unborn branch.
     if (
       branch?.startsWith("refs/heads/") &&
-      (await optionalGit(cwd, 2, "show-ref", "--exists", branch.trimEnd())) ===
-        undefined
+      (await optionalGit(
+        cwd,
+        1,
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        branch.trimEnd(),
+      )) === undefined
     )
       return undefined;
     throw error;
