@@ -318,6 +318,8 @@ test("repository runs fetch into one bare repo, push fresh branches and report r
   const repo = join(dir, "origin.git");
   const a = await dispatch("--repo", repo, "--ref", "main");
   const b = await dispatch("--repo", repo, "--ref", a.worktree.base);
+  expect(a.worktree.dirtyAtStart).toBe(false);
+  expect(b.worktree.dirtyAtStart).toBe(false);
   expect(a.worktree.path).not.toBe(b.worktree.path);
   expect(await readdir(join(dir, "pi5/repositories"))).toHaveLength(1);
   expect(await git(repo, "rev-parse", b.worktree.branch)).toBe(a.worktree.base);
@@ -343,6 +345,59 @@ test("repository runs fetch into one bare repo, push fresh branches and report r
       false,
     ),
   ).toContain("rejected");
+});
+test("SSH-forwarded worktrees report false from a dirty receiver checkout", async () => {
+  const checkout = join(dir, "pi5");
+  await git(checkout, "init", "-b", "main");
+  await git(
+    checkout,
+    "-c",
+    "user.name=test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "base",
+  );
+  const base = await git(checkout, "rev-parse", "HEAD");
+  expect(await git(checkout, "status", "--porcelain")).toContain(
+    "?? config.json",
+  );
+  const result = await dispatch("--worktree=ssh", "--worktree-base", "main");
+  expect(result.worktree).toMatchObject({
+    base,
+    baseRef: "main",
+    dirtyAtStart: false,
+  });
+  const { participants } = await call(
+    "dispatch",
+    "--host",
+    "a",
+    "--target",
+    "fixture",
+    "--target",
+    "fixture",
+    "--detach",
+    "--worktree",
+    "--prompt",
+    "group fixture",
+  );
+  expect(participants).toHaveLength(2);
+  for (const member of participants) {
+    expect(member.worktree).toMatchObject({ base, dirtyAtStart: false });
+    const { sessions } = await call(
+      "sessions",
+      "wait",
+      member.sessionId,
+      "--host",
+      "a",
+    );
+    expect(sessions[0]).toMatchObject({
+      status: "completed",
+      worktree: { dirtyAtStart: false },
+    });
+  }
 });
 test(
   "ten concurrent admissions share two labelled receivers within their target limits",

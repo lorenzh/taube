@@ -121,6 +121,8 @@ Use letters, digits, dots, underscores or hyphens for the name. Start with a let
 
 The detached receipt, foreground JSON result, session record and wait entry include the path, branch, starting commit (`base`), requested ref or original branch (`baseRef`), `dirtyAtStart`, and the creating session’s `rootSessionId`. Follow-ups reuse the worktree and start their own sample sequence. The receipt starts with `changes: null`. At each turn end and at session end Taube measures changed files, lines added and removed, commits since the base, uncommitted entries, merge status and whether the worktree exists. Each Git call has a 10-second timeout. On error the record retains the previous counts and adds `changesError`. Watch emits one ordered status event per sample, including before a replacement snapshot. Status filters apply to each sample.
 
+For a local checkout-based worktree, `dirtyAtStart` is true when the source checkout had uncommitted changes and the worktree starts at that checkout's HEAD commit, leaving those changes behind. Remote worktrees retain `false`.
+
 The Claude permission pane refuses shell grants outside the caller’s directory. This also applies to worktree shell requests in caller permission mode.
 
 ## List sessions
