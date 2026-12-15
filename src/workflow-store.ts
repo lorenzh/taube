@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { type CallerFlags, resolveCaller } from "./caller.ts";
+import { DispatchError } from "./dispatch-error.ts";
 import { openSessionChannel } from "./session-channel.ts";
 import { currentDispatcher } from "./session-cli.ts";
 import { currentOwner, ownerState, publishJson } from "./sessions.ts";
 import { isRecord } from "./shared/record.ts";
-import type { Fields } from "./workflow-format.ts";
+import { type Fields, fields } from "./workflow-format.ts";
 import {
   checkedHistory,
   createRun,
@@ -30,7 +31,7 @@ import {
   publishTerminal,
   terminalResult,
 } from "./workflow-result.ts";
-import { runWorkflow } from "./workflow-run.ts";
+import { prepareWorkflowModes, runWorkflow } from "./workflow-run.ts";
 import { WorkflowStubs } from "./workflow-stubs.ts";
 import { WorkflowTrees } from "./workflow-trees.ts";
 import { validateWorkflow } from "./workflow-validate.ts";
@@ -141,6 +142,7 @@ export async function commitOutcome(
   outcome: {
     error: null | string | ReturnType<WorkflowLimit["toJSON"]>;
     status: string;
+    failure?: { code: string };
     totals: Totals;
   },
 ) {
@@ -152,7 +154,12 @@ export async function commitOutcome(
   const { events } = replay(manifest.runId);
   let last: ReturnType<WorkflowJournal["append"]>;
   try {
-    last = journal.append("run_finished", null, { status, error, totals });
+    last = journal.append("run_finished", null, {
+      status,
+      error,
+      totals,
+      failure: outcome.failure,
+    });
   } catch (cause) {
     // A sync error can occur after a complete line has reached the journal.
     const committed = terminalResult(manifest, replay(manifest.runId).events);
@@ -263,21 +270,50 @@ export async function continueWorkflow(id: string, flags: CallerFlags = {}) {
       ? await WorkflowTrees.reopen(journal)
       : undefined;
     if (trees) await trees.checkPending(restore.pending);
-    await openNextEpoch(journal, history);
-    console.error(`${id} continued`);
-    return finalize(journal, program, {
-      cwd: m.cwd,
+    const options: Options = {
+      cwd: trees?.checkout.cwd ?? m.cwd,
       trees,
       worktree: !!trees,
       edits: m.settings.edits === true,
       callerPermissions,
       caller,
-      stub: isRecord(m.settings.stubReplies)
-        ? m.settings.stubReplies
-        : undefined,
+      stub: m.settings.stub ? fields(m.settings.stubReplies) : undefined,
       replay: restore,
-    });
+    };
+    return continueChecked(journal, history, program, options);
   });
+}
+
+async function continueChecked(
+  journal: WorkflowJournal,
+  history: WorkflowEvent[],
+  program: Program,
+  options: Options,
+) {
+  try {
+    if (!options.stub)
+      options.modes = await prepareWorkflowModes(program, options);
+  } catch (error) {
+    if (
+      !(error instanceof DispatchError) ||
+      error.failure.code !== "mode_unavailable"
+    )
+      throw error;
+    return {
+      runId: journal.manifest.runId,
+      status: "failed",
+      output: null,
+      error: error.message,
+      failure: error.failure,
+      totals: journal.manifest.totals,
+      steps: projection(history).steps,
+      journal: journal.dir,
+      problems: [],
+    };
+  }
+  await openNextEpoch(journal, history);
+  console.error(`${journal.manifest.runId} continued`);
+  return finalize(journal, program, options);
 }
 
 async function requireRetainedRun(dir: string) {
@@ -403,7 +439,7 @@ async function continuedProgram(
 function restoreDefinition(m: Manifest) {
   return validateWorkflow(JSON.stringify(m.workflow), m.cwd, [], false, {
     saved: m.resolvedSettings,
-    live: m.settings.stub ? undefined : { edits: m.settings.edits === true },
+    planAtRun: true,
     worktree: m.settings.worktree === true,
     writes: m.settings.edits === true || m.settings.permissionMode === "caller",
   });

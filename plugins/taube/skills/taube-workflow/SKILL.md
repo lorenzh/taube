@@ -13,6 +13,8 @@ Read the [workflow reference](../taube-docs/references/workflow.md). Choose inpu
 2. Run `taube workflow run FILE --cwd DIR --stub REPLIES.json`. Check the output, including empty inputs, joins and loop termination where applicable.
 3. Run the same command with the authorized grants and without the stub. Inspect the result and use the run ID for the journal or step values.
 
+Stub execution checks control flow with zero dispatches and skips launcher-mode checks. Standalone validation checks the default edits-off mode and any stricter read-only steps. Installed Grok Build lacks a trusted edits-off mapping. Use a managed or registry-installed Claude or Codex adapter for read-only steps. Dynamic children can force read-only access for any target in the outer allowlist.
+
 ## Discover and configure workflows
 
 From a repository root, create a personal workflow and a project workflow, then inspect and run them.

@@ -254,10 +254,11 @@ async function loadProgram(
     run,
     policy: {
       overrides: values.set,
-      live:
-        run && values.stub === undefined
-          ? { edits: !!values["accept-edits"] }
-          : undefined,
+      planAtRun: run,
+      live: {
+        edits: values["accept-edits"],
+        callerPermissions: values["permission-mode"] === "caller",
+      },
       worktree: !!values.worktree,
       writes:
         !!values["accept-edits"] || values["permission-mode"] === "caller",

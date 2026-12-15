@@ -164,12 +164,11 @@ test.skipIf(process.platform !== "linux")(
 test("live mode checks use the effective target before any run, while stub runs remain offline", async () => {
   const args = ["run", "audit", "--input", "who=file", ...flags];
   const rejected = cli(...args);
-  expect(rejected.code).toBe(2);
-  expect(rejected.result.problems[0]).toMatchObject({
-    path: "steps.review.readOnly",
-    message: expect.stringContaining("peer"),
-  });
-  expect(await readdir(root)).toEqual(["audit.json"]);
+  expect(rejected.code).toBe(1);
+  expect(rejected.result.failure.code).toBe("mode_unavailable");
+  expect(rejected.result.error).toContain("steps.review (peer, edits-off");
+  expect(rejected.result.totals.dispatches).toBe(0);
+  expect(await readdir(cwd)).not.toContain("sessions");
   const stub = cli(...args, "--stub");
   expect(stub.code).toBe(0);
   expect(stub.result.totals.dispatches).toBe(0);
@@ -192,12 +191,10 @@ test("dynamic children preflight all effective outer targets before the first pr
     "--accept-edits",
     ...flags,
   );
-  expect(rejected.code).toBe(2);
-  expect(rejected.result.problems[0]).toMatchObject({
-    path: "steps.review.readOnly",
-    message: expect.stringContaining("setting who"),
-  });
-  expect(await readdir(root)).toEqual(["audit.json"]);
+  expect(rejected.code).toBe(1);
+  expect(rejected.result.failure.code).toBe("mode_unavailable");
+  expect(rejected.result.error).toContain("steps.plan (peer, edits-off");
+  expect(rejected.result.totals.dispatches).toBe(0);
   expect(await readdir(cwd)).not.toContain("sessions");
 });
 
@@ -215,7 +212,7 @@ test("actual child dispatch confirms an opaque model ID and effort, with indepen
     expect(missing.result.problems[0].path).toBe("steps.review.model");
   }
   expect(await readdir(root)).toEqual(["audit.json"]);
-  const check = cli("validate", "audit", ...flags);
+  const check = cli("validate", "audit", "--accept-edits", ...flags);
   expect(check.code).toBe(0);
   expect(check.result.warnings[0]).toContain("unverified");
   const run = cli(
@@ -334,7 +331,7 @@ test("continue rejects damaged saved selections and restores the original overri
     );
     const rejected = cli("continue", id);
     expect(rejected.code, rejected.err).toBe(1);
-    expect(rejected.err).toMatch(
+    expect(rejected.result?.error ?? rejected.err).toMatch(
       /resolvedSettings|unknown-agent|steps.review.model/,
     );
   }
@@ -349,4 +346,49 @@ test("continue rejects damaged saved selections and restores the original overri
   expect(JSON.parse(await readFile(path, "utf8")).settings).toEqual(
     manifest.settings,
   );
+});
+
+test("workflow continue retains the explicit stub exemption and structural validation", async () => {
+  const id = `wf-${randomUUID()}`;
+  const workflow = {
+    version: 1,
+    steps: { review: { agent: "grok", model: "grok-4.7", prompt: "Read" } },
+  };
+  await createRun(
+    id,
+    {
+      workflow,
+      inputs: {},
+      cwd,
+      limits: defaultLimits(),
+      settings: { edits: false, stub: true, stubReplies: {} },
+      ownerDispatcher: null,
+      caller: { source: "unknown", host: null, conversationId: null },
+    },
+    (journal) =>
+      commitOutcome(journal, {
+        status: "interrupted",
+        error: "fixture",
+        totals: { dispatches: 0, retries: 0, schemaRetries: 0, ms: 1 },
+      }),
+  );
+  const continued = cli("continue", id);
+  expect(continued.code, continued.err).toBe(0);
+  expect(continued.result).toMatchObject({
+    status: "completed",
+    output: { review: "stub" },
+    totals: { dispatches: 0 },
+  });
+
+  const filename = join(cwd, "bad.json");
+  await writeFile(
+    filename,
+    JSON.stringify({
+      ...workflow,
+      steps: { review: { ...workflow.steps.review, prompt: "" } },
+    }),
+  );
+  const invalid = cli("run", filename, "--stub");
+  expect(invalid.code).toBe(2);
+  expect(invalid.result.problems[0].path).toContain("steps.review.prompt");
 });

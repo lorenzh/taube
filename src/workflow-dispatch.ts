@@ -1,11 +1,13 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { text } from "node:stream/consumers";
 import { taubeChildEnv } from "./home.ts";
+import type { CheckedMode } from "./workflow/modes.ts";
 import type { WorktreeClaim } from "./workflow-claims.ts";
 import { type Fields, fields } from "./workflow-format.ts";
 import { DispatchChild, type RunLifecycle } from "./workflow-lifecycle.ts";
 import type { CheckoutIdentity } from "./worktree.ts";
 export type WorkflowTurn = {
+  checkedMode?: CheckedMode;
   expectedTree?: CheckoutIdentity;
   claim?: WorktreeClaim;
   runId: string;
@@ -73,6 +75,9 @@ export async function dispatchTurn(
     env: {
       ...taubeChildEnv(),
       TAUBE_WORKFLOW_STEP: turn.step,
+      ...(turn.checkedMode && {
+        TAUBE_WORKFLOW_MODE: JSON.stringify(turn.checkedMode),
+      }),
       ...(turn.claim && { TAUBE_WORKFLOW_CLAIM: JSON.stringify(turn.claim) }),
       ...(turn.expectedTree && {
         TAUBE_WORKFLOW_CHECKOUT: JSON.stringify(turn.expectedTree),

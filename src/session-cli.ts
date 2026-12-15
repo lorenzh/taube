@@ -62,6 +62,7 @@ import {
 } from "./sessions.ts";
 import { exitCodes } from "./shared/exit-codes.ts";
 import type { Target } from "./targets.ts";
+import { modeFailure, workflowModeEnvelope } from "./workflow/modes.ts";
 
 export function findDispatcherProject(cwd: string): Promise<string> {
   const env = taubeChildEnv();
@@ -344,6 +345,26 @@ function inheritedDefaults(
   if (allowances) dispatchDefaults.sources.allow = ["cli"];
   return dispatchDefaults;
 }
+async function installedResumeProvenance(
+  source: SessionRecord,
+  target: Target,
+  {
+    provenance,
+    byAlias,
+    checked,
+  }: {
+    provenance: DispatchProvenance;
+    byAlias: boolean;
+    checked: boolean;
+  },
+) {
+  if (!checked) {
+    const { installedAdapter } = await import("./installed-target.ts");
+    await installedAdapter(target, source.cwd, source.launcher);
+  }
+  return confirmedProject(provenance, byAlias);
+}
+
 async function runResumedSession(
   source: SessionRecord,
   prompt: ReturnType<typeof promptSource>,
@@ -373,11 +394,12 @@ async function runResumedSession(
   if (!isAbsolute(source.cwd))
     throw new Error("The source has no absolute working directory.");
   const target = await resumeTarget(source, selectedTarget, installedOnly);
-  if (installedOnly) {
-    const { installedAdapter } = await import("./installed-target.ts");
-    await installedAdapter(target, source.cwd, source.launcher);
-    provenance = await confirmedProject(provenance, byAlias);
-  }
+  if (installedOnly)
+    provenance = await installedResumeProvenance(source, target, {
+      provenance,
+      byAlias,
+      checked: !!workflowModeEnvelope(dispatcher, requestId),
+    });
   const dispatchDefaults = inheritedDefaults(source, target, output, {
     allowances,
     permissionMode,
@@ -699,6 +721,17 @@ async function queueFollowUp(
   }
 }
 
+function checkWorkflowResume(
+  source: SessionRecord,
+  expected: string,
+  checked: boolean,
+) {
+  if (checked && (source.id !== expected || isActive(source.status)))
+    throw modeFailure(
+      `Workflow continuation ${expected} changed or became active. Retry only after verifying the original conversation and launcher.`,
+    );
+}
+
 export async function dispatchToSession(
   id: string,
   promptInput: ReturnType<typeof promptSource>,
@@ -724,7 +757,12 @@ export async function dispatchToSession(
         sourceId,
         aliasScope,
       );
+    const checkedWorkflow = !!workflowModeEnvelope(
+      dispatcher,
+      options.requestId,
+    );
     let source = await latest(id);
+    checkWorkflowResume(source, id, checkedWorkflow);
     checkFollowUpTarget(source, target, aliases, id);
     checkRemoteMode(
       options.remote,
@@ -734,6 +772,7 @@ export async function dispatchToSession(
     const prompt = await readPrompt(promptInput);
     // The run can finish or be resumed while the caller writes to stdin.
     source = await latest(source.id);
+    checkWorkflowResume(source, id, checkedWorkflow);
     if (source.status === "queued") throw queuedHint(source);
     if (isActive(source.status)) {
       if (options.installedOnly && byAlias)
