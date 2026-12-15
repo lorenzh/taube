@@ -68,73 +68,110 @@ test("missing and empty scopes stay empty, and output modes are explicit", async
     ["show", "-", "--output", "text", "--output", "json"],
   ])
     expect(cli(args, legacy).code).toBe(2);
-  for (const name of ["bad-name", "missing"])
-    expect(cli(["show", name]).err).toContain("'./flows/mine.json'");
+  const missing = cli(["show", "missing-workflow"]);
+  expect(missing.err).toContain('No workflow named "missing-workflow"');
+  expect(missing.err).toContain("'./flows/mine.json'");
+  for (const name of ["bad--name", "bad-name_", "bad-name.."])
+    expect(cli(["show", name]).err).toContain("Use kebab-case");
   const help = cli(["--help"]).out;
   for (const example of [
     "workflow show",
     "workflow list",
-    "$personal/answer.json",
-    ".taube/workflows/double.json",
-    "workflow run double",
+    "$personal/return-answer.json",
+    ".taube/workflows/double-number.json",
+    "workflow validate double-number",
+    "workflow run double-number",
     "--set KEY=VALUE",
   ])
     expect(help).toContain(example);
 });
 
-test("repository root wins from a subdirectory, with independent cwd, exact case and raw descriptions", async () => {
+test("discovers kebab-case and legacy names with project precedence alongside journals", async () => {
   expect(Bun.spawnSync(["git", "init", "-q"], { cwd }).exitCode).toBe(0);
   cwd = join(cwd, "nested");
   await mkdir(cwd);
   await mkdir(project, { recursive: true });
   await mkdir(personal, { recursive: true });
-  const source = join(project, "Audit.json");
+  const source = join(project, "decision-mediation.json");
   const description = "  a\tb\nc  ";
-  await writeFile(source, JSON.stringify({ ...graph, description }));
-  await writeFile(join(personal, "Audit.json"), "{");
+  await writeFile(
+    source,
+    JSON.stringify({ ...graph, description, name: "decision-mediation" }),
+  );
+  await writeFile(join(personal, "decision-mediation.json"), "{");
+  await writeFile(join(personal, "decision_mediation.json"), legacy);
+  await writeFile(join(personal, "running-issue-pipelines.json"), legacy);
+  await writeFile(join(project, "Audit.json"), legacy);
   await writeFile(join(personal, "audit.json"), legacy);
   await writeFile(join(project, "_build.json"), legacy);
-  await writeFile(join(personal, "not-valid.json"), "{");
+  await writeFile(join(personal, "not--valid.json"), "{");
   const text = cli(["list", "--output", "text"]);
   expect(text.code).toBe(0);
-  expect(text.out).toBe("NAME  DESCRIPTION\nAudit  a b c\n_build  \naudit  \n");
-  expect(text.err).toContain(`'${personal}/not-valid.json'`);
+  expect(text.out).toContain("decision-mediation  a b c\n");
+  expect(text.err).toContain(`'${personal}/not--valid.json'`);
   const json = cli(["list", "--json"]);
   expect(json.err).toBe(text.err);
   expect(json.json()).toEqual({
     workflows: [
-      { name: "Audit", description },
+      { name: "Audit", description: "" },
       { name: "_build", description: "" },
       { name: "audit", description: "" },
+      { name: "decision-mediation", description },
+      { name: "decision_mediation", description: "" },
+      { name: "running-issue-pipelines", description: "" },
     ],
     invalid: [],
   });
-  const show = cli(["show", "Audit", "--cwd", home, "--output", "json"]);
+  const show = cli([
+    "show",
+    "decision-mediation",
+    "--cwd",
+    home,
+    "--output",
+    "json",
+  ]);
   expect(show.json()).toMatchObject({
-    name: "Audit",
+    name: "decision-mediation",
     description,
     scope: "project",
     source,
-    shadowed: [{ scope: "home", source: join(personal, "Audit.json") }],
+    shadowed: [
+      { scope: "home", source: join(personal, "decision-mediation.json") },
+    ],
   });
   expect(cli(["show", "audit", "--json"]).json().scope).toBe("home");
   expect(cli(["show", "AUDIT"]).code).toBe(2);
-  expect(cli(["validate", "Audit", "--cwd", home]).code).toBe(0);
   expect(await readdir(home)).toEqual(["workflows"]);
-  const run = cli(["run", "audit", "--cwd", home]).json();
-  expect(run.output).toEqual({ answer: 42 });
+  const runs = [];
+  for (const [name, scope] of [
+    ["decision-mediation", "project"],
+    ["decision_mediation", "home"],
+    ["running-issue-pipelines", "home"],
+  ]) {
+    expect(cli(["show", name, "--json"]).json()).toMatchObject({ name, scope });
+    expect(cli(["validate", name, "--cwd", home]).code).toBe(0);
+    const execution = cli(["run", name, "--cwd", home]);
+    expect(execution.code).toBe(0);
+    const run = execution.json();
+    expect(run.output).toEqual({ answer: 42 });
+    runs.push(run);
+  }
   expect(
     cli(["status", "--all"])
       .json()
-      .map((r: { runId: string }) => r.runId),
-  ).toEqual([run.runId]);
+      .map((r: { runId: string }) => r.runId)
+      .sort(),
+  ).toEqual(runs.map((run) => run.runId).sort());
   expect(cli(["list", "--json"]).out).toBe(json.out);
-  await symlink(join(run.journal, "run.json"), join(personal, "journal.json"));
+  await symlink(
+    join(runs[0].journal, "run.json"),
+    join(personal, "run-journal.json"),
+  );
   const alias = cli(["list", "--json"]);
   expect(alias.code).toBe(2);
   expect(alias.json().invalid).toEqual([
     expect.objectContaining({
-      name: "journal",
+      name: "run-journal",
       error: expect.stringContaining("workflow journal"),
     }),
   ]);
@@ -143,12 +180,12 @@ test("repository root wins from a subdirectory, with independent cwd, exact case
 test("invalid winners reserve names, unrelated rows survive and invalid rows are ordered by scope then name", async () => {
   await mkdir(project, { recursive: true });
   await mkdir(personal, { recursive: true });
-  for (const name of ["z", "b", "good"])
+  for (const name of ["z", "mismatched-name", "good"])
     await writeFile(join(personal, `${name}.json`), legacy);
   await writeFile(join(project, "z.json"), "{");
   await writeFile(
-    join(project, "b.json"),
-    JSON.stringify({ ...graph, name: "different" }),
+    join(project, "mismatched-name.json"),
+    JSON.stringify({ ...graph, name: "mismatched_name" }),
   );
   await writeFile(
     join(personal, "a.json"),
@@ -158,7 +195,7 @@ test("invalid winners reserve names, unrelated rows survive and invalid rows are
   expect(list.code).toBe(2);
   expect(list.err.trim().split("\n")).toHaveLength(3);
   const invalid = [
-    ["b", "project", project],
+    ["mismatched-name", "project", project],
     ["z", "project", project],
     ["a", "home", personal],
   ].map(([name, scope, dir]) => ({
@@ -179,11 +216,12 @@ test("invalid winners reserve names, unrelated rows survive and invalid rows are
       join(project, "z.json"),
     );
   }
-  const file = join(project, "b.json");
-  for (const arg of ["b", file])
-    expect(cli(["validate", arg]).json().problems[0].message).toBe(
-      `workflow name mismatch: ${file} declares "different" but its file name is "b"`,
-    );
+  const file = join(project, "mismatched-name.json");
+  for (const arg of ["mismatched-name", file])
+    expect(cli(["validate", arg]).json().problems[0]).toMatchObject({
+      rule: "name-mismatch",
+      message: `workflow name mismatch: ${file} declares "mismatched_name" but its file name is "mismatched-name"`,
+    });
   expect(await readdir(personal)).toHaveLength(4);
 });
 
@@ -197,8 +235,8 @@ test("resolved roots define both boundaries, later invalid entries are never sha
   await symlink(first, project, "dir");
   await symlink(second, personal, "dir");
   await writeFile(join(first, "ok.json"), legacy);
-  await writeFile(join(second, "escape.json"), legacy);
-  await symlink(join(second, "escape.json"), join(first, "escape.json"));
+  await writeFile(join(second, "escape-root.json"), legacy);
+  await symlink("../second/escape-root.json", join(first, "escape-root.json"));
   await symlink(join(first, "ok.json"), join(second, "homeEscape.json"));
   await symlink(join(first, "ok.json"), join(second, "ok.json"));
   await symlink(join(first, "missing"), join(first, "broken.json"));
@@ -208,7 +246,8 @@ test("resolved roots define both boundaries, later invalid entries are never sha
     scope: "project",
     shadowed: [],
   });
-  for (const name of ["escape", "homeEscape", "broken", "directory"])
+  expect(cli(["show", "escape-root"]).err).toContain(`escapes ${first}`);
+  for (const name of ["escape-root", "homeEscape", "broken", "directory"])
     expect(cli(["show", name]).code).toBe(2);
   expect(cli(["list", "--json"]).json().invalid).toHaveLength(4);
   await rm(personal);
