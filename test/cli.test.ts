@@ -189,6 +189,40 @@ test("global help forms agree and every usage line belongs to exactly one comman
   expect(lines.sort()).toEqual(owned.sort());
 });
 
+const remoteCommandHelp = [
+  "taube hosts [--json]",
+  "taube hosts connect NAME",
+  "taube hosts disconnect NAME",
+  "taube host-info [--json]",
+];
+const remoteFlagHelp = [
+  "--host NAME",
+  "--host-label",
+  "--host-wait-ms",
+  "--repo URL --ref REF",
+];
+
+test.each([
+  { args: ["--help"], entries: [...remoteCommandHelp, ...remoteFlagHelp] },
+  { args: ["hosts", "--help"], entries: remoteCommandHelp.slice(0, 3) },
+  { args: ["host-info", "--help"], entries: remoteCommandHelp.slice(3) },
+  { args: ["dispatch", "--help"], entries: remoteFlagHelp },
+  { args: ["surfaces", "--help"], entries: ["--host NAME"] },
+])(
+  "help marks remote entry points as Experimental ($args)",
+  async ({ args, entries }) => {
+    const { status, out, err } = await runCli([...args]);
+    expect(status).toBe(0);
+    expect(err).toBe("");
+    for (const entry of entries) {
+      const line = out
+        .split("\n")
+        .find((line) => line.trimStart().startsWith(entry));
+      expect(line, entry).toContain("Experimental");
+    }
+  },
+);
+
 test("help and invalid invocations", async () => {
   const { out } = await runCli(["--help"]);
   expect(out).toContain("taube dispatch");

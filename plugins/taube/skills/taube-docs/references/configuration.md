@@ -1,6 +1,6 @@
 # Configuration
 
-Taube keeps its settings in `config.json` in the Taube home. This guide covers dispatch defaults and session limits. For SSH hosts in the same file, see [Remote hosts](remote-hosts.md). For targets and launchers, see the [CLI reference](cli.md#targets-and-launchers).
+Taube keeps its settings in `config.json` in the Taube home. This guide covers dispatch defaults and session limits. The `hosts.NAME` configuration for SSH hosts is [**Experimental**](remote-hosts.md#remote-hosts). For targets and launchers, see the [CLI reference](cli.md#targets-and-launchers).
 
 ## Configure dispatch defaults
 

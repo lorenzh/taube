@@ -75,3 +75,80 @@ test("the dispatch skill exposes every advertised dispatch option", async () => 
   );
   expect(options.filter((flag) => !documented.has(flag))).toEqual([]);
 });
+
+const remoteNotice =
+  "> **Experimental** — Remote-host flags, JSON fields and configuration keys may change without a major version. For unattended use, authenticate with an SSH key loaded into an agent. For interactive authentication, run `taube hosts connect NAME` in a terminal.";
+const remoteGuide = new URL("remote-hosts.md", cliGuide);
+const remoteMarker = "[**Experimental**](remote-hosts.md#remote-hosts)";
+
+test("the CLI reference marks remote commands and options and shares the guide notice", () => {
+  const guide = readFileSync(cliGuide, "utf8");
+  expect(guide.split("## Remote hosts\n")[1]?.trimStart()).toStartWith(
+    remoteNotice,
+  );
+  expect(readFileSync(remoteGuide, "utf8")).toStartWith(
+    `# Remote hosts\n\n${remoteNotice}`,
+  );
+  for (const entry of [
+    "taube hosts [--json]",
+    "taube hosts connect NAME",
+    "taube hosts disconnect NAME",
+    "taube host-info [--json]",
+    "--host NAME",
+    "--host-label LABEL",
+    "--host-wait-ms MS",
+    "--repo URL --ref REF",
+  ]) {
+    const row = guide
+      .split("\n")
+      .find((line) => line.startsWith("|") && line.includes(`\`${entry}`));
+    expect(row, entry).toContain(remoteMarker);
+  }
+});
+
+test.each([
+  "installation.md",
+  "resume.md",
+  "discovery-notes.md",
+  "concepts.md",
+  "configuration.md",
+  "getting-started.md",
+  "troubleshooting.md",
+])("%s links its Experimental marker to the remote-host notice", (name) => {
+  expect(readFileSync(new URL(name, cliGuide), "utf8")).toContain(remoteMarker);
+});
+
+test.each([
+  "taube-dispatch",
+  "taube-orchestrating",
+  "taube-cross-family-review",
+  "taube-docs",
+])(
+  "%s requires explicit remote execution and keeps follow-ups on the receipt host",
+  (name) => {
+    const skills = new URL("../../", cliGuide);
+    const skill = readFileSync(new URL(`${name}/SKILL.md`, skills), "utf8");
+    const link =
+      name === "taube-docs" ? "references/" : "../taube-docs/references/";
+    expect(skill).toContain(
+      `[**Experimental**](${link}remote-hosts.md#remote-hosts)`,
+    );
+    expect(skill).toContain("only when the user explicitly requests it");
+    expect(skill).toContain(
+      "Report failures as failures of the experimental remote-host feature.",
+    );
+    expect(skill).toContain(
+      "Use the receipt’s `host` for subsequent operations",
+    );
+  },
+);
+
+test("the README links its Experimental marker to the remote-host notice", () => {
+  const readme = readFileSync(
+    new URL("../../README.md", import.meta.url),
+    "utf8",
+  );
+  expect(readme).toContain(
+    "[**Experimental**](plugins/taube/skills/taube-docs/references/remote-hosts.md#remote-hosts)",
+  );
+});
