@@ -628,6 +628,8 @@ If Taube reports an empty instruction, send a non-empty brief on stdin. If the a
 
 Configure SSH hosts under `hosts` in `config.json`, list them with `taube hosts` and dispatch with `--host NAME` or `--host auto`. See [Remote hosts](remote-hosts.md).
 
+On a master opened with `taube hosts connect`, a refused session channel reports `ssh_channel_refused`. A lost or replaced binding reports `connection_lost`. The operation ends on that transport failure. Host discovery JSON includes `errorCode` and a nullable `fix` with `message` and `command` for these diagnostics.
+
 [Installation](installation.md) · [Getting started](getting-started.md) · [Concepts](concepts.md) · [Troubleshooting](troubleshooting.md)
 
 ## Workflows

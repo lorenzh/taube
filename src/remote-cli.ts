@@ -10,7 +10,14 @@ import { describe, hostInfo, hostList } from "./host-status.ts";
 import { parseAllowances, parsePermissionMode } from "./permission.ts";
 import { mismatch, place } from "./placement.ts";
 import { remoteResults } from "./remote-results.ts";
-import { relay, sshConnect, sshDisconnect } from "./ssh.ts";
+import {
+  bindSshHost,
+  channelRefusalFix,
+  relay,
+  type SshHostConfig,
+  sshConnect,
+  sshDisconnect,
+} from "./ssh.ts";
 import { defaultsTarget } from "./targets.ts";
 import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
@@ -94,6 +101,8 @@ const hostHint: Record<
   auth_required: (h) => `auth_required (run: taube hosts connect ${h.name})`,
   host_key_unknown: (h) =>
     `host_key_unknown (run: taube hosts connect ${h.name} to confirm the host key)`,
+  ssh_channel_refused: () =>
+    `ssh_channel_refused. ${channelRefusalFix.message}`,
 };
 function printHosts(hosts: Awaited<ReturnType<typeof hostList>>["hosts"]) {
   for (const h of hosts) {
@@ -243,23 +252,22 @@ function format(cmd: string, p: Parsed, d: DispatchDefaults) {
 async function checkHost(
   name: string,
   output: "text" | "json",
-  config: NonNullable<Awaited<ReturnType<typeof readConfig>>["hosts"]>,
+  config: Record<string, SshHostConfig>,
 ) {
   if (!Object.hasOwn(config, name)) throw new Error(`Unknown host ${name}.`);
   const h = await describe(name, config[name]);
   if (!h.reachable) {
-    const error = new Error(
-      h.error === "auth_required" || h.error === "host_key_unknown"
-        ? `${h.error}: run taube hosts connect ${name} in a terminal`
-        : (h.error ?? "unreachable"),
-    );
+    const hint = h.error ? hostHint[h.error] : undefined;
+    const error = new Error(hint?.(h) ?? h.error ?? "unreachable");
     if (output === "json") {
       const { printPreflightFailure } = await import("./session-cli.ts");
       printPreflightFailure(
         error,
-        h.error === "auth_required" || h.error === "host_key_unknown"
-          ? h.error
-          : "unreachable",
+        h.errorCode ??
+          (h.error === "auth_required" || h.error === "host_key_unknown"
+            ? h.error
+            : "unreachable"),
+        h.fix,
       );
     }
     throw error;
@@ -292,7 +300,23 @@ async function destination(command: string, p: Parsed, name: string) {
   if (command !== "dispatch" && (name === "auto" || repo))
     throw new Error("Automatic placement and --repo require dispatch.");
 
-  const { hosts = {}, defaults = {} } = await readConfig();
+  const { hosts: configured = {}, defaults = {} } = await readConfig();
+  const hosts = Object.fromEntries(
+    await Promise.all(
+      Object.entries(configured)
+        .filter(
+          ([host, config]) =>
+            host === name ||
+            (name === "auto" &&
+              placement.labels.every((label) =>
+                config.labels?.includes(label),
+              )),
+        )
+        .map(
+          async ([host, config]) => [host, await bindSshHost(config)] as const,
+        ),
+    ),
+  );
   const target = command === "dispatch" ? p.positionals[0] : undefined;
   const d = effectiveDefaults(
     defaults,

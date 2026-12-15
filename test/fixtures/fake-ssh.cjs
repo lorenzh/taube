@@ -40,6 +40,18 @@ function main() {
   if (flags.length) master(options, flags, args[0]);
   if (args.length !== 2) process.exit(2);
   const [destination, command] = args;
+  const refusal = join(process.env.FAKE_ROOT, `refuse-channel-${destination}`);
+  if (
+    fs.existsSync(refusal) &&
+    (fs.readFileSync(refusal, "utf8") !== "dispatch" ||
+      command.includes("'dispatch'"))
+  ) {
+    console.error(
+      "mux_client_request_session: session request failed: Session open refused by peer",
+    );
+    // Match OpenSSH falling through to a fresh connection unless guarded.
+    if (options.includes("ProxyCommand=false")) process.exit(255);
+  }
   const errors = {
     denied: "Permission denied (password).",
     down: "ssh: connection refused",

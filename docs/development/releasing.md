@@ -70,6 +70,20 @@ preloads trusted host keys and runs on a private Compose network. It reports
 each SSH, placement and Git case and removes the containers on exit. The
 ordinary Bun suite uses a fake SSH executable and local Git repositories.
 
+For the shared SSH channel limit reproduction, run
+`bun run test:remote --channel-limit`. It starts a fresh client and receiver
+with sshd capped at two channels per connection and four Taube job slots.
+The check confirms the effective limits, compares connection identities,
+and records the exit status, elapsed time, stderr and receiver starts for an
+extra session list and dispatch while a watch and a holder occupy the master.
+After releasing the holder, it checks that a new dispatch starts once on the
+same master and the original watch sees it.
+
+Keep the output even if the check fails. Compare the receiver's sshd log
+with the client diagnostics and start counts to see whether sshd refused a
+channel and whether OpenSSH opened a separate connection. A nonzero exit
+and zero receiver starts alone do not establish channel refusal.
+
 ### After merge
 
 `prepare-patch.yml` packs and smoke-tests the exact release commit and publishes

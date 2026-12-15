@@ -6,7 +6,7 @@ import { type HostConfig, readConfig } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
 import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
-import { sshProbe } from "./ssh.ts";
+import { channelRefusalFix, type SshHostConfig, sshProbe } from "./ssh.ts";
 import { sessionTargetAliases, surfaces } from "./targets.ts";
 import { optionalGit, repositoriesDirectory } from "./worktree.ts";
 
@@ -129,7 +129,7 @@ export async function hostInfo(tracking: string[] = []) {
 export type Info = Awaited<ReturnType<typeof hostInfo>>;
 export async function describe(
   name: string,
-  config?: HostConfig,
+  config?: SshHostConfig,
   tracking: string[] = [],
 ) {
   const common = {
@@ -152,15 +152,23 @@ export async function describe(
       compatible: info.protocolVersion === 1,
       taubeVersion: info.taubeVersion ?? null,
       error: null,
+      errorCode: undefined,
+      fix: undefined,
       status: info.protocolVersion === 1 ? info.status : null,
     };
   } catch (e) {
+    const error = (e as Error).message;
     return {
       ...common,
       reachable: false,
       compatible: null,
       taubeVersion: null,
-      error: (e as Error).message,
+      error,
+      ...(error === "ssh_channel_refused" && {
+        errorCode: error,
+        fix: channelRefusalFix,
+      }),
+      ...(error === "connection_lost" && { errorCode: error, fix: null }),
       status: null,
     };
   }

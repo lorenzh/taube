@@ -116,11 +116,11 @@ test("hosts connect opens, reuses and closes an interactive master connection", 
     "ServerAliveCountMax=3",
   ])
     expect(open).toContain(option);
-  expect(open.find((o) => o.startsWith("ControlPath="))).toBe(
-    (await log())[0]?.find((o) => o.startsWith("ControlPath=")),
-  );
   expect((await call("hosts", "connect", "a", "--json")).status).toBe(
     "already_connected",
+  );
+  expect(open.find((o) => o.startsWith("ControlPath="))).toBe(
+    (await log()).at(-1)?.find((o) => o.startsWith("ControlPath=")),
   );
   expect((await call("hosts", "disconnect", "a", "--json")).status).toBe(
     "disconnected",
@@ -156,6 +156,129 @@ test("hosts connect opens, reuses and closes an interactive master connection", 
   expect(await run(["hosts", "connect", "nope"], false)).toContain(
     "Unknown host nope",
   );
+});
+test("shared SSH channel refusal stops relays and dispatch after one SSH request", async () => {
+  await call("hosts", "connect", "a", "--json");
+  const marker = join(dir, "refuse-channel-pi5");
+  await writeFile(marker, "");
+  const output = await run(["sessions", "list", "--host", "a"], false);
+  expect(output).toContain("ssh_channel_refused");
+  expect(output).toContain("batch waits");
+  const { hosts } = await call("hosts", "--json");
+  expect(hosts.find((h: { name: string }) => h.name === "a")).toMatchObject({
+    errorCode: "ssh_channel_refused",
+    fix: { command: null },
+  });
+  const dispatch = await run(
+    [
+      "dispatch",
+      "fixture",
+      "--host",
+      "a",
+      "--prompt",
+      "overflow",
+      "--output",
+      "json",
+    ],
+    false,
+  );
+  expect(dispatch).toContain('"errorCode":"ssh_channel_refused"');
+  const placement = await run(
+    [
+      "dispatch",
+      "fixture",
+      "--host",
+      "auto",
+      "--host-label",
+      "build",
+      "--prompt",
+      "overflow",
+    ],
+    false,
+  );
+  expect(placement).toContain("a: ssh_channel_refused");
+  const calls = (await readFile(join(dir, "calls"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as string[]);
+  const commands = calls.filter((args) => args.at(-2) === "pi5");
+  expect(commands).toHaveLength(4);
+  for (const args of commands) expect(args).toContain("ProxyCommand=false");
+  expect(commands.some((args) => args.at(-1)?.includes("'dispatch'"))).toBe(
+    false,
+  );
+  await writeFile(marker, "dispatch");
+  const refusedDispatch = await run(
+    ["dispatch", "fixture", "--host", "a", "--prompt", "overflow"],
+    false,
+  );
+  expect(refusedDispatch).toContain("ssh_channel_refused");
+  const attempts = (await readFile(join(dir, "calls"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as string[])
+    .filter((args) => args.at(-1)?.includes("'dispatch'"));
+  expect(attempts).toHaveLength(1);
+  expect(attempts[0]).toContain("ProxyCommand=false");
+  await rm(marker);
+  expect(
+    await run(["dispatch", "fixture", "--host", "a", "--prompt", "recovered"]),
+  ).toBe("test-acp: recovered");
+});
+
+test("dispatch keeps its binding when the master changes after preflight", async () => {
+  await call("hosts", "connect", "a", "--json");
+  const socketDir = join(home, "ssh");
+  const markerName = (await readdir(socketDir)).find((name) =>
+    name.endsWith(".connected"),
+  );
+  if (!markerName) throw new Error("Missing connected marker");
+  const replaceBinding = `require("fs").writeFileSync(${JSON.stringify(join(socketDir, markerName))},
+    JSON.stringify("0123456789abcdef0123"))`;
+  await localConfig({
+    a: {
+      ssh: "pi5",
+      command: [
+        "sh",
+        "-c",
+        `node -e '${replaceBinding}' && exec "$@"`,
+        "receiver",
+        ...command,
+      ],
+    },
+  });
+  const output = await run(
+    ["dispatch", "fixture", "--host", "a", "--prompt", "once"],
+    false,
+  );
+  expect(output).toContain("connection_lost");
+  expect(await readFile(join(dir, "calls"), "utf8")).not.toContain(
+    "'dispatch'",
+  );
+});
+
+test("a lost explicit master cannot fall through to a fresh connection", async () => {
+  await call("hosts", "connect", "a", "--json");
+  await rm(join(dir, "master-pi5"));
+  const output = await run(["sessions", "list", "--host", "a"], false);
+  expect(output).toContain("connection_lost");
+  const calls = await readFile(join(dir, "calls"), "utf8");
+  expect(calls).not.toContain("'sessions'");
+});
+
+test("an ambiguous SSH exit leaves the remote outcome open without retry", async () => {
+  const started = join(dir, "pi5", "started");
+  await localConfig({
+    a: {
+      ssh: "pi5",
+      command: ["sh", "-c", `printf 'start\\n' >> "${started}"; exit 255`],
+    },
+  });
+  await call("hosts", "connect", "a", "--json");
+  const output = await run(["sessions", "list", "--host", "a"], false);
+  expect(output).toContain("unreachable: ssh exited 255");
+  expect(output).not.toContain("ssh_channel_refused");
+  expect(await readFile(started, "utf8")).toBe("start\n");
 });
 test("parallel probes, protocol, authentication, cache, deadlines and private control sockets", async () => {
   await localConfig(
