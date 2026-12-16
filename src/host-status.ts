@@ -250,18 +250,6 @@ function readStatus(status: Info["status"]) {
   };
 }
 
-const installTaube: Fix = {
-  argv: [
-    "npm",
-    "i",
-    "-g",
-    "--prefix",
-    "~/.local",
-    `${manifest.name}@${manifest.version}`,
-  ],
-  runOn: "host",
-};
-
 function describeInfo(info: Info, config?: HostConfig) {
   const compatible = info.protocolVersion === 1;
   const status = compatible ? readStatus(info.status) : null;
@@ -277,7 +265,7 @@ function describeInfo(info: Info, config?: HostConfig) {
     taubeVersion: info.taubeVersion ?? null,
     error: null,
     errorCode: compatible ? capacityError : ("incompatible_protocol" as const),
-    fix: compatible ? null : installTaube,
+    fix: null,
     status,
   };
 }
@@ -289,7 +277,9 @@ export function failureFix(name: string, code: string): Fix | null {
   }
   if (code === "auth_required" || code === "host_key_unknown")
     return { argv: ["taube", "hosts", "connect", name], runOn: "local" };
-  return code === "taube_missing" ? installTaube : null;
+  return code === "taube_missing"
+    ? { argv: ["taube", "hosts", "check", name, "--install"], runOn: "local" }
+    : null;
 }
 
 function hostIdentity(name: string, config?: HostConfig) {

@@ -153,6 +153,8 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `ssh.ts` | Builds the `ssh` command line, relays a remote command and manages the control connections of `hosts connect`. |
 | `remote/environment-probe.ts` | Frames POSIX login environment discovery and candidate verification. |
 | `remote/host-check.ts` | Validates, publishes and revalidates remote launch environments. |
+| `remote/host-setup.ts` | Binds explicit setup consent to a destination transaction and revalidates the resulting launch plan. |
+| `remote/setup-transaction.ts` | Serializes, stages, verifies and publishes an exact-version remote npm installation. |
 | `remote/host-info-reader.ts` | Reads compatible receiver protocol replies. |
 | `remote/inspection.ts` | Establishes the shipped receiver's read-only inspection identity. |
 | `remote/launch-state.ts` | Stores private launch plans and orders check publication. |

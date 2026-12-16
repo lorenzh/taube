@@ -80,8 +80,8 @@ export const commandHelp: Record<string, HelpEntry> = {
   hosts: {
     usage: [
       "  taube hosts [--passive] [--connected] [--json] (Experimental)",
-      "  taube hosts check NAME [--json] (Experimental)",
-      "  taube hosts connect NAME [--persist DURATION|forever] [--no-check] [--json] (Experimental)",
+      "  taube hosts check NAME [--install|--no-install] [--json] (Experimental)",
+      "  taube hosts connect NAME [--persist DURATION|forever] [--no-check] [--install|--no-install] [--json] (Experimental)",
       "  taube hosts disconnect NAME [--force] [--json] (Experimental)",
     ],
     flags: [],

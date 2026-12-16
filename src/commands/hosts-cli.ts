@@ -1,8 +1,11 @@
 // Formats host inventory and handles explicit SSH connect and disconnect.
+import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { type HostConfig, readConfig } from "../dispatch-defaults.ts";
 import { failureFix, hostInfo, hostList } from "../host-status.ts";
 import { checkEnvironment } from "../remote/host-check.ts";
+import { setupHost } from "../remote/host-setup.ts";
+import { quote } from "../remote/ssh-probe.ts";
 import { sshConnect, sshDisconnect } from "../ssh.ts";
 
 const say = (json: boolean | undefined, value: object, line: string) =>
@@ -36,14 +39,70 @@ async function disconnectHost(args: string[]) {
   );
   return 0;
 }
+const setupFlags = {
+  install: { type: "boolean" },
+  "no-install": { type: "boolean" },
+} as const;
+type SetupFlags = {
+  install?: boolean;
+  "no-install"?: boolean;
+  "no-check"?: boolean;
+};
+
+function validateSetupFlags(values: SetupFlags) {
+  if (values.install && (values["no-install"] || values["no-check"])) {
+    const conflicting = values["no-check"] ? "--no-check" : "--no-install";
+    throw new Error(
+      `invalid_arguments: ${conflicting} and --install cannot be combined`,
+    );
+  }
+}
+function setupConsent(
+  config: HostConfig,
+  flags: SetupFlags,
+): Parameters<typeof setupHost>[2] {
+  return async ({ argv, final, version }) => {
+    if (flags.install) return true;
+    if (flags["no-install"] || !process.stdin.isTTY) return false;
+    const prompt = createInterface({
+      input: process.stdin,
+      output: process.stderr,
+    });
+    const abort = new AbortController();
+    prompt.once("close", () => abort.abort());
+    prompt.once("SIGINT", () => abort.abort());
+    try {
+      console.error(
+        `Install Taube ${version} on ${JSON.stringify(config.ssh)} in ${quote(final)}?`,
+      );
+      console.error(fixCommand({ argv, runOn: "host" }));
+      const answer = await prompt.question("Install? [y/N] ", {
+        signal: abort.signal,
+      });
+      return /^(y|yes)$/i.test(answer.trim());
+    } catch {
+      return false;
+    } finally {
+      prompt.close();
+    }
+  };
+}
 async function hostCheck(
   host: string,
   config: HostConfig,
+  flags: SetupFlags,
   requireMaster = false,
 ) {
-  const { connection, result } = await checkEnvironment(host, config, {
-    requireMaster,
-  });
+  const initial = await checkEnvironment(host, config, { requireMaster });
+  const {
+    check: { connection, result },
+    setup,
+  } = await setupHost(
+    { host, config, generation: initial.connection.masterGeneration },
+    initial,
+    setupConsent(config, flags),
+    !!flags.install,
+  );
   return {
     host,
     ...connection,
@@ -58,23 +117,28 @@ async function hostCheck(
     platform: result.platform,
     errorCode: result.errorCode,
     fix: result.errorCode && failureFix(host, result.errorCode),
+    setup,
   };
 }
 function checkLine(check: Awaited<ReturnType<typeof hostCheck>>) {
+  const setup = check.setup.errorCode
+    ? `, setup failed (${check.setup.errorCode})`
+    : "";
   return check.errorCode
-    ? `${check.host}: check failed (${check.errorCode})${check.fix ? fixHint(check.fix, check.host) : ""}`
-    : `${check.host}: taube ${check.taube.version} ready`;
+    ? `${check.host}: check failed (${check.errorCode})${setup}${check.fix ? fixHint(check.fix, check.host) : ""}`
+    : `${check.host}: taube ${check.taube.version} ready${setup}`;
 }
 async function checkHost(args: string[]) {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { json: { type: "boolean" } },
+    options: { json: { type: "boolean" }, ...setupFlags },
   });
+  validateSetupFlags(values);
   const { name, config } = await hostConfig("check", positionals);
-  const check = await hostCheck(name, config);
+  const check = await hostCheck(name, config, values);
   say(values.json, check, checkLine(check));
-  return check.errorCode ? 1 : 0;
+  return check.errorCode || check.setup.status === "failed" ? 1 : 0;
 }
 async function connectHost(args: string[]) {
   const { values, positionals } = parseArgs({
@@ -84,13 +148,11 @@ async function connectHost(args: string[]) {
       persist: { type: "string" },
       json: { type: "boolean" },
       "no-check": { type: "boolean" },
-      install: { type: "boolean" },
+      ...setupFlags,
     },
   });
+  validateSetupFlags(values);
   const { name, config } = await hostConfig("connect", positionals);
-  if (values["no-check"] && values.install)
-    throw new Error("--no-check and --install cannot be combined");
-  if (values.install) throw new Error("--install is unavailable");
   const persist = values.persist ?? "8h";
   if (
     persist !== "forever" &&
@@ -107,7 +169,9 @@ async function connectHost(args: string[]) {
     config,
     persist === "forever" ? "yes" : persist,
   );
-  const check = values["no-check"] ? null : await hostCheck(name, config, true);
+  const check = values["no-check"]
+    ? null
+    : await hostCheck(name, config, values, true);
   const until =
     persist === "forever" ? "it closes" : `it has been idle for ${persist}`;
   say(
@@ -118,7 +182,10 @@ async function connectHost(args: string[]) {
       : `${name}: already connected`,
   );
   if (check && !values.json) console.log(checkLine(check));
-  return 0;
+  return values.install &&
+    (check?.errorCode || check?.setup.status === "failed")
+    ? 1
+    : 0;
 }
 type Host = Awaited<ReturnType<typeof hostList>>["hosts"][number];
 
