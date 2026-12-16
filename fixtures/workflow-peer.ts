@@ -5,6 +5,7 @@ import {
   existsSync,
   readFileSync,
   unlinkSync,
+  watch,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -19,6 +20,7 @@ let native = randomUUID() as string;
 let mode = "auto";
 let history: string[] = [];
 let pending: number | undefined;
+const checkedArtifact = "checked.txt";
 const send = (data: object) =>
   console.log(JSON.stringify({ jsonrpc: "2.0", ...data }));
 const modes = () => ({
@@ -28,6 +30,44 @@ const modes = () => ({
     name: id,
   })),
 });
+
+async function supervisionReply(
+  id: number | undefined,
+  gate: "ready" | "decision",
+) {
+  const release = join(dir, `release-${gate}`);
+  // Subscribe before checking the marker so either launch order works.
+  await new Promise<void>((resolve) => {
+    const watcher = watch(dir, check);
+    function check() {
+      if (!existsSync(release)) return;
+      watcher.close();
+      resolve();
+    }
+    check();
+  });
+  const result =
+    gate === "ready"
+      ? { status: "ready", artifact: checkedArtifact }
+      : {
+          status: "needs_decision",
+          decision: "Retain the parser change or the formatter change?",
+        };
+  if (gate === "ready")
+    writeFileSync(join(dir, checkedArtifact), "configuration checked\n");
+  send({
+    method: "session/update",
+    params: {
+      sessionId: native,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: JSON.stringify(result) },
+      },
+    },
+  });
+  send({ id, result: { stopReason: "end_turn" } });
+}
+
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
   if (id === "permission") {
@@ -36,6 +76,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       `${JSON.stringify(JSON.parse(line).result)}\n`,
     );
     const approved = JSON.parse(line).result?.outcome?.optionId === "edit";
+    if (approved && history.at(-1)?.startsWith("supervision permission\n")) {
+      await supervisionReply(pending, "ready");
+      continue;
+    }
     if (approved)
       send({
         method: "session/update",
@@ -129,6 +173,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       })}\n`,
     );
     if (
+      prompt.startsWith("supervision decision\n") ||
+      prompt.startsWith("supervision ready\n")
+    ) {
+      await supervisionReply(
+        id,
+        prompt.startsWith("supervision decision\n") ? "decision" : "ready",
+      );
+      continue;
+    }
+    if (
       prompt.startsWith("unfinished element") ||
       (prompt.startsWith("Correct") &&
         history[0].startsWith("pause correction") &&
@@ -139,6 +193,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     if (
       prompt === "request permission" ||
+      prompt.startsWith("supervision permission\n") ||
       (prompt.startsWith("Finish") &&
         history[0] === "unfinished element permission")
     ) {

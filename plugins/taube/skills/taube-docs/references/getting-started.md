@@ -153,6 +153,7 @@ The package installs a local test adapter that echoes the prompt. It uses no mod
 | Understand session, run, turn, dispatcher and caller | [Concepts](concepts.md) |
 | Let a job edit files or run commands | [Authentication and permissions](permissions.md) |
 | Run several jobs at once or compare agents | [Parallel jobs and groups](parallel-jobs.md) |
+| Collect detached workflow results and handle permission requests | [Detached workflow supervision](../../taube-workflow/SKILL.md#supervise-detached-workflows) |
 | Send another prompt or redirect a running agent | [Follow-ups and interrupts](follow-ups.md) |
 | Pick up a finished, failed or interrupted run | [Resume a native session](resume.md) |
 | Set a default model, effort or permission mode | [Configuration](configuration.md) |

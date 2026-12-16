@@ -25,6 +25,44 @@ Keep a blind verifier fresh and pass its findings explicitly to the original imp
 
 Stub execution checks control flow with zero dispatches and skips launcher-mode checks. Standalone validation checks the default edits-off mode and any stricter read-only steps. Installed Grok Build lacks a trusted edits-off mapping. Use a managed or registry-installed Claude or Codex adapter for read-only steps. Dynamic children can force read-only access for any target in the outer allowlist.
 
+## Supervise detached workflows
+
+Caller mode requires `--detach`. Start the two validated workflows together in the same Taube home and caller context. In each launch branch, save the registration receipt and use its `runId` immediately. A receipt records registration.
+
+```sh
+# Start these as independent operations in your host.
+taube workflow run "$file_a" --cwd "$dir" --detach --permission-mode caller
+taube workflow run "$file_b" --cwd "$dir" --detach --permission-mode caller
+```
+
+For each receipt, attach both operations below concurrently, with `RUN` set to that receipt’s run ID. Keep one outstanding permission wait per run. Handle events from either workflow as they arrive. The completion waiter also collects results that were saved before it attached.
+
+```sh
+taube workflow wait "$RUN"
+taube workflow permissions "$RUN" --wait
+```
+
+Keep the original dispatcher active in a host-supported foreground wait through terminal result processing or an acknowledged handoff. If the host cannot wake an idle caller, use its foreground wait and preserve the run and step identifiers for recovery. A receipt, log, or background command alone gives no assurance that a future request will be handled. If the observer disconnects, report a successful handoff only after a capable recipient acknowledges responsibility. Permission authority stays with the original caller identity. The workflow permission listing requires the run scope or the implicit launching dispatcher scope and matching caller host and conversation identity. A receipt cannot convey that authority.
+
+The workflow waiter returns the step, session ID, request ID, expiry, action description and option IDs. When you need the structured action, look up the same pending request with `taube sessions permissions "$ID" --include-action --dispatcher "$RUN"`. Match the request ID and verify the action against the user’s authorization. Once you have verified the session and request IDs, cancel if the action is unclear or exceeds the user’s authorization. Use a verified option ID only when the user has authorized that specific action. Respond before expiry from the original caller context, using the run as dispatcher.
+
+```sh
+taube sessions permission "$ID" "$REQUEST_ID" --option "$OPTION_ID" --dispatcher "$RUN"
+taube sessions permission "$ID" "$REQUEST_ID" --cancel --dispatcher "$RUN"
+```
+
+Choose one response. Re-arm `workflow permissions "$RUN" --wait` immediately after answering while completion is pending. The 15-second wait can return `{"requests":[]}` on timeout or after the workflow stops running. An idle run can take roughly four invocations per minute. After an ordinary timeout, re-arm immediately if completion is pending. For an unexpectedly immediate empty response, check `taube workflow status "$RUN"` before re-arming. If status confirms the run is active, re-arm once. If immediate empties recur while the run is active, or status reconciliation fails, surface the waiter fault and keep completion supervision active. Use event-driven waits without fixed sleep intervals or tight respawn loops.
+
+When completion arrives, stop re-arming and close or cancel that run’s pending permission wait. If an answer is already in flight, collect it independently. Reconcile stale or closed requests against the terminal result and surface other waiter errors. Continue to handle the other run’s events while cleanup finishes. A completion waiter error leaves the terminal outcome unverified.
+
+### Collect both outcomes
+
+Suppose A pauses for a file edit and B finishes while that request is pending. B returns engine status `completed` and output `{"status":"needs_decision","decision":"Retain the parser change or the formatter change?"}`. Check the output and preserved work, then ask “Which should B retain, the parser change or the formatter change?” Deliver that outcome immediately. Keep supervising A. If its request matches an edit the user authorized, select the offered one-time option and re-arm the permission wait. When A returns engine status `completed` and output `{"status":"ready","artifact":"checked.txt"}`, inspect the artifact and report that the configuration check is ready. If application output calls for an already authorized next stage, continue that stage.
+
+For a recoverable preparation coverage rejection, report the gate and exact difference, such as “Consumer coverage expected issue IDs [41, 42] and returned [41, 42, 43, 44]. Feasibility was skipped.” Preserve the accepted owner draft, remove unrelated deliverables and resume the missing checks within the authorization already given. Verify engine status, workflow-specific outcome and the worktree or artifact before marking a task ready. Inspect preserved work before retrying a failed run.
+
+For an explicit launch-only request, label the receipt as a registration handoff and include the run ID and collection instructions. Before starting a caller-mode handoff, establish how the original dispatcher will keep receiving and answering requests. If that supervision is unavailable, explain the constraint and obtain an authorized alternative before launch.
+
 ## Discover and configure workflows
 
 From a repository root, create a personal workflow and a project workflow, then inspect and run them.
