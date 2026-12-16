@@ -2,7 +2,8 @@
 import { randomBytes } from "node:crypto";
 import { type HostConfig, managedHostVersion } from "../dispatch-defaults.ts";
 import { inspectionProof } from "./inspection.ts";
-import { type Probe, quote, SshProbeError } from "./ssh-probe.ts";
+import { SshProbeError } from "./ssh-errors.ts";
+import { type Probe, quote } from "./ssh-probe.ts";
 
 const script = String.raw`
 frame=$1 identity=$2 policy=$3 managed=$4 proof=$5
@@ -222,11 +223,17 @@ try {
   const version = process.argv[1].trim();
   const status = input.status;
   const record = value => value && typeof value === "object" && !Array.isArray(value);
+  const count = value => Number.isSafeInteger(value) && value >= 0;
+  const slots = value => record(value) && count(value.used) &&
+    (value.limit === null || count(value.limit)) &&
+    (value.free === null || count(value.free));
   if (!/^v?\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(version) ||
       input.protocolVersion !== 1 ||
       (input.taubeVersion != null && typeof input.taubeVersion !== "string") ||
-      !record(status) || !record(status.slots) || !record(status.targetSlots) ||
-      !record(status.targetPools) || !Array.isArray(status.adapters) ||
+      !record(status) || !slots(status.slots) || !record(status.targetSlots) ||
+      !Object.values(status.targetSlots).every(slots) ||
+      !record(status.targetPools) || !Object.values(status.targetPools).every(pool => typeof pool === "string") ||
+      !Array.isArray(status.adapters) ||
       !status.adapters.every(adapter => record(adapter) && typeof adapter.id === "string"))
     process.exit(1);
 } catch { process.exit(1); }

@@ -8,12 +8,16 @@ import { generationBoundSessions } from "./remote/admission.ts";
 import { inspectConnection } from "./remote/control.ts";
 import { parseHostInfo } from "./remote/host-info-reader.ts";
 import { launchState } from "./remote/launch-state.ts";
-import { type HostErrorCode, SshProbeError } from "./remote/ssh-probe.ts";
+import {
+  channelRefusalFix,
+  type HostErrorCode,
+  SshProbeError,
+} from "./remote/ssh-errors.ts";
 import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
 import { isRecord } from "./shared/record.ts";
-import { sshProbe } from "./ssh.ts";
+import { type SshHostConfig, sshProbe } from "./ssh.ts";
 import {
   compactAdapter,
   type HostAdapter,
@@ -259,7 +263,11 @@ function describeInfo(info: Info, config?: HostConfig) {
   };
 }
 
-export function failureFix(name: string, code: HostErrorCode): Fix | null {
+export function failureFix(
+  name: string,
+  code: HostErrorCode,
+): Fix | typeof channelRefusalFix | null {
+  if (code === "ssh_channel_refused") return channelRefusalFix;
   if (code === "auth_required" || code === "host_key_unknown")
     return { argv: ["taube", "hosts", "connect", name], runOn: "local" };
   return code === "taube_missing"
@@ -294,7 +302,7 @@ function hostIdentity(name: string, config?: HostConfig) {
 
 export async function describe(
   name: string,
-  config?: HostConfig,
+  config?: SshHostConfig,
   tracking?: string[],
   deadline?: number,
 ) {

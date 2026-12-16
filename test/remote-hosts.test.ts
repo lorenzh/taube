@@ -59,14 +59,15 @@ async function invoke(
       stderr: "pipe",
     },
   );
-  return Promise.all([
+  const [out, err, code] = await Promise.all([
     new Response(p.stdout).text(),
     new Response(p.stderr).text(),
     p.exited,
   ]);
+  return { out, err, code };
 }
 async function run(args: string[], ok = true) {
-  const [out, err, code] = await invoke(args);
+  const { out, err, code } = await invoke(args);
   expect(code, err + out).toBe(ok ? 0 : 1);
   return ok ? out : err + out;
 }
@@ -88,6 +89,16 @@ async function receiver(ssh: string, extra: object = {}) {
     ...extra,
   });
 }
+async function eligibleReceiver() {
+  await receiver("pi5", {
+    maxSessions: 2,
+    maxSessionsPerTarget: { fixture: 2 },
+  });
+  await json(join(dir, "pi5/auth/fixture.json"), {
+    authenticated: true,
+    checkedAt: new Date().toISOString(),
+  });
+}
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "tb-"));
   home = join(dir, "local");
@@ -97,6 +108,96 @@ beforeEach(async () => {
   await localConfig({ a: host("pi5") });
 });
 afterEach(() => rm(dir, { recursive: true, force: true }));
+
+const groupAutoError =
+  "Group dispatch does not support --host auto. Use --host NAME for the whole group, or dispatch each job separately with a positional target and --host auto.";
+const groupDispatch = ["dispatch", "--detach", "--prompt", "x"];
+const groupTargets = ["--target", "fixture", "--target=fixture"];
+
+test.each([
+  ["named with separate flags", ["--group", "pair", "--host", "auto"]],
+  [
+    "unnamed with inline flags and a wait",
+    ["--host=auto", "--host-wait-ms=1500"],
+  ],
+] as const)(
+  "automatic group dispatch rejects %s before placement",
+  async (_, flags) => {
+    await eligibleReceiver();
+    const args = [
+      ...groupDispatch,
+      ...groupTargets,
+      "--host-label",
+      "build",
+      ...flags,
+    ];
+    const text = await invoke(args);
+    expect(text).toEqual({
+      code: 1,
+      out: "",
+      err: `taube: ${groupAutoError}\n`,
+    });
+    const structured = await invoke([...args, "--output=json"]);
+    expect(structured.code).toBe(1);
+    expect(JSON.parse(structured.out)).toEqual({
+      sessionId: null,
+      promptDelivered: false,
+      resultFile: null,
+      resultFileSource: null,
+      reportedModelSource: "unavailable",
+      status: "failed",
+      exitCode: 1,
+      error: groupAutoError,
+      errorCode: "group_auto_unsupported",
+      text: "",
+    });
+    expect(await readdir(dir)).not.toContain("calls");
+    expect(await readdir(home)).toEqual(["config.json"]);
+  },
+);
+
+test.each([
+  [["--target", "fixture"], "Provide at least two --target specifications."],
+  [
+    ["--target", "fixture,bad=x", "--target", "fixture"],
+    "Invalid or duplicate --target field: bad=x.",
+  ],
+  [[...groupTargets, "--group", "bad/name"], "Invalid --group name."],
+] as const)(
+  "automatic group dispatch preserves syntax validation for %j",
+  async (flags, error) => {
+    expect(
+      await run([...groupDispatch, "--host=auto", ...flags], false),
+    ).toContain(error);
+    expect(await readdir(dir)).not.toContain("calls");
+  },
+);
+
+test("remote groups use a named host and positional dispatches can use automatic placement", async () => {
+  await eligibleReceiver();
+  const single = await dispatch("--host=auto", "--host-label=build");
+  expect(single).toMatchObject({ host: "a", status: "completed" });
+  const group = await call(
+    ...groupDispatch,
+    ...groupTargets,
+    "--group",
+    "pair",
+    "--host",
+    "a",
+  );
+  expect(group).toMatchObject({ group: "pair", status: "registered" });
+  const { sessions } = await call(
+    "sessions",
+    "wait",
+    "--group",
+    "pair",
+    "--host",
+    "a",
+  );
+  expect(sessions).toHaveLength(2);
+  for (const session of sessions)
+    expect(session).toMatchObject({ host: "a", status: "completed" });
+});
 test("host config validates atomic edits and labels", async () => {
   const cfg = (...a: string[]) => call("config", ...a, "--output", "json");
   await cfg("add", "hosts.a.labels", "large");
@@ -140,12 +241,12 @@ test("hosts connect opens, reuses and closes an interactive master connection", 
     "ServerAliveCountMax=3",
   ])
     expect(open).toContain(option);
-  expect(open.find((o) => o.startsWith("ControlPath="))).toBe(
-    (await log()).at(-1)?.find((o) => o.startsWith("ControlPath=")),
-  );
   expect(
     (await call("hosts", "connect", "a", "--no-check", "--json")).status,
   ).toBe("already_connected");
+  expect(open.find((o) => o.startsWith("ControlPath="))).toBe(
+    (await log()).at(-1)?.find((o) => o.startsWith("ControlPath=")),
+  );
   expect((await call("hosts", "disconnect", "a", "--json")).status).toBe(
     "disconnected",
   );
@@ -183,6 +284,177 @@ test("hosts connect opens, reuses and closes an interactive master connection", 
   expect(await run(["hosts", "connect", "nope"], false)).toContain(
     "Unknown host nope",
   );
+});
+test("a failed disconnect retains the explicit master for a later forced disconnect", async () => {
+  await call("hosts", "connect", "a", "--persist", "forever", "--json");
+  const failure = join(dir, "fail-disconnect-pi5");
+  await writeFile(failure, "");
+  const args = ["hosts", "disconnect", "a", "--json"];
+  expect((await call(...args)).status).toBe("not_connected");
+  expect((await call("hosts", "connect", "a", "--json")).status).toBe(
+    "already_connected",
+  );
+  await rm(failure);
+  expect((await call(...args, "--force")).status).toBe("disconnected");
+  const calls = (await readFile(join(dir, "calls"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as string[]);
+  const checks = calls.filter(
+    (entry) =>
+      entry.includes("-N") ||
+      (entry.includes("-O") &&
+        ["stop", "exit"].some((op) => entry.includes(op))),
+  );
+  expect(checks).toHaveLength(3);
+  const socketOptions = checks.map((entry) =>
+    entry.find((arg) => arg.startsWith("ControlPath=")),
+  );
+  expect(new Set(socketOptions).size).toBe(1);
+});
+
+test("reconnecting replaces a dead explicit binding and removes its stale socket", async () => {
+  const args = ["hosts", "connect", "a", "--json"];
+  await call(...args);
+  const socketDir = join(home, "ssh");
+  const markerName = (await readdir(socketDir)).find((name) =>
+    name.endsWith(".connected"),
+  );
+  if (!markerName) throw new Error("Missing connected marker");
+  const marker = join(socketDir, markerName);
+  const dead = JSON.parse(await readFile(marker, "utf8")).socketName;
+  await rm(join(dir, "master-pi5"));
+  expect((await call(...args)).status).toBe("connected");
+  expect(JSON.parse(await readFile(marker, "utf8")).socketName).not.toBe(dead);
+  expect(await readdir(socketDir)).not.toContain(dead);
+});
+
+test("shared SSH channel refusal stops relays and dispatch after one SSH request", async () => {
+  await call("hosts", "connect", "a", "--json");
+  const marker = join(dir, "refuse-channel-pi5");
+  await writeFile(marker, "");
+  const output = await run(["sessions", "list", "--host", "a"], false);
+  expect(output).toContain("ssh_channel_refused");
+  expect(output).toContain("batch waits");
+  const { hosts } = await call("hosts", "--json");
+  expect(hosts.find((h: { name: string }) => h.name === "a")).toMatchObject({
+    errorCode: "ssh_channel_refused",
+    fix: { command: null },
+  });
+  const dispatch = await invoke([
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--prompt",
+    "overflow",
+    "--output",
+    "json",
+  ]);
+  expect(dispatch.code).toBe(1);
+  expect(dispatch.out.trim().split("\n")).toHaveLength(1);
+  expect(JSON.parse(dispatch.out)).toMatchObject({
+    sessionId: null,
+    status: "failed",
+    errorCode: "ssh_channel_refused",
+    fix: { message: expect.stringContaining("batch waits"), command: null },
+  });
+  const placement = await run(
+    [
+      "dispatch",
+      "fixture",
+      "--host",
+      "auto",
+      "--host-label",
+      "build",
+      "--prompt",
+      "overflow",
+    ],
+    false,
+  );
+  expect(placement).toContain("a: ssh_channel_refused");
+  const calls = (await readFile(join(dir, "calls"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as string[]);
+  const commands = calls.filter((args) => args.at(-2) === "pi5");
+  expect(commands).toHaveLength(4);
+  for (const args of commands) expect(args).toContain("ProxyCommand=false");
+  expect(commands.some((args) => args.at(-1)?.includes("'dispatch'"))).toBe(
+    false,
+  );
+  await writeFile(marker, "dispatch");
+  const refusedDispatch = await run(
+    ["dispatch", "fixture", "--host", "a", "--prompt", "overflow"],
+    false,
+  );
+  expect(refusedDispatch).toContain("ssh_channel_refused");
+  const attempts = (await readFile(join(dir, "calls"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as string[])
+    .filter((args) => args.at(-1)?.includes("'dispatch'"));
+  expect(attempts).toHaveLength(1);
+  expect(attempts[0]).toContain("ProxyCommand=false");
+  await rm(marker);
+  expect(
+    await run(["dispatch", "fixture", "--host", "a", "--prompt", "recovered"]),
+  ).toBe("test-acp: recovered");
+});
+
+test("dispatch keeps its binding when the master changes after preflight", async () => {
+  await call("hosts", "connect", "a", "--json");
+  const socketDir = join(home, "ssh");
+  const markerName = (await readdir(socketDir)).find((name) =>
+    name.endsWith(".connected"),
+  );
+  if (!markerName) throw new Error("Missing connected marker");
+  const replaceBinding = `require("fs").writeFileSync(${JSON.stringify(join(socketDir, markerName))},
+    JSON.stringify("0123456789abcdef0123"))`;
+  await localConfig({
+    a: {
+      ssh: "pi5",
+      command: [
+        "sh",
+        "-c",
+        `node -e '${replaceBinding}' && exec "$@"`,
+        "receiver",
+        ...command,
+      ],
+    },
+  });
+  const output = await run(
+    ["dispatch", "fixture", "--host", "a", "--prompt", "once"],
+    false,
+  );
+  expect(output).toContain("connection_lost");
+  expect(await readFile(join(dir, "calls"), "utf8")).not.toContain(
+    "'dispatch'",
+  );
+});
+
+test("a lost explicit master cannot fall through to a fresh connection", async () => {
+  await call("hosts", "connect", "a", "--json");
+  await rm(join(dir, "master-pi5"));
+  const output = await run(["sessions", "list", "--host", "a"], false);
+  expect(output).toContain("connection_lost");
+  const calls = await readFile(join(dir, "calls"), "utf8");
+  expect(calls).not.toContain("'sessions'");
+});
+
+test("an ambiguous SSH exit leaves the remote outcome open without retry", async () => {
+  const started = join(dir, "pi5", "started");
+  await localConfig({
+    a: {
+      ssh: "pi5",
+      command: ["sh", "-c", `printf 'start\\n' >> "${started}"; exit 255`],
+    },
+  });
+  await call("hosts", "connect", "a", "--json");
+  const output = await run(["sessions", "list", "--host", "a"], false);
+  expect(output).toContain("unreachable: ssh exited 255");
+  expect(output).not.toContain("ssh_channel_refused");
+  expect(await readFile(started, "utf8")).toBe("start\n");
 });
 test("parallel probes, protocol, authentication, cache, deadlines and private control sockets", async () => {
   await localConfig(
@@ -265,7 +537,7 @@ async function dispatchFailure(
   target = "fixture",
   extra: string[] = [],
 ) {
-  const [out, err, code] = await invoke([
+  const { out, err, code } = await invoke([
     "dispatch",
     target,
     "--host",
@@ -319,6 +591,14 @@ test("host probes classify launcher, protocol and SSH failures", async () => {
       "banner",
       `echo welcome; echo '{"protocolVersion":1}'`,
     ),
+    malformed: host("malformed"),
+    badLimit: {
+      ...(await launcher(
+        "bad-limit",
+        `echo '{"protocolVersion":1,"status":{"slots":{"limit":"2","free":2,"used":0},"targetSlots":{},"targetPools":{},"adapters":[]}}'`,
+      )),
+      maxSessions: 2,
+    },
     unknown: host("unknown"),
     changed: host("changed"),
     unverified: host("unverified"),
@@ -334,6 +614,8 @@ test("host probes classify launcher, protocol and SSH failures", async () => {
     startup: "taube_failed",
     legacy: "incompatible_protocol",
     banner: "invalid_host_info",
+    malformed: "invalid_host_info",
+    badLimit: "invalid_host_info",
     unknown: "host_key_unknown",
     changed: "host_key_changed",
     unverified: "host_key_verification_failed",
@@ -366,7 +648,12 @@ test("host probes classify launcher, protocol and SSH failures", async () => {
   });
   expect(byName.changed.error).toBe("host_key_unknown");
   const output = await run(["hosts"]);
-  expect(output).toContain("Use a compatible Taube receiver.");
+  expect(output).toContain("Use a compatible Taube receiver on legacy.");
+  expect(output).toContain(
+    "invalid_host_info: Check the receiver's host-info output",
+  );
+  expect(byName.malformed.error).toBe("Invalid host info status");
+  expect(byName.badLimit.error).toBe("Invalid host info status");
   expect(output).toContain("verify the host fingerprint independently");
   expect(output).toContain("hosts.wrapper.command");
   await Promise.all(
@@ -417,11 +704,20 @@ test("confirmed launcher absence and reserved host errors use synthetic evidence
       fix: null,
     });
   }
+  const local = hostFailure("local", "preflight_failed", "inspection failed");
+  expect(hostDiagnostic({ name: "local", ...local })).toContain(
+    "preflight_failed: Check the local Taube configuration",
+  );
 });
 
 test("remote dispatch serializes configuration, argument and fallback preflight codes once", async () => {
   expect((await dispatchFailure("unknown")).errorCode).toBe("unknown_host");
   expect((await dispatchFailure("")).errorCode).toBe("invalid_arguments");
+  for (const args of [["--repo", "X"], ["--ref", "main"], ["--repo="]]) {
+    const failure = await dispatchFailure("local", "fixture", args);
+    expect(failure.errorCode).toBe("invalid_arguments");
+    expect(failure.error).toContain("Use --repo URL and --ref REF together");
+  }
   expect(
     (await dispatchFailure("a", "fixture", ["--prompt-file", "prompt.txt"]))
       .errorCode,
@@ -438,8 +734,42 @@ test("remote dispatch serializes configuration, argument and fallback preflight 
       ])
     ).errorCode,
   ).toBe("preflight_failed");
+  const { out, code } = await invoke([
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--output",
+    "json",
+    "--prompt-file",
+    "no-such-prompt",
+  ]);
+  expect(code).toBe(1);
+  expect(out.trim().split("\n")).toHaveLength(1);
+  expect(JSON.parse(out)).toMatchObject({
+    errorCode: "preflight_failed",
+    sessionId: null,
+    status: "failed",
+  });
   await writeFile(join(home, "config.json"), "{");
   expect((await dispatchFailure("a")).errorCode).toBe("invalid_config");
+});
+
+test("dispatch reports an unknown target or invalid local arguments once", async () => {
+  const failure = await dispatchFailure("a", "not-a-known-target");
+  expect(failure.errorCode).toBe("target_unknown");
+  expect(failure.error).toContain("Unknown target not-a-known-target");
+
+  await localConfig(
+    { a: host("pi5") },
+    { agents: { fixture: { argv: adapter } } },
+  );
+  const local = await dispatchFailure("local", "fixture", [
+    "--prompt-file",
+    "also-a-prompt",
+  ]);
+  expect(local.errorCode).toBe("invalid_arguments");
+  expect(local.error).toContain("--prompt-file");
 });
 
 test("an unavailable adapter has a host-side fix and leaves other targets usable", async () => {
@@ -1073,7 +1403,7 @@ test("protocol 1 inventory retains legacy flags but automatic placement needs la
 
 test("passive inventory is read-only on a cold home and never uses a transient master", async () => {
   const cold = join(dir, "absent", "local");
-  const [out, err, code] = await invoke(["hosts", "--passive", "--json"], {
+  const { out, err, code } = await invoke(["hosts", "--passive", "--json"], {
     LOSOFT_TAUBE_HOME: cold,
   });
   expect(code, err).toBe(0);
@@ -1209,7 +1539,7 @@ test("passive inventory rejects socket replacement, malformed mux replies and ch
     { FAKE_MUX_RESPONSE: "failed" },
     { FAKE_REPLACE_ON_CHECK: "1" },
   ]) {
-    const [out, err, code] = await invoke(
+    const { out, err, code } = await invoke(
       ["hosts", "--passive", "--json"],
       overrides,
     );
@@ -1269,7 +1599,7 @@ test("generation-bound flags fail closed on each remote sessions surface", async
     "stop",
     "prune",
   ]) {
-    const [out, err, code] = await invoke([
+    const { out, err, code } = await invoke([
       "sessions",
       subcommand,
       "--host",
@@ -1332,7 +1662,7 @@ async function npmFixture(ssh = "pi5") {
     FAKE_NPM_BUNDLE: root,
   };
   const check = async (flags: string[], extra: NodeJS.ProcessEnv = {}) => {
-    const [out, err, code] = await invoke(
+    const { out, err, code } = await invoke(
       ["hosts", "check", "a", "--json", ...flags],
       { ...npmEnv, ...extra },
     );
@@ -1411,7 +1741,7 @@ test("host setup requires consent and persists the actual versioned npm launcher
     "auth",
     "config.json",
   ]);
-  expect((await invoke(["sessions", "list", "--host", "a"], npmEnv))[2]).toBe(
+  expect((await invoke(["sessions", "list", "--host", "a"], npmEnv)).code).toBe(
     0,
   );
 });
@@ -1445,7 +1775,7 @@ test("host setup checks Node and npm and validates both flag conflicts before SS
     ["check", "a", "--install", "--no-install"],
     ["connect", "a", "--install", "--no-check"],
   ]) {
-    const [, error, code] = await invoke(["hosts", ...args], npmEnv);
+    const { err: error, code } = await invoke(["hosts", ...args], npmEnv);
     expect(code).toBe(1);
     expect(error).toContain("invalid_arguments");
   }
@@ -1659,21 +1989,29 @@ test("host setup shows the exact npm command on the terminal and defaults to no"
   const ssh = "pi5 night shift";
   const { npmEnv, base, version } = await npmFixture(ssh);
   const args = ["hosts", "check", "a", "--json"];
-  const [refused, prompt, refusedCode] = await invoke(args, npmEnv, "");
+  const {
+    out: refused,
+    err: prompt,
+    code: refusedCode,
+  } = await invoke(args, npmEnv, "");
   expect(refusedCode).toBe(1);
   expect(JSON.parse(refused).setup.status).toBe("skipped");
   expect(prompt).toContain(
     `Install Taube ${version} on "${ssh}" in '${join(base, version)}'?`,
   );
   await expect(stat(base)).rejects.toMatchObject({ code: "ENOENT" });
-  const [, suppressed, suppressedCode] = await invoke(
+  const { err: suppressed, code: suppressedCode } = await invoke(
     [...args, "--no-install"],
     npmEnv,
     "yes",
   );
   expect(suppressedCode).toBe(1);
   expect(suppressed).toBe("");
-  const [accepted, confirmed, acceptedCode] = await invoke(args, npmEnv, "yes");
+  const {
+    out: accepted,
+    err: confirmed,
+    code: acceptedCode,
+  } = await invoke(args, npmEnv, "yes");
   expect(acceptedCode, confirmed).toBe(0);
   expect(JSON.parse(accepted).setup.status).toBe("installed");
   const argv = JSON.parse(
@@ -1690,11 +2028,11 @@ test("host setup shows the exact npm command on the terminal and defaults to no"
 test("host setup requires new interactive consent after a staging collision", async () => {
   const { npmEnv } = await npmFixture();
   const args = ["hosts", "check", "a", "--json"];
-  const [collision, prompt, code] = await invoke(
-    args,
-    { ...npmEnv, FAKE_SETUP_COLLISION: "yes" },
-    "y",
-  );
+  const {
+    out: collision,
+    err: prompt,
+    code,
+  } = await invoke(args, { ...npmEnv, FAKE_SETUP_COLLISION: "yes" }, "y");
   expect(code).toBe(1);
   expect(JSON.parse(collision).setup).toMatchObject({
     status: "failed",
@@ -1706,7 +2044,11 @@ test("host setup requires new interactive consent after a staging collision", as
   await expect(stat(join(dir, "npm-calls"))).rejects.toMatchObject({
     code: "ENOENT",
   });
-  const [retried, nextPrompt, nextCode] = await invoke(args, npmEnv, "y");
+  const {
+    out: retried,
+    err: nextPrompt,
+    code: nextCode,
+  } = await invoke(args, npmEnv, "y");
   expect(nextCode, nextPrompt).toBe(0);
   expect(JSON.parse(retried).setup.status).toBe("installed");
   expect(nextPrompt).not.toContain(collided);
@@ -1865,7 +2207,7 @@ test.skipIf(process.platform !== "linux")(
     const calls = join(dir, "mux-calls");
     try {
       const env = { ...npmEnv, ...(await qualificationFixture(outdir)) };
-      const [regular, , unsupported] = await invoke(
+      const { out: regular, code: unsupported } = await invoke(
         [...args, "--master-generation", "observed", "--install"],
         npmEnv,
       );
@@ -1874,7 +2216,7 @@ test.skipIf(process.platform !== "linux")(
         errorCode: "admission_unsupported",
         setup: { status: "skipped" },
       });
-      const [obsolete, , obsoleteCode] = await invoke(
+      const { out: obsolete, code: obsoleteCode } = await invoke(
         [...args, "--master-generation", "obsolete", "--install"],
         env,
       );
@@ -1885,7 +2227,7 @@ test.skipIf(process.platform !== "linux")(
       });
       await expect(stat(calls)).rejects.toMatchObject({ code: "ENOENT" });
       const approved = [...args, "--master-generation", "observed"];
-      const [missing, , missingCode] = await invoke(
+      const { out: missing, code: missingCode } = await invoke(
         [...approved, "--no-install"],
         env,
       );
@@ -1894,7 +2236,7 @@ test.skipIf(process.platform !== "linux")(
         errorCode: "taube_missing",
         setup: { status: "skipped" },
       });
-      const [badFrame, , badFrameCode] = await invoke(
+      const { out: badFrame, code: badFrameCode } = await invoke(
         [...approved, "--install"],
         { ...env, FAKE_SETUP_FRAME: "probe" },
       );
@@ -1903,10 +2245,11 @@ test.skipIf(process.platform !== "linux")(
         setup: { status: "failed" },
       });
       await expect(stat(base)).rejects.toMatchObject({ code: "ENOENT" });
-      const [installed, err, code] = await invoke(
-        [...approved, "--install"],
-        env,
-      );
+      const {
+        out: installed,
+        err,
+        code,
+      } = await invoke([...approved, "--install"], env);
       expect(code, err + installed).toBe(0);
       expect(JSON.parse(installed)).toMatchObject({
         connection: "open",
@@ -1917,10 +2260,11 @@ test.skipIf(process.platform !== "linux")(
           command: [join(base, version, "node_modules/.bin/taube")],
         },
       });
-      const [reused, reuseError, reuseCode] = await invoke(
-        ["hosts", "connect", "a", "--install", "--json"],
-        env,
-      );
+      const {
+        out: reused,
+        err: reuseError,
+        code: reuseCode,
+      } = await invoke(["hosts", "connect", "a", "--install", "--json"], env);
       expect(reuseCode, reuseError).toBe(0);
       expect(JSON.parse(reused)).toMatchObject({
         status: "already_connected",
@@ -1959,7 +2303,7 @@ test("host setup rejects standalone and conflicting admission flags before SSH",
     ["--connected-only=false"],
     ["--connected-only", "--master-generation", "test", "--no-install"],
   ]) {
-    const [, error, code] = await invoke([
+    const { err: error, code } = await invoke([
       "hosts",
       "check",
       "a",
@@ -1985,8 +2329,8 @@ test("hosts check discovers a banner-framed login PATH and relays its exact comm
   await receiver("pi5", { agents: { fixture: { argv: ["login-acp"] } } });
   await localConfig({ a: { ssh: "pi5" } });
   const reply = await invoke(["hosts", "check", "a", "--json"], env);
-  expect(reply[2], reply.join("\n")).toBe(0);
-  expect(JSON.parse(reply[0])).toMatchObject({
+  expect(reply.code, reply.out + reply.err).toBe(0);
+  expect(JSON.parse(reply.out)).toMatchObject({
     host: "a",
     connection: "none",
     masterGeneration: null,
@@ -2023,9 +2367,9 @@ test("hosts check distinguishes an omitted command, an explicit default and inci
   await symlink(script, join(path, "taube"));
   const invokeCheck = () => invoke(["hosts", "check", "a", "--json"], env);
   await localConfig({ a: { ssh: "pi5" } });
-  expect(JSON.parse((await invokeCheck())[0]).errorCode).toBe("taube_missing");
+  expect(JSON.parse((await invokeCheck()).out).errorCode).toBe("taube_missing");
   await localConfig({ a: { ssh: "pi5", command: ["taube"] } });
-  expect(JSON.parse((await invokeCheck())[0]).errorCode).toBe(
+  expect(JSON.parse((await invokeCheck()).out).errorCode).toBe(
     "remote_command_failed",
   );
   await expect(stat(join(dir, "pi5/invoked"))).rejects.toMatchObject({
@@ -2036,7 +2380,7 @@ test("hosts check distinguishes an omitted command, an explicit default and inci
   ).toHaveLength(2);
   const explicit = join(dir, "taube");
   await symlink(command[1], explicit);
-  expect(JSON.parse((await invokeCheck())[0]).taube).toMatchObject({
+  expect(JSON.parse((await invokeCheck()).out).taube).toMatchObject({
     status: "ready",
     command: [explicit],
     source: "configured",
@@ -2052,7 +2396,7 @@ test("exact managed install wins, explicit wrappers preserve argv, and failed re
   await symlink(command[1], join(path, "taube"));
   const check = () => invoke(["hosts", "check", "a", "--json"], env);
   await localConfig({ a: { ssh: "pi5" } });
-  expect(JSON.parse((await check())[0]).taube).toMatchObject({
+  expect(JSON.parse((await check()).out).taube).toMatchObject({
     command: [join(managed, "taube")],
     source: "versioned",
   });
@@ -2065,24 +2409,24 @@ exec node "${command[1]}" "$@"`);
   await localConfig({
     a: { ssh: "pi5", command: ["wrapper", "argument with spaces"] },
   });
-  expect(JSON.parse((await check())[0]).taube).toMatchObject({
+  expect(JSON.parse((await check()).out).taube).toMatchObject({
     status: "ready",
     command: [wrapper, "argument with spaces"],
     source: "configured",
   });
   await chmod(wrapper, 0o600);
-  expect(JSON.parse((await check())[0]).errorCode).toBe(
+  expect(JSON.parse((await check()).out).errorCode).toBe(
     "remote_command_failed",
   );
   expect(
     JSON.parse(await readFile(join(home, "hosts/a.json"), "utf8")),
   ).toMatchObject({ invalid: true });
   const failed = await invoke(["sessions", "list", "--host", "a"], env);
-  expect(failed[2]).toBe(1);
-  expect(failed[1]).toContain("remote_command_failed");
+  expect(failed.code).toBe(1);
+  expect(failed.err).toContain("remote_command_failed");
   await chmod(wrapper, 0o700);
-  expect(JSON.parse((await check())[0]).taube.status).toBe("ready");
-  expect((await invoke(["sessions", "list", "--host", "a"], env))[2]).toBe(0);
+  expect(JSON.parse((await check()).out).taube.status).toBe("ready");
+  expect((await invoke(["sessions", "list", "--host", "a"], env)).code).toBe(0);
 });
 
 test("connect retains transport success when admission is disabled and no-check skips all adjuncts", async () => {
@@ -2111,8 +2455,8 @@ test("connect retains transport success when admission is disabled and no-check 
     "--install",
     "--json",
   ]);
-  expect(explicit[2]).toBe(1);
-  expect(JSON.parse(explicit[0])).toMatchObject({
+  expect(explicit.code).toBe(1);
+  expect(JSON.parse(explicit.out)).toMatchObject({
     status: "already_connected",
     check: {
       connection: "open",
@@ -2144,7 +2488,7 @@ test("opaque compatible launchers are available explicitly and never auto-invoke
     await readFile(join(root, "test/fixtures/host-info-v1.json"), "utf8"),
   );
   Object.assign(info.status, {
-    slots: { used: 0, limit: null },
+    slots: { used: 0, limit: null, free: null },
     targetSlots: {},
     targetPools: {},
   });
@@ -2162,7 +2506,7 @@ esac
   );
   await localConfig({ a: { ...host("pi5"), command: [launcher] } });
   const check = await invoke(["hosts", "check", "a", "--json"], env);
-  expect(JSON.parse(check[0])).toMatchObject({
+  expect(JSON.parse(check.out)).toMatchObject({
     taube: { status: "ready", version: "0.7.9" },
   });
   const invocations = join(dir, "pi5/legacy-invocations");
@@ -2177,7 +2521,7 @@ esac
     "--prompt",
     "x",
   ];
-  expect((await invoke(args, env))[2]).toBe(1);
+  expect((await invoke(args, env)).code).toBe(1);
   expect(await readFile(invocations, "utf8")).toBe(before);
 });
 
@@ -2188,7 +2532,7 @@ test("failed timeout is durable and bounded recovery validates the new destinati
   await localConfig({ a: { ssh: "pi5" } });
   const check = (overrides: NodeJS.ProcessEnv = env) =>
     invoke(["hosts", "check", "a", "--json"], overrides);
-  expect((await check())[2]).toBe(0);
+  expect((await check()).code).toBe(0);
   const scope = join(home, "hosts/a.json");
   const ready = await readFile(scope, "utf8");
 
@@ -2199,13 +2543,13 @@ test("failed timeout is durable and bounded recovery validates the new destinati
   await writeFile(slow, "#!/bin/sh\nexec /bin/sleep 8\n", { mode: 0o700 });
   const start = Date.now();
   const failed = await check({ ...env, SHELL: slow });
-  expect(JSON.parse(failed[0]).errorCode).toBe("timeout");
+  expect(JSON.parse(failed.out).errorCode).toBe("timeout");
   expect(Date.now() - start).toBeLessThan(7500);
   expect(JSON.parse(await readFile(scope, "utf8"))).toMatchObject({
     invalid: true,
   });
 
-  expect((await check({ ...env, LOSOFT_TAUBE_HOME: other }))[2]).toBe(0);
+  expect((await check({ ...env, LOSOFT_TAUBE_HOME: other })).code).toBe(0);
   expect(
     JSON.parse(await readFile(join(other, "hosts/a.json"), "utf8")).ssh,
   ).toBe("pi5");
@@ -2213,7 +2557,7 @@ test("failed timeout is durable and bounded recovery validates the new destinati
 
   await receiver("replacement");
   await localConfig({ a: { ssh: "replacement" } });
-  const [out, err, code] = await invoke(
+  const { out, err, code } = await invoke(
     ["sessions", "list", "--host", "a", "--output", "json"],
     env,
   );
@@ -2248,7 +2592,10 @@ esac
     { mode: 0o700 },
   );
   await localConfig({ a: { ssh: "pi5" } });
-  const [out, err, code] = await invoke(["hosts", "check", "a", "--json"], env);
+  const { out, err, code } = await invoke(
+    ["hosts", "check", "a", "--json"],
+    env,
+  );
   expect(code, out + err).toBe(0);
   expect(JSON.parse(out).taube.source).toBe("login-path");
   await expect(stat(join(dir, "pi5/unrelated-version"))).rejects.toMatchObject({
@@ -2261,7 +2608,10 @@ test("known read-only inspection keeps a cold receiver home empty", async () => 
   await symlink(command[1], join(path, "taube"));
   await mkdir(join(dir, "cold"));
   await localConfig({ a: { ssh: "cold" } });
-  const [out, err, code] = await invoke(["hosts", "check", "a", "--json"], env);
+  const { out, err, code } = await invoke(
+    ["hosts", "check", "a", "--json"],
+    env,
+  );
   expect(code, out + err).toBe(0);
   expect(await readdir(join(dir, "cold"))).toEqual([]);
   expect((await call("hosts", "--json")).hosts[1].errorCode).toBeNull();
@@ -2274,7 +2624,7 @@ test("environment diagnostics identify missing Node, old Node and an unsupported
   await localConfig({ a: { ssh: "pi5" } });
   const check = () => invoke(["hosts", "check", "a", "--json"], env);
   await unlink(join(path, "node"));
-  expect(JSON.parse((await check())[0]).errorCode).toBe("node_missing");
+  expect(JSON.parse((await check()).out).errorCode).toBe("node_missing");
   await writeFile(
     join(path, "node"),
     `#!/bin/sh
@@ -2283,14 +2633,14 @@ echo v20.0.0
 `,
     { mode: 0o700 },
   );
-  expect(JSON.parse((await check())[0])).toMatchObject({
+  expect(JSON.parse((await check()).out)).toMatchObject({
     errorCode: "node_too_old",
     node: "v20.0.0",
   });
   await writeFile(join(dir, "uname"), "#!/bin/sh\necho Plan9\n", {
     mode: 0o700,
   });
-  expect(JSON.parse((await check())[0])).toMatchObject({
+  expect(JSON.parse((await check()).out)).toMatchObject({
     errorCode: "unsupported_remote_platform",
     platform: "Plan9",
   });
@@ -2301,9 +2651,9 @@ test("a missing checked relay launcher invalidates the plan before any receiver 
   const executable = join(path, "taube");
   await symlink(command[1], executable);
   await localConfig({ a: { ssh: "pi5" } });
-  expect((await invoke(["hosts", "check", "a", "--json"], env))[2]).toBe(0);
+  expect((await invoke(["hosts", "check", "a", "--json"], env)).code).toBe(0);
   await unlink(executable);
-  const [out, err, code] = await invoke(
+  const { out, err, code } = await invoke(
     ["sessions", "list", "--host", "a", "--output", "json"],
     env,
   );
@@ -2315,8 +2665,7 @@ test("a missing checked relay launcher invalidates the plan before any receiver 
   ).toMatchObject({ invalid: true });
   await symlink(command[1], executable);
   expect(
-    (
-      await invoke(["sessions", "list", "--host", "a", "--output", "json"], env)
-    )[2],
+    (await invoke(["sessions", "list", "--host", "a", "--output", "json"], env))
+      .code,
   ).toBe(0);
 });

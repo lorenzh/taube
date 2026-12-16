@@ -4,10 +4,11 @@ import { parseArgs } from "node:util";
 import { type HostConfig, readConfig } from "../dispatch-defaults.ts";
 import { failureFix, hostInfo, hostList } from "../host-status.ts";
 import { admissionFailure, generationPattern } from "../remote/admission.ts";
+import { sshConnect, sshDisconnect } from "../remote/connection.ts";
 import { checkEnvironment } from "../remote/host-check.ts";
 import { setupHost } from "../remote/host-setup.ts";
+import { channelRefusalFix } from "../remote/ssh-errors.ts";
 import { quote } from "../remote/ssh-probe.ts";
-import { sshConnect, sshDisconnect } from "../ssh.ts";
 
 const say = (json: boolean | undefined, value: object, line: string) =>
   console.log(json ? JSON.stringify(value) : line);
@@ -132,9 +133,16 @@ function checkLine(check: Awaited<ReturnType<typeof hostCheck>>) {
   const setup = check.setup.errorCode
     ? `, setup failed (${check.setup.errorCode})`
     : "";
-  return check.errorCode
-    ? `${check.host}: check failed (${check.errorCode})${setup}${check.fix ? fixHint(check.fix, check.host) : ""}`
-    : `${check.host}: taube ${check.taube.version} ready${setup}`;
+  if (!check.errorCode)
+    return `${check.host}: taube ${check.taube.version} ready${setup}`;
+  const line = `${check.host}: check failed (${check.errorCode})${setup}`;
+  if (!check.fix) return line;
+  return (
+    line +
+    ("argv" in check.fix
+      ? fixHint(check.fix, check.host)
+      : ` (${check.fix.message})`)
+  );
 }
 async function checkHost(args: string[]) {
   const { values, positionals } = parseArgs({
@@ -219,8 +227,9 @@ async function connectHost(args: string[]) {
     : 0;
 }
 type Host = Awaited<ReturnType<typeof hostList>>["hosts"][number];
+type CommandFix = Extract<NonNullable<Host["fix"]>, { argv: string[] }>;
 
-export function fixCommand(fix: NonNullable<Host["fix"]>) {
+export function fixCommand(fix: CommandFix) {
   return fix.argv
     .map((arg) =>
       /^[\w./@-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`,
@@ -228,7 +237,7 @@ export function fixCommand(fix: NonNullable<Host["fix"]>) {
     .join(" ");
 }
 
-export function fixHint(fix: NonNullable<Host["fix"]>, name: string) {
+export function fixHint(fix: CommandFix, name: string) {
   const where = fix.runOn === "host" ? ` on ${name}` : "";
   return ` (run${where}: ${fixCommand(fix)})`;
 }
@@ -237,32 +246,37 @@ export function hostDiagnostic(
   h: Pick<Host, "name" | "errorCode" | "error" | "status">,
 ) {
   switch (h.errorCode) {
+    case "ssh_channel_refused":
+      return `ssh_channel_refused. ${channelRefusalFix.message}`;
+    case "connection_lost":
+      return "connection_lost: The shared SSH connection ended or was replaced. Check the connection before dispatching again.";
     case "host_key_changed":
       return "host_key_changed: verify the host fingerprint independently";
     case "host_key_verification_failed":
-      return "host_key_verification_failed";
+      return "host_key_verification_failed: check the SSH host key configuration";
     case "taube_missing":
       return `Taube was not found on ${h.name}. Install a compatible Taube CLI on the host or configure hosts.${h.name}.command.`;
     case "incompatible_protocol":
-      return `Incompatible host protocol on ${h.name}. Use a compatible Taube receiver.`;
+      return `incompatible_protocol: Use a compatible Taube receiver on ${h.name}.`;
+    case "invalid_host_info":
+      return "invalid_host_info: Check the receiver's host-info output for malformed data or shell startup banners.";
+    case "preflight_failed":
+      return `preflight_failed: Check the local Taube configuration and host inspection error (${h.error}).`;
     case "max_sessions_mismatch":
-      return `maxSessions mismatch for ${h.name}`;
+      return `max_sessions_mismatch: maxSessions mismatch for ${h.name}. Check the caller and receiver limits.`;
     case "remote_command_failed":
       return `remote_command_failed: check hosts.${h.name}.command (${h.error})`;
     default:
-      return h.error ?? JSON.stringify(h.status);
+      if (!h.errorCode) return h.error ?? JSON.stringify(h.status);
+      if (h.error === h.errorCode || h.error?.startsWith(`${h.errorCode}: `))
+        return h.error;
+      return `${h.errorCode}: ${h.error?.replace(/^unreachable: /, "") ?? "Host check failed."}`;
   }
 }
 
 function hostSummary(h: Host) {
   if (h.probeStatus === "not_probed") return "not probed";
-  if (h.errorCode || !h.status)
-    return hostDiagnostic(h)
-      .replace(
-        /^unreachable: /,
-        h.errorCode === "unreachable" ? "$&" : `${h.errorCode}: `,
-      )
-      .replace(/\s+/g, " ");
+  if (h.errorCode || !h.status) return hostDiagnostic(h).replace(/\s+/g, " ");
   const adapters = h.status.adapters.map((adapter) => {
     let state = "unknown";
     if (adapter.authenticated !== null)
@@ -285,7 +299,7 @@ function printHosts(hosts: Host[]) {
   for (const h of hosts) {
     const connection =
       h.connection ?? h.connectionErrorCode ?? (h.ssh ? "unknown" : "local");
-    const fix = h.fix ? fixHint(h.fix, h.name) : "";
+    const fix = h.fix && "argv" in h.fix ? fixHint(h.fix, h.name) : "";
     console.log(
       `${h.name}  ${connection}  ${hostSummary(h)}${fix}`.replace(
         /[\r\n]+/g,

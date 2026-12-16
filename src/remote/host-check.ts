@@ -20,7 +20,8 @@ import {
   launchState,
 } from "./launch-state.ts";
 import { admissionError, productionProbe } from "./probe-route.ts";
-import { type ProbeErrorCode, SshProbeError } from "./ssh-probe.ts";
+import { type ProbeErrorCode, SshProbeError } from "./ssh-errors.ts";
+import { bindSshHost, type SshHostConfig } from "./ssh-probe.ts";
 
 const environmentErrors = new Set([
   "remote_command_failed",
@@ -183,7 +184,7 @@ type Options = {
 
 async function runProbe(
   route: Parameters<typeof productionProbe>[0],
-  config: HostConfig,
+  config: SshHostConfig,
   opts: Options,
 ): Promise<Finding> {
   try {
@@ -193,7 +194,14 @@ async function runProbe(
       await inspectionIdentity(),
       opts.tracking,
     );
-    const reply = await (opts.probe ?? productionProbe)(route, command);
+    const bound =
+      !route.generation && config.master === undefined
+        ? await bindSshHost(config)
+        : config;
+    const reply = await (opts.probe ?? productionProbe)(
+      { ...route, config: bound },
+      command,
+    );
     return validateReply(config, readFrame(reply, frame));
   } catch (error) {
     return finding(
@@ -236,7 +244,12 @@ export async function checkEnvironment(
     !muxQualification()
   )
     return { connection, result: finding("admission_unsupported") };
-  const generation = opts.generation ?? connection.masterGeneration;
+  // A legacy approval binds batch SSH to the shared socket. Only the
+  // managed transport interprets a generation as admission authority.
+  const requiresAdmission =
+    opts.requireMaster || usesManagedAdmission(config.ssh);
+  const generation =
+    opts.generation ?? (requiresAdmission ? connection.masterGeneration : null);
   try {
     const prior = await launchState(host, config);
     const commit = await beginCheck(host, {
@@ -343,7 +356,6 @@ export async function launchFor(
     await verifyLaunch(host, config, state.plan, {
       stored: state.generation,
       requested: admission?.generation,
-      relay: true,
     });
     return state.plan;
   }
@@ -359,7 +371,6 @@ export async function launchFor(
     await verifyLaunch(host, config, result.plan, {
       stored: (await launchState(host, config)).generation,
       requested: admission?.generation,
-      relay: true,
     });
     return result.plan;
   }
@@ -380,7 +391,7 @@ async function verifyLaunch(
   host: string,
   config: HostConfig,
   expected: LaunchPlan,
-  scope: { stored: string | null; requested?: string; relay?: boolean },
+  scope: { stored: string | null; requested?: string },
 ) {
   await verifyHostConfig(host, config);
   // The driver verifies an explicitly requested generation on the same
@@ -389,7 +400,11 @@ async function verifyLaunch(
     scope.requested ?? (await observedGeneration(host, config));
   if (scope.stored && scope.stored !== generation)
     throw admissionError(host, true);
-  if (generation && !scope.requested && !legacyBatchRelay(config, scope))
+  const legacy =
+    !scope.requested &&
+    scope.stored === null &&
+    !usesManagedAdmission(config.ssh);
+  if (generation && !scope.requested && !legacy)
     throw admissionError(host, false);
   const latest = await launchState(host, config);
   if (
@@ -397,16 +412,7 @@ async function verifyLaunch(
     JSON.stringify(latest.plan) !== JSON.stringify(expected)
   )
     throw new SshProbeError("Host plan changed", "check_superseded");
-  return generation;
-}
-
-function legacyBatchRelay(
-  config: HostConfig,
-  scope: { stored: string | null; relay?: boolean },
-) {
-  return (
-    !!scope.relay && scope.stored === null && !usesManagedAdmission(config.ssh)
-  );
+  return legacy ? null : generation;
 }
 
 async function verifyHostConfig(host: string, config: HostConfig) {

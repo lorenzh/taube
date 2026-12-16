@@ -10,7 +10,8 @@ import { inspectionIdentity, inspectionProof } from "./inspection.ts";
 import { admittedSetup } from "./mux-probe.ts";
 import type { ProbeRoute } from "./probe-route.ts";
 import { setupTransaction } from "./setup-transaction.ts";
-import { probeEnvironment, quote, SshProbeError } from "./ssh-probe.ts";
+import { SshProbeError } from "./ssh-errors.ts";
+import { probeEnvironment, quote } from "./ssh-probe.ts";
 
 type Check = Awaited<ReturnType<typeof checkEnvironment>>;
 type Setup = {
