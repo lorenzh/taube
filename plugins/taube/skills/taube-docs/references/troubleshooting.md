@@ -141,7 +141,8 @@ A forced stop prints `status: "forced_stop"` and `"next":"taube sessions continu
 | `maxSessions mismatch for NAME` | The host entry and the receiver set different global limits. | Make both limits agree. |
 | `Unknown host NAME. Add it with: taube config set hosts.NAME '{"ssh":"DESTINATION"}'` | The host is not configured. | Add it with the printed command. |
 | `Remote dispatch requires --permission-mode deny.` | The effective permission mode is `caller`. | Pass `--permission-mode deny`. |
-| `No eligible host has free global and target slots.` | `--host auto` found no reachable, compatible host with a signed-in adapter and a free slot. A group has no positional target, so `auto` finds no host for it. | Run `taube hosts --json`. Run `taube auth check TARGET` on the host. Set `--host-wait-ms`, or name the host. |
+| `No eligible host has free global and target slots.` | `--host auto` found no reachable, compatible host with a signed-in adapter and a free slot. | Run `taube hosts --json`. Run `taube auth check TARGET` on the host. Set `--host-wait-ms`, or name the host. |
+| `Group dispatch does not support --host auto.` | The dispatch uses multiple `--target` specifications. | Use `--host NAME` for the whole group, or dispatch each job separately with a positional target and `--host auto`. |
 | `--host-label and --host-wait-ms require --host auto` | The flags were used with a named host or without `--host`. | Add `--host auto` or drop the flags. |
 
 ## A group does not start
