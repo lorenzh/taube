@@ -11,13 +11,13 @@ const overview = readFileSync(
 // `shared/errors.ts`.
 const named = new Set(
   Array.from(
-    overview.matchAll(/`((?:[\w-]+\/)*[\w-]+\.(?:ts|json))`/g),
+    overview.matchAll(/`((?:[\w-]+\/)*[\w-]+(?:\.d)?\.(?:ts|json|py))`/g),
     (match) => match[1],
   ),
 );
 const files = readdirSync(resolve(root, "src"), { recursive: true })
   .map((name) => String(name).split("\\").join("/"))
-  .filter((name) => /\.(?:ts|json)$/.test(name));
+  .filter((name) => /\.(?:ts|json|py)$/.test(name));
 
 test("the architecture overview names every file of src", () => {
   expect(files.filter((file) => !named.has(file))).toEqual([]);

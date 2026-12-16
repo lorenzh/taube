@@ -3,15 +3,17 @@ import type { HostConfig } from "../dispatch-defaults.ts";
 import {
   type AdmissionRequest,
   admissionFailure,
-  generationBoundSessions,
+  muxQualification,
 } from "./admission.ts";
 import { configIdentity } from "./control.ts";
+import { admittedProbe } from "./mux-probe.ts";
 import { type Probe, probeEnvironment, SshProbeError } from "./ssh-probe.ts";
 
 // A successful reply must come from the requested master's admitted channel.
 export type AdmitProbe = (
   request: AdmissionRequest,
   command: string,
+  config: HostConfig,
 ) => Promise<Probe | ReturnType<typeof admissionFailure>>;
 
 export type ProbeRoute = {
@@ -19,6 +21,7 @@ export type ProbeRoute = {
   config: HostConfig;
   deadline: number;
   generation: string | null;
+  signal?: AbortSignal;
 };
 export function admissionError(host: string, supported: boolean) {
   const { errorCode } = admissionFailure(host, supported);
@@ -28,16 +31,17 @@ export function admissionError(host: string, supported: boolean) {
   );
 }
 
-export function probeRouter(admit?: AdmitProbe, enabled = !!admit) {
+export function probeRouter(
+  admit?: AdmitProbe,
+  enabled: boolean | (() => boolean) = !!admit,
+) {
+  const available = typeof enabled === "function" ? enabled : () => enabled;
   return async (route: ProbeRoute, command: string): Promise<Probe> => {
-    const { host, config, deadline, generation } = route;
-    if (generation !== null && (!enabled || !admit))
-      throw admissionError(host, false);
+    const { host, config, deadline, generation, signal } = route;
     if (Date.now() >= deadline)
       throw new SshProbeError("probe timeout", "timeout");
     if (generation === null) return probeEnvironment(config, command, deadline);
-    // The production router supplies no admission transport while #261 is disabled.
-    if (!admit) throw admissionError(host, false);
+    if (!admit || !available()) throw admissionError(host, false);
     const reply = await admit(
       {
         host,
@@ -45,8 +49,10 @@ export function probeRouter(admit?: AdmitProbe, enabled = !!admit) {
         configIdentity: configIdentity(config),
         generation,
         deadline,
+        ...(signal ? { signal } : {}),
       },
       command,
+      config,
     );
     if ("errorCode" in reply)
       throw admissionError(host, reply.errorCode === "connection_lost");
@@ -55,4 +61,4 @@ export function probeRouter(admit?: AdmitProbe, enabled = !!admit) {
   };
 }
 
-export const productionProbe = probeRouter(undefined, generationBoundSessions);
+export const productionProbe = probeRouter(admittedProbe, muxQualification);

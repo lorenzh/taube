@@ -3,10 +3,11 @@ import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { type HostConfig, readConfig } from "../dispatch-defaults.ts";
 import { failureFix, hostInfo, hostList } from "../host-status.ts";
+import { generationPattern } from "../remote/admission.ts";
 import { type ConnectResult, connectExit } from "../remote/connect-result.ts";
 import { checkEnvironment } from "../remote/host-check.ts";
 import type { KeyAgentResult } from "../remote/key-agent.ts";
-import { sshConnect, sshDisconnect } from "../ssh.ts";
+import { sshConnect, sshDisconnect } from "../remote/ssh-connect.ts";
 
 const say = (json: boolean | undefined, value: object, line: string) =>
   console.log(json ? JSON.stringify(value) : line);
@@ -42,11 +43,9 @@ async function disconnectHost(args: string[]) {
 async function hostCheck(
   host: string,
   config: HostConfig,
-  requireMaster = false,
+  options: { requireMaster?: boolean; generation?: string } = {},
 ) {
-  const { connection, result } = await checkEnvironment(host, config, {
-    requireMaster,
-  });
+  const { connection, result } = await checkEnvironment(host, config, options);
   return {
     host,
     ...connection,
@@ -72,10 +71,23 @@ async function checkHost(args: string[]) {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { json: { type: "boolean" } },
+    options: {
+      json: { type: "boolean" },
+      "connected-only": { type: "boolean" },
+      "master-generation": { type: "string" },
+    },
   });
   const { name, config } = await hostConfig("check", positionals);
-  const check = await hostCheck(name, config);
+  const generation = values["master-generation"];
+  if (
+    (values["connected-only"] || generation !== undefined) &&
+    (!values["connected-only"] || !generationPattern.test(generation ?? ""))
+  )
+    throw new Error("Use --connected-only with one valid --master-generation");
+  const check = await hostCheck(name, config, {
+    requireMaster: !!generation,
+    generation,
+  });
   say(values.json, check, checkLine(check));
   return check.errorCode ? 1 : 0;
 }
@@ -176,7 +188,9 @@ async function connectHost(args: string[]) {
           : undefined,
     },
   );
-  const check = values["no-check"] ? null : await hostCheck(name, config, true);
+  const check = values["no-check"]
+    ? null
+    : await hostCheck(name, config, { requireMaster: true });
   const result: ConnectResult<typeof check> = {
     host: name,
     status,

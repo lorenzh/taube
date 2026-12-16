@@ -78,7 +78,7 @@ The driver runs one positive command through master A. It then verifies a new mu
 
 Record the client and server versions and repeat against each supported runtime or keep admission disabled there. Exercise a real refusal with `MaxSessions 1` and an occupied channel. Verify the refusal diagnostic, no retry and no new authentication. Terminate the admitted master after a session request and verify the uncertain result with an operation journal. Exercise loss, replacement and approval revocation for every production probe and relay entry, including streamed watch, turns and permissions, before setting `generationBoundSessions` to true. A passing prototype run only establishes transport feasibility for the tested runtime.
 
-The prototype uses Linux `SO_PEERCRED`, process start evidence and the OpenSSH mux v4 session protocol. Production still needs an implementation with equivalent peer binding, approval revocation at admission, deadline propagation, streaming and cancellation. The passive CLI checks a separate mux connection and uses its result only for inventory.
+The prototype and integrated driver use Linux `SO_PEERCRED`, process start evidence and the OpenSSH mux v4 session protocol. The integrated driver verifies the command connection under the approval lock. Cancellation uses a versioned receiver entry point on the resulting SSH session. Passive inventory uses its own mux check.
 
 Repeat the transport check with the startup form Taube uses before drawing conclusions about production. Stop the foreground masters, then start disposable masters with the following commands while sshd is still running. The CLI's `-f` may change which process owns the listening socket relative to the PID reported by mux. Treat a PID mismatch or a missing peer process as a failed feasibility check for this startup form.
 
@@ -120,4 +120,186 @@ node dist/cli.js hosts --passive --json
 
 Record `none → open → none` for lab, with a generation only on the open rows. The connected view shows an unobserved remote with null status, and active inventory reports its receiver failure independently. Check the sshd log for no added authentication during either passive call. Repeat with `disconnect lab --force` for an explicit forced exit and compare the generation with the preceding connection.
 
+## Qualify the integrated production path
+
+Use the isolated Linux/OpenSSH 9.2p1 VM from the setup above. Keep the loopback sshd running. Run these steps before the final sshd teardown. Build a qualification binary locally. Keep this artifact out of packages and production Monitor installations. The regular build always advertises false. The qualification binary uses the same CLI, detached lifecycle, probe and relay code paths proposed for release.
+
+```bash
+bun run build
+bun build src/cli.ts --define TAUBE_MUX_QUALIFICATION=true \
+  --target=node --packages=external --outdir=dist/qualification
+export TAUBE_LAB_CONFIG="$lab/ssh_config"
+export LOSOFT_TAUBE_HOME="$lab/q"
+export PATH="$lab/bin:$PATH"
+mkdir -p "$lab/bin" "$lab/q" "$lab/receiver-home"
+printf '#!/bin/sh\nexec /usr/bin/ssh -F "$TAUBE_LAB_CONFIG" "$@"\n' > "$lab/bin/ssh"
+chmod 700 "$lab/bin/ssh"
+export TAUBE_RECEIVER_CLI="$PWD/dist/cli.js"
+cat > "$lab/receiver" <<'EOF_RECEIVER'
+#!/bin/sh
+root=$(dirname "$0")
+export LOSOFT_TAUBE_HOME="$root/receiver-home"
+printf '%s\t%s\t%s\n' "$$" "$SSH_CONNECTION" "$*" >> "$root/commands"
+exec node "$(cat "$root/receiver-cli")" "$@"
+EOF_RECEIVER
+printf '%s\n' "$TAUBE_RECEIVER_CLI" > "$lab/receiver-cli"
+chmod 700 "$lab/receiver"
+printf '{"hosts":{"lab":{"ssh":"lab","command":["%s/receiver"]}}}\n' "$lab" > "$lab/q/config.json"
+cli="$PWD/dist/qualification/cli.js"
+auth() { sudo awk '/Accepted publickey/{n++} END{print n+0}' "$lab/sshd.log"; }
+generation() {
+  node "$cli" hosts --connected --json |
+    jq -er 'select(.capabilities.generationBoundSessions == true) | .hosts[0].masterGeneration'
+}
+bound() {
+  node "$cli" sessions "$@" --host lab --connected-only --master-generation "$gen"
+}
+
+node dist/cli.js hosts --passive --json | jq -e '.capabilities.generationBoundSessions == false'
+node "$cli" hosts connect lab --persist forever --no-check --json
+gen=$(generation)
+marker=$(find "$lab/q/ssh" -name '*.connected' -print -quit)
+socket=${marker%.connected}
+cp "$marker" "$lab/first-marker"
+jq -e --arg gen "$gen" '.generation == $gen and .launch == "detached-mux-v1"' "$marker"
+pid=$(jq -r '.peer | split(":")[1]' "$marker")
+owner=$(jq -r '.owner | split(":")[1]' "$marker")
+ps -o pid,ppid,args -p "$pid,$owner"
+sudo ss -ntp | grep "pid=$pid,"
+before=$(auth)
+: > "$lab/commands"
+strace -f -e trace=connect,execve -o "$lab/production.trace" \
+  node "$cli" sessions list --all --output json --host lab \
+    --connected-only --master-generation "$gen"
+test "$(wc -l < "$lab/commands")" -eq 1
+test "$(auth)" -eq "$before"
+if grep -E 'connect\(.*AF_INET6?|execve\("[^"]*/ssh"' "$lab/production.trace"; then exit 1; fi
+cat "$lab/commands"
+```
+
+Match the source port in `commands` to the TCP connection of the recorded SSH PID. Record the PID, its parent, the process start fields, the generation and the SSH command line after the connecting CLI exits. Verify the detached child uses `-MN`, `ControlPersist=no` and `ForkAfterAuthentication=no`. Run the remaining lab commands in the same shell so `bound` retains the generation.
+
+Start a separate foreground replacement in another terminal with `/usr/bin/ssh -F "$lab/ssh_config" -S "$lab/b" -MN lab`. Run the missing and replacement cases below. Set the authentication baseline after starting B.
+
+```bash
+before=$(auth)
+mv "$socket" "$lab/parked"
+! bound list --all --output json
+ln "$lab/b" "$socket"
+! bound list --all --output json
+rm "$socket"
+mv "$lab/parked" "$socket"
+test "$(wc -l < "$lab/commands")" -eq 1
+test "$(auth)" -eq "$before"
+
+node "$cli" hosts disconnect lab --force --json
+for attempt in $(seq 1 50); do
+  test ! -S "$socket" && break
+  sleep 0.1
+done
+test ! -S "$socket"
+node "$cli" hosts connect lab --persist forever --no-check --json
+old=$gen
+gen=$(generation)
+test "$old" != "$gen"
+! node "$cli" sessions list --all --output json --host lab \
+  --connected-only --master-generation "$old"
+bound list --all --output json
+```
+
+Renames and hard links change socket ctime. If the restored alias fails the ownership check, disconnect still revokes approval and the supervisor drains its own master. If the alias remains after five seconds with no active sessions, record the failure and use `kill -TERM "$owner"` inside the disposable VM for cleanup. Never approve the replacement socket by editing an approval record.
+
+To force the later race, rerun the traced production request with `-xx -e trace=sendto,connect,execve -e inject=sendto:delay_enter=5s:when=3`. The driver sends greeting, liveness probe, then session request. After the trace shows the second send, move A's published alias aside and link B's live socket in its place using the commands above. Keep the trace and receiver journal. The only acceptable outcomes are a local refusal or delivery over the already-verified A descriptor. Correlate the receiver port with A and B independently. Repeat while rotating to a new explicit generation and while holding the guard past a blocked request's deadline. A stale record replay must fail even if its PID field is updated to a distinct live process. The socketpair test covers that identity check deterministically.
+
+For the lifecycle checks, use `hosts connect lab --persist 3s` and verify idle expiry removes its record and published alias. Repeat with `--persist forever` and verify it stays open past that interval. Run `bound watch --all --output json` as a foreground streaming client, then test graceful disconnect from another terminal. Verify the passive view closes immediately and a new command cannot enter. Verify the running watch can finish. Repeat with `--force` and verify the active channel ends. Reconnect between cases and read each new generation. With `MaxSessions 1`, hold a watch open and issue `bound list --all --output json` to exercise the refusal. Record the receiver journal and authentication count.
+
+### Qualify receiver cancellation
+
+Use a receiver built from the same worktree. Admitted requests use the private `_mux-operation-v1` entry. It reads a framed prompt and keeps the channel's input open as a lifetime signal. EOF signals SIGTERM in that specific receiver CLI, including an idle watch. A receiver without the entry rejects the request before starting the underlying operation. On local SIGTERM or deadline, the driver gives SSH up to two seconds to deliver EOF and collect exit status on the existing channel. The original deadline still governs dispatch and the start of cancellation. Graceful disconnect lets admitted operations finish. Forced disconnect closes their transport.
+
+The first integrated 9.2p1 lab passed provenance, list, missing-socket and stale-generation refusal, watch streaming and `MaxSessions 1` refusal. Closing the mux connection alone left an idle remote watch alive after five seconds. Re-run using the new receiver and check the receiver PID directly, with stdout still open. The receiver wrapper journals its PID and uses `exec node` so that PID identifies the running CLI.
+
+```bash
+before=$(auth)
+: > "$lab/commands"
+node "$cli" sessions watch --all --host lab --connected-only \
+  --master-generation "$gen" --output json > "$lab/watch.jsonl" &
+client=$!
+for attempt in $(seq 1 50); do
+  grep -q '"type":"snapshot"' "$lab/watch.jsonl" && break
+  sleep 0.1
+done
+grep -q '"type":"snapshot"' "$lab/watch.jsonl"
+peer=$(cut -f1 "$lab/commands")
+kill -TERM "$client"
+wait "$client" || true
+for attempt in $(seq 1 50); do
+  kill -0 "$peer" 2>/dev/null || break
+  sleep 0.1
+done
+! kill -0 "$peer" 2>/dev/null
+test "$(wc -l < "$lab/commands")" -eq 1
+test "$(generation)" = "$gen"
+bound list --all --output json
+test "$(auth)" -eq "$before"
+```
+
+To repeat with continuous output, save the original receiver and install this wrapper. It delegates other commands to the original receiver. Run the same cancellation block and also confirm `watch.jsonl` contains a progress line before sending SIGTERM.
+
+```bash
+mv "$lab/receiver" "$lab/receiver-real"
+printf '%s\n' "$PWD/src/remote/mux-receiver.ts" > "$lab/mux-receiver-source"
+cat > "$lab/receiver" <<'EOF_RECEIVER'
+#!/bin/sh
+root=$(dirname "$0")
+case "$2 $3" in
+  'sessions watch'|'sessions wait')
+    printf '%s\t%s\t%s\n' "$$" "$SSH_CONNECTION" "$*" >> "$root/commands"
+    exec node --experimental-strip-types "$root/continuous.mjs" "$@" ;;
+  *) exec "$root/receiver-real" "$@" ;;
+esac
+EOF_RECEIVER
+cat > "$lab/continuous.mjs" <<'EOF_STREAM'
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const source = readFileSync(new URL("./mux-receiver-source", import.meta.url), "utf8").trim();
+const { runMuxReceiver, muxReceiverEntry } = await import(pathToFileURL(source));
+if (process.argv[2] !== muxReceiverEntry) process.exit(1);
+await runMuxReceiver(process.argv.slice(3), async () => {
+  process.stdout.write('{"type":"snapshot","sessions":[]}\n');
+  setInterval(() => process.stdout.write('{"type":"progress"}\n'), 25);
+  await new Promise(() => {});
+});
+EOF_STREAM
+chmod 700 "$lab/receiver"
+```
+
+ Also run `bound wait --all --timeout-ms 300` on a receiver request that cannot finish in 300 ms, and repeat with a continuously writing fixture. Trace the local client with the same `connect,execve` filter as the list check. Verify the deadline initiates teardown, the receiver exits, and neither cancellation opens another channel or network transport. Compare PID, generation, receiver command count and authentication counters before issuing any follow-up. Other admitted session operations receive a five-minute transport budget.
+
+### Check the chosen host through its approved master
+
+Use a separate lab Taube home for this check so it leaves the wrapper-based cancellation fixture intact. Configure `lab` with `command` set to `["node", "/absolute/receiver/path/to/qualification/cli.js"]`. Copy the qualification bundle and its JavaScript chunks unchanged to the receiver. The matching bundle establishes the read-only inspection entry before the probe invokes it. The receiver needs `setsid` for operation-scoped shell cancellation.
+
+With that configuration and the qualification CLI, run:
+
+```bash
+node "$cli" hosts connect lab --persist forever --no-check --json
+gen=$(generation)
+before=$(auth)
+node "$cli" hosts check lab --connected-only --master-generation "$gen" --json |
+  jq -e --arg gen "$gen" '.masterGeneration == $gen and .connection == "open" and .taube.status == "ready"'
+bound list --all --output json
+test "$(auth)" -eq "$before"
+```
+
+Record the validated launcher and verify the receiver home remains unchanged. Repeat the check with the old generation after reconnecting and expect `connection_lost`. On the regular build expect `admission_unsupported`. The bound probe has a five-second budget and uses the existing master for discovery and verification.
+
+Run Monitor #111 using the regular CLI first. Capture passive inventory and verify zero remote session invocations. Repeat with the qualification binary and the real receiver. Record the first and subsequent operation argv, then exercise withdrawal of capability, lost approval, generation rotation and all streamed session operations. Correlate the remote command records with the approved TCP connection. Repeat with absent, false, malformed and refused capability evidence. Complete the interactive askpass checks using a disposable encrypted key and a cold known-hosts file. Production enablement requires all applicable results, including the Monitor and #263 integrations, on each proposed runtime.
+
 Stop sshd in terminal 1 with Ctrl-C and remove the lab directory when the checks are complete.
+
+### Agent retention on the qualified master
+
+Use a separate Taube home for each profile and a disposable agent initially holding no keys. Point the lab SSH alias at that agent and the synthetic client key with `IdentitiesOnly yes`. Leave `AddKeysToAgent` unset for the consent cases. Use a direct connection and an OpenSSH 9.2p1 executable. The lab's SSH config wrapper must use `exec` so the observed SSH PID is also the launched child PID.
+
+In each profile, check that a nonterminal connect without `--add-key` reports `skipped`. Disconnect, then run `hosts connect lab --add-key --no-check --json`. Expect `connected` and `ready`. Repeat the command with `set -e` and expect `already_connected` and `unknown`, with exactly one new authentication across both commands. In the qualification profile, verify the live generation and SSH PID remain the same on the repeat. Use the existing provenance checks to distinguish the SSH PID from its supervisor. Remove the synthetic identity from the disposable agent and verify the master still serves the approved generation. An agent listing or a retained key alone does not establish a generation. Check terminal decline and acceptance separately with a fresh master and an empty disposable agent.

@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { addAbortSignal } from "node:stream";
 import { text } from "node:stream/consumers";
 import { DispatchError } from "./dispatch-error.ts";
+import { muxPrompt } from "./remote/mux-receiver.ts";
 
 type PromptSource = { prompt?: string; promptFile?: string };
 
@@ -28,9 +29,11 @@ export async function readPrompt(
   else {
     if (defaultPrompt !== undefined && process.stdin.isTTY)
       return defaultPrompt;
-    instruction = await text(
-      signal ? addAbortSignal(signal, process.stdin) : process.stdin,
-    );
+    instruction =
+      muxPrompt() ??
+      (await text(
+        signal ? addAbortSignal(signal, process.stdin) : process.stdin,
+      ));
     if (defaultPrompt !== undefined && !instruction.trim())
       return defaultPrompt;
   }

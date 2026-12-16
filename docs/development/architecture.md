@@ -149,14 +149,21 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | File | Owns |
 | --- | --- |
 | `remote/admission.ts` | Generation token, admission request and classified failure contract. |
+| `remote/mux.ts` | Starts the detached master driver and runs guarded probes and streaming relays. |
+| `remote/mux-receiver.ts` | Owns operation-scoped receiver input and cancellation over SSH channel EOF. |
+| `remote/mux-driver.d.ts` | Declares the embedded Python driver import. |
+| `remote/mux-driver.py` | Verifies Linux peer identity on the command socket and supervises explicit masters. |
+| `remote/tty.ts` | Resolves the terminal for interactive connect prompts. |
 | `remote/control.ts` | Read-only SSH control inspection and explicit approval records. |
-| `ssh.ts` | Builds the `ssh` command line, relays a remote command and manages the control connections of `hosts connect`. |
+| `ssh.ts` | Builds SSH command lines and relays remote commands. |
 | `remote/environment-probe.ts` | Frames POSIX login environment discovery and candidate verification. |
 | `remote/host-check.ts` | Validates, publishes and revalidates remote launch environments. |
 | `remote/host-info-reader.ts` | Reads compatible receiver protocol replies. |
 | `remote/inspection.ts` | Establishes the shipped receiver's read-only inspection identity. |
 | `remote/launch-state.ts` | Stores private launch plans and orders check publication. |
+| `remote/mux-probe.ts` | Runs bounded shell probes and EOF cancellation on the admitted mux channel. |
 | `remote/probe-route.ts` | Routes probes through batch SSH or proven master admission. |
+| `remote/ssh-connect.ts` | Opens and revokes explicitly approved masters in both SSH profiles. |
 | `remote/connect-result.ts` | Defines the successful connect envelope and combined adjunct exit status. |
 | `remote/key-agent.ts` | Resolves destination SSH agent policy and evaluates retention evidence. |
 | `remote/ssh-probe.ts` | Runs bounded SSH subprocesses for remote probes. |
@@ -247,7 +254,7 @@ The session record, the journal and the worktree of a remote run live in the Tau
 | `adapters/` | Private adapter installations with `active.json` and `update.json`. | `install.ts`, `adapter-update.ts` |
 | `auth/` | Cached authentication checks per target. | `auth-state.ts` |
 | `registry-v1.json`, `registry.json`, `cache/npm-bins.json` | The cached registry index, the user overlay and the cached npm bin maps. | `registry.ts`, `registry-overlay.ts`, `npm-bins.ts` |
-| `ssh/` | Control sockets of remote hosts. | `ssh.ts` |
+| `ssh/` | Control sockets of remote hosts. | `remote/control.ts` |
 | `placement.json`, `host-status.json` | Reservations of `--host auto` and cached host status. | `placement.ts`, `host-status.ts` |
 
 A worktree of a local dispatch is not in the home. `worktree.ts` creates it under `.worktrees/` in the repository root.

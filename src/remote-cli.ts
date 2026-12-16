@@ -10,7 +10,13 @@ import {
 import { describe } from "./host-status.ts";
 import { parseAllowances, parsePermissionMode } from "./permission.ts";
 import { place } from "./placement.ts";
-import { admissionFailure, generationPattern } from "./remote/admission.ts";
+import {
+  type AdmissionRequest,
+  admissionFailure,
+  generationPattern,
+  muxQualification,
+} from "./remote/admission.ts";
+import { configIdentity } from "./remote/control.ts";
 import { launchState } from "./remote/launch-state.ts";
 import { remoteResults } from "./remote-results.ts";
 import { relay } from "./ssh.ts";
@@ -78,14 +84,17 @@ function options(argv: string[]) {
   for (const t of tokens) {
     if (t.kind !== "option") continue;
     values.set(t.name, [...(values.get(t.name) ?? []), t.value ?? ""]);
-    const transportOption = remoteFlags.includes(t.name);
+    const transportOption =
+      remoteFlags.includes(t.name) ||
+      t.name === "connected-only" ||
+      t.name === "master-generation";
     const callerFile = ["result-file", "result-dir", "prompt-file"].includes(
       t.name,
     );
     if (!transportOption && !callerFile) continue;
     const indexes = transportOption ? remove : localOnly;
     indexes.add(t.index);
-    if (!t.inlineValue) indexes.add(t.index + 1);
+    if (!t.inlineValue && t.name !== "connected-only") indexes.add(t.index + 1);
   }
   const stripped = argv.filter((_, i) => !remove.has(i));
   const forwarded = argv.filter((_, i) => !remove.has(i) && !localOnly.has(i));
@@ -293,6 +302,7 @@ async function forwardRemote(
   host: string,
   req: RemoteRequest,
   d: DispatchDefaults,
+  admission?: AdmissionRequest,
 ) {
   if (!Object.hasOwn(hosts, host)) throw new Error(`Unknown host ${host}.`);
   const { args, file, results } = await prepareForward(command, p, d);
@@ -313,14 +323,11 @@ async function forwardRemote(
     results?.format ?? format(command, p, d),
     file,
     results?.receive,
+    admission,
   );
   return results ? results.exitCode(code) : code;
 }
-async function rejectDisabledAdmission(
-  command: string,
-  p: Parsed,
-  name: string,
-) {
+async function requestedGeneration(command: string, p: Parsed, name: string) {
   if (!p.values.has("connected-only") && !p.values.has("master-generation"))
     return;
   if (command !== "sessions")
@@ -347,9 +354,48 @@ async function rejectDisabledAdmission(
   const { isSessionOperation } = await import("./session-cli.ts");
   if (!isSessionOperation(p.positionals[0]))
     throw new Error("Unsupported generation-bound sessions subcommand");
-  const failure = admissionFailure(name, false);
+  return generation;
+}
+
+function reportAdmission(host: string, p: Parsed, supported: boolean): never {
+  const failure = admissionFailure(host, supported);
   if (p.get("output") === "json") console.log(JSON.stringify(failure));
   throw new Error(failure.errorCode);
+}
+
+function admissionDeadline(p: Parsed, startedAt: number) {
+  const wait = p.positionals[0] === "wait" ? p.get("timeout-ms") : undefined;
+  const budget = wait === undefined ? 300_000 : Number(wait);
+  if (!Number.isSafeInteger(budget) || budget <= 0 || budget > 2_147_483_647)
+    throw new Error("Invalid admission timeout");
+  return startedAt + budget;
+}
+
+async function forwardAdmitted(
+  p: Parsed,
+  request: Pick<AdmissionRequest, "host" | "generation" | "deadline">,
+  context: {
+    hosts: Record<string, HostConfig>;
+    req: RemoteRequest;
+    d: DispatchDefaults;
+  },
+) {
+  const { host } = request;
+  const { hosts, req, d } = context;
+  if (!Object.hasOwn(hosts, host)) reportAdmission(host, p, true);
+  const config = hosts[host];
+  const admission = {
+    ...request,
+    destination: config.ssh,
+    configIdentity: configIdentity(config),
+  };
+  try {
+    return await forwardRemote("sessions", p, hosts, host, req, d, admission);
+  } catch (error) {
+    if (error instanceof Error && error.message === "connection_lost")
+      reportAdmission(host, p, true);
+    throw error;
+  }
 }
 
 export async function remoteCommand(
@@ -357,9 +403,12 @@ export async function remoteCommand(
   argv: string[],
   local: (args: string[], req?: RemoteRequest) => Promise<number>,
 ) {
+  const startedAt = Date.now();
   const p = options(argv),
     name = p.get("host") ?? "local";
-  await rejectDisabledAdmission(command, p, name);
+  const generation = await requestedGeneration(command, p, name);
+  if (generation && !muxQualification()) reportAdmission(name, p, false);
+  const deadline = generation ? admissionDeadline(p, startedAt) : 0;
   if (name === "local" && !p.get("repo") && !p.get("ref")) {
     placementArgs(p, name);
     return local([command, ...p.args]);
@@ -379,7 +428,13 @@ export async function remoteCommand(
     };
     if (host === "local") code = await local([command, ...p.args], req);
     else {
-      code = await forwardRemote(command, p, hosts, host, req, d);
+      code = generation
+        ? await forwardAdmitted(
+            p,
+            { host, generation, deadline },
+            { hosts, req, d },
+          )
+        : await forwardRemote(command, p, hosts, host, req, d);
     }
     return code;
   } finally {

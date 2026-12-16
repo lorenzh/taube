@@ -160,7 +160,7 @@ function parse(args) {
   let log;
   for (;;) {
     if (args[0] === "-E") log = args.splice(0, 2)[1];
-    else if (["-G", "-vvv", "-N", "-f"].includes(args[0]))
+    else if (["-G", "-vvv", "-N", "-f", "-MN"].includes(args[0]))
       flags.push(args.shift());
     else if (args[0] === "-F") args.splice(0, 2);
     else if (args[0] === "-o") options.push(args.splice(0, 2)[1]);
@@ -239,6 +239,10 @@ function main() {
     join(process.env.FAKE_ROOT, "calls"),
     `${JSON.stringify(args)}\n`,
   );
+  if (args[0] === "-V" && process.env.FAKE_SSH_VERSION) {
+    console.error(`OpenSSH_${process.env.FAKE_SSH_VERSION} fixture`);
+    return;
+  }
   const { options, flags, log } = parse(args);
   if (args.shift() !== "--") process.exit(2);
   if (flags.includes("-G")) return dumpConfig();
