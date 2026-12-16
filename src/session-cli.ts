@@ -147,7 +147,11 @@ export function currentDispatcher(
   return null;
 }
 
-export function printPreflightFailure(error: unknown, errorCode?: string) {
+export function printPreflightFailure(
+  error: unknown,
+  errorCode?: string,
+  fix?: { message: string; command: string | null } | null,
+) {
   let failure: { code: string } | undefined;
   if (error instanceof CallerError) failure = { code: error.code };
   if (error instanceof DispatchError) failure = error.failure;
@@ -161,6 +165,7 @@ export function printPreflightFailure(error: unknown, errorCode?: string) {
       status: "failed",
       exitCode: exitCodes.failure,
       error: error instanceof Error ? error.message : String(error),
+      fix,
       failure,
       errorCode: failure?.code ?? errorCode ?? "preflight_failed",
       text: "",

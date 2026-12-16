@@ -14,7 +14,6 @@ import { classifyReplay } from "./dispatch/request-receipt.ts";
 import {
   type Defaults,
   effectiveDefaults,
-  type HostConfig,
   readConfig,
 } from "./dispatch-defaults.ts";
 import { DispatchError, requestConflict } from "./dispatch-error.ts";
@@ -37,7 +36,7 @@ import {
 } from "./remote/replay-route.ts";
 import { remoteResults } from "./remote-results.ts";
 import { errorMessage } from "./shared/errors.ts";
-import { relay } from "./ssh.ts";
+import { bindSshHost, relay, type SshHostConfig } from "./ssh.ts";
 import { defaultsTarget } from "./targets.ts";
 
 export type RemoteRequest = {
@@ -102,6 +101,7 @@ async function reportRemotePreflight(
   printPreflightFailure(
     error,
     error instanceof RemotePreflightError ? error.errorCode : undefined,
+    error instanceof RemotePreflightError ? error.fix : undefined,
   );
 }
 
@@ -125,7 +125,7 @@ async function remoteConfig() {
 async function destination(command: string, p: Parsed, name: string) {
   let output = p.get("output");
   try {
-    const { hosts = {}, defaults = {} } = await remoteConfig();
+    const { hosts: configured = {}, defaults = {} } = await remoteConfig();
     const id = command === "dispatch" ? p.positionals[0] : undefined;
     const target = id ? await defaultsTarget(id) : undefined;
     const d = effectiveDefaults(defaults, target, {
@@ -143,6 +143,14 @@ async function destination(command: string, p: Parsed, name: string) {
     output = d.values.output;
     const { placement, repo } = dispatchArguments(() =>
       remoteOptions(command, p, name, d),
+    );
+    const hosts = Object.fromEntries(
+      await Promise.all(
+        Object.entries(configured).map(
+          async ([label, config]) =>
+            [label, await bindSshHost(config)] as const,
+        ),
+      ),
     );
     return { repo, hosts, defaults, d, placement, target: id, adapter: target };
   } catch (error) {
@@ -381,7 +389,7 @@ async function prepareForward(command: string, p: Parsed, d: DispatchDefaults) {
 async function forwardRemote(
   command: string,
   p: Parsed,
-  hosts: Record<string, HostConfig>,
+  hosts: Record<string, SshHostConfig>,
   host: string,
   req: RemoteRequest,
   d: DispatchDefaults,
@@ -424,32 +432,58 @@ async function checkLocalPlacement(command: string, p: Parsed, name: string) {
     throw error;
   }
 }
+type LocalCommand = (
+  args: string[],
+  req?: RemoteRequest,
+  automaticGroup?: boolean,
+) => Promise<number>;
 
 export async function remoteCommand(
   command: string,
   argv: string[],
-  local: (args: string[], req?: RemoteRequest) => Promise<number>,
+  local: LocalCommand,
 ) {
   const p = remoteArgs(argv),
     name = p.get("host") ?? "local";
+  if (command === "dispatch" && name === "auto" && p.values.has("target")) {
+    if (p.values.has("repo") || p.values.has("ref")) {
+      try {
+        dispatchArguments(() => repository(p));
+      } catch (error) {
+        await reportRemotePreflight(command, p.get("output"), error);
+        throw error;
+      }
+    }
+    return local([command, ...p.args], undefined, true);
+  }
   if (name === "local" && !p.values.has("repo") && !p.values.has("ref")) {
     await checkLocalPlacement(command, p, name);
     return local([command, ...p.args]);
   }
   const dest = await destination(command, p, name);
-  const { repo, hosts, defaults, d } = dest;
   let selected: Selection;
   try {
     selected = await selectHost(command, p, name, dest);
   } catch (error) {
     if (!(error instanceof DispatchError)) {
-      await reportRemotePreflight(command, d.values.output, error);
+      await reportRemotePreflight(command, dest.d.values.output, error);
       throw error;
     }
     (await import("./session-cli.ts")).printPreflightFailure(error);
     console.error(`taube: ${error.message}`);
     return 1;
   }
+  return dispatchToSelection(command, p, dest, selected, local);
+}
+
+async function dispatchToSelection(
+  command: string,
+  p: Parsed,
+  dest: Destination,
+  selected: Selection,
+  local: LocalCommand,
+) {
+  const { repo, hosts, defaults, d } = dest;
   const { host, binding, reservation, attemptId } = selected;
   if (binding === "classic")
     console.error(

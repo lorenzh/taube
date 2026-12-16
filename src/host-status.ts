@@ -19,7 +19,13 @@ import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
 import { isRecord } from "./shared/record.ts";
-import { type HostErrorCode, SshProbeError, sshProbe } from "./ssh.ts";
+import {
+  channelRefusalFix,
+  type HostErrorCode,
+  type SshHostConfig,
+  SshProbeError,
+  sshProbe,
+} from "./ssh.ts";
 import {
   compactAdapter,
   type HostAdapter,
@@ -171,7 +177,7 @@ export async function hostInfo(
 ) {
   const [config, { targets }, sessions, aliases, repos] = await Promise.all([
     readConfig(),
-    surfaces(),
+    surfaces({ full: true }),
     listSessions(),
     sessionTargetAliases(),
     repositories(),
@@ -304,7 +310,12 @@ function parseHostInfo(raw: string): Info {
   return info as Info;
 }
 
-function failureFix(name: string, code: HostErrorCode): Fix | null {
+type ChannelFix = typeof channelRefusalFix;
+function failureFix(
+  name: string,
+  code: HostErrorCode,
+): Fix | ChannelFix | null {
+  if (code === "ssh_channel_refused") return channelRefusalFix;
   if (code === "auth_required" || code === "host_key_unknown")
     return { argv: ["taube", "hosts", "connect", name], runOn: "local" };
   return null;
@@ -328,7 +339,7 @@ export function hostFailure(
 
 export async function describe(
   name: string,
-  config?: HostConfig,
+  config?: SshHostConfig,
   tracking: string[] = [],
   probeEnv: Record<string, string> = {},
 ) {
@@ -425,7 +436,7 @@ type Result = {
 type Host = Awaited<ReturnType<typeof describe>>;
 export type HostTarget = { id: string; typedId?: string };
 
-function fixCommand(fix: NonNullable<Host["fix"]>) {
+function fixCommand(fix: Fix) {
   return fix.argv
     .map((arg) =>
       /^[\w./@-]+$/.test(arg) || arg === "~/.local"
@@ -436,6 +447,7 @@ function fixCommand(fix: NonNullable<Host["fix"]>) {
 }
 
 export function fixHint(fix: NonNullable<Host["fix"]>, name: string) {
+  if ("message" in fix) return ` ${fix.message}`;
   const where = fix.runOn === "host" ? ` on ${name}` : "";
   return ` (run${where}: ${fixCommand(fix)})`;
 }
@@ -463,20 +475,29 @@ export function hostDiagnostic(
 
 export class RemotePreflightError extends Error {
   readonly errorCode: string;
-  constructor(message: string, errorCode: string) {
+  readonly fix?: ChannelFix | null;
+  constructor(message: string, errorCode: string, fix?: ChannelFix | null) {
     super(message);
     this.errorCode = errorCode;
+    this.fix = fix;
   }
 }
 
+function hostStatusError(h: Host, code: HostErrorCode) {
+  const fix = h.fix;
+  const message =
+    fix && "runOn" in fix && fix.runOn === "local"
+      ? `${code}: run ${fixCommand(fix)} in a terminal`
+      : hostDiagnostic(h) + (fix ? fixHint(fix, h.name) : "");
+  return new RemotePreflightError(
+    message,
+    code,
+    fix && "message" in fix ? fix : undefined,
+  );
+}
+
 export function checkHostStatus(h: Host, target?: HostTarget) {
-  if (h.errorCode) {
-    const message =
-      h.fix?.runOn === "local"
-        ? `${h.errorCode}: run ${fixCommand(h.fix)} in a terminal`
-        : hostDiagnostic(h) + (h.fix ? fixHint(h.fix, h.name) : "");
-    throw new RemotePreflightError(message, h.errorCode);
-  }
+  if (h.errorCode) throw hostStatusError(h, h.errorCode);
   if (!target) return;
   const adapters = h.status?.adapters ?? [];
   const adapter =

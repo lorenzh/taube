@@ -15,7 +15,7 @@ import {
   RemotePreflightError,
 } from "../host-status.ts";
 import { printPreflightFailure } from "../session-cli.ts";
-import { relay } from "../ssh.ts";
+import { bindSshHost, relay } from "../ssh.ts";
 import { idPattern } from "../worktrees/repository-record.ts";
 import { recoverRepository } from "../worktrees/repository-recovery.ts";
 
@@ -25,7 +25,8 @@ async function remoteRecovery(host: string, args: string[]) {
   const { hosts } = await readConfig();
   const config = hosts && Object.hasOwn(hosts, host) ? hosts[host] : undefined;
   if (!config) throw new Error("Unknown recovery host.");
-  const info = await describe(host, config);
+  const bound = await bindSshHost(config);
+  const info = await describe(host, bound);
   checkHostStatus(info);
   if (
     info.receiverHomeError ||
@@ -39,7 +40,7 @@ async function remoteRecovery(host: string, args: string[]) {
     );
   if (!validReceiverHomeId(info.receiverHomeId)) throw receiverHomeError();
   const code = await relay(
-    config,
+    bound,
     host,
     ["repositories", "recover", ...args],
     {
@@ -62,6 +63,7 @@ export async function repositoriesCommand(
     printPreflightFailure(
       error,
       error instanceof RemotePreflightError ? error.errorCode : undefined,
+      error instanceof RemotePreflightError ? error.fix : undefined,
     );
     return 1;
   }
