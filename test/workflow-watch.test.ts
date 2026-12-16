@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   contractVersion,
   type WorkflowStreamLine,
@@ -15,6 +16,7 @@ import {
   runDirectory,
   type WorkflowJournal,
 } from "../src/workflow-journal.ts";
+import { RunProjection } from "../src/workflow-projection.ts";
 import { projection } from "../src/workflow-result.ts";
 import { runWorkflow } from "../src/workflow-run.ts";
 import { validateWorkflow } from "../src/workflow-validate.ts";
@@ -90,6 +92,14 @@ function records(w: WorkflowJournal) {
     value: { nested: "RAW_VALUE" },
   });
   w.append("run_output", null, { output: "RAW_OUTPUT" });
+  for (const kind of [
+    "execution",
+    "request_reserved",
+    "spread_snapshot",
+    "worktree_planned",
+    "worktree_claimed",
+  ])
+    w.append(kind, "outer", { secret: "RAW_UNMAPPED" });
   w.append("future_event", null, { unknown: "RAW_UNKNOWN" });
 }
 async function collect(stream: AsyncGenerator<WorkflowStreamLine>) {
@@ -97,6 +107,72 @@ async function collect(stream: AsyncGenerator<WorkflowStreamLine>) {
   for await (const line of stream) lines.push(line);
   return lines;
 }
+test.each([
+  [undefined, { maxDispatches: 50, runTimeout: 7200, concurrency: 4 }],
+  [
+    { maxDispatches: 7, runTimeout: 23, concurrency: 2 },
+    { maxDispatches: 7, runTimeout: 23, concurrency: 2 },
+  ],
+])(
+  "watch reports resolved limits from a CLI launch with %j overrides",
+  async (limits, expected) => {
+    const child = Bun.spawnSync(
+      [
+        process.execPath,
+        resolve(import.meta.dir, "../src/cli.ts"),
+        "workflow",
+        "run",
+        "-",
+        "--cwd",
+        home,
+      ],
+      {
+        env: { ...process.env, TAUBE_DISPATCHER: "shared" },
+        stdin: new Blob([
+          JSON.stringify({
+            version: 1,
+            limits,
+            steps: { value: { transform: "42" } },
+          }),
+        ]),
+      },
+    );
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    const { runId } = JSON.parse(child.stdout.toString());
+    const [snapshot] = await collect(watchList("shared", true));
+    const detail = await collect(watchDetail(runId, "shared", true));
+    const expectedRun = {
+      runId,
+      summaryVersion: 1,
+      ...expected,
+      cwd: home,
+      status: "completed",
+    };
+    expect(snapshot).toMatchObject({ type: "snapshot", runs: [expectedRun] });
+    expect(detail[1]).toMatchObject({ type: "run", run: expectedRun });
+    expect(detail.at(-2)).toEqual(detail[1]);
+  },
+);
+
+test("the workflow validator rejects zero and fractional public budgets", async () => {
+  for (const key of ["maxDispatches", "runTimeout", "concurrency"]) {
+    for (const value of [0, 1.5]) {
+      const { result } = await validateWorkflow(
+        JSON.stringify({
+          version: 1,
+          limits: { [key]: value },
+          steps: { value: { transform: "42" } },
+        }),
+        home,
+      );
+      expect(result.ok).toBe(false);
+      expect(result.problems.map(({ path }) => path)).toContain(
+        `limits.${key}`,
+      );
+    }
+  }
+});
+
 test("a reconnect builds a fresh checked tree and journal watermark; public replay and live events use the same allowlists", async () => {
   const limits = { maxDispatches: 7, runTimeout: 23, concurrency: 2 };
   await createRun(id, { ...launch, cwd: home, limits }, async (w) => {
@@ -110,10 +186,11 @@ test("a reconnect builds a fresh checked tree and journal watermark; public repl
     const initialSummary = (await live.next()).value;
     const running = {
       status: "running",
-      epoch: 1,
-      limits,
+      journalEpoch: 1,
+      summaryVersion: 1,
+      ...limits,
       cwd: home,
-      harnesses: [],
+      observedHarnesses: [],
     };
     expect(initialSummary).toMatchObject({ type: "run", run: running });
     const [snapshot] = await collect(watchList("shared", true));
@@ -140,12 +217,12 @@ test("a reconnect builds a fresh checked tree and journal watermark; public repl
     const historicalEvents = publicEvents(replayed);
     expect(historicalEvents).toEqual(publicEvents(liveLines));
     expect(historicalEvents.map((e) => e.seq)).toEqual(
-      journal.filter((e) => e.type !== "future_event").map((e) => e.seq),
+      journal.map((e) => e.seq),
     );
     const finished = {
       ...running,
       status: "completed",
-      harnesses: ["fixture", "second"],
+      observedHarnesses: ["fixture", "second"],
       totals: end.totals,
     };
     const terminal = replayed.at(-2);
@@ -185,7 +262,15 @@ test("a reconnect builds a fresh checked tree and journal watermark; public repl
     );
     for (const batch of [liveLines, replayed, [tree, reopened, historyList]])
       expect(JSON.stringify(batch)).not.toContain("RAW_");
-    expect(JSON.stringify(replayed)).not.toContain("future_event");
+    const opaque = historicalEvents.filter((e) => e.type === "opaque");
+    expect(opaque.map((e) => e.data)).toEqual([
+      { sourceType: "execution" },
+      { sourceType: "request_reserved" },
+      { sourceType: "spread_snapshot" },
+      { sourceType: "worktree_planned" },
+      { sourceType: "worktree_claimed" },
+      { sourceType: "future_event" },
+    ]);
     return true;
   });
 });
@@ -233,6 +318,133 @@ test("list tracks updates and directory removal, scoped by launching dispatcher"
   await stream.return(undefined);
 });
 
+test("a missing manifest retains the admitted summary until scope revocation", async () => {
+  await createRun(id, launch, async (w) => w.append("run_finished", null, end));
+  const stream = watchList("shared", false, 1);
+  const marker = `wf-${randomUUID()}`;
+  try {
+    expect((await stream.next()).value).toMatchObject({
+      type: "snapshot",
+      runs: [{ runId: id, summaryVersion: 1 }],
+    });
+    const path = join(runDirectory(id), "run.json");
+    const manifest = JSON.parse(await readFile(path, "utf8"));
+    await rm(path);
+    await createRun(marker, launch, async (w) =>
+      w.append("run_finished", null, end),
+    );
+    expect((await stream.next()).value).toMatchObject({
+      type: "run",
+      run: { runId: marker },
+    });
+    await writeFile(
+      path,
+      JSON.stringify({ ...manifest, ownerDispatcher: "another-owner" }),
+    );
+    expect((await stream.next()).value).toEqual({
+      version: 1,
+      type: "removed",
+      runId: id,
+    });
+    const snapshot = await collect(watchList("shared", true));
+    expect(snapshot).toHaveLength(1);
+    expect(JSON.stringify(snapshot)).not.toContain(id);
+  } finally {
+    await stream.return(undefined);
+  }
+});
+
+test("a failed projection application retries the whole append without losing or duplicating events", async () => {
+  await createRun(id, launch, async (w) => {
+    const stream = watchDetail(id, "shared", false, 1);
+    expect((await stream.next()).value).toMatchObject({
+      type: "tree",
+      throughSeq: 1,
+    });
+    await stream.next();
+    expect((await stream.next()).value).toMatchObject({
+      type: "event",
+      event: { seq: 1 },
+    });
+    for (let n = 0; n < 256; n++)
+      w.append("dispatch_finished", "outer", { harness: `worker-${n % 3}` });
+    w.append("run_finished", null, end);
+    const apply = RunProjection.prototype.apply;
+    let injected = false;
+    const fault = spyOn(RunProjection.prototype, "apply").mockImplementation(
+      async function (this: RunProjection, record) {
+        const result = await apply.call(this, record);
+        if (!injected && record.seq === 130) {
+          injected = true;
+          throw Error("synthetic application failure");
+        }
+        return result;
+      },
+    );
+    try {
+      const lines = await collect(stream);
+      expect(injected).toBe(true);
+      expect(
+        lines.flatMap((line) =>
+          line.type === "event" ? [line.event.seq] : [],
+        ),
+      ).toEqual(Array.from({ length: 257 }, (_, i) => i + 2));
+      expect(lines.at(-2)).toMatchObject({
+        type: "run",
+        run: {
+          summaryVersion: 1,
+          observedHarnesses: ["worker-0", "worker-1", "worker-2"],
+        },
+      });
+      expect(lines.at(-1)).toMatchObject({ type: "end", status: "completed" });
+    } finally {
+      fault.mockRestore();
+      await stream.return(undefined);
+    }
+    return true;
+  });
+});
+
+test("six failed observations warn once and unchanged recovery closes the same episode", async () => {
+  await createRun(id, launch, async (w) => w.append("run_finished", null, end));
+  const stream = watchList("shared", false, 1);
+  const stderr = spyOn(process.stderr, "write").mockReturnValue(true);
+  try {
+    await stream.next();
+    const path = join(runDirectory(id), "run.json");
+    const manifest = await readFile(path);
+    await rm(path);
+    for (let i = 0; i < 8; i++) {
+      const marker = `wf-${randomUUID()}`;
+      if (i === 7) await writeFile(path, manifest);
+      await createRun(marker, launch, async (w) =>
+        w.append("run_finished", null, end),
+      );
+      expect((await stream.next()).value).toMatchObject({
+        type: "run",
+        run: { runId: marker },
+      });
+      const diagnostics = stderr.mock.calls
+        .map(([line]) => String(line))
+        .filter((line) => line.startsWith("taube.workflow.v1 "));
+      expect(diagnostics).toHaveLength(i < 5 ? 0 : i === 7 ? 2 : 1);
+    }
+    const records = stderr.mock.calls
+      .map(([line]) => String(line))
+      .filter((line) => line.startsWith("taube.workflow.v1 "))
+      .map((line) => JSON.parse(line.slice("taube.workflow.v1 ".length)));
+    expect(records[0]).toMatchObject({ mode: "list", event: "delayed" });
+    expect(records[0].episode).toBeGreaterThan(0);
+    expect(records[1]).toEqual({
+      mode: "list",
+      event: "recovered",
+      episode: records[0].episode,
+    });
+  } finally {
+    stderr.mockRestore();
+    await stream.return(undefined);
+  }
+});
 test("checked spread elements belong to their concrete workflow invocation", async () => {
   const dynamic = { workflow: "{}" };
   const workflow = {
@@ -434,40 +646,15 @@ test("dead owner ends detail as interrupted; incompatible journal major versions
   await expect(collect(watchDetail(id, null, true))).rejects.toThrow("journal");
 });
 
-test("a continued epoch outpaces owner publication without ending the live detail", async () => {
-  await createRun(id, launch, async (w) =>
-    w.append("run_finished", null, {
-      ...end,
-      status: "failed",
-      error: "RAW_TERMINAL",
-    }),
-  );
-  const list = watchList("shared", false, 1);
-  expect((await list.next()).value).toMatchObject({
-    type: "snapshot",
-    runs: [{ epoch: 1, status: "failed" }],
-  });
-  const detail = watchDetail(id, "shared", false, 1);
-  expect((await detail.next()).value).toMatchObject({
-    type: "tree",
-    throughSeq: 2,
-  });
-  const failed = (await detail.next()).value;
-  expect(failed).toMatchObject({
-    type: "run",
-    run: { epoch: 1, status: "failed" },
-  });
-  expect(JSON.stringify(failed)).not.toContain("RAW_TERMINAL");
-
+async function unpublishedContinuation() {
   const directory = runDirectory(id);
   const manifestPath = join(directory, "run.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-  const owner = manifest.owner;
   await writeFile(
     manifestPath,
     JSON.stringify({
       ...manifest,
-      owner: { ...owner, pid: 2147483647 },
+      owner: { ...manifest.owner, pid: 2147483647 },
     }),
   );
   const append = (seq: number, type: string, data: object) =>
@@ -485,22 +672,62 @@ test("a continued epoch outpaces owner publication without ending the live detai
       })}\n`,
     );
   await append(3, "run_continued", {});
-  const [unpublished] = await collect(watchList("shared", true));
-  const running = { type: "run", run: { epoch: 2, status: "running" } };
-  expect(unpublished).toMatchObject({ type: "snapshot", runs: [running.run] });
-  for (const seq of [1, 2, 3])
+  return { append, manifestPath, manifest };
+}
+
+test("a continued epoch outpaces owner publication without ending the live detail", async () => {
+  await createRun(id, launch, async (w) =>
+    w.append("run_finished", null, {
+      ...end,
+      status: "failed",
+      error: "RAW_TERMINAL",
+    }),
+  );
+  const list = watchList("shared", false, 1);
+  expect((await list.next()).value).toMatchObject({
+    type: "snapshot",
+    runs: [{ journalEpoch: 1, status: "failed" }],
+  });
+  const detail = watchDetail(id, "shared", false, 1);
+  expect((await detail.next()).value).toMatchObject({
+    type: "tree",
+    throughSeq: 2,
+  });
+  const failed = (await detail.next()).value;
+  expect(failed).toMatchObject({
+    type: "run",
+    run: { journalEpoch: 1, status: "failed" },
+  });
+  expect(JSON.stringify(failed)).not.toContain("RAW_TERMINAL");
+
+  const { append, manifestPath, manifest } = await unpublishedContinuation();
+  const oneShot = collect(watchList("shared", true));
+  for (const seq of [1, 2])
     expect((await detail.next()).value).toMatchObject({
       type: "event",
       event: { seq },
     });
-  expect((await detail.next()).value).toMatchObject(running);
+  const next = detail.next();
+  expect(
+    await Promise.race([next.then(() => "observed"), delay(125, "waiting")]),
+  ).toBe("waiting");
 
   await writeFile(
     manifestPath,
     JSON.stringify({ ...manifest, epoch: 2, lastSeq: 3 }),
   );
   await append(4, "run_finished", end);
-  const completed = { type: "run", run: { epoch: 2, status: "completed" } };
+  expect(await oneShot).toMatchObject([
+    { type: "snapshot", runs: [{ runId: id, journalEpoch: 2 }] },
+  ]);
+  expect((await next).value).toMatchObject({
+    type: "event",
+    event: { seq: 3, epoch: 2 },
+  });
+  const completed = {
+    type: "run",
+    run: { journalEpoch: 2, status: "completed" },
+  };
   const [snapshot] = await collect(watchList("shared", true));
   expect(snapshot).toMatchObject({ type: "snapshot", runs: [completed.run] });
   expect((await list.next()).value).toMatchObject(completed);
@@ -510,6 +737,61 @@ test("a continued epoch outpaces owner publication without ending the live detai
     completed,
     { type: "end", status: "completed" },
   ]);
+  await list.return(undefined);
+});
+
+test("unpublished ownership fails detail without inventing terminality and preserves an existing list row", async () => {
+  await createRun(id, launch, async (w) =>
+    w.append("run_finished", null, { ...end, status: "failed" }),
+  );
+  const list = watchList("shared", false, 1);
+  expect((await list.next()).value).toMatchObject({
+    type: "snapshot",
+    runs: [{ runId: id, journalEpoch: 1, status: "failed" }],
+  });
+  const { manifestPath, manifest } = await unpublishedContinuation();
+  const detail = Bun.spawnSync(
+    [
+      process.execPath,
+      resolve(import.meta.dir, "../src/cli.ts"),
+      "workflow",
+      "watch",
+      "--all",
+      "--once",
+      "--id",
+      id,
+    ],
+    { env: { ...process.env, LOSOFT_TAUBE_HOME: home } },
+  );
+  expect(detail.exitCode).not.toBe(0);
+  expect(detail.stderr.toString()).toContain(
+    'taube.workflow.v1 {"mode":"detail","event":"failed","code":"observation_failed"}',
+  );
+  expect(detail.stdout.toString()).toBe("");
+
+  const other = `wf-${randomUUID()}`;
+  await createRun(other, launch, async (w) =>
+    w.append("run_finished", null, end),
+  );
+  expect((await list.next()).value).toMatchObject({
+    type: "run",
+    run: { runId: other, status: "completed" },
+  });
+  if (process.platform === "linux") {
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        ...manifest,
+        epoch: 2,
+        lastSeq: 3,
+        owner: { ...manifest.owner, pid: 2147483647 },
+      }),
+    );
+    expect((await list.next()).value).toMatchObject({
+      type: "run",
+      run: { runId: id, journalEpoch: 2, status: "interrupted" },
+    });
+  }
   await list.return(undefined);
 });
 

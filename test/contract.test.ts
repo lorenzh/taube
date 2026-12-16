@@ -126,7 +126,8 @@ const legacyRun: RunSummary = {
 export const legacySnapshot: WorkflowStreamLine = {version:1,type:"snapshot",runs:[legacyRun]};
 export const detailSummary: WorkflowStreamLine = {
   version: 1, type: "run", run: {
-    ...legacyRun, limits: { runTimeout: 23 }, cwd: "/workspace", harnesses: [], epoch: 2,
+    ...legacyRun, summaryVersion: 1, maxDispatches: 7, runTimeout: 23, concurrency: 2,
+    cwd: "/workspace", observedHarnesses: [], journalEpoch: 2,
   },
 };
 export const version: 1 = contractVersion;
