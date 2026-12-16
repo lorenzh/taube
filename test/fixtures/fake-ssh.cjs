@@ -224,6 +224,7 @@ function runRemote(options, destination, command) {
     env: {
       ...process.env,
       LOSOFT_TAUBE_HOME: cwd,
+      HOME: cwd,
       ...(destination.startsWith("launcher-") && { PATH: cwd }),
     },
   });

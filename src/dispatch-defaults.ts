@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import manifest from "../package.json" with { type: "json" };
 import type {
   DefaultSource,
   DispatchDefaults,
@@ -20,6 +21,7 @@ export type Settings = {
   interruptNote?: boolean;
 };
 export type Defaults = Settings & { targets?: Record<string, Settings> };
+export const managedHostVersion = manifest.version;
 export type HostConfig = {
   ssh: string;
   description?: string;

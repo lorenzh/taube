@@ -80,12 +80,13 @@ export const commandHelp: Record<string, HelpEntry> = {
   hosts: {
     usage: [
       "  taube hosts [--passive] [--connected] [--json] (Experimental)",
-      "  taube hosts connect NAME [--persist DURATION|forever] [--json] (Experimental)",
+      "  taube hosts check NAME [--json] (Experimental)",
+      "  taube hosts connect NAME [--persist DURATION|forever] [--no-check] [--json] (Experimental)",
       "  taube hosts disconnect NAME [--force] [--json] (Experimental)",
     ],
     flags: [],
     prose: [
-      "connect opens an SSH connection in the terminal, so OpenSSH can ask for a key passphrase, a password or a host key. Later Taube calls reuse it until it has been idle for DURATION (default 8h), or until it closes with forever. disconnect lets running commands finish and then closes it; --force closes it at once.",
+      "check discovers and verifies the remote launch environment. connect opens an SSH connection in the terminal and runs check unless --no-check is set. DURATION defaults to 8h of idle time. Use forever to keep the connection until it closes. disconnect lets running commands finish, and --force closes it at once.",
     ],
   },
   "host-info": {
@@ -602,7 +603,10 @@ async function runEarly(
   // Older receivers reject this entry before executing any host inspection.
   if (command === "_inspect-host-v1" && targetId === undefined) {
     const { hostInfo } = await import("./host-status.ts");
-    console.log(JSON.stringify(await hostInfo()));
+    const tracking = process.env.TAUBE_TRACK_SESSIONS;
+    console.log(
+      JSON.stringify(await hostInfo(tracking && JSON.parse(tracking))),
+    );
     return 0;
   }
   if (command === "_workflow-worker" && process.send && targetId) {

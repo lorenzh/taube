@@ -1,7 +1,8 @@
 // Formats host inventory and handles explicit SSH connect and disconnect.
 import { parseArgs } from "node:util";
-import { readConfig } from "../dispatch-defaults.ts";
-import { hostInfo, hostList } from "../host-status.ts";
+import { type HostConfig, readConfig } from "../dispatch-defaults.ts";
+import { failureFix, hostInfo, hostList } from "../host-status.ts";
+import { checkEnvironment } from "../remote/host-check.ts";
 import { sshConnect, sshDisconnect } from "../ssh.ts";
 
 const say = (json: boolean | undefined, value: object, line: string) =>
@@ -10,7 +11,8 @@ async function hostConfig(action: string, positionals: string[]) {
   const [name, ...rest] = positionals;
   if (!name || rest.length)
     throw new Error(`Expected one host name: taube hosts ${action} NAME`);
-  const config = (await readConfig()).hosts?.[name];
+  const hosts = (await readConfig()).hosts ?? {};
+  const config = Object.hasOwn(hosts, name) ? hosts[name] : undefined;
   if (!config)
     throw new Error(
       `Unknown host ${name}. Add it with: taube config set hosts.${name} '{"ssh":"DESTINATION"}'`,
@@ -34,13 +36,61 @@ async function disconnectHost(args: string[]) {
   );
   return 0;
 }
+async function hostCheck(
+  host: string,
+  config: HostConfig,
+  requireMaster = false,
+) {
+  const { connection, result } = await checkEnvironment(host, config, {
+    requireMaster,
+  });
+  return {
+    host,
+    ...connection,
+    taube: {
+      status: result.plan ? "ready" : "failed",
+      command: result.plan?.command ?? null,
+      version: result.version,
+      protocolVersion: result.protocolVersion,
+      source: result.plan?.source ?? null,
+    },
+    node: result.node,
+    platform: result.platform,
+    errorCode: result.errorCode,
+    fix: result.errorCode && failureFix(host, result.errorCode),
+  };
+}
+function checkLine(check: Awaited<ReturnType<typeof hostCheck>>) {
+  return check.errorCode
+    ? `${check.host}: check failed (${check.errorCode})${check.fix ? fixHint(check.fix, check.host) : ""}`
+    : `${check.host}: taube ${check.taube.version} ready`;
+}
+async function checkHost(args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { json: { type: "boolean" } },
+  });
+  const { name, config } = await hostConfig("check", positionals);
+  const check = await hostCheck(name, config);
+  say(values.json, check, checkLine(check));
+  return check.errorCode ? 1 : 0;
+}
 async function connectHost(args: string[]) {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { persist: { type: "string" }, json: { type: "boolean" } },
+    options: {
+      persist: { type: "string" },
+      json: { type: "boolean" },
+      "no-check": { type: "boolean" },
+      install: { type: "boolean" },
+    },
   });
   const { name, config } = await hostConfig("connect", positionals);
+  if (values["no-check"] && values.install)
+    throw new Error("--no-check and --install cannot be combined");
+  if (values.install) throw new Error("--install is unavailable");
   const persist = values.persist ?? "8h";
   if (
     persist !== "forever" &&
@@ -57,15 +107,17 @@ async function connectHost(args: string[]) {
     config,
     persist === "forever" ? "yes" : persist,
   );
+  const check = values["no-check"] ? null : await hostCheck(name, config, true);
   const until =
     persist === "forever" ? "it closes" : `it has been idle for ${persist}`;
   say(
     values.json,
-    { host: name, status, persist },
+    { host: name, status, persist, check },
     status === "connected"
       ? `${name}: connected; Taube reuses this SSH connection until ${until}.`
       : `${name}: already connected`,
   );
+  if (check && !values.json) console.log(checkLine(check));
   return 0;
 }
 type Host = Awaited<ReturnType<typeof hostList>>["hosts"][number];
@@ -145,6 +197,8 @@ function printHosts(hosts: Host[]) {
   }
 }
 export async function showHosts(command: string, args: string[]) {
+  if (command === "hosts" && args[0] === "check")
+    return checkHost(args.slice(1));
   if (command === "hosts" && args[0] === "connect")
     return connectHost(args.slice(1));
   if (command === "hosts" && args[0] === "disconnect")

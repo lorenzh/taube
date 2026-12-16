@@ -4,13 +4,19 @@ import { dirname, join } from "node:path";
 import manifest from "../package.json" with { type: "json" };
 import { type HostConfig, readConfig } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
-import { generationBoundSessions } from "./remote/admission.ts";
+import {
+  admissionFailure,
+  generationBoundSessions,
+} from "./remote/admission.ts";
 import { inspectConnection } from "./remote/control.ts";
+import { parseHostInfo } from "./remote/host-info-reader.ts";
+import { launchState } from "./remote/launch-state.ts";
+import { SshProbeError } from "./remote/ssh-probe.ts";
 import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
 import { isRecord } from "./shared/record.ts";
-import { SshProbeError, sshProbe } from "./ssh.ts";
+import { sshProbe } from "./ssh.ts";
 import {
   compactAdapter,
   type HostAdapter,
@@ -276,32 +282,11 @@ function describeInfo(info: Info, config?: HostConfig) {
   };
 }
 
-function parseHostInfo(raw: string): Info {
-  const info: unknown = JSON.parse(raw);
-  if (
-    !isRecord(info) ||
-    typeof info.protocolVersion !== "number" ||
-    (info.taubeVersion != null && typeof info.taubeVersion !== "string")
-  )
-    throw new Error("Invalid host info");
-  if (info.protocolVersion === 1) {
-    const status = info.status;
-    if (
-      !isRecord(status) ||
-      !isRecord(status.slots) ||
-      !isRecord(status.targetSlots) ||
-      !isRecord(status.targetPools) ||
-      !Array.isArray(status.adapters) ||
-      !status.adapters.every(
-        (adapter) => isRecord(adapter) && typeof adapter.id === "string",
-      )
-    )
-      throw new Error("Invalid host info status");
+export function failureFix(name: string, code: string): Fix | null {
+  if (code === "connection_lost") {
+    const fix = admissionFailure(name, true).fix;
+    return fix && { argv: fix.argv, runOn: "local" };
   }
-  return info as Info;
-}
-
-function failureFix(name: string, code: string): Fix | null {
   if (code === "auth_required" || code === "host_key_unknown")
     return { argv: ["taube", "hosts", "connect", name], runOn: "local" };
   return code === "taube_missing" ? installTaube : null;
@@ -320,6 +305,7 @@ export async function describe(
   name: string,
   config?: HostConfig,
   tracking?: string[],
+  deadline?: number,
 ) {
   const common = hostIdentity(name, config);
   let errorCode: "unreachable" | "taube_failed" | "invalid_host_info" = config
@@ -328,7 +314,7 @@ export async function describe(
   try {
     let info: Info;
     if (config) {
-      const raw = await sshProbe(config, tracking);
+      const raw = await sshProbe(config, name, tracking, deadline);
       errorCode = "invalid_host_info";
       info = parseHostInfo(raw);
     } else info = await hostInfo(tracking);
@@ -393,6 +379,11 @@ function unobserved(name: string, config?: HostConfig) {
   };
 }
 
+const observationStatus = (observation?: Observation) => {
+  if (!observation) return "not_probed";
+  return observation.reachable ? "probed" : "failed";
+};
+
 async function inventoryRow(
   entry: [string, HostConfig?],
   mode: InventoryMode,
@@ -403,9 +394,11 @@ async function inventoryRow(
   if (mode === "connected" && connection.connection !== "open") return;
   // An ordinary SSH invocation can fall back to a fresh transport. Its
   // result cannot serve as passive evidence for an approved generation.
+  const planned =
+    mode === "active" && config && (await launchState(name, config)).seen;
   const reusable =
     mode === "active"
-      ? prior?.generationAtProbe === connection.masterGeneration
+      ? !planned && prior?.generationAtProbe === connection.masterGeneration
       : !config;
   const cached = reusable ? prior : undefined;
   const observation =
@@ -415,8 +408,7 @@ async function inventoryRow(
     mode === "active" && config && !cached && connection.masterGeneration
       ? await inspectConnection(config)
       : connection;
-  let probeStatus = "not_probed";
-  if (observation) probeStatus = observation.reachable ? "probed" : "failed";
+  const probeStatus = observationStatus(observation);
   return {
     host: {
       ...(observation ?? unobserved(name, config)),
@@ -425,11 +417,12 @@ async function inventoryRow(
     },
     cache:
       cached ??
-      (observation && {
-        observation,
-        generationAtProbe: connection.masterGeneration,
-        observedAt: Date.now(),
-      }),
+      (!planned &&
+        observation && {
+          observation,
+          generationAtProbe: connection.masterGeneration,
+          observedAt: Date.now(),
+        }),
     refreshed: !cached,
   };
 }
@@ -459,7 +452,10 @@ export async function hostList(
   const checkedAt = new Date().toISOString();
   if (mode === "active" && rows.some((row) => row.refreshed)) {
     await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-    await publishJson(file, { key, rows: rows.map((row) => row.cache) });
+    await publishJson(file, {
+      key,
+      rows: rows.flatMap((row) => row.cache || []),
+    });
   }
   return {
     schemaVersion: 1,

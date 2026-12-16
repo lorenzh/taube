@@ -11,6 +11,7 @@ import { describe } from "./host-status.ts";
 import { parseAllowances, parsePermissionMode } from "./permission.ts";
 import { place } from "./placement.ts";
 import { admissionFailure, generationPattern } from "./remote/admission.ts";
+import { launchState } from "./remote/launch-state.ts";
 import { remoteResults } from "./remote-results.ts";
 import { relay } from "./ssh.ts";
 import { defaultsTarget } from "./targets.ts";
@@ -158,6 +159,10 @@ async function checkHost(
 ) {
   if (!Object.hasOwn(config, name))
     throw new RemotePreflightError(`Unknown host ${name}.`, "unknown_host");
+  const state = await launchState(name, config[name]);
+  // Explicit dispatch can use a checked legacy receiver without implicitly
+  // invoking an inspection entry whose behavior is unknown.
+  if (state.plan && !state.readOnly) return;
   const h = await describe(name, config[name]);
   if (h.errorCode) {
     const message =

@@ -151,6 +151,13 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `remote/admission.ts` | Generation token, admission request and classified failure contract. |
 | `remote/control.ts` | Read-only SSH control inspection and explicit approval records. |
 | `ssh.ts` | Builds the `ssh` command line, relays a remote command and manages the control connections of `hosts connect`. |
+| `remote/environment-probe.ts` | Frames POSIX login environment discovery and candidate verification. |
+| `remote/host-check.ts` | Validates, publishes and revalidates remote launch environments. |
+| `remote/host-info-reader.ts` | Reads compatible receiver protocol replies. |
+| `remote/inspection.ts` | Establishes the shipped receiver's read-only inspection identity. |
+| `remote/launch-state.ts` | Stores private launch plans and orders check publication. |
+| `remote/probe-route.ts` | Routes probes through batch SSH or proven master admission. |
+| `remote/ssh-probe.ts` | Runs bounded SSH subprocesses for remote probes. |
 | `host-status.ts` | The status of a host: slots, adapters, repositories and disk. `host-info` and the internal read-only entry `_inspect-host-v1` print it for the local machine; `describe` reads it from a remote host. |
 | `placement.ts` | `--host auto`: chooses a host and holds a reservation for it. |
 | `remote-results.ts` | Receives the result that a remote run relays and writes the local result file. |
