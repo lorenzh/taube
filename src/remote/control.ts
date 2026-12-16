@@ -1,18 +1,27 @@
 // Resolves SSH control paths and checks explicit approval without writing state.
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, lstat, mkdir, readFile, statfs } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, stat, statfs } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { HostConfig } from "../dispatch-defaults.ts";
 import { taubeHome } from "../home.ts";
 import { publishJson } from "../sessions.ts";
 import { isRecord } from "../shared/record.ts";
-import { generationPattern, muxQualification } from "./admission.ts";
+import {
+  detachedLaunch,
+  generationPattern,
+  muxExecutable,
+  muxQualification,
+  muxSsh,
+} from "./admission.ts";
 
-export function controlSocket(config: HostConfig, transient = false) {
+export function controlSocket(
+  config: HostConfig,
+  transient = false,
+  mode = muxQualification() ? detachedLaunch : "explicit",
+) {
   const directory = join(taubeHome(), "ssh");
   // Isolate explicit approval from both batch fallback and older clients.
-  const mode = muxQualification() ? "detached" : "explicit";
   const key = JSON.stringify([transient ? "transient" : mode, config.ssh]);
   const path = join(
     directory,
@@ -62,7 +71,7 @@ export function controlCommand(
   return new Promise<{ code: number | string; stderr: string }>((resolve) => {
     // Mux control does not need destination configuration or local commands.
     execFile(
-      "ssh",
+      muxQualification() ? muxSsh : "ssh",
       ["-F", "/dev/null", "-o", socket.option, "-O", action, "--", destination],
       { timeout: 500, killSignal: "SIGKILL", maxBuffer: 8192 },
       (error, _stdout, stderr) =>
@@ -112,7 +121,7 @@ export async function liveIdentity(socket: Socket, config: HostConfig) {
   const peer = await processIdentity(pid);
   if (before.legacy !== (await socketIdentity(socket))?.legacy)
     throw new Error("Control socket changed during check");
-  return { socket: before, peer };
+  return { socket: before, peer, pid };
 }
 
 export const configIdentity = (config: HostConfig) =>
@@ -151,13 +160,21 @@ async function approvedGeneration(
     value.destination !== config.ssh ||
     value.peer !== identity.peer ||
     value.socket !==
-      identity.socket[
-        value.launch === "detached-mux-v1" ? "detached" : "legacy"
-      ] ||
+      identity.socket[muxQualification() ? "detached" : "legacy"] ||
     typeof value.generation !== "string" ||
     !generationPattern.test(value.generation)
   )
     return null;
+  const executable = muxExecutable();
+  if (executable) {
+    if (
+      value.launch !== detachedLaunch ||
+      value.executable !== executable.inode
+    )
+      return null;
+    const actual = await stat(`/proc/${identity.pid}/exe`, { bigint: true });
+    if (`${actual.dev}:${actual.ino}` !== executable.inode) return null;
+  }
   return value.generation;
 }
 
@@ -170,7 +187,7 @@ export async function publishApproval(socket: Socket, config: HostConfig) {
     destination: config.ssh,
     configIdentity: configIdentity(config),
     generation: randomBytes(24).toString("hex"),
-    ...identity,
+    peer: identity.peer,
     socket: identity.socket.legacy,
   });
 }

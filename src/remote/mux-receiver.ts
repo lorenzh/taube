@@ -4,6 +4,8 @@ import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { setImmediate } from "node:timers/promises";
 
+import { parseMuxReply } from "./mux-reply.ts";
+
 export const muxReceiverEntry = "_mux-operation-v1";
 const prompt = new AsyncLocalStorage<string>();
 export const muxPrompt = () => prompt.getStore();
@@ -12,7 +14,10 @@ export async function runMuxReceiver(
   argv: string[],
   run: (argv: string[]) => Promise<number>,
 ) {
-  if (!["sessions", "host-info"].includes(argv[0]))
+  const reply = argv[0] === "dispatch";
+  if (reply && !parseMuxReply(argv.slice(1)).caller)
+    throw new Error("A mux reply requires the invoking caller identity.");
+  if (!reply && !["sessions", "host-info"].includes(argv[0]))
     throw new Error("Unsupported mux receiver operation");
   const input = process.stdin;
   const lines = createInterface({ input, crlfDelay: Infinity });

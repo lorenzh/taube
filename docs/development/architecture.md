@@ -149,6 +149,8 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | File | Owns |
 | --- | --- |
 | `remote/admission.ts` | Generation token, admission request and classified failure contract. |
+| `remote/mux-reply.ts` | Validates the admitted full-reply form on both ends. |
+| `commands/mux-reply-cli.ts` | Routes an admitted full reply and prints its delivery receipt. |
 | `remote/mux.ts` | Starts the detached master driver and runs guarded probes and streaming relays. |
 | `remote/mux-receiver.ts` | Owns operation-scoped receiver input and cancellation over SSH channel EOF. |
 | `remote/mux-driver.d.ts` | Declares the embedded Python driver import. |

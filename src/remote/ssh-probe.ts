@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { lstat } from "node:fs/promises";
 import type { Readable } from "node:stream";
 import type { HostConfig } from "../dispatch-defaults.ts";
-import { muxQualification } from "./admission.ts";
+import { isManagedDestination, muxQualification } from "./admission.ts";
 import { controlSocket, prepareControl } from "./control.ts";
 
 export const quote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
@@ -26,7 +26,10 @@ export async function sshArgs(
       config.ssh,
       command,
     ];
-  const explicit = muxQualification() ? undefined : controlSocket(config);
+  const explicit =
+    isManagedDestination(config.ssh) && muxQualification()
+      ? undefined
+      : controlSocket(config, false, "explicit");
   const transient = controlSocket(config, true);
   const existing =
     explicit && (await lstat(explicit.path).catch(() => undefined));

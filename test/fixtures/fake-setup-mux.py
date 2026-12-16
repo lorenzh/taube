@@ -13,8 +13,9 @@ if len(sys.argv) < 6:
 assert sys.argv[5] == "relay"
 request = json.loads(sys.argv[6])
 root = Path(os.environ["FAKE_ROOT"])
-remote = root / request["destination"]
-assert request["generation"] == "approved-fixture"
+assert request["destination"] == "ssh://pi5"
+remote = root / "pi5"
+assert request["generation"] == "observed"
 frame = sys.stdin.readline()
 args = shlex.split(request["command"])
 operation = args[5]

@@ -2,7 +2,12 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { addAbortSignal, type Readable } from "node:stream";
 import { text } from "node:stream/consumers";
-import { type AdmissionRequest, muxQualification } from "./admission.ts";
+import {
+  type AdmissionRequest,
+  muxExecutable,
+  muxPython,
+  muxQualification,
+} from "./admission.ts";
 import { markerPath, type Socket } from "./control.ts";
 import driver from "./mux-driver.py" with { type: "text" };
 import { ttyName } from "./tty.ts";
@@ -23,7 +28,7 @@ function spawnDriver(
   detached = false,
 ) {
   return spawn(
-    "python3",
+    muxPython,
     ["-I", "-B", "-c", driver, action, JSON.stringify(request)],
     {
       stdio: [stdin, "pipe", "pipe", "pipe"],
@@ -33,7 +38,14 @@ function spawnDriver(
 }
 
 function args({ socket, ...request }: DriverContext) {
-  return { ...request, path: socket.path, marker: markerPath(socket) };
+  const executable = muxExecutable();
+  if (!executable) throw new Error("admission_unsupported");
+  return {
+    ...request,
+    path: socket.path,
+    marker: markerPath(socket),
+    executable,
+  };
 }
 
 function readIdle(persist: string) {
@@ -179,8 +191,12 @@ export async function launchMux(
 
 export async function stopMux(context: DriverContext, force: boolean) {
   const child = spawnDriver("stop", { ...args(context), force }, "ignore");
-  child.stderr?.resume();
   child.stdout?.resume();
-  const [code] = await controlResult(child);
-  return code === 0;
+  const [[code, result], diagnostic] = await Promise.all([
+    controlResult(child),
+    text(child.stderr as Readable),
+  ]);
+  if (code === 0 && result.trim() === "disconnected") return true;
+  if (code === 0 && result.trim() === "not_connected") return false;
+  throw new Error(diagnostic.trim() || "SSH shutdown outcome unknown");
 }
