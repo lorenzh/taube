@@ -148,3 +148,23 @@ export function resolveCaller(
     );
   return { ...detected, source: "detected" };
 }
+
+export function callerEnv() {
+  const env: Record<string, string> = {};
+  for (const k of [
+    "TAUBE_INHERITED_CALLER_SIGNALS",
+    "TAUBE_DISPATCHER",
+    "CODEX_THREAD_ID",
+    "CODEX_TOOL_CALL_ID",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "GROK_SESSION_ID",
+    "GROK_HOOK_EVENT",
+    "GROK_EVENT",
+  ]) {
+    const v = process.env[k];
+    if (v) env[k] = v;
+  }
+  return env;
+}

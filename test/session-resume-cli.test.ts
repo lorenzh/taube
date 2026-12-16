@@ -1920,6 +1920,61 @@ test(
   scaled(15000),
 );
 
+test("detached follow-up retries deliver one turn to the original conversation", async () => {
+  await configure("unique");
+  const source = await dispatch();
+  const args = [
+    "dispatch",
+    "--session",
+    source.sessionId,
+    "--detach",
+    "--request-id",
+    "follow-retry",
+    "--prompt",
+    "one follow-up",
+  ];
+  const retry = async () => {
+    const result = await start(args).result;
+    expect(result.code, result.err).toBe(0);
+    return JSON.parse(result.out);
+  };
+  const [first, second] = await Promise.all([retry(), retry()]);
+  expect(second).toEqual(first);
+  expect(first.resumedFromSessionId).toBe(source.sessionId);
+  const completed = await start(
+    ["sessions", "wait", "--request-id", "follow-retry", "--include-response"],
+    "",
+    cliEnv(true),
+  ).result;
+  expect(completed.code, completed.err).toBe(0);
+  expect(JSON.parse(completed.out).sessions).toMatchObject([
+    {
+      id: first.sessionId,
+      acpSessionId: source.acpSessionId,
+      status: "completed",
+      response: "one follow-up",
+    },
+  ]);
+  expect(await retry()).toEqual(first);
+  await rm(join(state, "sessions", `${source.sessionId}.json`));
+  expect(await retry()).toEqual(first);
+  const events = await trace();
+  expect(events.filter(({ method }) => method === "session/load")).toHaveLength(
+    1,
+  );
+  expect(
+    events.filter(({ method }) => method === "session/prompt"),
+  ).toHaveLength(2);
+  const reuse = await start(
+    args.map((arg) => (arg === source.sessionId ? first.sessionId : arg)),
+  ).result;
+  expect(reuse.code).toBe(1);
+  expect(JSON.parse(reuse.out)).toMatchObject({
+    sessionId: null,
+    failure: { code: "request_id_conflict" },
+  });
+});
+
 test.each(["--request-id", "--alias"])(
   "one wait collects two detached follow-ups by %s",
   async (selector) => {

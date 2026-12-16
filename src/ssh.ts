@@ -88,12 +88,21 @@ async function probeCommand(
     clearTimeout(timer);
   }
 }
-export async function sshProbe(config: HostConfig, tracking: string[]) {
+export async function sshProbe(
+  config: HostConfig,
+  tracking: string[],
+  env: Record<string, string> = {},
+) {
   const deadline = Date.now() + 3000;
   const r = await probeCommand(
     config,
     ["host-info", "--json"],
-    tracking.length ? { TAUBE_TRACK_SESSIONS: JSON.stringify(tracking) } : {},
+    {
+      ...env,
+      ...(tracking.length && {
+        TAUBE_TRACK_SESSIONS: JSON.stringify(tracking),
+      }),
+    },
     deadline,
   );
   if (r.code === 0) return r.stdout;
