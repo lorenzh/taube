@@ -442,6 +442,7 @@ test("CLI restores durable history, resets configured edit allowances and confir
     expect(new Set(rows.map((r) => r.pid)).size).toBe(4);
     expect(new Set(rows.map((r) => r.native)).size).toBe(1);
     expect(rows.map((r) => r.history.length)).toEqual([1, 2, 3, 4]);
+    expect(rows[2].history[2]).toStartWith("Correct your final JSON value.");
     const edit = on ? "acceptEdits" : "default";
     expect(rows.map((r) => r.mode)).toEqual([edit, "default", "default", edit]);
     expect(rows.every((r) => r.depth === "1" && r.owner === result.runId)).toBe(
@@ -463,14 +464,34 @@ test("CLI restores durable history, resets configured edit allowances and confir
     }
   }
   const denied = await cli(
-    ["-"],
+    ["-", "--accept-edits"],
     JSON.stringify({
       version: 1,
-      steps: { a: { agent: "claude", prompt: "request permission" } },
+      steps: {
+        a: { agent: "claude", readOnly: true, prompt: "request permission" },
+      },
     }),
   );
   expect(denied.code).toBe(1);
-  expect(denied.result.error).toMatch(/permission/i);
+  expect(denied.result.status).toBe("failed");
+  expect(denied.result.totals).toMatchObject({
+    dispatches: 1,
+    retries: 0,
+    schemaRetries: 0,
+  });
+  const [journal] = await localCommand(
+    "workflow",
+    "journal",
+    denied.result.runId,
+  );
+  expect(journal.events).toContainEqual(
+    expect.objectContaining({
+      type: "dispatch_finished",
+      data: expect.objectContaining({
+        failure: expect.objectContaining({ code: "permission_required" }),
+      }),
+    }),
+  );
   const ro = JSON.stringify({
     version: 1,
     steps: {

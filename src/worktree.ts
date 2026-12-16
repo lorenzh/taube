@@ -18,7 +18,10 @@ import type { Worktree, WorktreeChanges } from "./contract.ts";
 import { taubeHome } from "./home.ts";
 import { withFileLock } from "./session-lease.ts";
 import { managedPath, repositoryGit } from "./worktrees/repository-git.ts";
-import { verifiedRepository } from "./worktrees/repository-state.ts";
+import {
+  verifiedRepository,
+  withRepositoryLock,
+} from "./worktrees/repository-state.ts";
 
 const execute = promisify(execFile);
 export async function git(cwd: string, ...args: string[]) {
@@ -108,7 +111,12 @@ export async function withCwdAdmission<T>(
       throw Error("Dispatch cwd changed during registration.");
     return register(canonical);
   }
-  return enter(0);
+  const common = managedPath(canonical);
+  if (!common) return enter(0);
+  return withRepositoryLock(basename(common), async () => {
+    await verifiedRepository(common);
+    return enter(0);
+  });
 }
 async function present(path: string) {
   try {

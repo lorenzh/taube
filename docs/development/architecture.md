@@ -101,6 +101,12 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `worktrees/repository-git.ts` | Validate managed Git configuration and enforce explicit transfers. |
 | `worktrees/repository-process.ts` | Supervise managed Git processes and transfer deadlines. |
 | `worktrees/repository-marker.ts` | Read and durably publish cache generation markers. |
+| `worktrees/repository-recovery.ts` | Preview, adopt and archive managed repository generations. |
+| `worktrees/repository-recovery-binding.ts` | Verify private delivery bindings against pinned Git objects and sessions. |
+| `worktrees/repository-recovery-plan.ts` | Validate stored recovery plans. |
+| `worktrees/repository-recovery-proof.ts` | Read durable migration and archive proofs. |
+| `worktrees/repository-recovery-journal.ts` | Fence managed operations during recovery and store recovery journals. |
+| `commands/repositories-cli.ts` | Expose local and receiver-bound repository recovery. |
 | `worktrees/repository-record.ts` | Validate private repository generations and operation claims. |
 | `worktrees/repository-state.ts` | Persist cache generations and project verified inventory. |
 | `worktrees/repository-operation.ts` | Claim each fetch and manage its checkout, rollback and push. |

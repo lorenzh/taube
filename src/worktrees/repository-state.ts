@@ -1,4 +1,5 @@
 // Keeps generation identity outside the cache directory, under the receiver's lock.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -32,6 +33,10 @@ import {
   unverifiedRepository,
   validState,
 } from "./repository-record.ts";
+import {
+  assertNoDeliveryBindings,
+  assertRecoveryIdle,
+} from "./repository-recovery-journal.ts";
 import {
   publicRepositoryUrl,
   validateRepositoryUrl,
@@ -99,6 +104,25 @@ export async function saveRepositoryState(id: string, state: RepositoryState) {
   });
 }
 
+const lockContext = new AsyncLocalStorage<Map<string, { active: boolean }>>();
+
+async function underRepositoryLock<T>(lock: string, action: () => Promise<T>) {
+  const parent = lockContext.getStore();
+  if (parent?.get(lock)?.active) return action();
+  const lease = { active: true };
+  const chain = new Map(parent);
+  chain.set(lock, lease);
+  return withFileLock(lock, () =>
+    lockContext.run(chain, async () => {
+      try {
+        return await action();
+      } finally {
+        lease.active = false;
+      }
+    }),
+  );
+}
+
 export async function withRepositoryLock<T>(
   id: string,
   action: () => Promise<T>,
@@ -111,7 +135,7 @@ export async function withRepositoryLock<T>(
   if (info && (!info.isFile() || info.nlink !== 1))
     throw unverifiedRepository();
   try {
-    return (await withFileLock(lock, action)) as T;
+    return (await underRepositoryLock(lock, action)) as T;
   } catch (error) {
     if (error instanceof DispatchError) throw error;
     if (error instanceof Error && error.name === "AbortError") throw error;
@@ -119,7 +143,7 @@ export async function withRepositoryLock<T>(
   }
 }
 
-async function verifyDirectory(path: string, record: Generation) {
+export async function verifyDirectory(path: string, record: Generation) {
   if (
     !sameIdentity(
       await directoryIdentity(dirname(path)),
@@ -133,6 +157,7 @@ async function verifyDirectory(path: string, record: Generation) {
 export async function verifiedRepository(path: string) {
   if (dirname(path) !== repositoriesDirectory()) throw unverifiedRepository();
   const id = path.slice(dirname(path).length + 1);
+  await assertRecoveryIdle(id);
   const state = await readRepositoryState(id);
   if (!state?.committed || state.replacement) throw unverifiedRepository();
   await verifyDirectory(path, state.committed);
@@ -146,7 +171,7 @@ export async function verifiedRepository(path: string) {
   return { state, record: state.committed };
 }
 
-async function verifyBare(path: string) {
+export async function verifyBare(path: string) {
   const format = await repositoryGit(path, path, [
     "rev-parse",
     "--is-bare-repository",
@@ -186,6 +211,15 @@ async function allocate(
       (await readdir(path)).some((name) => name.startsWith("taube-generation."))
     )
       throw unverifiedRepository();
+    await assertNoDeliveryBindings(id);
+    for (const name of [".worktrees", "worktrees"]) {
+      const directory = join(path, name);
+      if (
+        (await directoryIdentity(directory)) &&
+        (await readdir(directory)).length
+      )
+        throw unverifiedRepository();
+    }
     if ((await legacyDestination(path)) !== destination)
       throw unverifiedRepository();
     await verifyBare(path);
@@ -324,12 +358,13 @@ async function beginReplacement(
     )
       throw error;
   }
+  await assertNoDeliveryBindings(record.id);
   state.replacement = randomUUID();
   await saveRepositoryState(record.id, state);
   return true;
 }
 
-async function quarantinedDirectory(path: string) {
+export async function quarantinedDirectory(path: string) {
   const dir = join(dirname(path), ".quarantine");
   await mkdir(dir, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "EEXIST") throw error;
@@ -351,6 +386,7 @@ async function finishReplacement(
     )
   )
     throw unverifiedRepository();
+  await assertNoDeliveryBindings(record.id);
   const directory = await quarantinedDirectory(path);
   const target = join(directory, `${record.id}-${state.replacement}`);
   const active = await directoryIdentity(path);
@@ -430,6 +466,7 @@ export async function prepareRepository(path: string, destination: string) {
   validateRepositoryUrl(destination);
   const id = repositoryId(destination);
   if (path !== join(repositoriesDirectory(), id)) throw unverifiedRepository();
+  await assertRecoveryIdle(id);
   const initial = await stateForPreparation(id, destination);
   const state = initial?.committed
     ? await replacementOrReuse(path, initial, initial.committed)

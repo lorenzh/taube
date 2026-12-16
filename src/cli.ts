@@ -1327,6 +1327,14 @@ const commands = new Map<string, Command>([
   ["sessions", sessionsCommand],
   ["dispatch", dispatchCommand],
   [
+    "repositories",
+    async (_, action, args) =>
+      (await import("./commands/repositories-cli.ts")).repositoriesCommand(
+        action,
+        args,
+      ),
+  ],
+  [
     "config",
     async (...args) => (await import("./config-cli.ts")).configCommand(...args),
   ],

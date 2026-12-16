@@ -16,7 +16,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { receiverHomeId } from "../../src/config/receiver-home.ts";
-import { changes, git as managedGit } from "../../src/worktree.ts";
+import {
+  changes,
+  git as managedGit,
+  withCwdAdmission,
+} from "../../src/worktree.ts";
 import { type CleanupReport, pruneWorktree } from "../../src/worktree-prune.ts";
 import { repositoryTransfer } from "../../src/worktrees/repository-git.ts";
 import {
@@ -35,6 +39,7 @@ import {
   readRepositoryState,
   repositoryInventory,
   saveRepositoryState,
+  withRepositoryLock,
 } from "../../src/worktrees/repository-state.ts";
 
 function required<T>(value: T | null | undefined): T {
@@ -439,6 +444,23 @@ test("legacy adoption requires matching origin and unusable empty generations ar
     planRemoteWorktree(target, "one", "wrong-origin"),
   ).rejects.toMatchObject({ failure: { code: "repo_prepare_failed" } });
   git(path, "config", "remote.origin.url", target);
+  const bindingDir = join(home, "repository-delivery");
+  await mkdir(bindingDir, { mode: 0o700 });
+  const held = join(bindingDir, `${repositoryId("legacy custody")}.json`);
+  await writeFile(
+    held,
+    JSON.stringify({ repositoryId: repositoryId(target) }),
+    { mode: 0o600 },
+  );
+  const configBefore = await readFile(join(path, "config"), "utf8");
+  await expect(
+    planRemoteWorktree(target, "one", "conflicting-binding"),
+  ).rejects.toMatchObject({ failure: { code: "repo_prepare_failed" } });
+  expect(await readFile(join(path, "config"), "utf8")).toBe(configBefore);
+  await expect(stat(join(path, "taube-generation"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  await rm(held);
   expect((await planRemoteWorktree(target, "one", "adopt")).tree.base).toBe(
     one,
   );
@@ -747,4 +769,17 @@ test("managed dry runs leave upstream unchanged and Git bundles retain full hist
     dryRun: true,
   });
   expect(git(target, "for-each-ref", "refs/heads/dry-run")).toBe("");
+});
+
+test("a managed admission can bind delivery under the same cache lock", async () => {
+  const plan = await planRemoteWorktree(target, "one", "admission");
+  await createRepositoryCheckout(plan.operation, plan.tree);
+  const proof = await withCwdAdmission(plan.tree.path, (cwd) =>
+    withRepositoryLock(plan.operation.id, async () => {
+      expect(cwd).toBe(plan.tree.path);
+      const state = required(await readRepositoryState(plan.operation.id));
+      return state.committed?.continuityToken;
+    }),
+  );
+  expect(proof).toBe(plan.operation.continuityToken);
 });
