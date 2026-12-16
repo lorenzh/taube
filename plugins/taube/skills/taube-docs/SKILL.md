@@ -24,10 +24,12 @@ Use the paths relative to this file. The guides work without a checkout or an in
 | How do I redirect a running agent without losing its context? | [Interrupt the running turn](references/follow-ups.md#interrupt-the-running-turn) |
 | How do I resume a completed run or continue a failed or interrupted one? | [Native session follow-ups](references/resume.md) |
 | How do I set a default model, effort, permission mode or output, use `taube config`, or limit parallel sessions? | [Configuration](references/configuration.md) |
-| How do I run jobs on another machine over SSH, or what do `--host` and `taube hosts` do? | [Remote hosts](references/remote-hosts.md) |
+| How do I run jobs on another machine over SSH, or what do `--host` and `taube hosts` do? | [Remote hosts](references/remote-hosts.md) (**Experimental**) |
 | How do I find launchers, models, and authentication status? | [Surface discovery](references/discovery-notes.md) |
 | How do I test a dispatch without a model or credentials? | [Local test adapter](references/test-adapter.md) |
 | What does an error message or failure code mean, and what fixes it? | [Troubleshooting](references/troubleshooting.md) |
+
+[**Experimental**](references/remote-hosts.md#remote-hosts). Choose remote execution only when the user explicitly requests it. Report failures as failures of the experimental remote-host feature. Use the receipt’s `host` for subsequent operations and keep follow-ups on that host.
 
 ## Which ID goes where?
 

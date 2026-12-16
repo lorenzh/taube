@@ -31,7 +31,7 @@ At a terminal, the command immediately asks the agent to check partial work and 
 
 Both commands use the current dispatcher by default. Use `--mine` for that scope or `--dispatcher ID` to select one explicitly. The original working directory must still exist. Restore it first if a reboot removed it.
 
-For a run on a [remote host](remote-hosts.md), add the `--host NAME` from its receipt. The remote host owns the record and loads the session.
+[**Experimental**](remote-hosts.md#remote-hosts). For a run on a remote host, add the `--host NAME` from its receipt. The remote host owns the record and loads the session.
 
 The new record captures the caller and process directory of the follow-up. Read its `caller` and `dispatcherCwd` fields with `taube sessions list`.
 
