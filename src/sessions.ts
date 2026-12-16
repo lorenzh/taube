@@ -44,6 +44,19 @@ import { linuxHostId, recordedLocalBoot } from "./linux-boot.ts";
 
 import { leasePath, withSessionLock } from "./session-lease.ts";
 import { exitCodes } from "./shared/exit-codes.ts";
+import { isRecord } from "./shared/record.ts";
+
+export function parseOrigin(value: unknown): SessionRecord["origin"] {
+  if (!isRecord(value)) return;
+  const { hostname } = value;
+  if (
+    typeof hostname === "string" &&
+    hostname.length > 0 &&
+    hostname.length <= 64 &&
+    !/[^A-Za-z0-9._-]/.test(hostname)
+  )
+    return { hostname };
+}
 
 export function isActive(
   status: SessionStatus,

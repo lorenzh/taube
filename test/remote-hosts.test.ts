@@ -594,6 +594,20 @@ test("SSH stores the sender origin for foreground, detached, group and follow-up
     outOfScope: { sessions: 1, remote: 1 },
   });
   expect(scoped.err.trim()).toBe(hint);
+  const zero = await invoke([
+    ...args,
+    "--dispatcher",
+    "other",
+    "--status",
+    "failed",
+    "--output",
+    "json",
+  ]);
+  expect(zero).toMatchObject({ code: 0, err: "" });
+  expect(JSON.parse(zero.out)).toEqual({
+    sessions: [],
+    outOfScope: { sessions: 0, remote: 0 },
+  });
   const scopeText = await run([
     ...args,
     "--dispatcher",
@@ -1152,6 +1166,13 @@ test.skipIf(!preOriginCli)(
     );
     expect(oldSender.code, oldSender.err + oldSender.out).toBe(0);
     expect(JSON.parse(oldSender.out).text).toBe("test-acp: once");
+    const destinations = (await readFile(join(dir, "calls"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as string[])
+      .filter((args) => args.at(-1)?.includes("'dispatch'"))
+      .map((args) => args.at(-2));
+    expect(destinations).toEqual(["previous", "pi5"]);
     for (const [name, id] of [
       ["a", JSON.parse(oldSender.out).sessionId],
       ["old", newSender.sessionId],

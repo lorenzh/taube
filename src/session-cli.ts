@@ -58,6 +58,7 @@ import {
   listSessions,
   matchesAliasScope,
   matchesStatus,
+  parseOrigin,
   persistOrphan,
   sessionRecordPath,
 } from "./sessions.ts";
@@ -1943,7 +1944,8 @@ function sessionLine(session: SessionRecord, time: string) {
     "ctx",
     context,
   ];
-  if (session.origin?.hostname) columns.push(session.origin.hostname);
+  const origin = parseOrigin(session.origin);
+  if (origin) columns.push(origin.hostname);
   return columns
     .map((value) => value?.replace(/[\r\n\u2028\u2029]+/gu, " ") ?? "-")
     .join(" ");
@@ -2169,23 +2171,24 @@ async function listAll({
       (!matchesCaller || matchesCaller(session)),
   );
   const outOfScope =
-    !sessions.length && matching.length
+    !sessions.length && (dispatcher !== null || matchesCaller)
       ? {
           sessions: matching.length,
-          remote: matching.filter((session) => session.origin).length,
+          remote: matching.filter((session) => parseOrigin(session.origin))
+            .length,
         }
       : undefined;
   if (output === "text") {
     const header = "TIME ID REQUEST TARGET STATUS MODEL/EFFORT CTX USED/SIZE";
     console.log(
-      sessions.some((session) => session.origin?.hostname)
+      sessions.some((session) => parseOrigin(session.origin))
         ? `${header} ORIGIN`
         : header,
     );
     for (const session of sessions)
       console.log(sessionLine(session, session.startedAt));
   } else console.log(JSON.stringify({ sessions, outOfScope }, null, 2));
-  if (outOfScope) {
+  if (outOfScope?.sessions) {
     const hint = `${outOfScope.sessions} sessions of other callers; taube sessions list --all shows them.`;
     if (output === "text") console.log(hint);
     else console.error(hint);

@@ -722,7 +722,21 @@ test("restricted empty lists report only status-filtered aggregates", async () =
   const args = ["sessions", "list", "--dispatcher", "absent"];
   const empty = await runCli(args);
   expect(empty).toMatchObject({ status: 0, err: "" });
-  expect(JSON.parse(empty.out)).toEqual({ sessions: [] });
+  const zero = { sessions: [], outOfScope: { sessions: 0, remote: 0 } };
+  expect(JSON.parse(empty.out)).toEqual(zero);
+  const caller = await runCli([
+    "sessions",
+    "list",
+    "--caller-harness",
+    "claude",
+    "--caller-session-id",
+    "empty",
+  ]);
+  expect(caller).toMatchObject({ status: 0, err: "" });
+  expect(JSON.parse(caller.out)).toEqual(zero);
+  const unrestricted = await runCli(["sessions", "list", "--all"]);
+  expect(unrestricted).toMatchObject({ status: 0, err: "" });
+  expect(JSON.parse(unrestricted.out)).toEqual({ sessions: [] });
 
   const records = [
     {
@@ -744,6 +758,18 @@ test("restricted empty lists report only status-filtered aggregates", async () =
       origin: { hostname: "machine-b" },
     },
     { id: "private-legacy", dispatcher: "three", status: "completed" },
+    {
+      id: "private-empty-origin",
+      dispatcher: "three",
+      status: "completed",
+      origin: {},
+    },
+    {
+      id: "private-invalid-origin",
+      dispatcher: "three",
+      status: "completed",
+      origin: { hostname: "user@machine" },
+    },
   ];
   const directory = join(stateHome, "sessions");
   await mkdir(directory, { recursive: true });
@@ -762,18 +788,17 @@ test("restricted empty lists report only status-filtered aggregates", async () =
     );
 
   for (const [status, sessions, remote] of [
-    ["finished", 4, 3],
-    ["completed", 2, 1],
+    ["finished", 6, 3],
+    ["completed", 4, 1],
     ["failed", 2, 2],
     ["running", 0, 0],
   ] as const) {
     const result = await runCli([...args, "--status", status]);
     expect(result.status).toBe(0);
-    expect(JSON.parse(result.out)).toEqual(
-      sessions
-        ? { sessions: [], outOfScope: { sessions, remote } }
-        : { sessions: [] },
-    );
+    expect(JSON.parse(result.out)).toEqual({
+      sessions: [],
+      outOfScope: { sessions, remote },
+    });
     expect(result.err.trim()).toBe(
       sessions
         ? `${sessions} sessions of other callers; taube sessions list --all shows them.`

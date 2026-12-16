@@ -11,7 +11,7 @@ import { describe, hostInfo, hostList } from "./host-status.ts";
 import { parseAllowances, parsePermissionMode } from "./permission.ts";
 import { mismatch, place } from "./placement.ts";
 import { remoteResults } from "./remote-results.ts";
-import { isRecord } from "./shared/record.ts";
+import { parseOrigin } from "./sessions.ts";
 import {
   bindSshHost,
   channelRefusalFix,
@@ -32,18 +32,6 @@ export type RemoteRequest = {
   reservation?: string;
   repository?: { url: string; ref: string };
 };
-export function parseOrigin(value: unknown): SessionRecord["origin"] {
-  if (!isRecord(value)) return;
-  const { hostname } = value;
-  if (
-    typeof hostname === "string" &&
-    hostname.length > 0 &&
-    hostname.length <= 64 &&
-    !/[^A-Za-z0-9._-]/.test(hostname)
-  )
-    return { hostname };
-}
-
 const remoteFlags = ["host", "repo", "ref", "host-label", "host-wait-ms"];
 const say = (json: boolean | undefined, value: object, line: string) =>
   console.log(json ? JSON.stringify(value) : line);

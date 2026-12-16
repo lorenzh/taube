@@ -1296,7 +1296,7 @@ async function main([command, targetId, ...args]: string[]): Promise<number> {
 if (import.meta.main ?? true) {
   try {
     if (process.env.TAUBE_REMOTE_REQUEST) {
-      const { parseOrigin } = await import("./remote-cli.ts");
+      const { parseOrigin } = await import("./sessions.ts");
       const request: RemoteRequest = JSON.parse(
         process.env.TAUBE_REMOTE_REQUEST,
       );
