@@ -175,6 +175,9 @@ test("parallel probes, protocol, authentication, cache, deadlines and private co
   expect(hosts[1].status.adapters).toContainEqual({
     id: "fixture",
     available: true,
+    availability: "installed",
+    installedOnlyEligible: true,
+    launcherSource: "user-config",
     authenticated: null,
   });
   expect(hosts[1].status.slots).toEqual({ limit: null, free: null, used: 0 });
@@ -699,6 +702,8 @@ test("repository runs fetch into one bare repo, push fresh branches and report r
   const repo = join(dir, "origin.git");
   const a = await dispatch("--repo", repo, "--ref", "main");
   const b = await dispatch("--repo", repo, "--ref", a.worktree.base);
+  expect(a.worktree.dirtyAtStart).toBe(false);
+  expect(b.worktree.dirtyAtStart).toBe(false);
   expect(a.worktree.path).not.toBe(b.worktree.path);
   expect(await readdir(join(dir, "pi5/repositories"))).toHaveLength(1);
   expect(await git(repo, "rev-parse", b.worktree.branch)).toBe(a.worktree.base);
@@ -724,6 +729,92 @@ test("repository runs fetch into one bare repo, push fresh branches and report r
       false,
     ),
   ).toContain("rejected");
+});
+async function dirtyCheckout() {
+  const checkout = join(dir, "checkout");
+  await git(dir, "init", "-b", "main", checkout);
+  await git(
+    checkout,
+    "-c",
+    "user.name=test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "base",
+  );
+  await writeFile(join(checkout, "untracked"), "local edit");
+  expect(await git(checkout, "status", "--porcelain")).toBe("?? untracked");
+  return checkout;
+}
+test("auto placement on the local host reports a dirty checkout", async () => {
+  const checkout = await dirtyCheckout();
+  await receiver("local", { hosts: {} });
+  await json(join(home, "auth/fixture.json"), {
+    authenticated: true,
+    checkedAt: new Date().toISOString(),
+  });
+  const result = await call(
+    "dispatch",
+    "fixture",
+    "--host",
+    "auto",
+    "--cwd",
+    checkout,
+    "--worktree=local",
+    "--prompt",
+    "test",
+    "--output",
+    "json",
+  );
+  expect(result.worktree.dirtyAtStart).toBe(true);
+});
+test("SSH-forwarded worktrees report false from a dirty receiver checkout", async () => {
+  const checkout = await dirtyCheckout();
+  const base = await git(checkout, "rev-parse", "HEAD");
+  const result = await dispatch(
+    "--cwd",
+    checkout,
+    "--worktree=ssh",
+    "--worktree-base",
+    "main",
+  );
+  expect(result.worktree).toMatchObject({
+    base,
+    baseRef: "main",
+    dirtyAtStart: false,
+  });
+  const { participants } = await call(
+    "dispatch",
+    "--host",
+    "a",
+    "--cwd",
+    checkout,
+    "--target",
+    "fixture",
+    "--target",
+    "fixture",
+    "--detach",
+    "--worktree",
+    "--prompt",
+    "group fixture",
+  );
+  expect(participants).toHaveLength(2);
+  for (const member of participants) {
+    expect(member.worktree).toMatchObject({ base, dirtyAtStart: false });
+    const { sessions } = await call(
+      "sessions",
+      "wait",
+      member.sessionId,
+      "--host",
+      "a",
+    );
+    expect(sessions[0]).toMatchObject({
+      status: "completed",
+      worktree: { dirtyAtStart: false },
+    });
+  }
 });
 test(
   "ten concurrent admissions share two labelled receivers within their target limits",
@@ -984,4 +1075,49 @@ test("remote text dispatch streams the answer and reports local write failures",
   const log = await readFile(join(dir, "calls"), "utf8");
   expect(log).not.toContain("--result-file");
   expect(log).not.toContain("--result-dir");
+});
+
+test("protocol 1 inventory retains legacy flags but automatic placement needs launch evidence", async () => {
+  const legacy = JSON.parse(
+    await readFile(join(root, "test/fixtures/host-info-v1.json"), "utf8"),
+  );
+  const slots = { limit: null, free: null, used: 0 };
+  Object.assign(legacy.status, {
+    slots,
+    targetPools: { codex: "codex" },
+    targetSlots: { codex: slots },
+    freeMemoryBytes: 1,
+  });
+  await localConfig({
+    legacy: {
+      ...host("pi5"),
+      command: [
+        "node",
+        "-e",
+        `console.log(${JSON.stringify(JSON.stringify(legacy))})`,
+        "--",
+      ],
+    },
+  });
+  for (let i = 0; i < 2; i++) {
+    const info = await call("hosts", "--json");
+    expect(info.hosts[1].compatible).toBe(true);
+    expect(info.hosts[1].status.adapters).toEqual(legacy.status.adapters);
+  }
+  expect(await run(["hosts"])).toContain('"authenticated":false');
+  expect(
+    await run(
+      [
+        "dispatch",
+        "codex",
+        "--host",
+        "auto",
+        "--host-label",
+        "unix",
+        "--prompt",
+        "x",
+      ],
+      false,
+    ),
+  ).toContain("No eligible host");
 });

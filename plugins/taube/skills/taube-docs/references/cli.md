@@ -121,6 +121,8 @@ Use letters, digits, dots, underscores or hyphens for the name. Start with a let
 
 The detached receipt, foreground JSON result, session record and wait entry include the path, branch, starting commit (`base`), requested ref or original branch (`baseRef`), `dirtyAtStart`, and the creating session’s `rootSessionId`. Follow-ups reuse the worktree and start their own sample sequence. The receipt starts with `changes: null`. At each turn end and at session end Taube measures changed files, lines added and removed, commits since the base, uncommitted entries, merge status and whether the worktree exists. Each Git call has a 10-second timeout. On error the record retains the previous counts and adds `changesError`. Watch emits one ordered status event per sample, including before a replacement snapshot. Status filters apply to each sample.
 
+For a local checkout-based worktree, `dirtyAtStart` is true when the source checkout had uncommitted changes and the worktree starts at that checkout's HEAD commit, leaving those changes behind. Remote worktrees retain `false`.
+
 The Claude permission pane refuses shell grants outside the caller’s directory. This also applies to worktree shell requests in caller permission mode.
 
 ## List sessions
@@ -498,22 +500,26 @@ Run `taube install --update ID` to check immediately, or `taube install --update
 
 New session records store their resolved launcher so follow-ups continue with the same command and arguments after an update. Records without a launcher use the current target resolution. Taube keeps the historical `codex`, `claude` and `grok` IDs in records and auth caches.
 
-`surfaces`, `surfaces --registry`, `registry add ID`, and `install` read the official index when they need it. Taube refreshes it if the local `registry-v1.json` cache is missing or at least an hour old. A failed refresh produces a warning and uses the stale cache if available. The warning includes a recognized fetch error code when available. The next refresh can run after five minutes. With `TAUBE_OFFLINE=1`, `surfaces` and `install` can resolve bundled targets even with an empty registry cache. Installing an npm package can still require network access. Dispatch and session follow-ups use cached entries at any age and fill missing IDs from the bundled snapshot without contacting the registry.
+`taube surfaces` (including `--full`) and `taube host-info` read local data only. They use registry entries of any age and fill missing IDs from the bundled snapshot. Set `TAUBE_REGISTRY_FILE` to use a local index instead. Discovery leaves the Taube home and caches untouched, even if they are missing. It never installs, repairs or starts an adapter. Explicit model probes can install and run adapters.
+
+`surfaces --registry`, `registry add ID` and `install` can refresh the official index when the local `registry-v1.json` cache is missing or at least an hour old. A failed refresh produces a warning and uses the stale cache if available. The next refresh can run after five minutes. With `TAUBE_OFFLINE=1`, Taube skips registry refreshes. Installing an npm package can still require network access.
 
 Taube detects registry launchers on PATH by the platform binary command, the npm package's default bin, or the uvx package's console script. After PATH, Taube checks `~/.<bin>/bin/<bin>` and `~/.local/bin/<bin>`, with an `.exe` suffix on Windows, followed by any absolute or `~/`-prefixed executable paths in `x-taube.paths`. These discoveries use `launcher.source: "path"` and `launcher.verified: false`. A standalone executable matched by its npm bin name is also unverified. If a PATH candidate fails ACP initialization, the error includes the path and the relevant `argv` override settings.
 
 See [Surface discovery](discovery-notes.md#registry-and-installation) for shared executables, retired entries, prerequisite commands, and the `detectedFrom` field.
 
-The bundled npm bin maps come from the snapshot's pinned npm manifests and refresh with `bun run registry:snapshot`. When listing, Taube fetches missing maps with a short deadline and keeps successful results by exact `package@version` in `cache/npm-bins.json` under the Taube home. Dispatch reads bundled or cached maps and local install metadata. When an exact map is missing, Taube can verify an npm install using its local manifest and uses the newest known bin map for standalone discovery.
+Discovery and dispatch read bundled npm bin maps, `cache/npm-bins.json` and installed package manifests. A catalog refresh can fetch missing maps by exact `package@version`. Without an exact map, Taube can verify an installed package from its manifest or find a standalone executable by a previously published name. POSIX npm can determine the executable from the pinned package during installation. In that case the listing shows `npm` as the pending command. Windows npx requires an unambiguous exact bin map and a usable runner. Configure literal `argv` to choose a different command or an explicit `latest` version.
 
 Each target includes an `availability` value. After an update check, `lastUpdateCheckAt` gives the time of the last attempt and `latestVersion` gives the last version found. Both fields are absent before the first check. If a check fails, `lastUpdateError` contains its timestamp (`at`) and error message (`message`). The next foreground dispatch of that target prints the hint once on stderr, including after a detached dispatch, unless a terminal or `taube install --update` already showed the failure. The error stays visible in `surfaces` until a check succeeds. `registryVersion` is the current registry entry's version. `updateAvailable` gives the registry version when it is newer than the receipt. `installedVersion` appears when Taube knows the local version, for example from an npm manifest, a Python wheel or an install receipt.
 
 | Availability | Meaning |
 | --- | --- |
-| `installed` | Taube selected a local launcher. An explicit worktree override can name a missing executable. |
-| `npx` or `uvx` | The necessary tool is on PATH. Taube uses npm on Linux and macOS, npx on Windows, and uvx for Python packages. |
-| `install-required` | An adapter or its runner needs to be installed or configured. |
-| `unsupported-platform` | The entry has no distribution for this platform. |
+| `installed` | Taube found an executable local ACP launcher. |
+| `npx` | Taube can install the pinned npm package on POSIX or run it with npx on Windows. |
+| `uvx` | Taube can run the pinned Python package with uvx. |
+| `install-required` | No runnable launch path resolved. Check `launchError` for missing tools, configuration errors or a missing platform variant. |
+
+`available` is true for the first three values. A provider CLI such as `pi` can make a target visible, but availability requires a launch path for its ACP adapter. `installedOnlyEligible` also checks executable ownership where required in the inspected directory. A configured executable can itself download packages. These fields do not establish authentication or support for a workflow mode.
 
 `launcher.source` is `managed` for a materialized npm install, `registry-install` for an explicit install, `path` for a detected executable, `npx` or `uvx` for runner launches, `worktree-override` or `user-config` for configured commands, and `unavailable` when no launcher has resolved.
 

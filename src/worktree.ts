@@ -149,7 +149,36 @@ async function checkout(cwd: string) {
   } catch {}
   throw new Error(mainError);
 }
-export async function worktreeSnapshot(cwd: string, ref?: string) {
+async function checkoutHead(cwd: string) {
+  try {
+    return (
+      await git(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    ).trim();
+  } catch (error) {
+    if ((error as { code: unknown }).code !== 1) throw error;
+    const branch = await optionalGit(cwd, 1, "symbolic-ref", "-q", "HEAD");
+    // Read the raw ref without peeling it. A missing object or a non-commit
+    // still has an object ID, unlike an unborn branch.
+    if (
+      branch?.startsWith("refs/heads/") &&
+      (await optionalGit(
+        cwd,
+        1,
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        branch.trimEnd(),
+      )) === undefined
+    )
+      return undefined;
+    throw error;
+  }
+}
+export async function worktreeSnapshot(
+  cwd: string,
+  ref?: string,
+  sshForwarded?: boolean,
+) {
   const base = (
     await git(
       cwd,
@@ -165,17 +194,21 @@ export async function worktreeSnapshot(cwd: string, ref?: string) {
       await optionalGit(cwd, 1, "symbolic-ref", "-q", "--short", "HEAD")
     )?.trimEnd() ??
     null;
+  let head: string | undefined;
+  if (!sshForwarded)
+    head = ref === undefined || ref === "HEAD" ? base : await checkoutHead(cwd);
   return {
     base,
     baseRef,
-    dirtyAtStart: !!(await git(
-      cwd,
-      "status",
-      "--porcelain",
-      "--untracked-files=normal",
-    )),
+    dirtyAtStart:
+      base === head &&
+      !!(await git(cwd, "status", "--porcelain", "--untracked-files=normal")),
   };
 }
+type SnapshotOptions = {
+  snapshot?: Pick<Worktree, "base" | "baseRef" | "dirtyAtStart">;
+  sshForwarded?: boolean;
+};
 export async function validWorktreeName(cwd: string, name: string) {
   const branch = `taube/${name}`;
   return !(
@@ -193,14 +226,14 @@ export async function planWorktree(
   requestId: string | undefined,
   id: string,
   ref?: string,
-  shared?: Pick<Worktree, "base" | "baseRef" | "dirtyAtStart">,
+  snapshotOptions?: SnapshotOptions,
 ) {
   const name = explicit || requestId || `run-${id.slice(0, 8)}`;
   const plan = await planCheckout(
     cwd,
     name,
     ref,
-    shared,
+    snapshotOptions,
     !explicit ? requestId : undefined,
   );
   const tree: Worktree = {
@@ -215,7 +248,7 @@ export async function planCheckout(
   cwd: string,
   name: string,
   ref?: string,
-  shared?: Pick<Worktree, "base" | "baseRef" | "dirtyAtStart">,
+  snapshotOptions?: SnapshotOptions,
   requestId?: string,
 ) {
   const branch = `taube/${name}`;
@@ -227,7 +260,9 @@ export async function planCheckout(
     );
   }
   const { root, common, top } = await checkout(cwd);
-  const snapshot = shared ?? (await worktreeSnapshot(cwd, ref));
+  const snapshot =
+    snapshotOptions?.snapshot ??
+    (await worktreeSnapshot(cwd, ref, snapshotOptions?.sshForwarded));
   const path = join(root, ".worktrees", name);
   const parent = await present(dirname(path));
   if (parent && !parent.isDirectory())

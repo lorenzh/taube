@@ -1,0 +1,11 @@
+{
+  "protocolVersion": 1,
+  "taubeVersion": "0.8.0",
+  "status": {
+    "adapters": [
+      { "id": "claude", "available": false, "authenticated": false },
+      { "id": "codex", "available": true, "authenticated": true },
+      { "id": "pi-acp", "available": true, "authenticated": null }
+    ]
+  }
+}
