@@ -3,8 +3,15 @@ import { lstat, open, rm } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
+import { finished } from "node:stream/promises";
 import type { HostConfig } from "./dispatch-defaults.ts";
 import {
+  type AdmissionRequest,
+  muxQualification,
+  qualifiedSshLauncher,
+} from "./remote/admission.ts";
+import {
+  configIdentity,
   controlCommand,
   controlSocket,
   inspectConnection,
@@ -13,13 +20,15 @@ import {
   prepareControl,
   publishApproval,
 } from "./remote/control.ts";
+import { launchMux, openMux, stopMux } from "./remote/mux.ts";
+import { muxReceiverEntry } from "./remote/mux-receiver.ts";
 import { withFileLock } from "./session-lease.ts";
 
 const quote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
 async function sshArgs(config: HostConfig, command: string, strict = false) {
   const options = ["BatchMode=yes", "ConnectTimeout=3"];
   if (strict) options.push("StrictHostKeyChecking=yes");
-  const explicit = controlSocket(config);
+  const explicit = muxQualification() ? undefined : controlSocket(config);
   const transient = controlSocket(config, true);
   const existing =
     explicit && (await lstat(explicit.path).catch(() => undefined));
@@ -161,13 +170,47 @@ async function probeErrorCode(
   return "taube_failed";
 }
 
-export async function sshProbe(config: HostConfig, tracking?: string[]) {
+function admittedSocket(config: HostConfig, request: AdmissionRequest) {
+  if (!muxQualification()) throw new Error("admission_unsupported");
+  if (request.signal?.aborted) throw new Error("connection_lost");
+  const socket = controlSocket(config);
+  if (
+    !socket ||
+    config.ssh !== request.destination ||
+    configIdentity(config) !== request.configIdentity
+  )
+    throw new Error("connection_lost");
+  return socket;
+}
+
+export async function sshProbe(
+  config: HostConfig,
+  tracking?: string[],
+  admission?: AdmissionRequest,
+) {
   const deadline = Date.now() + 3000;
   const command = remoteCommand(
     config,
-    ["host-info", "--json"],
+    [...(admission ? [muxReceiverEntry] : []), "host-info", "--json"],
     tracking ? { TAUBE_TRACK_SESSIONS: JSON.stringify(tracking) } : {},
   );
+  if (admission) {
+    const { child, done } = openMux(
+      admission,
+      admittedSocket(config, admission),
+      command,
+    );
+    const [stdout, stderr, code] = await Promise.all([
+      text(child.stdout as Readable),
+      text(child.stderr as Readable),
+      done,
+    ]);
+    if (code === 0) return stdout;
+    throw new SshProbeError(
+      stderr.trim() || `receiver exited ${code}`,
+      config.command ? "remote_command_failed" : "taube_failed",
+    );
+  }
   const r = await probeCommand(config, command, deadline);
   if (r.code === 0) return r.stdout;
   // Releases before host protocol 1 reject host-info at command lookup.
@@ -213,26 +256,84 @@ async function relayOutput(
   format: "raw" | "json" | "lines",
   host: string,
   argv: string[],
-  receive?: Receive,
+  options: { receive?: Receive; interrupted: () => boolean },
 ) {
   if (format === "raw") {
-    stdout.pipe(process.stdout, { end: false });
+    if (!options.interrupted()) stdout.pipe(process.stdout, { end: false });
+    else stdout.resume();
+    await finished(stdout, { cleanup: true });
     return;
   }
   const emit = async (s: string) => {
-    if (!s.trim()) return;
+    if (options.interrupted() || !s.trim()) return;
     const tagged = tag(
       JSON.parse(s),
       host,
       argv[0] === "sessions" && argv[1] === "turns",
     );
-    const value = receive ? await receive(tagged) : tagged;
-    if (value !== undefined) console.log(JSON.stringify(value));
+    const value = options.receive ? await options.receive(tagged) : tagged;
+    if (!options.interrupted() && value !== undefined)
+      console.log(JSON.stringify(value));
   };
   if (format === "json") await emit(await text(stdout));
   else
     for await (const line of createInterface({ input: stdout }))
       await emit(line);
+}
+
+function usesPromptStdin(argv: string[]) {
+  return (
+    argv[0] === "sessions" &&
+    ["send", "resume", "continue"].includes(argv[1]) &&
+    !argv.some((arg) => /^--prompt(?:=|$)/.test(arg))
+  );
+}
+
+async function startRelay(
+  config: HostConfig,
+  argv: string[],
+  env: Record<string, string>,
+  options: { file?: string; admission?: AdmissionRequest },
+) {
+  const { admission, file } = options;
+  const input = file === undefined ? undefined : await open(file);
+  const closeInput = () => input?.close();
+  try {
+    if (admission) {
+      const command = remoteCommand(config, [muxReceiverEntry, ...argv], env);
+      const prompt =
+        input?.createReadStream({ autoClose: false }) ??
+        (usesPromptStdin(argv) ? process.stdin : undefined);
+      return {
+        ...openMux(
+          admission,
+          admittedSocket(config, admission),
+          command,
+          prompt,
+        ),
+        closeInput,
+        mediated: true,
+      };
+    }
+    const args = await sshArgs(config, remoteCommand(config, argv, env));
+    const child = spawn("ssh", args, {
+      stdio: [input?.fd ?? "inherit", "pipe", "pipe"],
+    });
+    const done = new Promise<number | null>((resolve, reject) =>
+      child.once("error", reject).once("close", resolve),
+    );
+    return {
+      child,
+      done,
+      cancel: () => child.kill(),
+      closeInput,
+      mediated: false,
+      interrupted: () => false,
+    };
+  } catch (error) {
+    await closeInput();
+    throw error;
+  }
 }
 
 export async function relay(
@@ -243,15 +344,10 @@ export async function relay(
   format: "raw" | "json" | "lines",
   file?: string,
   receive?: Receive,
+  admission?: AdmissionRequest,
 ) {
-  const args = await sshArgs(config, remoteCommand(config, argv, env));
-  const input = file === undefined ? undefined : await open(file);
-  const child = spawn("ssh", args, {
-    stdio: [input?.fd ?? "inherit", "pipe", "pipe"],
-  });
-  const done = new Promise<number | null>((resolve, reject) =>
-    child.once("error", reject).once("close", resolve),
-  );
+  const { child, done, cancel, closeInput, mediated, interrupted } =
+    await startRelay(config, argv, env, { file, admission });
   const stdout = child.stdout;
   if (!stdout || !child.stderr) throw new Error("Missing SSH output pipes");
   let diagnostic = "";
@@ -259,20 +355,19 @@ export async function relay(
     diagnostic = (diagnostic + chunk).slice(-8192);
     process.stderr.write(chunk);
   });
-  const stop = () => child.kill();
-  process.stdout.once("close", stop);
+  process.stdout.once("close", cancel);
 
   try {
     const [code] = await Promise.all([
       done,
-      relayOutput(stdout, format, host, argv, receive),
+      relayOutput(stdout, format, host, argv, { receive, interrupted }),
     ]);
-    if (code === 255) throw new Error(sshError(code, diagnostic));
+    if (!mediated && code === 255) throw new Error(sshError(code, diagnostic));
     return code ?? 1;
   } finally {
-    process.stdout.off("close", stop);
-    if (child.exitCode === null) child.kill();
-    await input?.close();
+    process.stdout.off("close", cancel);
+    if (child.exitCode === null) cancel();
+    await closeInput();
   }
 }
 
@@ -300,6 +395,33 @@ export async function sshConnect(config: HostConfig, persist: string) {
   const status = await withFileLock(`${markerPath(socket)}.lock`, async () => {
     if ((await inspectConnection(config)).connection === "open")
       return "already_connected" as const;
+    if (muxQualification()) {
+      if (!qualifiedSshLauncher()) throw new Error("admission_unsupported");
+      await stopMux(muxContext(config, socket, 3000), false);
+      await launchMux(muxContext(config, socket, 90_000), persist, [
+        "ssh",
+        "-o",
+        "BatchMode=no",
+        "-o",
+        "ControlPersist=no",
+        "-o",
+        "ForkAfterAuthentication=no",
+        "-o",
+        "PermitLocalCommand=no",
+        "-o",
+        "ClearAllForwardings=yes",
+        "-o",
+        "ConnectTimeout=15",
+        "-o",
+        "ServerAliveInterval=30",
+        "-o",
+        "ServerAliveCountMax=3",
+        "-MN",
+        "--",
+        config.ssh,
+      ]);
+      return "connected" as const;
+    }
     await rm(markerPath(socket), { force: true });
     if (await liveIdentity(socket, config)) {
       const stopped = await controlCommand(socket, config.ssh, "stop");
@@ -349,12 +471,26 @@ async function startMaster(
  * Closes the master connection. Without `force`, running sessions finish
  * and the master exits after them; with `force`, they end at once.
  */
+function muxContext(
+  config: HostConfig,
+  socket: NonNullable<ReturnType<typeof controlSocket>>,
+  budget: number,
+) {
+  return {
+    socket,
+    destination: config.ssh,
+    configIdentity: configIdentity(config),
+    deadline: Date.now() + budget,
+  };
+}
 export async function sshDisconnect(config: HostConfig, force = false) {
   const socket = controlSocket(config);
   if (!socket || !(await lstat(socket.directory).catch(() => undefined)))
     return false;
   return (
     (await withFileLock(`${markerPath(socket)}.lock`, async () => {
+      if (muxQualification())
+        return stopMux(muxContext(config, socket, 3000), force);
       await rm(markerPath(socket), { force: true });
       const r = await controlCommand(
         socket,

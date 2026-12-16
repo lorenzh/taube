@@ -1276,7 +1276,14 @@ if (import.meta.main ?? true) {
       remoteRequest = JSON.parse(process.env.TAUBE_REMOTE_REQUEST);
       delete process.env.TAUBE_REMOTE_REQUEST;
     }
-    process.exitCode = await main(process.argv.slice(2));
+    const argv = process.argv.slice(2);
+    const { muxReceiverEntry, runMuxReceiver } = await import(
+      "./remote/mux-receiver.ts"
+    );
+    process.exitCode =
+      argv[0] === muxReceiverEntry
+        ? await runMuxReceiver(argv.slice(1), main)
+        : await main(argv);
   } catch (error) {
     const code =
       error instanceof CallerError || error instanceof ConfigError
