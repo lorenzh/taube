@@ -379,19 +379,7 @@ async function selectHost(
   return { host: name };
 }
 
-async function prepareForward(command: string, p: Parsed, d: DispatchDefaults) {
-  try {
-    return dispatchArguments(() => ({
-      ...forwarded(command, p),
-      results: remoteResults(command, p.positionals, p.values),
-    }));
-  } catch (error) {
-    await reportRemotePreflight(command, d.values.output, error);
-    throw error;
-  }
-}
-
-async function forwardRemote(
+async function prepareForward(
   command: string,
   p: Parsed,
   hosts: Record<string, SshHostConfig>,
@@ -400,7 +388,10 @@ async function forwardRemote(
   d: DispatchDefaults,
 ) {
   if (!Object.hasOwn(hosts, host)) throw new Error(`Unknown host ${host}.`);
-  const { args, file, results } = await prepareForward(command, p, d);
+  const { args, file, results } = dispatchArguments(() => ({
+    ...forwarded(command, p),
+    results: remoteResults(command, p.positionals, p.values),
+  }));
   if (command === "dispatch" && req.routeGeneration)
     args[0] = "_replay-dispatch";
   if (results) args.push(...results.flags);
@@ -420,8 +411,10 @@ async function forwardRemote(
     file,
     receive: results?.receive,
   });
-  const code = await execute();
-  return results ? results.exitCode(code) : code;
+  return async () => {
+    const code = await execute();
+    return results ? results.exitCode(code) : code;
+  };
 }
 async function confirmSelection(code: number, selected: Selection) {
   const { routeScope, binding } = selected;
@@ -506,7 +499,14 @@ async function dispatchToSelection(
     };
     if (host === "local") code = await local([command, ...p.args], req);
     else {
-      code = await forwardRemote(command, p, hosts, host, req, d);
+      let run: () => Promise<number>;
+      try {
+        run = await prepareForward(command, p, hosts, host, req, d);
+      } catch (error) {
+        await reportRemotePreflight(command, d.values.output, error);
+        throw error;
+      }
+      code = await run();
     }
     await confirmSelection(code, selected);
     return code;
