@@ -660,7 +660,10 @@ async function registerDispatch(
           options.requestId,
           id,
           options.worktreeBase,
-          options.worktreeSnapshot,
+          {
+            snapshot: options.worktreeSnapshot,
+            sshForwarded: options.sshForwarded,
+          },
         );
   if (plan && run.requestRegistration) {
     run.requestRegistration.checkoutIdentity = await checkoutStore(plan.common);

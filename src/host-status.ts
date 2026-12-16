@@ -1,6 +1,6 @@
-import { mkdir, readdir, readFile, statfs } from "node:fs/promises";
+import { readdir, readFile, statfs } from "node:fs/promises";
 import { availableParallelism, freemem, loadavg } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import manifest from "../package.json" with { type: "json" };
 import {
   receiverHomeId,
@@ -14,6 +14,11 @@ import { taubeHome } from "./home.ts";
 import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
 import { sshProbe } from "./ssh.ts";
+import {
+  compactAdapter,
+  type HostAdapter,
+  readHostAdapter,
+} from "./targets/availability.ts";
 import { sessionTargetAliases, surfaces } from "./targets.ts";
 import { optionalGit, repositoriesDirectory } from "./worktree.ts";
 
@@ -87,6 +92,24 @@ function poolStatus(
   }
   return { targetPools, targetSlots };
 }
+// A cold home may have several missing ancestors on a different volume from cwd.
+async function homeDisk() {
+  let directory = taubeHome();
+  for (;;) {
+    try {
+      return await statfs(directory);
+    } catch (error) {
+      const parent = dirname(directory);
+      if (
+        (error as NodeJS.ErrnoException).code !== "ENOENT" ||
+        parent === directory
+      )
+        throw error;
+      directory = parent;
+    }
+  }
+}
+
 async function replayInfo(provision: boolean): Promise<{
   features: string[];
   receiverHomeId?: string;
@@ -127,13 +150,12 @@ export async function hostInfo(
 ) {
   const [config, { targets }, sessions, aliases, repos] = await Promise.all([
     readConfig(),
-    surfaces({ cached: true }),
+    surfaces(),
     listSessions(),
     sessionTargetAliases(),
     repositories(),
   ]);
-  await mkdir(taubeHome(), { recursive: true, mode: 0o700 });
-  const disk = await statfs(taubeHome());
+  const disk = await homeDisk();
   const limits = (config.maxSessionsPerTarget ?? {}) as Record<string, number>;
   const running = sessions.filter((s) => s.status === "running");
   const { targetPools, targetSlots } = poolStatus(
@@ -142,11 +164,7 @@ export async function hostInfo(
     limits,
     running,
   );
-  const adapters = targets.map((t) => ({
-    id: t.id,
-    available: t.launcher.source !== "unavailable",
-    authenticated: t.checkedAt ? t.authenticated : null,
-  }));
+  const adapters = targets.map(compactAdapter);
   return {
     ...(tracking.length && {
       missing: tracking.filter((id) => !sessions.some((s) => s.id === id)),
@@ -172,7 +190,14 @@ export async function hostInfo(
     },
   };
 }
-export type Info = Awaited<ReturnType<typeof hostInfo>>;
+type Inspection = Awaited<ReturnType<typeof hostInfo>>;
+export type Info = Omit<Inspection, "status"> & {
+  status: Omit<Inspection["status"], "adapters"> & { adapters: HostAdapter[] };
+};
+
+function readStatus(status: Info["status"]) {
+  return { ...status, adapters: status.adapters.map(readHostAdapter) };
+}
 export async function describe(
   name: string,
   config?: HostConfig,
@@ -204,7 +229,7 @@ export async function describe(
       compatible: info.protocolVersion === 1,
       taubeVersion: info.taubeVersion ?? null,
       error: null,
-      status: info.protocolVersion === 1 ? info.status : null,
+      status: info.protocolVersion === 1 ? readStatus(info.status) : null,
     };
   } catch (e) {
     return {
@@ -234,8 +259,12 @@ export async function hostList(
       if (
         prior.key === key &&
         Date.now() - Date.parse(prior.result.checkedAt) < 5000
-      )
-        return prior.result as Result;
+      ) {
+        const { result }: { result: Result } = prior;
+        for (const host of result.hosts)
+          if (host.status) host.status = readStatus(host.status);
+        return result;
+      }
     } catch {}
   }
   const hosts = await Promise.all([
