@@ -141,6 +141,10 @@ A running dispatch renews its lease every 15 seconds. If Taube can verify that t
 
 Use `taube sessions [list] --output text` or `taube sessions watch --output text` for a terminal view. List prints a header and one line per session. Watch prints one line per session in a snapshot, one per status update, and `(no sessions)` after the timestamp for an empty snapshot. The timestamp is the recorded start time for list and the UTC emission time for watch.
 
+Runs relayed over SSH can include `origin.hostname`, the short name of the sending machine. List and watch append it to rows that have it. The list header includes `ORIGIN` when a displayed row has a hostname. Scope and permissions still use the dispatcher and caller.
+
+If a scoped list is empty and other callers have sessions matching the status filter, Taube prints a hint to use `--all`. In JSON mode the hint goes to stderr, and stdout includes `outOfScope` with the total number of matching `sessions` and the number of `remote` sessions with a stored origin.
+
 Each row shows the time, first eight characters of the session ID, request ID, target, status, model/effort and context usage (used/size). A dash marks a missing value. The model comes from `reportedModel` when available, then the confirmed adapter option (which can be an alias), then the requested model. Effort uses the confirmed value when available and otherwise the requested value. Text formatting is unstable. Programs should use JSON, the default for both commands.
 
 Use the caller pair with `sessions list`, `sessions turns`, and `sessions wait`. The pair selects work for one conversation across dispatchers in the selected Taube home. Taube Monitor uses this scope for its list and transcript reads.
@@ -302,7 +306,7 @@ The prune report lists retained worktrees and reasons in `keptWorktrees`. If ano
 
 Use `taube sessions wait ID --include-result` to collect the result. Use continuous `taube sessions watch --id ID` for live metadata. It exits when that run finishes.
 
-`taube sessions watch` watches your own dispatches by default. In JSON mode it first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. A continuous watch emits updates for changes to status, `acpSessionId`, `permissionPending`, context window, confirmed model, confirmed effort, or reported model. After records are pruned, the watch sends a replacement snapshot. List and wait derive the current status from the record and lease. Watch, stop, and prune also save detected owner losses under the session’s record lock.
+`taube sessions watch` watches your own dispatches by default. In JSON mode it first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. A continuous watch emits updates for changes to status, `acpSessionId`, `permissionPending`, context window, confirmed model, confirmed effort, reported model, or origin hostname. After records are pruned, the watch sends a replacement snapshot. List and wait derive the current status from the record and lease. Watch, stop, and prune also save detected owner losses under the session’s record lock.
 
 With Claude ACP 0.114.0, `/effort` changes the effort inside the running Claude session, but the adapter does not report that change over ACP. The watch and session record keep the last effort the adapter confirmed.
 

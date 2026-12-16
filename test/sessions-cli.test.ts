@@ -717,3 +717,79 @@ test(
   },
   scaled(60_000),
 );
+
+test("restricted empty lists report only status-filtered aggregates", async () => {
+  const args = ["sessions", "list", "--dispatcher", "absent"];
+  const empty = await runCli(args);
+  expect(empty).toMatchObject({ status: 0, err: "" });
+  expect(JSON.parse(empty.out)).toEqual({ sessions: [] });
+
+  const records = [
+    {
+      id: "private-one",
+      dispatcher: "one",
+      status: "completed",
+      origin: { hostname: "machine-a" },
+    },
+    {
+      id: "private-two",
+      dispatcher: "two",
+      status: "failed",
+      origin: { hostname: "machine-a" },
+    },
+    {
+      id: "private-three",
+      dispatcher: "two",
+      status: "failed",
+      origin: { hostname: "machine-b" },
+    },
+    { id: "private-legacy", dispatcher: "three", status: "completed" },
+  ];
+  const directory = join(stateHome, "sessions");
+  await mkdir(directory, { recursive: true });
+  for (const record of records)
+    await writeFile(
+      join(directory, `${record.id}.json`),
+      JSON.stringify({
+        session: {
+          startedAt: "2026-01-01T00:00:00Z",
+          finishedAt: "2026-01-01T00:00:01Z",
+          target: "fixture",
+          cwd: workspace,
+          ...record,
+        },
+      }),
+    );
+
+  for (const [status, sessions, remote] of [
+    ["finished", 4, 3],
+    ["completed", 2, 1],
+    ["failed", 2, 2],
+    ["running", 0, 0],
+  ] as const) {
+    const result = await runCli([...args, "--status", status]);
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.out)).toEqual(
+      sessions
+        ? { sessions: [], outOfScope: { sessions, remote } }
+        : { sessions: [] },
+    );
+    expect(result.err.trim()).toBe(
+      sessions
+        ? `${sessions} sessions of other callers; taube sessions list --all shows them.`
+        : "",
+    );
+  }
+  const all = await runCli(["sessions", "list", "--all"]);
+  expect(all).toMatchObject({ status: 0, err: "" });
+  expect(JSON.parse(all.out)).toEqual({
+    sessions: expect.arrayContaining(
+      records.map((record) => expect.objectContaining(record)),
+    ),
+  });
+  const missing = await runCli(["sessions", "list"]);
+  expect(missing).toMatchObject({ status: 1, out: "" });
+  expect(missing.err).toBe(
+    "taube: Could not identify the current dispatcher. Use --dispatcher ID to select a dispatcher or --all to include every dispatcher.\n",
+  );
+});
