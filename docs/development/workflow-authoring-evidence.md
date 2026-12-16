@@ -44,7 +44,11 @@ These are manual dry walkthroughs of the [workflow skill](../../plugins/taube/sk
 | Review each file in a spread every round. | Zero questions. `inspectFiles` must start fresh because it is a spread. | See “independent review spread” in the [validation fixtures](../../test/workflow/conversations.test.ts). |
 | Start a fresh Claude review and use Codex to recheck in that same conversation. | Explain that continuation inherits Claude. With Codex still required, ask “Should `secondReview` start fresh each round or keep its own Codex conversation across rounds?” | Select fresh Codex. See “independent second reviewer on a different agent” and “recheck requests a different agent” in the [validation fixtures](../../test/workflow/conversations.test.ts). |
 
-The packed CLI stub checks the implement, verify and repair example over two rounds. Live skill authoring and ACP conversation IDs and outgoing messages remain to be checked. The instrumented check needs #357.
+The live authoring check supplied the workflow skill, its cited reference and the bundled review-fix example to a fresh session for each request. Claude Opus 5 produced the explicit implement, verify and repair workflow directly. Codex selected fresh conversations for the spread without asking and asked one combined question for the two unspecified reviews. The configured and confirmed Codex model was Sol 6.2. The adapter did not report a model ID for those turns.
+
+In the incompatible-agent case, the first Claude run offered to drop the required Codex agent and drafted a workflow before the answer. After the skill clarified that explicit agent requirements remain binding and that drafting waits for the answer, a fresh Claude session explained the conflict and asked how Codex should handle its own conversation. A fresh Codex run repeated the combined two-review question. All four resulting definitions passed the candidate CLI validator under their declared filenames and with required model settings supplied. Supplying only the skill while forbidding file access had left the cited reference unavailable and did not exercise the normal authoring path.
+
+The packed CLI stub separately checks the implement, verify and repair example over two rounds. The instrumented check of native conversation IDs and outgoing messages belongs to #357.
 
 ## First reference-only measurement (v1)
 
