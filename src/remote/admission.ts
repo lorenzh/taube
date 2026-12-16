@@ -1,43 +1,122 @@
 // Shared request and failure contract for master-authorized probes and relays.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 
 declare const TAUBE_MUX_QUALIFICATION: boolean;
+declare const TAUBE_MUX_SSH_SHA256: string;
 
-let available: boolean | undefined;
-export function muxQualification() {
-  if (
-    typeof TAUBE_MUX_QUALIFICATION === "undefined" ||
-    !TAUBE_MUX_QUALIFICATION ||
-    process.platform !== "linux"
-  )
-    return false;
-  available ??= detectCandidateRuntime();
-  return available;
+export const muxSsh = "/usr/bin/ssh";
+export const muxPython = "/usr/bin/python3";
+export const detachedLaunch = "detached-mux-v2";
+
+export function qualificationBuild() {
+  return (
+    typeof TAUBE_MUX_QUALIFICATION !== "undefined" &&
+    TAUBE_MUX_QUALIFICATION === true
+  );
+}
+
+export function matchesCandidateImage(image: Buffer, sha256: string) {
+  return (
+    image.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])) &&
+    image.includes(Buffer.from("OpenSSH_9.2p1 Debian-2+deb12u10\0")) &&
+    createHash("sha256").update(image).digest("hex") === sha256
+  );
+}
+
+function readCandidate(sha256: string) {
+  const descriptor = openSync(muxSsh, "r");
+  try {
+    const info = fstatSync(descriptor, { bigint: true });
+    if (!info.isFile() || info.uid !== 0n || (info.mode & 0o022n) !== 0n)
+      return;
+    if (!matchesCandidateImage(readFileSync(descriptor), sha256)) return;
+    return { inode: `${info.dev}:${info.ino}`, sha256 };
+  } finally {
+    closeSync(descriptor);
+  }
 }
 
 function detectCandidateRuntime() {
-  const options = {
-    timeout: 500,
-    killSignal: "SIGKILL" as const,
-    encoding: "utf8" as const,
-  };
-  return (
-    spawnSync(
-      "python3",
+  if (
+    process.platform !== "linux" ||
+    process.versions.bun !== undefined ||
+    process.versions.electron !== undefined ||
+    process.versions.node.split(".")[0] !== "24" ||
+    typeof TAUBE_MUX_SSH_SHA256 === "undefined" ||
+    !/^[a-f0-9]{64}$/.test(TAUBE_MUX_SSH_SHA256)
+  )
+    return;
+  try {
+    const ssh = readCandidate(TAUBE_MUX_SSH_SHA256);
+    if (!ssh) return;
+    const python = spawnSync(
+      muxPython,
       [
         "-I",
         "-B",
         "-c",
-        "import fcntl, socket; assert hasattr(socket, 'SO_PEERCRED')",
+        "import ctypes, fcntl, hashlib, os, select, socket; assert os.O_PATH and select.POLLRDHUP and socket.SO_PEERCRED",
       ],
-      options,
-    ).status === 0
-  );
+      { timeout: 500, killSignal: "SIGKILL" },
+    );
+    if (python.status === 0) return ssh;
+  } catch {
+    // Unsupported binaries or unavailable runtime facilities fail closed.
+  }
 }
 
-// Only an explicitly built qualification binary can advertise the candidate.
-export function generationBoundSessions() {
-  return muxQualification() && qualifiedSshLauncher();
+let runtime: ReturnType<typeof detectCandidateRuntime> | null;
+export function muxExecutable() {
+  if (!qualificationBuild()) return;
+  if (runtime === undefined) runtime = detectCandidateRuntime() ?? null;
+  return runtime ?? undefined;
+}
+
+export function muxQualification() {
+  return muxExecutable() !== undefined;
+}
+
+export const generationBoundSessions = muxQualification;
+
+export function managedSshArgs(destination: string) {
+  const uri = URL.parse(destination);
+  if (
+    uri?.protocol !== "ssh:" ||
+    !uri.hostname ||
+    uri.password ||
+    (uri.pathname !== "" && uri.pathname !== "/") ||
+    uri.search ||
+    uri.hash
+  )
+    throw new Error(
+      "admission_unsupported: managed SSH requires an explicit ssh:// destination",
+    );
+  return [
+    muxSsh,
+    "-F",
+    "/dev/null",
+    "-o",
+    "BatchMode=no",
+    "-o",
+    "ControlPersist=no",
+    "-o",
+    "ForkAfterAuthentication=no",
+    "-o",
+    "PermitLocalCommand=no",
+    "-o",
+    "ClearAllForwardings=yes",
+    "-o",
+    "ConnectTimeout=15",
+    "-o",
+    "ServerAliveInterval=30",
+    "-o",
+    "ServerAliveCountMax=3",
+    "-MN",
+    "--",
+    destination,
+  ];
 }
 export const generationPattern = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
@@ -57,13 +136,4 @@ export function admissionFailure(host: string, supported: boolean) {
         fix: { argv: ["taube", "hosts", "connect", host], runOn: "local" },
       }
     : { errorCode: "admission_unsupported", fix: null };
-}
-
-export function qualifiedSshLauncher() {
-  const ssh = spawnSync("ssh", ["-V"], {
-    timeout: 500,
-    killSignal: "SIGKILL",
-    encoding: "utf8",
-  });
-  return ssh.status === 0 && /^OpenSSH_9\.2p1(?:[ ,]|$)/.test(ssh.stderr ?? "");
 }

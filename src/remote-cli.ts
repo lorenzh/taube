@@ -77,6 +77,15 @@ function options(argv: string[]) {
       "connected-only": { type: "boolean", multiple: true },
     },
   });
+  if (
+    tokens.some(
+      (token) =>
+        token.kind === "option" &&
+        token.name === "connected-only" &&
+        token.inlineValue,
+    )
+  )
+    throw new Error("--connected-only takes no value");
   const values = new Map<string, string[]>(),
     remove = new Set<number>();
   const localOnly = new Set<number>();
@@ -325,8 +334,10 @@ async function forwardRemote(
 async function requestedGeneration(command: string, p: Parsed, name: string) {
   if (!p.values.has("connected-only") && !p.values.has("master-generation"))
     return;
-  if (command !== "sessions")
-    throw new Error("Generation-bound options require a sessions command");
+  if (!["sessions", "dispatch"].includes(command))
+    throw new Error(
+      "Generation-bound options require sessions or dispatch --session",
+    );
   const generation = p.get("master-generation") ?? "";
   if (
     p.values.get("connected-only")?.length !== 1 ||
@@ -346,6 +357,7 @@ async function requestedGeneration(command: string, p: Parsed, name: string) {
     throw new Error(
       "Generation-bound sessions require one explicit remote --host NAME",
     );
+  if (command === "dispatch") return generation;
   const { isSessionOperation } = await import("./session-cli.ts");
   if (!isSessionOperation(p.positionals[0]))
     throw new Error("Unsupported generation-bound sessions subcommand");
@@ -393,6 +405,20 @@ async function forwardAdmitted(
   }
 }
 
+async function routeAdmitted(
+  command: string,
+  p: Parsed,
+  request: Pick<AdmissionRequest, "host" | "generation" | "deadline">,
+) {
+  if (command === "dispatch") {
+    const { sendMuxReply } = await import("./commands/mux-reply-cli.ts");
+    return sendMuxReply(p.args, request);
+  }
+  if (!muxQualification()) reportAdmission(request.host, p, false);
+  const { hosts, defaults, d } = await destination(command, p, request.host);
+  return forwardAdmitted(p, request, { hosts, req: { defaults }, d });
+}
+
 export async function remoteCommand(
   command: string,
   argv: string[],
@@ -402,8 +428,12 @@ export async function remoteCommand(
   const p = options(argv),
     name = p.get("host") ?? "local";
   const generation = await requestedGeneration(command, p, name);
-  if (generation && !muxQualification()) reportAdmission(name, p, false);
-  const deadline = generation ? admissionDeadline(p, startedAt) : 0;
+  if (generation)
+    return routeAdmitted(command, p, {
+      host: name,
+      generation,
+      deadline: admissionDeadline(p, startedAt),
+    });
   if (name === "local" && !p.get("repo") && !p.get("ref")) {
     placementArgs(p, name);
     return local([command, ...p.args]);
@@ -421,16 +451,10 @@ export async function remoteCommand(
       repository: repo,
       reservation: reservation?.id,
     };
-    if (host === "local") code = await local([command, ...p.args], req);
-    else {
-      code = generation
-        ? await forwardAdmitted(
-            p,
-            { host, generation, deadline },
-            { hosts, req, d },
-          )
+    code =
+      host === "local"
+        ? await local([command, ...p.args], req)
         : await forwardRemote(command, p, hosts, host, req, d);
-    }
     return code;
   } finally {
     await reservation?.finish(code === 0 && p.values.has("detach"));

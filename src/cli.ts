@@ -1216,13 +1216,15 @@ const commands = new Map<string, Command>([
 async function main([command, targetId, ...args]: string[]): Promise<number> {
   if (
     command &&
-    command !== "sessions" &&
+    !["sessions", "dispatch"].includes(command) &&
     [targetId, ...args].some(
       (arg) =>
         arg && /^--(?:connected-only|master-generation)(?:=|$)/.test(arg),
     )
   )
-    throw new Error("Generation-bound options require a sessions command");
+    throw new Error(
+      "Generation-bound options require sessions or dispatch --session",
+    );
   if (
     command &&
     ["dispatch", "surfaces", "sessions"].includes(command) &&
@@ -1269,6 +1271,12 @@ async function main([command, targetId, ...args]: string[]): Promise<number> {
   return run(command, targetId, args);
 }
 
+async function admittedReceiverCommand(argv: string[]) {
+  if (argv[0] !== "dispatch") return main(argv);
+  const { receiveMuxReply } = await import("./commands/mux-reply-cli.ts");
+  return receiveMuxReply(argv.slice(1), import.meta.url);
+}
+
 // Older supported Node releases do not expose import.meta.main.
 if (import.meta.main ?? true) {
   try {
@@ -1282,7 +1290,7 @@ if (import.meta.main ?? true) {
     );
     process.exitCode =
       argv[0] === muxReceiverEntry
-        ? await runMuxReceiver(argv.slice(1), main)
+        ? await runMuxReceiver(argv.slice(1), admittedReceiverCommand)
         : await main(argv);
   } catch (error) {
     const code =

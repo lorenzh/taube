@@ -1071,7 +1071,7 @@ test("generation-bound flags fail closed on each remote sessions surface", async
   }
   expect(
     await run(["dispatch", "codex", "--host", "a", ...paired], false),
-  ).toContain("require a sessions command");
+  ).toContain("Unexpected argument");
   expect(
     await run(["sessions", "unknown", "--host", "a", ...paired], false),
   ).toContain("Unsupported generation-bound sessions subcommand");

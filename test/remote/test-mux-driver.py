@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Exercise the shipped mux driver with socketpairs, without an SSH service."""
 import array
+from contextlib import redirect_stderr
+import io
+import json
 import os
 from pathlib import Path
 import runpy
 import socket
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -38,7 +42,10 @@ class DriverTests(unittest.TestCase):
                          command="fixture command", force=False)
         with open("/proc/self/stat", encoding="utf-8") as process:
             start = process.read().rsplit(")", 1)[1].split()[19]
-        self.approval = dict(schemaVersion=1, launch="detached-mux-v1", generation="first",
+        executable = driver["executable_identity"](os.stat("/proc/self/exe"))
+        self.args["executable"] = {"inode": executable, "sha256": "fixture"}
+        self.approval = dict(schemaVersion=1, launch="detached-mux-v2", generation="first",
+                             executable=executable,
                              destination="lab", configIdentity="config",
                              socket=":".join(map(str, driver["snapshot"](path))),
                              peer=driver["process_key"](os.getpid(), start),
@@ -172,6 +179,72 @@ class DriverTests(unittest.TestCase):
             self.relay()
         self.assertEqual(self.operations, [])
 
+    def test_launch_rejects_an_executable_that_does_not_match_the_pin(self):
+        fd = os.open("/proc/self/exe", os.O_RDONLY)
+        try:
+            expected = driver["executable_identity"](os.fstat(fd))
+            with self.assertRaises(OSError):
+                driver["candidate_executable"]({"executable": {"inode": expected, "sha256": "0" * 64}}, fd)
+        finally:
+            os.close(fd)
+
+    def test_correct_socket_and_pid_cannot_substitute_a_different_executable(self):
+        wrong = "1:2"
+        driver["publish"](self.args["marker"], self.approval | {"executable": wrong})
+        with self.fixture(self.unexpected), self.assertRaises(driver["ConnectionLost"]):
+            self.relay(self.args | {"executable": {"inode": wrong}})
+        self.assertEqual(self.operations, [])
+
+    def test_pending_old_generation_is_rejected_and_new_generation_executes_once(self):
+        outcomes = []
+        def attempt():
+            try:
+                self.relay()
+            except driver["ConnectionLost"]:
+                outcomes.append("connection_lost")
+
+        with driver["guard"](self.args, self.deadline()):
+            pending = threading.Thread(target=attempt)
+            pending.start()
+            driver["publish"](self.args["marker"], self.approval | {"generation": "second"})
+        pending.join(2)
+        self.assertEqual(outcomes, ["connection_lost"])
+        self.assertEqual(self.operations, [])
+
+        def run(server, request):
+            self.assertTrue(request.endswith(b"fixture command"))
+            for fd in self.descriptors(server):
+                os.close(fd)
+            send(server, words(driver["SESSION_OPENED"], 2, 42))
+            send(server, words(driver["EXIT_MESSAGE"], 42, 0))
+
+        with self.fixture(run):
+            self.assertEqual(self.relay(self.args | {"generation": "second"}), 0)
+        self.assertEqual(len(self.operations), 1)
+
+    def test_full_reply_never_connects_for_stale_generation_or_withdrawn_approval(self):
+        reply = self.args | {"command": "_mux-operation-v1 dispatch --session fixture"}
+        with patch.object(socket, "socket", side_effect=AssertionError("unexpected connection")):
+            with self.assertRaises(driver["ConnectionLost"]):
+                self.relay(reply | {"generation": "stale"})
+            os.unlink(self.args["marker"])
+            with self.assertRaises(driver["ConnectionLost"]):
+                self.relay(reply)
+        self.assertEqual(self.operations, [])
+
+    def test_lost_follow_up_exit_is_uncertain_without_second_session_request(self):
+        def run(server, request):
+            self.assertTrue(request.endswith(b"_mux-operation-v1 dispatch --session fixture"))
+            for fd in self.descriptors(server):
+                os.close(fd)
+            send(server, words(driver["SESSION_OPENED"], 2, 42))
+
+        with self.fixture(run):
+            with self.assertRaises(driver["Uncertain"]):
+                self.relay(self.args | {"command": "_mux-operation-v1 dispatch --session fixture"})
+        self.assertEqual(len(self.operations), 1)
+        self.assertTrue(os.path.exists(self.args["marker"]))
+
     def test_deadline_closes_active_descriptor_and_keeps_outcome_uncertain(self):
         def run(server, _request):
             for fd in self.descriptors(server):
@@ -206,6 +279,89 @@ class DriverTests(unittest.TestCase):
         with self.fixture(run):
             self.assertTrue(driver["shutdown"](self.args | {"force": True}, self.deadline()))
         self.assertEqual(self.operations, [words(0x10000005, 2)])
+
+    def test_forced_eof_resolves_only_after_verified_exit_and_leaves_replacement(self):
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, writer)
+        self.addCleanup(self.close_pipe, reader)
+
+        def run(server, request):
+            self.assertEqual(request, words(0x10000005, 2))
+            self.assertFalse(os.path.exists(self.args["marker"]))
+            os.mknod(self.args["path"], stat.S_IFSOCK | 0o600)
+            server.shutdown(socket.SHUT_WR)
+            os.write(writer, b"exited")
+
+        force = self.args | {"force": True}
+        # A forced stop can interrupt active channel leases.
+        with driver["lease"](self.args, "first", self.deadline(), shared=True):
+            with self.fixture(run), patch.object(os, "pidfd_open", return_value=reader, create=True) as pin:
+                self.assertTrue(driver["shutdown"](force, self.deadline()))
+        pin.assert_called_once_with(os.getpid())
+        self.assertTrue(os.path.exists(self.args["path"]))
+        self.assertEqual(self.operations, [words(0x10000005, 2)])
+
+    def close_pipe(self, descriptor):
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+
+    def test_force_eof_with_live_verified_peer_reports_unknown(self):
+        def run(server, request):
+            self.assertEqual(request, words(0x10000005, 2))
+            server.shutdown(socket.SHUT_WR)
+
+        with self.fixture(run):
+            with self.assertRaisesRegex(OSError, "shutdown outcome unknown"):
+                driver["shutdown"](self.args | {"force": True}, time.monotonic() + 0.3)
+        self.assertEqual(self.operations, [words(0x10000005, 2)])
+
+    def test_forced_truncated_reply_is_an_error_even_when_peer_exits(self):
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, writer)
+        self.addCleanup(self.close_pipe, reader)
+
+        def run(server, _request):
+            server.sendall(words(8))
+            server.shutdown(socket.SHUT_WR)
+            os.write(writer, b"exited")
+
+        with self.fixture(run), patch.object(os, "pidfd_open", return_value=reader, create=True):
+            with self.assertRaisesRegex(OSError, "truncated mux frame"):
+                driver["shutdown"](self.args | {"force": True}, self.deadline())
+
+    def test_graceful_eof_still_requires_acknowledgment(self):
+        def run(server, request):
+            self.assertEqual(request, words(0x10000009, 2))
+
+        with self.fixture(run), patch.object(os, "pidfd_open", create=True) as pin:
+            with self.assertRaisesRegex(OSError, "shutdown outcome unknown"):
+                driver["shutdown"](self.args, self.deadline())
+        pin.assert_not_called()
+
+    def test_missing_approval_and_unverified_approval_have_distinct_results(self):
+        argv = ["mux-driver", "stop", json.dumps(self.args | {
+            "deadline": time.time() * 1000 + 1000, "force": True,
+        })]
+        os.unlink(self.args["marker"])
+        with patch.object(sys, "argv", argv), patch.object(os, "write") as report:
+            self.assertEqual(driver["main"](), 0)
+        report.assert_called_once_with(3, b"not_connected\n")
+        driver["publish"](self.args["marker"], self.approval | {"executable": "replacement"})
+        diagnostic = io.StringIO()
+        with patch.object(sys, "argv", argv), patch.object(os, "write") as report, redirect_stderr(diagnostic):
+            self.assertEqual(driver["main"](), 2)
+        report.assert_not_called()
+        self.assertIn("unapproved mux generation", diagnostic.getvalue())
+        self.assertTrue(os.path.exists(self.args["path"]))
+        self.assertEqual(self.operations, [])
+
+    def test_missing_listener_with_stale_approval_reports_not_connected(self):
+        os.unlink(self.args["path"])
+        self.assertFalse(driver["shutdown"](self.args | {"force": True}, self.deadline()))
+        self.assertFalse(os.path.exists(self.args["marker"]))
+        self.assertEqual(self.operations, [])
 
     def test_deadline_allows_only_channel_eof_teardown_after_dispatch(self):
         reader, writer = os.pipe()
