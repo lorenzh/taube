@@ -6,17 +6,20 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   contractVersion,
+  type WorkflowEventData,
   type WorkflowStreamLine,
   workflowStreamVersion,
 } from "../src/contract.ts";
 import { workflowRead } from "../src/workflow-commands.ts";
 import {
   createRun,
+  internalRecordKinds,
   replay,
   runDirectory,
   type WorkflowJournal,
 } from "../src/workflow-journal.ts";
 import { RunProjection } from "../src/workflow-projection.ts";
+import { publicEvent } from "../src/workflow-public-event.ts";
 import { projection } from "../src/workflow-result.ts";
 import { runWorkflow } from "../src/workflow-run.ts";
 import { validateWorkflow } from "../src/workflow-validate.ts";
@@ -92,14 +95,9 @@ function records(w: WorkflowJournal) {
     value: { nested: "RAW_VALUE" },
   });
   w.append("run_output", null, { output: "RAW_OUTPUT" });
-  for (const kind of [
-    "execution",
-    "request_reserved",
-    "spread_snapshot",
-    "worktree_planned",
-    "worktree_claimed",
-  ])
+  for (const kind of internalRecordKinds)
     w.append(kind, "outer", { secret: "RAW_UNMAPPED" });
+  // @ts-expect-error Simulate a future writer whose event the reader cannot recognize.
   w.append("future_event", null, { unknown: "RAW_UNKNOWN" });
 }
 async function collect(stream: AsyncGenerator<WorkflowStreamLine>) {
@@ -107,6 +105,75 @@ async function collect(stream: AsyncGenerator<WorkflowStreamLine>) {
   for await (const line of stream) lines.push(line);
   return lines;
 }
+test("every writer record kind has an explicit public projection", () => {
+  const mapped = {
+    run_started: {},
+    run_continued: {},
+    step_started: {},
+    step_finished: {},
+    dispatch_started: {},
+    dispatch_finished: {},
+    follow_up: {},
+    retry: {},
+    schema_retry: {},
+    permission_pending: {},
+    round_started: {},
+    round_finished: {},
+    state_changed: {},
+    structure_checked: {},
+    spread_started: {},
+    spread_element_started: {},
+    spread_element_finished: {},
+    spread_joined: {},
+    limit_reached: {},
+    run_output: {},
+    run_finished: {},
+    worktree_bound: {},
+    run_worktree: {},
+  } satisfies Record<Exclude<keyof WorkflowEventData, "opaque">, object>;
+  const context = { inputs: {}, nodes: [], worktree: null };
+  for (const type of [...Object.keys(mapped), ...internalRecordKinds]) {
+    const event = publicEvent(
+      {
+        v: 1,
+        runId: id,
+        epoch: 1,
+        seq: 1,
+        at: new Date(0).toISOString(),
+        path: null,
+        type,
+        data: { sentinel: "RAW_PRIVATE" },
+      },
+      context,
+    );
+    if (Object.hasOwn(mapped, type)) expect(type).toBe(event.type);
+    else
+      expect(event).toMatchObject({
+        type: "opaque",
+        data: { sourceType: type },
+      });
+    expect(JSON.stringify(event)).not.toContain("RAW_PRIVATE");
+  }
+});
+
+test("unknown historical budgets are omitted", async () => {
+  await createRun(id, launch, async (w) => w.append("run_finished", null, end));
+  const path = join(runDirectory(id), "run.json");
+  const m = JSON.parse(await readFile(path, "utf8"));
+  delete m.limits;
+  await writeFile(path, JSON.stringify(m));
+  const [snapshot] = await collect(watchList("shared", true));
+  if (snapshot.type !== "snapshot") throw Error("Expected list snapshot.");
+  for (const key of ["maxDispatches", "runTimeout", "concurrency"])
+    expect(snapshot.runs[0]).not.toHaveProperty(key);
+});
+
+test("a fresh home yields an empty snapshot without a warning", async () => {
+  expect(await collect(watchList("shared", true))).toEqual([
+    { version: 1, type: "snapshot", runs: [] },
+  ]);
+});
+
 test.each([
   [undefined, { maxDispatches: 50, runTimeout: 7200, concurrency: 4 }],
   [
@@ -643,7 +710,9 @@ test("dead owner ends detail as interrupted; incompatible journal major versions
     join(runDirectory(id), "events.jsonl"),
     `${JSON.stringify({ v: 2, runId: id, epoch: 1, seq: 2, at: new Date().toISOString(), path: null, type: "step_started", data: {} })}\n`,
   );
-  await expect(collect(watchDetail(id, null, true))).rejects.toThrow("journal");
+  await expect(collect(watchDetail(id, null, true))).rejects.toThrow(
+    "Incompatible workflow journal version",
+  );
 });
 
 async function unpublishedContinuation() {

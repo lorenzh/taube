@@ -7,6 +7,7 @@ import { sessionScope } from "./session-cli.ts";
 
 import {
   checkedHistory,
+  InvalidWorkflowJournal,
   isWorkflowRunId,
   journalAppendix,
   type Manifest,
@@ -92,7 +93,11 @@ async function retryObservation<T>(
       const result = await read();
       if (result !== undefined) return result;
     } catch (error) {
-      if (error instanceof ScopeRevoked) throw error;
+      if (
+        error instanceof ScopeRevoked ||
+        error instanceof InvalidWorkflowJournal
+      )
+        throw error;
     }
   }
   diagnostic(mode, "failed", { code: "observation_failed" });
@@ -152,8 +157,13 @@ export async function* watchDetail(
     await delay(interval);
   }
 }
-async function enumerateRuns() {
-  const entries = await readdir(runsDirectory(), { withFileTypes: true });
+async function enumerateRuns(emptyHome: boolean) {
+  const entries = await readdir(runsDirectory(), { withFileTypes: true }).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (emptyHome && error.code === "ENOENT") return [];
+      throw error;
+    },
+  );
   return entries
     .filter((entry) => entry.isDirectory() && isWorkflowRunId(entry.name))
     .map((entry) => entry.name);
@@ -203,11 +213,11 @@ class ListObservation {
       if (run) {
         this.current.set(id, run);
         this.resolved(id, "recovered");
-      } else this.delayed(id);
+      } else if (this.current.has(id)) this.delayed(id);
     } catch (error) {
       if (error instanceof ScopeRevoked) this.remove(id);
       else if (this.once) throw error;
-      else this.delayed(id);
+      else if (this.current.has(id)) this.delayed(id);
     }
   }
   private async checkAbsent(id: string) {
@@ -219,11 +229,12 @@ class ListObservation {
     }
   }
   async poll() {
+    const enumerate = () => enumerateRuns(this.current.size === 0);
     let ids: string[];
     try {
       ids = this.once
-        ? await retryObservation("list", enumerateRuns)
-        : await enumerateRuns();
+        ? await retryObservation("list", enumerate)
+        : await enumerate();
       this.resolved("", "recovered");
     } catch (error) {
       if (this.once) throw error;

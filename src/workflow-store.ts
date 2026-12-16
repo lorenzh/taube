@@ -18,6 +18,7 @@ import {
   type Totals,
   type WorkflowEvent,
   type WorkflowJournal,
+  type WriterRecordKind,
   withRunWriter,
 } from "./workflow-journal.ts";
 import { WorkflowLimit } from "./workflow-lifecycle.ts";
@@ -58,7 +59,7 @@ async function execute(
     () => console.error(`${runId} running ${Date.now() - start} ms`),
     30000,
   );
-  const event = (type: string, path: string | null, data: Fields) => {
+  const event = (type: WriterRecordKind, path: string | null, data: Fields) => {
     journal.append(type, path, data);
     if (type === "step_started" || type === "step_finished")
       console.error(`${runId} ${type} ${path}`);
