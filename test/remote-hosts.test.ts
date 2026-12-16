@@ -12,7 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { hostDiagnostic } from "../src/commands/host-cli.ts";
+import { hostDiagnostic } from "../src/commands/hosts-cli.ts";
 import { hostFailure } from "../src/host-status.ts";
 import { probeErrorCode } from "../src/ssh.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
