@@ -22,7 +22,7 @@ const adapter = ["node", join(root, "dist/taube-test-acp.js")];
 let dir: string, home: string;
 const json = (path: string, data: unknown) =>
   writeFile(path, JSON.stringify(data));
-async function run(args: string[], ok = true) {
+async function invoke(args: string[]) {
   const p = Bun.spawn([...command, ...args], {
     cwd: dir,
     env: {
@@ -44,6 +44,10 @@ async function run(args: string[], ok = true) {
     new Response(p.stderr).text(),
     p.exited,
   ]);
+  return { out, err, code };
+}
+async function run(args: string[], ok = true) {
+  const { out, err, code } = await invoke(args);
   expect(code, err + out).toBe(ok ? 0 : 1);
   return ok ? out : err + out;
 }
@@ -65,6 +69,16 @@ async function receiver(ssh: string, extra: object = {}) {
     ...extra,
   });
 }
+async function eligibleReceiver() {
+  await receiver("pi5", {
+    maxSessions: 2,
+    maxSessionsPerTarget: { fixture: 2 },
+  });
+  await json(join(dir, "pi5/auth/fixture.json"), {
+    authenticated: true,
+    checkedAt: new Date().toISOString(),
+  });
+}
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "tb-"));
   home = join(dir, "local");
@@ -74,6 +88,96 @@ beforeEach(async () => {
   await localConfig({ a: host("pi5") });
 });
 afterEach(() => rm(dir, { recursive: true, force: true }));
+
+const groupAutoError =
+  "Group dispatch does not support --host auto. Use --host NAME for the whole group, or dispatch each job separately with a positional target and --host auto.";
+const groupDispatch = ["dispatch", "--detach", "--prompt", "x"];
+const groupTargets = ["--target", "fixture", "--target=fixture"];
+
+test.each([
+  ["named with separate flags", ["--group", "pair", "--host", "auto"]],
+  [
+    "unnamed with inline flags and a wait",
+    ["--host=auto", "--host-wait-ms=1500"],
+  ],
+] as const)(
+  "automatic group dispatch rejects %s before placement",
+  async (_, flags) => {
+    await eligibleReceiver();
+    const args = [
+      ...groupDispatch,
+      ...groupTargets,
+      "--host-label",
+      "build",
+      ...flags,
+    ];
+    const text = await invoke(args);
+    expect(text).toEqual({
+      code: 1,
+      out: "",
+      err: `taube: ${groupAutoError}\n`,
+    });
+    const structured = await invoke([...args, "--output=json"]);
+    expect(structured.code).toBe(1);
+    expect(JSON.parse(structured.out)).toEqual({
+      sessionId: null,
+      promptDelivered: false,
+      resultFile: null,
+      resultFileSource: null,
+      reportedModelSource: "unavailable",
+      status: "failed",
+      exitCode: 1,
+      error: groupAutoError,
+      errorCode: "group_auto_unsupported",
+      text: "",
+    });
+    expect(await readdir(dir)).not.toContain("calls");
+    expect(await readdir(home)).toEqual(["config.json"]);
+  },
+);
+
+test.each([
+  [["--target", "fixture"], "Provide at least two --target specifications."],
+  [
+    ["--target", "fixture,bad=x", "--target", "fixture"],
+    "Invalid or duplicate --target field: bad=x.",
+  ],
+  [[...groupTargets, "--group", "bad/name"], "Invalid --group name."],
+] as const)(
+  "automatic group dispatch preserves syntax validation for %j",
+  async (flags, error) => {
+    expect(
+      await run([...groupDispatch, "--host=auto", ...flags], false),
+    ).toContain(error);
+    expect(await readdir(dir)).not.toContain("calls");
+  },
+);
+
+test("remote groups use a named host and positional dispatches can use automatic placement", async () => {
+  await eligibleReceiver();
+  const single = await dispatch("--host=auto", "--host-label=build");
+  expect(single).toMatchObject({ host: "a", status: "completed" });
+  const group = await call(
+    ...groupDispatch,
+    ...groupTargets,
+    "--group",
+    "pair",
+    "--host",
+    "a",
+  );
+  expect(group).toMatchObject({ group: "pair", status: "registered" });
+  const { sessions } = await call(
+    "sessions",
+    "wait",
+    "--group",
+    "pair",
+    "--host",
+    "a",
+  );
+  expect(sessions).toHaveLength(2);
+  for (const session of sessions)
+    expect(session).toMatchObject({ host: "a", status: "completed" });
+});
 test("host config validates atomic edits and labels", async () => {
   const cfg = (...a: string[]) => call("config", ...a, "--output", "json");
   await cfg("add", "hosts.a.labels", "large");
@@ -168,6 +272,9 @@ test("parallel probes, protocol, authentication, cache, deadlines and private co
   expect(hosts[1].status.adapters).toContainEqual({
     id: "fixture",
     available: true,
+    availability: "installed",
+    installedOnlyEligible: true,
+    launcherSource: "user-config",
     authenticated: null,
   });
   expect(hosts[1].status.slots).toEqual({ limit: null, free: null, used: 0 });
@@ -318,6 +425,8 @@ test("repository runs fetch into one bare repo, push fresh branches and report r
   const repo = join(dir, "origin.git");
   const a = await dispatch("--repo", repo, "--ref", "main");
   const b = await dispatch("--repo", repo, "--ref", a.worktree.base);
+  expect(a.worktree.dirtyAtStart).toBe(false);
+  expect(b.worktree.dirtyAtStart).toBe(false);
   expect(a.worktree.path).not.toBe(b.worktree.path);
   expect(await readdir(join(dir, "pi5/repositories"))).toHaveLength(1);
   expect(await git(repo, "rev-parse", b.worktree.branch)).toBe(a.worktree.base);
@@ -343,6 +452,92 @@ test("repository runs fetch into one bare repo, push fresh branches and report r
       false,
     ),
   ).toContain("rejected");
+});
+async function dirtyCheckout() {
+  const checkout = join(dir, "checkout");
+  await git(dir, "init", "-b", "main", checkout);
+  await git(
+    checkout,
+    "-c",
+    "user.name=test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "base",
+  );
+  await writeFile(join(checkout, "untracked"), "local edit");
+  expect(await git(checkout, "status", "--porcelain")).toBe("?? untracked");
+  return checkout;
+}
+test("auto placement on the local host reports a dirty checkout", async () => {
+  const checkout = await dirtyCheckout();
+  await receiver("local", { hosts: {} });
+  await json(join(home, "auth/fixture.json"), {
+    authenticated: true,
+    checkedAt: new Date().toISOString(),
+  });
+  const result = await call(
+    "dispatch",
+    "fixture",
+    "--host",
+    "auto",
+    "--cwd",
+    checkout,
+    "--worktree=local",
+    "--prompt",
+    "test",
+    "--output",
+    "json",
+  );
+  expect(result.worktree.dirtyAtStart).toBe(true);
+});
+test("SSH-forwarded worktrees report false from a dirty receiver checkout", async () => {
+  const checkout = await dirtyCheckout();
+  const base = await git(checkout, "rev-parse", "HEAD");
+  const result = await dispatch(
+    "--cwd",
+    checkout,
+    "--worktree=ssh",
+    "--worktree-base",
+    "main",
+  );
+  expect(result.worktree).toMatchObject({
+    base,
+    baseRef: "main",
+    dirtyAtStart: false,
+  });
+  const { participants } = await call(
+    "dispatch",
+    "--host",
+    "a",
+    "--cwd",
+    checkout,
+    "--target",
+    "fixture",
+    "--target",
+    "fixture",
+    "--detach",
+    "--worktree",
+    "--prompt",
+    "group fixture",
+  );
+  expect(participants).toHaveLength(2);
+  for (const member of participants) {
+    expect(member.worktree).toMatchObject({ base, dirtyAtStart: false });
+    const { sessions } = await call(
+      "sessions",
+      "wait",
+      member.sessionId,
+      "--host",
+      "a",
+    );
+    expect(sessions[0]).toMatchObject({
+      status: "completed",
+      worktree: { dirtyAtStart: false },
+    });
+  }
 });
 test(
   "ten concurrent admissions share two labelled receivers within their target limits",
@@ -603,4 +798,49 @@ test("remote text dispatch streams the answer and reports local write failures",
   const log = await readFile(join(dir, "calls"), "utf8");
   expect(log).not.toContain("--result-file");
   expect(log).not.toContain("--result-dir");
+});
+
+test("protocol 1 inventory retains legacy flags but automatic placement needs launch evidence", async () => {
+  const legacy = JSON.parse(
+    await readFile(join(root, "test/fixtures/host-info-v1.json"), "utf8"),
+  );
+  const slots = { limit: null, free: null, used: 0 };
+  Object.assign(legacy.status, {
+    slots,
+    targetPools: { codex: "codex" },
+    targetSlots: { codex: slots },
+    freeMemoryBytes: 1,
+  });
+  await localConfig({
+    legacy: {
+      ...host("pi5"),
+      command: [
+        "node",
+        "-e",
+        `console.log(${JSON.stringify(JSON.stringify(legacy))})`,
+        "--",
+      ],
+    },
+  });
+  for (let i = 0; i < 2; i++) {
+    const info = await call("hosts", "--json");
+    expect(info.hosts[1].compatible).toBe(true);
+    expect(info.hosts[1].status.adapters).toEqual(legacy.status.adapters);
+  }
+  expect(await run(["hosts"])).toContain('"authenticated":false');
+  expect(
+    await run(
+      [
+        "dispatch",
+        "codex",
+        "--host",
+        "auto",
+        "--host-label",
+        "unix",
+        "--prompt",
+        "x",
+      ],
+      false,
+    ),
+  ).toContain("No eligible host");
 });

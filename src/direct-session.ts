@@ -29,6 +29,7 @@ export type DirectOptions = DispatchProvenance & {
   >;
   queueTimeoutMs?: number;
   remote?: boolean;
+  sshForwarded?: boolean;
   repository?: { url: string; ref: string };
   reservedQueueSeq?: number;
   worktree?: string;

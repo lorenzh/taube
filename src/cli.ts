@@ -24,6 +24,8 @@ import type { RemoteRequest } from "./remote-cli.ts";
 import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
 let remoteRequest: RemoteRequest | undefined;
+// --host auto also sets remoteRequest when it selects a local checkout.
+const sshForwarded = !!process.env.TAUBE_REMOTE_REQUEST;
 const callerPair = "--caller-harness NAME --caller-session-id ID";
 const installedAdaptersHelp = "Installed adapters appear in taube surfaces.";
 const fallbackUsage = `[${callerPair}]`;
@@ -61,16 +63,19 @@ export const commandHelp: Record<string, HelpEntry> = {
       "  taube workflow run (FILE | NAME | -) [--input NAME=VALUE ...] [--set KEY=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--detach] [--permission-mode deny|caller] [--stub [FILE]]",
     ],
     prose: [
+      "Use lowercase ASCII words separated by single hyphens for new workflow names.",
       "Names search the invocation project’s .taube/workflows before the Taube home’s workflows. Use taube workflow run './flows/mine.json' for an explicit path.",
       "Use workflow show NAME to inspect settings. Override one with --set review.effort=high.",
       "Create and run a personal and a project workflow from a repository root.",
       '    personal="$(taube --print-home)/workflows"',
       '    mkdir -p "$personal" .taube/workflows',
-      `    echo '{"version":1,"steps":{"answer":{"transform":"42"}}}' > "$personal/answer.json"`,
-      `    echo '{"version":1,"steps":{"twice":{"transform":"21 * 2"}}}' > .taube/workflows/double.json`,
+      `    echo '{"version":1,"steps":{"answer":{"transform":"42"}}}' > "$personal/return-answer.json"`,
+      `    echo '{"version":1,"name":"double-number","inputs":{"n":"number"},"steps":{"twice":{"transform":"$inputs.n * 2"}}}' > .taube/workflows/double-number.json`,
       "    taube workflow list",
-      "    taube workflow run answer",
-      "    taube workflow run double",
+      "    taube workflow show double-number --json",
+      "    taube workflow validate double-number --input n=21",
+      "    taube workflow run return-answer",
+      "    taube workflow run double-number --input n=21",
     ],
     flags: [],
   },
@@ -387,7 +392,7 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   dispatch: {
     usage: [
-      "  taube dispatch --target SPEC --target SPEC ... --detach [--group NAME] [--worktree | --shared-cwd] [--result-dir DIR]",
+      "  taube dispatch --target SPEC --target SPEC ... --detach [--group NAME] [--host NAME] [--worktree | --shared-cwd] [--result-dir DIR]",
       `  taube dispatch --session ID [--detach] [--result-file PATH] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
       `  taube dispatch [<target>] --alias NAME [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
       `  taube dispatch <target> [--installed-only] [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--mode ID | --accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
@@ -596,6 +601,12 @@ async function runEarly(
   targetId: string | undefined,
   args: string[],
 ): Promise<number | undefined> {
+  // Older receivers reject this entry before executing any host inspection.
+  if (command === "_inspect-host-v1" && targetId === undefined) {
+    const { hostInfo } = await import("./host-status.ts");
+    console.log(JSON.stringify(await hostInfo()));
+    return 0;
+  }
   if (command === "_workflow-worker" && process.send && targetId) {
     const { workflowCommand } = await import("./workflow-cli.ts");
     return workflowCommand("run", [targetId, ...args], "", true);
@@ -880,6 +891,7 @@ type DispatchRequestFields = {
 };
 
 type DispatchContext = {
+  automaticGroup: boolean;
   dispatchDefaults: DispatchDefaults;
   defaults?: Defaults;
   request: DispatchRequest;
@@ -888,10 +900,7 @@ type DispatchContext = {
   sessionCli: SessionCli;
 };
 
-async function dispatchGroupCommand(
-  { request, dispatcher, provenance, defaults }: DispatchContext,
-  targets: string[],
-) {
+function checkGroupOptions(request: DispatchRequest) {
   const { settings, resultFile } = request;
   if (
     !request.detach ||
@@ -908,6 +917,32 @@ async function dispatchGroupCommand(
   if (resultFile) throw new Error("Use --result-dir with several targets.");
   if (settings.worktree)
     throw new Error("Use --worktree without a name with several targets.");
+}
+
+async function dispatchGroupCommand(
+  {
+    request,
+    dispatcher,
+    provenance,
+    defaults,
+    automaticGroup,
+    dispatchDefaults,
+    sessionCli,
+  }: DispatchContext,
+  targets: string[],
+) {
+  checkGroupOptions(request);
+  const { settings } = request;
+  if (automaticGroup) {
+    const { planGroup } = await import("./groups.ts");
+    planGroup(targets, dispatcher, settings.group);
+    const error = new Error(
+      "Group dispatch does not support --host auto. Use --host NAME for the whole group, or dispatch each job separately with a positional target and --host auto.",
+    );
+    if (dispatchDefaults.values.output === "json")
+      sessionCli.printPreflightFailure(error, "group_auto_unsupported");
+    throw error;
+  }
   const { dispatchGroup } = await import("./detach.ts");
   return dispatchGroup(
     import.meta.url,
@@ -918,6 +953,7 @@ async function dispatchGroupCommand(
       installedOnly: settings["installed-only"],
       repository: remoteRequest?.repository,
       remote: !!remoteRequest,
+      sshForwarded,
       ...provenance,
       dispatcher,
       cwd: settings.cwd,
@@ -1043,6 +1079,7 @@ async function routeDispatch(context: DispatchContext) {
     relayResult: remoteRequest?.relayResult,
     resultFile: request.resultFile,
     repository: remoteRequest?.repository,
+    sshForwarded,
     memberId: remoteRequest?.reservation,
     queueTimeoutMs: request.queueTimeoutMs,
     worktree: settings.worktree,
@@ -1098,6 +1135,7 @@ async function dispatchCommand(
   _command: string,
   targetId: string | undefined,
   args: string[],
+  automaticGroup = false,
 ) {
   const { findTarget } = await import("./targets.ts");
   const sessionCli = await import("./session-cli.ts");
@@ -1154,6 +1192,7 @@ async function dispatchCommand(
     parsed.values["installed-only"] && !!(request.session || request.alias),
   );
   return routeDispatch({
+    automaticGroup,
     dispatchDefaults,
     defaults,
     request,
@@ -1215,7 +1254,11 @@ async function main([command, targetId, ...args]: string[]): Promise<number> {
     return (await import("./remote-cli.ts")).remoteCommand(
       command,
       targetId === undefined ? [] : [targetId, ...args],
-      async (argv, req) => {
+      async (argv, req, automaticGroup) => {
+        if (automaticGroup) {
+          const [cmd, first, ...rest] = argv;
+          return dispatchCommand(cmd, first, rest, automaticGroup);
+        }
         remoteRequest = req;
         return main(argv);
       },

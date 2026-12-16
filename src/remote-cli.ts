@@ -353,11 +353,17 @@ async function forwardRemote(
 export async function remoteCommand(
   command: string,
   argv: string[],
-  local: (args: string[], req?: RemoteRequest) => Promise<number>,
+  local: (
+    args: string[],
+    req?: RemoteRequest,
+    automaticGroup?: boolean,
+  ) => Promise<number>,
 ) {
   const p = options(argv),
     name = p.get("host") ?? "local";
   if (!name) throw new Error("Specify --host NAME or --host auto.");
+  if (command === "dispatch" && name === "auto" && p.values.has("target"))
+    return local([command, ...p.args], undefined, true);
   if (name === "local" && !p.get("repo") && !p.get("ref")) {
     placementArgs(p, name);
     return local([command, ...p.args]);

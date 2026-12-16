@@ -46,6 +46,7 @@ const ordinaryTargets = surfaceDefinitions.map(([id, profile], index) => {
     },
     registryVersion: entry.version,
     availability: "installed",
+    available: true,
     installedOnlyEligible: true,
     authenticated: false,
     checkedAt: null,
@@ -244,15 +245,28 @@ test(
         agents: { codex: { argv: [command, "private-argument"] } },
       }),
     );
-    const launcher = { ...ordinaryTargets[0].launcher, command };
+    const launcher = {
+      ...ordinaryTargets[0].launcher,
+      command,
+      source: "unavailable",
+    };
     const plain = await runSurfaces(workspace);
-    expect(plain.targets[0].launcher).toEqual(launcher);
+    expect(plain.targets[0]).toMatchObject({
+      launcher,
+      available: false,
+      availability: "install-required",
+      launchError: expect.stringContaining(command),
+    });
+    expect(JSON.stringify(plain)).not.toContain("private-argument");
     const result = await runSurfaces(workspace, "codex", "--models");
     expect(result).toEqual({
       targets: [
         {
           ...ordinaryTargets[0],
           launcher,
+          launchError: expect.stringContaining(command),
+          available: false,
+          availability: "install-required",
           installedOnlyEligible: false,
           modelIds: null,
           modelError:
@@ -341,6 +355,7 @@ test(
     });
     expect(targets[2]).toEqual({
       ...grok,
+      available: false,
       availability: "install-required",
       installedOnlyEligible: false,
       launcher: { command: "grok", onPath: false, source: "unavailable" },
