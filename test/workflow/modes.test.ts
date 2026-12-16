@@ -6,42 +6,19 @@ import * as installed from "../../src/installed-target.ts";
 import type { WorkflowTurn } from "../../src/workflow-dispatch.ts";
 import { runWorkflow } from "../../src/workflow-run.ts";
 import { validateWorkflow } from "../../src/workflow-validate.ts";
+import { installWorkflowAdapter } from "../fixtures/workflow-adapter.ts";
 
 let cwd: string;
 const originalHome = process.env.LOSOFT_TAUBE_HOME;
 const originalPath = process.env.PATH;
 
-async function install(id: string, managed = false) {
-  const dir = join(cwd, "adapters", id);
-  await mkdir(dir, { recursive: true });
-  await writeFile(
-    join(dir, "active.json"),
-    JSON.stringify({
-      manifest: {
-        id,
-        name: id,
-        version: "1.0.0",
-        description: "fixture",
-        distribution: { npx: { package: `${id}@1.0.0` } },
-      },
-      installation: {
-        command: process.execPath,
-        args: [],
-        env: {},
-        version: "1.0.0",
-        ...(managed && { managed: true }),
-      },
-    }),
-  );
-}
-
 beforeEach(async () => {
   cwd = await mkdtemp(join(tmpdir(), "workflow-modes-"));
   process.env.LOSOFT_TAUBE_HOME = cwd;
   process.env.PATH = cwd;
-  await install("claude-acp", true);
-  await install("codex-acp");
-  await install("grok-build");
+  await installWorkflowAdapter(cwd, "claude-acp", true);
+  await installWorkflowAdapter(cwd, "codex-acp");
+  await installWorkflowAdapter(cwd, "grok-build");
 });
 afterEach(async () => {
   process.env.LOSOFT_TAUBE_HOME = originalHome;

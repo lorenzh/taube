@@ -23,6 +23,7 @@ import {
   showUpdateHint,
 } from "../src/adapter-update.ts";
 import { install, registration } from "../src/install.ts";
+import { inspectAdapter } from "../src/installed-target.ts";
 import {
   catalog,
   type Manifest,
@@ -499,7 +500,6 @@ test("an expired catalog refresh leaves registered and installed adapters pinned
       "http://127.0.0.1/fixture.exe",
       "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
       "https://registry.npmjs.org/example-acp/2.0.0",
-      "https://registry.npmjs.org/example-acp/1.2.3",
     ]);
   } finally {
     fetch.mockRestore();
@@ -1279,7 +1279,20 @@ test.skipIf(process.platform === "win32")(
       (await invoke("surfaces")).targets.find(
         (t: { id: string }) => t.id === "codex",
       ),
-    ).toMatchObject({ availability: "npx", registryVersion: "2.13.0" });
+    ).toMatchObject({
+      available: true,
+      availability: "npx",
+      registryVersion: "2.13.0",
+      launcher: { source: "npx" },
+    });
+    expect((await invoke("host-info")).status.adapters).toContainEqual({
+      id: "codex",
+      available: true,
+      availability: "npx",
+      launcherSource: "npx",
+      installedOnlyEligible: false,
+      authenticated: null,
+    });
     expect(await readdir(dir)).not.toContain("npm-calls");
     const runs = await Promise.all([dispatch("codex"), dispatch("codex-acp")]);
     for (const { status, out, err } of runs) {
@@ -1352,6 +1365,10 @@ test.skipIf(process.platform === "win32")(
     const stale = join(managedRoot, ".staging", "2.13.0-abandoned");
     await mkdir(stale, { recursive: true });
     await rm(join(managedRoot, codex.version), { recursive: true });
+    await writeFile(
+      join(dir, ".acpxrc.json"),
+      JSON.stringify({ agents: { codex: { argv: ["missing-override"] } } }),
+    );
     const resumed = await invoke(
       "sessions",
       "resume",
@@ -1370,6 +1387,7 @@ test.skipIf(process.platform === "win32")(
         (session) => session.id === resumed.sessionId,
       ),
     ).toMatchObject({ launcher });
+    await rm(join(dir, ".acpxrc.json"));
     expect(await readdir(managedRoot)).not.toContain(".staging");
     expect(await calls()).toEqual([spec, newerSpec, spec]);
     const refreshedSpec = "@agentclientprotocol/codex-acp@2.15.0";
@@ -2245,12 +2263,23 @@ test.skipIf(process.platform === "win32")(
             launcher: {
               command: "pi-acp",
               onPath: false,
-              source: "unavailable",
+              source: "npx",
             },
+            available: true,
             availability: "npx",
           },
         ]);
       }
+      expect((await invoke("host-info", "--json")).status.adapters).toEqual([
+        {
+          id: "pi-acp",
+          available: true,
+          availability: "npx",
+          launcherSource: "npx",
+          installedOnlyEligible: false,
+          authenticated: null,
+        },
+      ]);
       const target = await findTarget("pi-acp");
       if (!target) throw new Error("Missing pi-acp");
       expect(target.detected).toBeUndefined();
@@ -2806,7 +2835,7 @@ test("overlay IDs cannot shadow bundled or user aliases in either entry order", 
 });
 
 test.skipIf(process.platform === "win32")(
-  "only listing fetches npm bin maps and dispatch reuses the cached default bin",
+  "listing and dispatch share cached npm bin maps without fetching on a miss",
   async () => {
     const entry = {
       ...fixture,
@@ -2822,18 +2851,24 @@ test.skipIf(process.platform === "win32")(
     delete process.env.TAUBE_OFFLINE;
     const command = join(dir, "published-bin");
     await writeFile(command, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    const fetch = spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(
-        Response.json({
-          name: "@fixture/different",
-          version: "1.2.3",
-          bin: { "published-bin": "entry", "other-name": "entry" },
-        }),
-      )
-      .mockRejectedValue(new Error("unexpected request"));
+    const fetch = spyOn(globalThis, "fetch").mockRejectedValue(
+      new Error("unexpected request"),
+    );
     try {
       expect((await findTarget(entry.id))?.detected).toBeUndefined();
+      expect((await surfaces()).targets).toEqual([]);
       expect(fetch).not.toHaveBeenCalled();
+      const path = join(dir, "cache", "npm-bins.json");
+      await mkdir(join(dir, "cache"));
+      await writeFile(
+        path,
+        JSON.stringify({
+          "@fixture/different@1.2.3": {
+            "published-bin": "entry",
+            "other-name": "entry",
+          },
+        }),
+      );
       expect(
         (await surfaces()).targets.find(({ id }) => id === entry.id),
       ).toMatchObject({
@@ -2847,7 +2882,6 @@ test.skipIf(process.platform === "win32")(
           verified: false,
         },
       });
-      const path = join(dir, "cache", "npm-bins.json");
       expect(JSON.parse(await readFile(path, "utf8"))).toEqual({
         "@fixture/different@1.2.3": {
           "published-bin": "entry",
@@ -2918,9 +2952,7 @@ test.skipIf(process.platform === "win32")(
         installedVersion: "1.0.0",
         verified: true,
       });
-      expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
-        "https://registry.npmjs.org/%40fixture%2Fdifferent/1.2.3",
-      ]);
+      expect(fetch).not.toHaveBeenCalled();
     } finally {
       fetch.mockRestore();
     }
@@ -3022,7 +3054,7 @@ test.skipIf(process.platform === "win32")(
 );
 
 test.skipIf(process.platform === "win32")(
-  "reports runner, missing install and unsupported-platform availability without starting a runner",
+  "reports runner and missing variant availability without starting a runner",
   async () => {
     const python = {
       ...fixture,
@@ -3057,13 +3089,21 @@ test.skipIf(process.platform === "win32")(
       "npx",
       "uvx",
       "install-required",
-      "unsupported-platform",
+      "install-required",
     ].entries())
       expect(local.find(({ id }) => id === entries[i].id)).toMatchObject({
         availability: status,
         registryVersion: fixture.version,
-        launcher: { source: status === "uvx" ? "uvx" : "unavailable" },
+        launcher: {
+          source: status === "install-required" ? "unavailable" : status,
+        },
+        available: status !== "install-required",
       });
+    expect(local.find(({ id }) => id === "foreign")).toMatchObject({
+      launchError: expect.stringContaining(
+        `No binary distribution for foreign on ${platformKey()}`,
+      ),
+    });
     await rm(join(dir, "uvx"));
     expect(
       (await surfaces()).targets.find(({ id }) => id === python.id)
@@ -3081,6 +3121,8 @@ test.skipIf(process.platform === "win32")(
       ...fixture,
       id: "python",
       distribution: {
+        binary: { foreign: { cmd: "unusable" } },
+        npx: { package: "example-acp@1.2.3" },
         uvx: {
           package: "python-fixture@1.2.3",
           args: ["--stdio", "two words", "$literal"],
@@ -3102,6 +3144,20 @@ await import(${JSON.stringify(peer)});
 `,
       { mode: 0o755 },
     );
+    expect((await invoke("host-info")).status.adapters).toContainEqual({
+      id: python.id,
+      available: true,
+      availability: "uvx",
+      launcherSource: "uvx",
+      installedOnlyEligible: false,
+      authenticated: null,
+    });
+    expect((await invoke("surfaces")).targets[0]).toMatchObject({
+      available: true,
+      availability: "uvx",
+      launcher: { source: "uvx" },
+    });
+    expect(await readdir(dir)).not.toContain("uvx-argv");
     expect(
       await invoke(
         "dispatch",
@@ -4095,5 +4151,90 @@ test.skipIf(process.platform === "win32")(
     ]);
     expect(stale.calls).toEqual(["loaded"]);
     expect(stale.result.failure.code).toBe("target_not_installed");
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "broken user and recorded commands never fall through to a pinned distribution",
+  async () => {
+    process.env.PATH = dir;
+    await commandStub(join(dir, "npm"));
+    const target = { id: fixture.id, launcher: fixture.id, manifest: fixture };
+    const absent = join(dir, "future");
+    expect(await inspectAdapter(target, absent)).toMatchObject({
+      source: "unavailable",
+      installedOnlyEligible: false,
+    });
+    expect(
+      await inspectAdapter({ ...target, argv: [process.execPath] }, absent),
+    ).toMatchObject({ source: "user-config", installedOnlyEligible: true });
+    const missing = { ...target, argv: ["missing"] as [string] };
+    expect(await inspectAdapter(missing, dir)).toMatchObject({
+      source: "unavailable",
+      installedOnlyEligible: false,
+      launchError: expect.stringContaining("configured target"),
+    });
+    await expect(resolveAdapter(missing, dir)).rejects.toThrow(
+      "configured target",
+    );
+    const recorded = {
+      source: "user-config" as const,
+      command: join(dir, "missing"),
+      args: [],
+      version: null,
+    };
+    await expect(resolveAdapter(target, dir, { recorded })).rejects.toThrow(
+      "Missing recorded executable",
+    );
+    await expect(
+      resolveAdapter(target, dir, {
+        recorded: { ...recorded, source: "managed", version: fixture.version },
+      }),
+    ).rejects.toThrow("outside the managed package");
+    expect(await readdir(dir)).not.toContain("unexpected-launch");
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "npm planning rejects ambiguous bins and stale pins while materialization reads the exact installed bin",
+  async () => {
+    const calls = await stubNpm();
+    const target = { id: fixture.id, launcher: fixture.id, manifest: fixture };
+    const path = join(dir, "cache", "npm-bins.json");
+    await mkdir(join(dir, "cache"));
+    const spec = fixture.distribution.npx.package;
+    await writeFile(path, JSON.stringify({ [spec]: { one: "a", two: "b" } }));
+    expect(await inspectAdapter(target, dir)).toMatchObject({
+      source: "unavailable",
+      launchError: expect.stringContaining("unambiguous"),
+    });
+    await expect(resolveAdapter(target, dir)).rejects.toThrow("unambiguous");
+    for (const pkg of ["example-acp@latest", "example-acp@1.0.0"]) {
+      const unpinned = {
+        ...target,
+        manifest: { ...fixture, distribution: { npx: { package: pkg } } },
+      };
+      expect(await inspectAdapter(unpinned, dir)).toMatchObject({
+        source: "unavailable",
+        launchError: expect.stringContaining("exact advertised version"),
+      });
+      await expect(resolveAdapter(unpinned, dir)).rejects.toThrow(
+        "exact advertised version",
+      );
+    }
+    await writeFile(
+      path,
+      JSON.stringify({ "example-acp@1.0.0": { historical: "old" } }),
+    );
+    expect(await inspectAdapter(target, dir)).toMatchObject({
+      source: "npx",
+      registryCommand: "npm",
+    });
+    expect(await readdir(dir)).not.toContain("npm-calls");
+    expect(await resolveAdapter(target, dir)).toMatchObject({
+      source: "managed",
+      command: expect.stringContaining("node_modules/example-acp/entry"),
+    });
+    expect(await calls()).toEqual([spec]);
   },
 );

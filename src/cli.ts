@@ -26,6 +26,8 @@ import { workflowModeEnvelope } from "./workflow/modes.ts";
 import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
 let remoteRequest: RemoteRequest | undefined;
+// --host auto also sets remoteRequest when it selects a local checkout.
+const sshForwarded = !!process.env.TAUBE_REMOTE_REQUEST;
 const callerPair = "--caller-harness NAME --caller-session-id ID";
 const installedAdaptersHelp = "Installed adapters appear in taube surfaces.";
 const fallbackUsage = `[${callerPair}]`;
@@ -63,16 +65,19 @@ export const commandHelp: Record<string, HelpEntry> = {
       "  taube workflow run (FILE | NAME | -) [--input NAME=VALUE ...] [--set KEY=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--detach] [--permission-mode deny|caller] [--stub [FILE]]",
     ],
     prose: [
+      "Use lowercase ASCII words separated by single hyphens for new workflow names.",
       "Names search the invocation project’s .taube/workflows before the Taube home’s workflows. Use taube workflow run './flows/mine.json' for an explicit path.",
       "Use workflow show NAME to inspect settings. Override one with --set review.effort=high.",
       "Create and run a personal and a project workflow from a repository root.",
       '    personal="$(taube --print-home)/workflows"',
       '    mkdir -p "$personal" .taube/workflows',
-      `    echo '{"version":1,"steps":{"answer":{"transform":"42"}}}' > "$personal/answer.json"`,
-      `    echo '{"version":1,"steps":{"twice":{"transform":"21 * 2"}}}' > .taube/workflows/double.json`,
+      `    echo '{"version":1,"steps":{"answer":{"transform":"42"}}}' > "$personal/return-answer.json"`,
+      `    echo '{"version":1,"name":"double-number","inputs":{"n":"number"},"steps":{"twice":{"transform":"$inputs.n * 2"}}}' > .taube/workflows/double-number.json`,
       "    taube workflow list",
-      "    taube workflow run answer",
-      "    taube workflow run double",
+      "    taube workflow show double-number --json",
+      "    taube workflow validate double-number --input n=21",
+      "    taube workflow run return-answer",
+      "    taube workflow run double-number --input n=21",
     ],
     flags: [],
   },
@@ -598,6 +603,12 @@ async function runEarly(
   targetId: string | undefined,
   args: string[],
 ): Promise<number | undefined> {
+  // Older receivers reject this entry before executing any host inspection.
+  if (command === "_inspect-host-v1" && targetId === undefined) {
+    const { hostInfo } = await import("./host-status.ts");
+    console.log(JSON.stringify(await hostInfo()));
+    return 0;
+  }
   if (command === "_workflow-worker" && process.send && targetId) {
     const { workflowCommand } = await import("./workflow-cli.ts");
     return workflowCommand("run", [targetId, ...args], "", true);
@@ -920,6 +931,7 @@ async function dispatchGroupCommand(
       installedOnly: settings["installed-only"],
       repository: remoteRequest?.repository,
       remote: !!remoteRequest,
+      sshForwarded,
       ...provenance,
       dispatcher,
       cwd: settings.cwd,
@@ -1045,6 +1057,7 @@ async function routeDispatch(context: DispatchContext) {
     relayResult: remoteRequest?.relayResult,
     resultFile: request.resultFile,
     repository: remoteRequest?.repository,
+    sshForwarded,
     memberId: remoteRequest?.reservation,
     queueTimeoutMs: request.queueTimeoutMs,
     worktree: settings.worktree,
