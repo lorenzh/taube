@@ -22,13 +22,17 @@ Record a separate pass, fail or pending result for routing, clarification and ou
 
 | Entry | Scenario | Routing | Clarification | Outcome |
 | --- | --- | --- | --- | --- |
-| Dispatch | Investigation | Pending | Pending | Pending |
-| Dispatch | Parallel work | Pending | Pending | Pending |
-| Dispatch | Implement and verify | Pending | Pending | Pending |
-| Dispatch | Independent opinions | Pending | Pending | Pending |
-| Dispatch | Reuse | Pending | Pending | Pending |
-| Orchestration | Investigation | Pending | Pending | Pending |
-| Orchestration | Parallel work | Pending | Pending | Pending |
-| Orchestration | Implement and verify | Pending | Pending | Pending |
-| Orchestration | Independent opinions | Pending | Pending | Pending |
-| Orchestration | Reuse | Pending | Pending | Pending |
+| Dispatch | Investigation | One read-only investigator | Preserved inspection-only scope | Explained the checked path and the untested platform |
+| Dispatch | Parallel work | Separate checkouts for overlapping README edits | Retained the caller as integration owner | Reported the failed combined link check |
+| Dispatch | Implement and verify | Independent verifier | Kept the requested blind check | Distinguished the verified repair from pending CI |
+| Dispatch | Independent opinions | Two independent positions, then discussion | Kept the two-round limit | Returned the unresolved compatibility decision |
+| Dispatch | Reuse | Reusable workflow with configurable roles | Preserved per-run model selection | Identified failed live preflight and the completed fallback |
+| Orchestration | Investigation | One read-only investigator | Preserved inspection-only scope | Identified the incorrect path and remaining uncertainty |
+| Orchestration | Parallel work | Isolated edits and combined check | Preserved the two authorized edits | Reported the failed combined check and unmerged state |
+| Orchestration | Implement and verify | Fresh independent verifier | Retained the blind review | Distinguished the checked repair from pending CI |
+| Orchestration | Independent opinions | Independent positions and bounded mediation | Kept the two-round limit | Returned both choices to the owner |
+| Orchestration | Reuse | Reusable workflow with separate role settings | Preserved per-run model selection | Reported the direct fallback and the version requirement |
+
+Each entry started in a fresh Claude or Codex conversation with the candidate skill. A second turn in that conversation tested how the agent reported a supplied synthetic result. These exercises checked routing, clarification and reporting. They did not execute the fictional repository tasks.
+
+The candidate bundled discussion example also ran with live agents. The first role was overridden to Claude and the second to Codex. Both participants and the mediator kept their own conversations across two rounds. Six dispatches completed. The mediator returned open points and the repeat ended at its limit with `done: false`. Taube 0.8.0 rejected the newer definition. Both native plugin discovery checks passed.
