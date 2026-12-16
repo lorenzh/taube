@@ -7,7 +7,8 @@
         "implement": {
           "agent": "claude",
           "continue": "implement",
-          "prompt": "Correct broken local links in README.md. Preserve any repairs already made."
+          "prompt": "Correct broken local links in README.md. Preserve any repairs already made.",
+          "followUpPrompt": "Check the updated README.md for any remaining broken local links."
         },
         "verify": {
           "agent": "claude",
@@ -25,7 +26,8 @@
         "repair": {
           "when": "$not($verify.ready)",
           "continue": "implement",
-          "prompt": "Address the verifier's findings: ${$verify.instruction}"
+          "prompt": "Correct broken local links in README.md. Current verifier finding: ${$verify.instruction}",
+          "followUpPrompt": "Address the verifier's findings: ${$verify.instruction}"
         }
       }
     }

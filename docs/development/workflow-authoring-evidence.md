@@ -44,7 +44,7 @@ These are manual dry walkthroughs of the [workflow skill](../../plugins/taube/sk
 | Review each file in a spread every round. | Zero questions. `inspectFiles` must start fresh because it is a spread. | See “independent review spread” in the [validation fixtures](../../test/workflow/conversations.test.ts). |
 | Start a fresh Claude review and use Codex to recheck in that same conversation. | Explain that continuation inherits Claude. With Codex still required, ask “Should `secondReview` start fresh each round or keep its own Codex conversation across rounds?” | Select fresh Codex. See “independent second reviewer on a different agent” and “recheck requests a different agent” in the [validation fixtures](../../test/workflow/conversations.test.ts). |
 
-The packed CLI stub checks the implement, verify and repair example over two rounds. Live skill authoring and ACP conversation IDs and outgoing messages remain to be checked. The instrumented check needs #357.
+The packed CLI stub checks the implement, verify and repair example over two rounds. In the manual walkthrough, the implementer starts with the README brief, the verifier starts blind, and the repair sends the verifier's finding in the implementer's conversation. The next round reuses that conversation for the remaining-link check and opens a new one for the blind verifier. The [instrumented ACP test](../../test/workflow-run.test.ts) runs the bundled definition and checks those outgoing prompts, native session IDs and permission modes. Live skill authoring remains unverified.
 
 ## First reference-only measurement (v1)
 

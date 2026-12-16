@@ -93,6 +93,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | --- | --- |
 | `dispatch-error.ts` | Carries a classified dispatch failure alongside its diagnostic. |
 | `direct-acp.ts` | The runner. `runDirectAcp` registers the session, waits for a slot, starts the adapter, runs turns, answers permission requests, accepts follow-ups and interrupts, and finishes the record. |
+| `workflow/preparation.ts` | Private dispatch acknowledgement for an established ACP conversation. |
 | `direct-session.ts` | The `DirectOptions` type of a dispatch and the ACP client steps before the first prompt: initialize, open or load a session, set model, effort and mode and verify them. |
 | `acp-process.ts` | Starts and stops the adapter process and keeps the tail of its stderr. |
 | `detach.ts` | Detached dispatch: forks the runner, exchanges the registration over IPC and prints the receipt. Also group dispatch with several targets. |

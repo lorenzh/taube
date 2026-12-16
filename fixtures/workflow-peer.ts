@@ -19,6 +19,11 @@ let native = randomUUID() as string;
 let mode = "auto";
 let history: string[] = [];
 let pending: number | undefined;
+const traceOrder = (event: string) =>
+  appendFileSync(
+    join(dir, "acp-order"),
+    `${JSON.stringify({ event, native, mode })}\n`,
+  );
 const send = (data: object) =>
   console.log(JSON.stringify({ jsonrpc: "2.0", ...data }));
 const modes = () => ({
@@ -63,15 +68,36 @@ for await (const line of createInterface({ input: process.stdin })) {
         },
       },
     });
-  if (method === "session/new")
+  if (method === "session/new") {
+    traceOrder("new");
     send({ id, result: { sessionId: native, modes: modes() } });
+  }
   if (method === "session/load" || method === "session/resume") {
     native = params.sessionId;
+    traceOrder("load");
+    const fault = join(dir, "load-fault");
+    const policy = existsSync(fault) ? readFileSync(fault, "utf8") : "";
+    if (policy === "refuse") {
+      send({
+        id,
+        error: { code: -32602, message: "Recorded history unavailable" },
+      });
+      continue;
+    }
+    if (policy === "wrong-id") {
+      send({ id, result: { sessionId: randomUUID(), modes: modes() } });
+      continue;
+    }
     history = JSON.parse(readFileSync(join(dir, native), "utf8"));
     send({ id, result: { modes: modes() } });
   }
   if (method === "session/set_mode") {
+    if (history.length && existsSync(join(dir, "unconfirmed-mode"))) {
+      send({ id, result: {} });
+      continue;
+    }
     mode = params.modeId;
+    traceOrder("mode");
     send({
       method: "session/update",
       params: {
@@ -82,6 +108,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ id, result: {} });
   }
   if (method === "session/prompt") {
+    if (params.sessionId !== native)
+      throw Error("Unexpected native session ID.");
+    traceOrder("prompt");
     const prompt = params.prompt[0].text;
     if (prompt === "hold" || prompt === "fault") {
       const idle = spawn(
@@ -129,6 +158,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       })}\n`,
     );
     if (
+      prompt.startsWith("PAUSE_FOCUSED") ||
       prompt.startsWith("unfinished element") ||
       (prompt.startsWith("Correct") &&
         history[0].startsWith("pause correction") &&
@@ -162,9 +192,22 @@ for await (const line of createInterface({ input: process.stdin })) {
       });
       continue;
     }
-    const text = prompt.startsWith("Correct")
-      ? JSON.stringify({ count: history.length })
-      : "fixture text";
+    let text = "fixture text";
+    if (
+      prompt.startsWith("Correct") ||
+      prompt.startsWith("OPEN_SCHEMA") ||
+      prompt.startsWith("CHANGED_FINDING") ||
+      (prompt.startsWith("Finish") && history[0].startsWith("OPEN_SCHEMA"))
+    )
+      text = JSON.stringify({ count: history.length });
+    if (prompt.startsWith("Independently check the current README.md")) {
+      const verifier = join(dir, "review-ownership-reviewed");
+      text = JSON.stringify({
+        ready: existsSync(verifier),
+        instruction: "LINK_FINDING_01",
+      });
+      writeFileSync(verifier, "");
+    }
     send({
       method: "session/update",
       params: {

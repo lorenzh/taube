@@ -732,6 +732,10 @@ function checkWorkflowResume(
     );
 }
 
+function rejectQueued(source: SessionRecord) {
+  if (source.status === "queued") throw queuedHint(source);
+}
+
 export async function dispatchToSession(
   id: string,
   promptInput: ReturnType<typeof promptSource>,
@@ -768,12 +772,20 @@ export async function dispatchToSession(
       options.remote,
       options.permissionMode ?? source.permissionMode,
     );
-    if (source.status === "queued") throw queuedHint(source);
+    rejectQueued(source);
+    if (checkedWorkflow)
+      return await runResumedSession(
+        source,
+        promptInput,
+        output,
+        dispatcher,
+        provenance,
+        options,
+      );
     const prompt = await readPrompt(promptInput);
     // The run can finish or be resumed while the caller writes to stdin.
     source = await latest(source.id);
-    checkWorkflowResume(source, id, checkedWorkflow);
-    if (source.status === "queued") throw queuedHint(source);
+    rejectQueued(source);
     if (isActive(source.status)) {
       if (options.installedOnly && byAlias)
         await confirmedProject(provenance, true);
