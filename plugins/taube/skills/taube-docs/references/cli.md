@@ -402,6 +402,8 @@ Add `--demo` to try it with sample sessions. The monitor needs Bun 1.4.2 or late
 
 ## Stream contract
 
+Since 0.9.0 each new workflow summary carries `summaryVersion: 1`. The top-level fields `maxDispatches`, `runTimeout` (seconds) and `concurrency` report the effective saved launch budgets. The `cwd` field identifies the invocation directory. The `observedHarnesses` array lists distinct harness names from dispatch receipts in first-seen order across epochs. The `journalEpoch` field identifies the committed journal epoch. Historical data can omit any unknown value. A summary without the version marker still uses the base v1 format.
+
 `@losoft/taube/contract` exports the types of the JSON that `taube sessions watch` and `taube sessions turns` print. A program that reads these streams can import the types instead of copying them.
 
 ```ts
@@ -694,7 +696,7 @@ Add `--permission-mode caller` to a detached run to answer step requests. From t
 
 `taube workflow watch [--once] [--mine | --dispatcher ID | --all]` emits version-1 NDJSON. The first `snapshot` lists matching runs, newest first. A changed run produces a `run` line and removal of its directory produces `removed`. Use `--once` to exit after the snapshot. The default and `--mine` select the launching dispatcher. Each run also identifies its own dispatcher (the run ID) and its caller.
 
-Add `--id RUN` to receive a `tree` of pending and executed steps with its `throughSeq` watermark. Subsequent `event` lines carry the journal discriminator in `event.type`. Display replayed events through the watermark in the journal. Apply only higher sequence numbers to the tree. Reconnect for a fresh tree. A terminal run emits `end` and exits.
+Add `--id RUN` to receive a `tree` of pending and executed steps with its `throughSeq` watermark, followed by a `run` summary since 0.9.0. The stream replays journal events in sequence order and then follows live events and summary changes. Each `event` line carries the public discriminator in `event.type`. An `opaque` event carries the original journal discriminator in `event.data.sourceType`. Display replayed events through the watermark in the journal. Apply only higher sequence numbers to the tree. Reconnect for a fresh tree. A terminal run emits its final `run` summary immediately before `end` and exits.
 
 `@losoft/taube/contract` exports `workflowStreamVersion` and `WorkflowStreamLine`. Check the version first. Treat unsupported major versions as incompatible and skip unknown line types and fields within version 1. Public events describe inputs, items and results by name, type, count or size where applicable. Read prompts and replies through scoped session turns. Workflow sessions carry optional `workflow: {runId, step}`. Engine turns name the step issuing the turn, and manual follow-ups retain their source binding.
 

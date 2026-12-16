@@ -296,6 +296,18 @@ export type RunSummary = {
   ownerDispatcher: string | null;
   caller: Caller;
   workflow: { name: string | null; file: string | null };
+  /** Since 0.9.0. Marker for the additive workflow summary fields. */
+  summaryVersion?: 1;
+  /** Since 0.9.0. Effective saved launch budgets. runTimeout is in seconds. */
+  maxDispatches?: number;
+  runTimeout?: number;
+  concurrency?: number;
+  /** Since 0.9.0. Invocation directory, visible within the same scope as workflow.file. */
+  cwd?: string;
+  /** Since 0.9.0. Distinct harness names observed in dispatch receipts across the run. */
+  observedHarnesses?: string[];
+  /** Since 0.9.0. Latest observed journal epoch, starting at 1. */
+  journalEpoch?: number;
   status: WorkflowStatus;
   stub: boolean;
   startedAt: string;
@@ -383,6 +395,8 @@ export type WorkflowEventData = {
   run_finished: { status: WorkflowStatus; totals: WorkflowTotals };
   worktree_bound: { worktree: WorkflowCheckout | null };
   run_worktree: { worktree: WorkflowCheckout | null };
+  /** Since 0.9.0. Identity of a journal record without a public payload mapping. */
+  opaque: { sourceType: string };
 };
 export type WorkflowPublicEvent = {
   [K in keyof WorkflowEventData]: {
