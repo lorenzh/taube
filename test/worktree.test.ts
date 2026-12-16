@@ -631,11 +631,13 @@ test("pruned root and reused path reject stale continuation and cleanup", async 
     "--output",
     "json",
   ]);
-  await remove(source.worktree, true);
+  // Reusing the name requires releasing the branch as well as the checkout.
+  await remove(source.worktree, true, true);
+  expect(await git(root, "branch", "--list", source.worktree.branch)).toBe("");
   await old(source.sessionId);
   await pruneSessions(age);
   const replacement = await dispatch(["--worktree=again"]);
-  await commit(replacement.worktree.path);
+  const replacementTip = await commit(replacement.worktree.path);
   const activeRun = await startSession(
     "agent",
     replacement.worktree.path,
@@ -670,6 +672,9 @@ test("pruned root and reused path reject stale continuation and cleanup", async 
     expect(
       await git(replacement.worktree.path, "rev-parse", "--abbrev-ref", "HEAD"),
     ).toBe("taube/again\n");
+    expect(
+      (await git(root, "rev-parse", replacement.worktree.branch)).trim(),
+    ).toBe(replacementTip);
   } finally {
     await activeRun.finish("completed", 0);
   }
