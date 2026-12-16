@@ -192,6 +192,10 @@ test.each([
         "-",
         "--cwd",
         home,
+        "--caller-harness",
+        "fixture-host",
+        "--caller-session-id",
+        "watch-limits-test",
       ],
       {
         env: { ...process.env, TAUBE_DISPATCHER: "shared" },
@@ -204,7 +208,10 @@ test.each([
         ]),
       },
     );
-    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    expect(
+      child.exitCode,
+      child.stderr.toString() || child.stdout.toString(),
+    ).toBe(0);
     const { runId } = JSON.parse(child.stdout.toString());
     const [snapshot] = await collect(watchList("shared", true));
     const detail = await collect(watchDetail(runId, "shared", true));
