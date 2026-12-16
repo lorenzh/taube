@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { lstat } from "node:fs/promises";
 import type { Readable } from "node:stream";
 import type { HostConfig } from "../dispatch-defaults.ts";
+import { muxQualification } from "./admission.ts";
 import { controlSocket, prepareControl } from "./control.ts";
 
 export const quote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
@@ -25,7 +26,7 @@ export async function sshArgs(
       config.ssh,
       command,
     ];
-  const explicit = controlSocket(config);
+  const explicit = muxQualification() ? undefined : controlSocket(config);
   const transient = controlSocket(config, true);
   const existing =
     explicit && (await lstat(explicit.path).catch(() => undefined));
@@ -37,7 +38,11 @@ export async function sshArgs(
   else options.push("ControlMaster=no", "ControlPath=none");
   return [...options.flatMap((o) => ["-o", o]), "--", config.ssh, command];
 }
-async function boundedText(stream: Readable, limit: number, stop: () => void) {
+export async function boundedText(
+  stream: Readable,
+  limit: number,
+  stop: () => void,
+) {
   const buffers: Buffer[] = [];
   let size = 0;
   for await (const chunk of stream) {
@@ -71,7 +76,10 @@ export type ProbeErrorCode =
   | "unsupported_remote_platform"
   | "check_superseded"
   | "check_in_progress"
-  | "launch_state_failed";
+  | "launch_state_failed"
+  | "ssh_channel_refused"
+  | "mux_request_refused"
+  | "ssh_operation_uncertain";
 
 export class SshProbeError extends Error {
   readonly errorCode: ProbeErrorCode;

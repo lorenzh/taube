@@ -7,9 +7,10 @@ import { configIdentity, inspectConnection } from "./control.ts";
 import { candidateVerifier, environmentCommand } from "./environment-probe.ts";
 import { checkEnvironment, type MissingEnvironment } from "./host-check.ts";
 import { inspectionIdentity, inspectionProof } from "./inspection.ts";
-import { type ProbeRoute, productionProbe } from "./probe-route.ts";
+import { admittedSetup } from "./mux-probe.ts";
+import type { ProbeRoute } from "./probe-route.ts";
 import { setupTransaction } from "./setup-transaction.ts";
-import { quote, SshProbeError } from "./ssh-probe.ts";
+import { probeEnvironment, quote, SshProbeError } from "./ssh-probe.ts";
 
 type Check = Awaited<ReturnType<typeof checkEnvironment>>;
 type Setup = {
@@ -89,7 +90,7 @@ async function execute(
       .map(quote)
       .join(" ");
   try {
-    const reply = await productionProbe(route, command);
+    const reply = await deliverSetup(route, command);
     if (reply.code !== 0 || reply.overflow || reply.timedOut)
       return { setup: failed("install_failed") };
     return setupReply(JSON.parse(reply.stdout), proposal);
@@ -99,6 +100,22 @@ async function execute(
       return { setup: failed(error.errorCode) };
   }
   return { setup: failed("install_failed") };
+}
+
+function deliverSetup(route: ProbeRoute, command: string) {
+  const { host, config, generation, deadline } = route;
+  if (generation === null) return probeEnvironment(config, command, deadline);
+  return admittedSetup(
+    {
+      host,
+      destination: config.ssh,
+      configIdentity: configIdentity(config),
+      generation,
+      deadline,
+    },
+    command,
+    config,
+  );
 }
 
 function setupReply(value: unknown, proposal: Proposal): Outcome {

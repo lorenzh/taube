@@ -7,15 +7,13 @@ import type { HostConfig } from "../dispatch-defaults.ts";
 import { taubeHome } from "../home.ts";
 import { publishJson } from "../sessions.ts";
 import { isRecord } from "../shared/record.ts";
-import { generationPattern } from "./admission.ts";
+import { generationPattern, muxQualification } from "./admission.ts";
 
 export function controlSocket(config: HostConfig, transient = false) {
   const directory = join(taubeHome(), "ssh");
   // Isolate explicit approval from both batch fallback and older clients.
-  const key = JSON.stringify([
-    transient ? "transient" : "explicit",
-    config.ssh,
-  ]);
+  const mode = muxQualification() ? "detached" : "explicit";
+  const key = JSON.stringify([transient ? "transient" : mode, config.ssh]);
   const path = join(
     directory,
     createHash("sha256").update(key).digest("hex").slice(0, 20),
@@ -32,7 +30,7 @@ export function controlSocket(config: HostConfig, transient = false) {
   };
 }
 
-type Socket = NonNullable<ReturnType<typeof controlSocket>>;
+export type Socket = NonNullable<ReturnType<typeof controlSocket>>;
 export const markerPath = (socket: Socket) => `${socket.path}.connected`;
 const missing = (error: unknown) =>
   (error as NodeJS.ErrnoException).code === "ENOENT";
@@ -80,7 +78,10 @@ async function socketIdentity(socket: Socket) {
   if (!info) return null;
   if (!info.isSocket() || info.uid !== BigInt(process.getuid?.() ?? -1))
     throw new Error("Unverified control socket");
-  return [info.dev, info.ino, info.birthtimeNs, info.ctimeNs].join(":");
+  return {
+    legacy: [info.dev, info.ino, info.birthtimeNs, info.ctimeNs].join(":"),
+    detached: [info.dev, info.ino, info.ctimeNs].join(":"),
+  };
 }
 
 async function processIdentity(pid: string) {
@@ -109,7 +110,7 @@ export async function liveIdentity(socket: Socket, config: HostConfig) {
   const pid = /^Master running \(pid=([1-9][0-9]*)\)\r?\n?$/.exec(stderr)?.[1];
   if (code !== 0 || !pid) throw new Error("SSH control check failed");
   const peer = await processIdentity(pid);
-  if (before !== (await socketIdentity(socket)))
+  if (before.legacy !== (await socketIdentity(socket))?.legacy)
     throw new Error("Control socket changed during check");
   return { socket: before, peer };
 }
@@ -149,7 +150,10 @@ async function approvedGeneration(
     value.configIdentity !== configIdentity(config) ||
     value.destination !== config.ssh ||
     value.peer !== identity.peer ||
-    value.socket !== identity.socket ||
+    value.socket !==
+      identity.socket[
+        value.launch === "detached-mux-v1" ? "detached" : "legacy"
+      ] ||
     typeof value.generation !== "string" ||
     !generationPattern.test(value.generation)
   )
@@ -167,6 +171,7 @@ export async function publishApproval(socket: Socket, config: HostConfig) {
     configIdentity: configIdentity(config),
     generation: randomBytes(24).toString("hex"),
     ...identity,
+    socket: identity.socket.legacy,
   });
 }
 

@@ -4,6 +4,7 @@ import {
   managedHostVersion,
   readConfig,
 } from "../dispatch-defaults.ts";
+import { type AdmissionRequest, muxQualification } from "./admission.ts";
 import { configIdentity, inspectConnection } from "./control.ts";
 import { environmentCommand, readFrame } from "./environment-probe.ts";
 import { parseHostInfo } from "./host-info-reader.ts";
@@ -165,6 +166,9 @@ function validateReply(config: HostConfig, fields: string[]): Finding {
 type Options = {
   implicit?: boolean;
   requireMaster?: boolean;
+  generation?: string;
+  signal?: AbortSignal;
+  batchOnly?: boolean;
   deadline?: number;
   probe?: typeof productionProbe;
   connection?: typeof inspectConnection;
@@ -180,7 +184,7 @@ async function runProbe(
   try {
     const { frame, command } = environmentCommand(
       config,
-      !!opts.implicit || !!opts.setupRecheck,
+      !!opts.implicit || route.generation !== null || !!opts.setupRecheck,
       await inspectionIdentity(),
       opts.tracking,
     );
@@ -217,7 +221,11 @@ export async function checkEnvironment(
   const deadline = Math.min(Date.now() + 5000, opts.deadline ?? Infinity);
   const inspect = opts.connection ?? inspectConnection;
   const connection: Connection = await inspect(config);
-  const generation = connection.masterGeneration;
+  if (opts.generation && !opts.probe && !muxQualification())
+    return { connection, result: finding("admission_unsupported") };
+  if (opts.generation && opts.generation !== connection.masterGeneration)
+    return { connection, result: finding("connection_lost") };
+  const generation = opts.generation ?? connection.masterGeneration;
   try {
     const prior = await launchState(host, config);
     const commit = await beginCheck(host, {
@@ -229,7 +237,7 @@ export async function checkEnvironment(
     if (typeof commit === "string")
       return { connection, result: finding(commit) };
     const checked = await checkRoute(
-      { host, config, generation, deadline },
+      { host, config, generation, deadline, signal: opts.signal },
       opts,
       prior.generation,
       connection,
@@ -283,6 +291,8 @@ function checkRoute(
   previous: string | null,
   connection: Connection,
 ) {
+  if (opts.batchOnly && route.generation)
+    return finding("admission_unsupported");
   if (
     (opts.setupRecheck && opts.setupRecheck.generation !== route.generation) ||
     (opts.requireMaster &&
@@ -299,49 +309,76 @@ export async function launchFor(
   host: string,
   config: HostConfig,
   deadline: number,
+  admission?: AdmissionRequest,
 ) {
   const state = await launchState(host, config);
   if (!state.seen) return null;
   if (state.plan) {
-    await requireBatchLaunch(host, config, state.generation, state.plan);
+    await verifyLaunch(host, config, state.plan, {
+      stored: state.generation,
+      requested: admission?.generation,
+      relay: true,
+    });
     return state.plan;
   }
   const { result } = await checkEnvironment(host, config, {
     implicit: true,
     deadline,
+    batchOnly: !admission,
+    requireMaster: !!admission,
+    generation: admission?.generation,
+    signal: admission?.signal,
   });
   if (result.plan) {
-    await requireBatchLaunch(
-      host,
-      config,
-      (await launchState(host, config)).generation,
-      result.plan,
-    );
+    await verifyLaunch(host, config, result.plan, {
+      stored: (await launchState(host, config)).generation,
+      requested: admission?.generation,
+      relay: true,
+    });
     return result.plan;
   }
   const code = result.errorCode ?? "launch_state_failed";
   throw new SshProbeError(code, code);
 }
 
-export async function requireBatchLaunch(
+export function inspectionGeneration(
   host: string,
   config: HostConfig,
   generation: string | null,
+  plan: LaunchPlan,
+) {
+  return verifyLaunch(host, config, plan, { stored: generation });
+}
+
+async function verifyLaunch(
+  host: string,
+  config: HostConfig,
   expected: LaunchPlan,
+  scope: { stored: string | null; requested?: string; relay?: boolean },
 ) {
   const current = (await readConfig()).hosts?.[host];
   if (!current || configIdentity(current) !== configIdentity(config))
     throw new SshProbeError("Host configuration changed", "check_superseded");
-  const connection = await inspectConnection(config);
-  if (generation && generation !== connection.masterGeneration)
+  // The driver verifies an explicitly requested generation on the same
+  // channel it admits. A separate SSH control call cannot establish that.
+  const generation =
+    scope.requested ?? (await observedGeneration(host, config));
+  if (scope.stored && scope.stored !== generation)
     throw admissionError(host, true);
-  if (connection.masterGeneration) throw admissionError(host, false);
-  if (connection.connectionErrorCode === "connection_check_failed")
-    throw new SshProbeError("connection_lost", "connection_lost");
+  if (generation && (!muxQualification() || (scope.relay && !scope.requested)))
+    throw admissionError(host, false);
   const latest = await launchState(host, config);
   if (
-    latest.generation !== generation ||
+    latest.generation !== scope.stored ||
     JSON.stringify(latest.plan) !== JSON.stringify(expected)
   )
     throw new SshProbeError("Host plan changed", "check_superseded");
+  return generation;
+}
+
+async function observedGeneration(host: string, config: HostConfig) {
+  const connection = await inspectConnection(config);
+  if (connection.connectionErrorCode === "connection_check_failed")
+    throw admissionError(host, true);
+  return connection.masterGeneration;
 }

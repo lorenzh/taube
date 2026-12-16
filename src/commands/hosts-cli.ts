@@ -3,6 +3,7 @@ import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { type HostConfig, readConfig } from "../dispatch-defaults.ts";
 import { failureFix, hostInfo, hostList } from "../host-status.ts";
+import { generationPattern } from "../remote/admission.ts";
 import { checkEnvironment } from "../remote/host-check.ts";
 import { setupHost } from "../remote/host-setup.ts";
 import { quote } from "../remote/ssh-probe.ts";
@@ -91,9 +92,9 @@ async function hostCheck(
   host: string,
   config: HostConfig,
   flags: SetupFlags,
-  requireMaster = false,
+  options: { requireMaster?: boolean; generation?: string } = {},
 ) {
-  const initial = await checkEnvironment(host, config, { requireMaster });
+  const initial = await checkEnvironment(host, config, options);
   const {
     check: { connection, result },
     setup,
@@ -132,11 +133,31 @@ async function checkHost(args: string[]) {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { json: { type: "boolean" }, ...setupFlags },
+    options: {
+      ...setupFlags,
+      json: { type: "boolean" },
+      "connected-only": { type: "boolean", multiple: true },
+      "master-generation": { type: "string", multiple: true },
+    },
   });
   validateSetupFlags(values);
+  const generations = values["master-generation"];
+  const generation = generations?.[0];
+  const connected = values["connected-only"];
+  if (
+    (connected || generations) &&
+    (connected?.length !== 1 ||
+      generations?.length !== 1 ||
+      !generationPattern.test(generation ?? ""))
+  )
+    throw new Error(
+      "invalid_arguments: Use --connected-only with one valid --master-generation",
+    );
   const { name, config } = await hostConfig("check", positionals);
-  const check = await hostCheck(name, config, values);
+  const check = await hostCheck(name, config, values, {
+    requireMaster: !!generation,
+    generation,
+  });
   say(values.json, check, checkLine(check));
   return check.errorCode || check.setup.status === "failed" ? 1 : 0;
 }
@@ -171,7 +192,7 @@ async function connectHost(args: string[]) {
   );
   const check = values["no-check"]
     ? null
-    : await hostCheck(name, config, values, true);
+    : await hostCheck(name, config, values, { requireMaster: true });
   const until =
     persist === "forever" ? "it closes" : `it has been idle for ${persist}`;
   say(

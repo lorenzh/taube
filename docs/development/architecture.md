@@ -149,6 +149,11 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | File | Owns |
 | --- | --- |
 | `remote/admission.ts` | Generation token, admission request and classified failure contract. |
+| `remote/mux.ts` | Starts the detached master driver and runs guarded probes and streaming relays. |
+| `remote/mux-receiver.ts` | Owns operation-scoped receiver input and cancellation over SSH channel EOF. |
+| `remote/mux-driver.d.ts` | Declares the embedded Python driver import. |
+| `remote/mux-driver.py` | Verifies Linux peer identity on the command socket and supervises explicit masters. |
+| `remote/tty.ts` | Resolves the terminal for interactive connect prompts. |
 | `remote/control.ts` | Read-only SSH control inspection and explicit approval records. |
 | `ssh.ts` | Builds the `ssh` command line, relays a remote command and manages the control connections of `hosts connect`. |
 | `remote/environment-probe.ts` | Frames POSIX login environment discovery and candidate verification. |
@@ -158,6 +163,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `remote/host-info-reader.ts` | Reads compatible receiver protocol replies. |
 | `remote/inspection.ts` | Establishes the shipped receiver's read-only inspection identity. |
 | `remote/launch-state.ts` | Stores private launch plans and orders check publication. |
+| `remote/mux-probe.ts` | Runs bounded discovery and separately framed setup operations with EOF cancellation on admitted mux channels. |
 | `remote/probe-route.ts` | Routes probes through batch SSH or proven master admission. |
 | `remote/ssh-probe.ts` | Runs bounded SSH subprocesses for remote probes. |
 | `host-status.ts` | The status of a host: slots, adapters, repositories and disk. `host-info` and the internal read-only entry `_inspect-host-v1` print it for the local machine; `describe` reads it from a remote host. |

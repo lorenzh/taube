@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   chmod,
   cp,
@@ -14,6 +15,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { configIdentity } from "../src/remote/control.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
@@ -33,24 +35,27 @@ async function invoke(
     answer === undefined
       ? []
       : ["python3", join(root, "test/fixtures/answer-tty.py"), answer];
-  const p = Bun.spawn([...tty, ...command, ...args], {
-    cwd: dir,
-    env: {
-      ...process.env,
-      ...detectedCallerEnv,
-      TAUBE_DISPATCHER: "fixture",
-      LOSOFT_TAUBE_HOME: home,
-      FAKE_ROOT: dir,
-      FAKE_MASTER_PID: String(process.pid),
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
-      HOME: dir,
-      PATH: `${dir}:${process.env.PATH}`,
-      ...overrides,
+  const p = Bun.spawn(
+    [...tty, command[0], overrides.FAKE_CANDIDATE_CLI ?? command[1], ...args],
+    {
+      cwd: dir,
+      env: {
+        ...process.env,
+        ...detectedCallerEnv,
+        TAUBE_DISPATCHER: "fixture",
+        LOSOFT_TAUBE_HOME: home,
+        FAKE_ROOT: dir,
+        FAKE_MASTER_PID: String(process.pid),
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+        HOME: dir,
+        PATH: `${dir}:${process.env.PATH}`,
+        ...overrides,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
     },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  );
   return Promise.all([
     new Response(p.stdout).text(),
     new Response(p.stderr).text(),
@@ -1606,6 +1611,178 @@ test("host setup recovers a dead worker's lock and unpublished package on explic
     .map((line) => JSON.parse(line)[2]);
   expect(stages).toHaveLength(2);
   expect(stages[0]).not.toBe(stages[1]);
+});
+
+async function qualificationFixture(outdir: string) {
+  const built = await Bun.build({
+    entrypoints: [join(root, "src/cli.ts")],
+    outdir,
+    target: "node",
+    packages: "external",
+    define: { TAUBE_MUX_QUALIFICATION: "true" },
+  });
+  expect(built.success).toBe(true);
+  const shim = join(dir, "python3");
+  const source = await readFile(
+    join(root, "test/fixtures/fake-setup-mux.py"),
+    "utf8",
+  );
+  await writeFile(shim, `#!${Bun.which("python3")}\n${source}`, {
+    mode: 0o700,
+  });
+  const control = createHash("sha256")
+    .update(JSON.stringify(["detached", "pi5"]))
+    .digest("hex")
+    .slice(0, 20);
+  const sshDir = join(home, "ssh");
+  await mkdir(sshDir, { mode: 0o700 });
+  const socket = join(sshDir, control);
+  expect(
+    Bun.spawnSync([
+      "python3",
+      "-c",
+      "import os,stat,sys; os.mknod(sys.argv[1], stat.S_IFSOCK|0o600)",
+      socket,
+    ]).exitCode,
+  ).toBe(0);
+  const info = await stat(socket, { bigint: true });
+  const proc = await readFile(`/proc/${process.pid}/stat`, "utf8");
+  const start = proc.slice(proc.lastIndexOf(")") + 2).split(" ")[19];
+  const boot = (
+    await readFile("/proc/sys/kernel/random/boot_id", "utf8")
+  ).trim();
+  await writeFile(
+    `${socket}.connected`,
+    JSON.stringify({
+      schemaVersion: 1,
+      destination: "pi5",
+      generation: "approved-fixture",
+      configIdentity: configIdentity({ ssh: "pi5" }),
+      launch: "detached-mux-v1",
+      socket: [info.dev, info.ino, info.ctimeNs].join(":"),
+      peer: `${boot}:${process.pid}:${start}`,
+    }),
+    { mode: 0o600 },
+  );
+  return { FAKE_CANDIDATE_CLI: join(outdir, "cli.js"), FAKE_NPM_DIST: outdir };
+}
+
+test.skipIf(process.platform !== "linux")(
+  "host setup opens a separate qualified operation and rejects a probe frame",
+  async () => {
+    const { npmEnv, base, version } = await npmFixture();
+    const outdir = await mkdtemp(join(root, "dist", "setup-mux-"));
+    const args = ["hosts", "check", "a", "--connected-only", "--json"];
+    const calls = join(dir, "mux-calls");
+    try {
+      const env = { ...npmEnv, ...(await qualificationFixture(outdir)) };
+      const [regular, , unsupported] = await invoke(
+        [...args, "--master-generation", "approved-fixture", "--install"],
+        npmEnv,
+      );
+      expect(unsupported).toBe(1);
+      expect(JSON.parse(regular)).toMatchObject({
+        errorCode: "admission_unsupported",
+        setup: { status: "skipped" },
+      });
+      const [obsolete, , obsoleteCode] = await invoke(
+        [...args, "--master-generation", "obsolete", "--install"],
+        env,
+      );
+      expect(obsoleteCode).toBe(1);
+      expect(JSON.parse(obsolete)).toMatchObject({
+        errorCode: "connection_lost",
+        setup: { status: "skipped" },
+      });
+      await expect(stat(calls)).rejects.toMatchObject({ code: "ENOENT" });
+      const approved = [...args, "--master-generation", "approved-fixture"];
+      const [missing, , missingCode] = await invoke(
+        [...approved, "--no-install"],
+        env,
+      );
+      expect(missingCode).toBe(1);
+      expect(JSON.parse(missing)).toMatchObject({
+        errorCode: "taube_missing",
+        setup: { status: "skipped" },
+      });
+      const [badFrame, , badFrameCode] = await invoke(
+        [...approved, "--install"],
+        { ...env, FAKE_SETUP_FRAME: "probe" },
+      );
+      expect(badFrameCode).toBe(1);
+      expect(JSON.parse(badFrame)).toMatchObject({
+        setup: { status: "failed" },
+      });
+      await expect(stat(base)).rejects.toMatchObject({ code: "ENOENT" });
+      const [installed, err, code] = await invoke(
+        [...approved, "--install"],
+        env,
+      );
+      expect(code, err + installed).toBe(0);
+      expect(JSON.parse(installed)).toMatchObject({
+        connection: "open",
+        masterGeneration: "approved-fixture",
+        setup: { status: "installed" },
+        taube: {
+          source: "versioned",
+          command: [join(base, version, "node_modules/.bin/taube")],
+        },
+      });
+      const [reused, reuseError, reuseCode] = await invoke(
+        ["hosts", "connect", "a", "--install", "--json"],
+        env,
+      );
+      expect(reuseCode, reuseError).toBe(0);
+      expect(JSON.parse(reused)).toMatchObject({
+        status: "already_connected",
+        check: {
+          masterGeneration: "approved-fixture",
+          setup: { status: "skipped" },
+        },
+      });
+      const operations = (await readFile(calls, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(operations).toEqual([
+        ["taube-probe", ""],
+        ["taube-probe", ""],
+        ["taube-setup-v1", expect.stringMatching(/^taube-setup-v1:/)],
+        ["taube-probe", ""],
+        ["taube-setup-v1", expect.stringMatching(/^taube-setup-v1:/)],
+        ["taube-probe", ""],
+        ["taube-probe", ""],
+      ]);
+      expect(operations[2][1]).not.toBe(operations[4][1]);
+      expect(
+        (await readFile(join(dir, "npm-calls"), "utf8")).trim().split("\n"),
+      ).toHaveLength(1);
+    } finally {
+      await rm(outdir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("host setup rejects standalone and conflicting admission flags before SSH", async () => {
+  for (const flags of [
+    ["--connected-only"],
+    ["--master-generation", "test"],
+    ["--connected-only=false"],
+    ["--connected-only", "--master-generation", "test", "--no-install"],
+  ]) {
+    const [, error, code] = await invoke([
+      "hosts",
+      "check",
+      "a",
+      "--install",
+      ...flags,
+    ]);
+    expect(code).toBe(1);
+    expect(error).toMatch(/invalid_arguments|does not take an argument/);
+  }
+  await expect(stat(join(dir, "calls"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
 });
 
 test("hosts check discovers a banner-framed login PATH and relays its exact command and environment", async () => {

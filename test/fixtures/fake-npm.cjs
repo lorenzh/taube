@@ -49,9 +49,13 @@ const pkg = path.join(tree, "@losoft/taube");
 fs.mkdirSync(pkg, { recursive: true });
 fs.mkdirSync(path.join(tree, ".bin"));
 const bundle = process.env.FAKE_NPM_BUNDLE;
-fs.cpSync(path.join(bundle, "dist"), path.join(pkg, "dist"), {
-  recursive: true,
-});
+fs.cpSync(
+  process.env.FAKE_NPM_DIST ?? path.join(bundle, "dist"),
+  path.join(pkg, "dist"),
+  {
+    recursive: true,
+  },
+);
 fs.copyFileSync(
   path.join(bundle, "package.json"),
   path.join(pkg, "package.json"),
