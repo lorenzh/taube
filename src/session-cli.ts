@@ -18,11 +18,16 @@ import type {
 } from "./contract.ts";
 import type { DirectOptions } from "./direct-session.ts";
 import {
+  type FollowUpSource,
+  followUpSourceSnapshot,
+  readRequestRegistration,
+} from "./dispatch/request-receipt.ts";
+import {
   type Defaults,
   effectiveDefaults,
   readConfig,
 } from "./dispatch-defaults.ts";
-import { DispatchError } from "./dispatch-error.ts";
+import { DispatchError, requestConflict } from "./dispatch-error.ts";
 import { loadGroup, selectMembers } from "./groups.ts";
 import { taubeChildEnv } from "./home.ts";
 import {
@@ -257,10 +262,33 @@ export async function runDispatch(
 ) {
   if (detachedEntry) {
     const { dispatchDetached } = await import("./detach.ts");
-    return dispatchDetached(detachedEntry, target, options);
+    try {
+      return await dispatchDetached(detachedEntry, target, options);
+    } catch (error) {
+      if (!isRequestConflict(error)) throw error;
+      return printRequestConflict(error);
+    }
   }
   const { runDirectAcp } = await import("./direct-acp.ts");
   return runDirectAcp(target, options);
+}
+
+function printRequestConflict(error: DispatchError) {
+  printPreflightFailure(error);
+  console.error(`taube: ${error.message}`);
+  return exitCodes.failure;
+}
+
+function isRequestConflict(error: unknown): error is DispatchError {
+  return (
+    error instanceof DispatchError &&
+    [
+      "request_id_conflict",
+      "request_id_legacy",
+      "receiver_home_unverified",
+      "request_start_uncertain",
+    ].includes(error.failure.code)
+  );
 }
 
 type FollowUpOptions = {
@@ -276,11 +304,14 @@ type FollowUpOptions = {
   acceptEdits?: boolean;
   allowances?: string[];
   requestId?: string;
+  sourceSelector?: string;
+  replayBinding?: string;
+  routeGeneration?: string;
   detachedEntry?: string;
 };
 
 async function resumeTarget(
-  source: SessionRecord,
+  source: FollowUpSource,
   selectedTarget: Target | undefined,
   installedOnly?: boolean,
 ): Promise<Target> {
@@ -321,7 +352,7 @@ async function resumeTarget(
 }
 
 function inheritedDefaults(
-  source: SessionRecord,
+  source: FollowUpSource,
   target: Target,
   output: "text" | "json",
   { allowances, permissionMode, outputSource }: FollowUpOptions,
@@ -348,7 +379,7 @@ function inheritedDefaults(
   return dispatchDefaults;
 }
 async function runResumedSession(
-  source: SessionRecord,
+  source: FollowUpSource,
   prompt: ReturnType<typeof promptSource>,
   output: "text" | "json",
   dispatcher: string | null,
@@ -366,6 +397,9 @@ async function runResumedSession(
     installedOnly,
     resultFile,
     requestId,
+    sourceSelector,
+    replayBinding,
+    routeGeneration,
     detachedEntry,
   }: FollowUpOptions,
 ) {
@@ -391,6 +425,15 @@ async function runResumedSession(
     target,
     {
       requestId,
+      replayBinding,
+      routeGeneration,
+      followUp:
+        sourceSelector === undefined
+          ? undefined
+          : {
+              selector: sourceSelector,
+              source: followUpSourceSnapshot(source),
+            },
       installedOnly,
       queueTimeoutMs,
       ...prompt,
@@ -621,19 +664,27 @@ function rejectCallerOptions(flags: CallerFlags) {
 }
 
 function checkFollowUpTarget(
-  source: SessionRecord,
+  source: FollowUpSource,
   target: Target | undefined,
   aliases: ReadonlyMap<string, string>,
   id: string,
 ) {
-  if (
-    target !== undefined &&
-    (source.targetId ?? canonical(source.target, aliases)) !==
-      (target.registryId ?? target.id)
-  )
+  if (target && !matchesFollowUpTarget(source, target, aliases))
     throw new Error(
       `Session ${id} uses ${source.target}, expected ${target.id}.`,
     );
+}
+
+function matchesFollowUpTarget(
+  source: FollowUpSource,
+  target: Target | undefined,
+  aliases: ReadonlyMap<string, string>,
+) {
+  return (
+    target === undefined ||
+    (source.targetId ?? canonical(source.target, aliases)) ===
+      (target.registryId ?? target.id)
+  );
 }
 
 function checkRemoteMode(
@@ -644,7 +695,7 @@ function checkRemoteMode(
     throw new Error("Remote dispatch requires --permission-mode deny.");
 }
 function checkQueuedFollowUp(
-  source: SessionRecord,
+  source: FollowUpSource,
   {
     resultFile,
     relayResult,
@@ -680,11 +731,11 @@ function checkQueuedFollowUp(
 
 // Returns 0 once the running session queued the prompt, or the ended run to resume.
 async function queueFollowUp(
-  source: SessionRecord,
+  source: FollowUpSource,
   prompt: string,
   options: FollowUpOptions & { byAlias: boolean },
-  latest: (id: string) => Promise<SessionRecord>,
-): Promise<0 | SessionRecord> {
+  latest: (id: string) => Promise<FollowUpSource>,
+): Promise<0 | FollowUpSource> {
   checkQueuedFollowUp(source, options);
   try {
     const messageId = await sendSessionMessage(source.id, prompt);
@@ -702,6 +753,54 @@ async function queueFollowUp(
   }
 }
 
+async function retrySource(
+  id: string,
+  scope: DispatchProvenance & { dispatcher: string | null; requestId?: string },
+) {
+  const prior = await readRequestRegistration(scope);
+  if (!prior) return;
+  const followUp = prior.requestRegistration.followUp;
+  if (followUp?.selector !== id) throw requestConflict();
+  return followUp.source;
+}
+
+function followUpFinder(context: {
+  id: string;
+  aliases: ReadonlyMap<string, string>;
+  dispatcher: string | null;
+  provenance: DispatchProvenance;
+  options: FollowUpOptions;
+}) {
+  const { id, aliases, dispatcher, provenance, options } = context;
+  const aliasScope = options.byAlias ? provenance : undefined;
+  return async (sourceId: string) => {
+    const sessions = await listSessions();
+    if (
+      options.detachedEntry &&
+      options.requestId !== undefined &&
+      options.replayBinding !== "classic"
+    ) {
+      const pinned = await retrySource(id, {
+        ...provenance,
+        dispatcher,
+        requestId: options.requestId,
+      });
+      if (pinned) {
+        if (!matchesFollowUpTarget(pinned, options.target, aliases))
+          throw requestConflict();
+        return pinned;
+      }
+    }
+    return latestFollowUpSource(
+      sessions,
+      aliases,
+      dispatcher,
+      sourceId,
+      aliasScope,
+    );
+  };
+}
+
 export async function dispatchToSession(
   id: string,
   promptInput: ReturnType<typeof promptSource>,
@@ -716,17 +815,15 @@ export async function dispatchToSession(
       throw new Error(
         "Could not identify the current dispatcher. Use --dispatcher ID.",
       );
-    const aliasScope = byAlias ? provenance : undefined;
     const { sessionTargetAliases } = await import("./targets.ts");
     const aliases = await sessionTargetAliases();
-    const latest = async (sourceId: string) =>
-      latestFollowUpSource(
-        await listSessions(),
-        aliases,
-        dispatcher,
-        sourceId,
-        aliasScope,
-      );
+    const latest = followUpFinder({
+      id,
+      aliases,
+      dispatcher,
+      provenance,
+      options,
+    });
     let source = await latest(id);
     checkFollowUpTarget(source, target, aliases, id);
     checkRemoteMode(
@@ -751,11 +848,10 @@ export async function dispatchToSession(
       output,
       dispatcher,
       provenance,
-      options,
+      { ...options, sourceSelector: id },
     );
   } catch (error) {
-    if (output === "json") printPreflightFailure(error);
-    throw error;
+    return reportFollowUpFailure(error, output);
   }
 }
 
@@ -775,6 +871,12 @@ function checkResumeStatus(
       `Session ${source.id} is ${sourceStatus}. Use sessions ${command} with a ${expected} session.`,
     );
   }
+}
+
+function reportFollowUpFailure(error: unknown, output: "text" | "json") {
+  if (isRequestConflict(error)) return printRequestConflict(error);
+  if (output === "json") printPreflightFailure(error);
+  throw error;
 }
 
 function outputSource(flag?: string, configured?: string) {
@@ -872,7 +974,7 @@ function commandOption(flag: string, value: string) {
   return `${flag}${value.startsWith("-") ? "=" : " "}${commandArg(value)}`;
 }
 
-function queuedHint(session: SessionRecord) {
+function queuedHint(session: Pick<SessionRecord, "id">) {
   return new Error(
     `Session ${session.id} is queued.\nNext: taube sessions wait ${session.id} or taube sessions stop ${session.id}.`,
   );
@@ -1634,12 +1736,31 @@ async function waitSelected(
     includeResponse: values["include-response"],
     includeFinalResponse: values["include-final-response"],
   };
-  const result =
-    values.group === undefined
-      ? await waitForSessions(options)
-      : await waitForGroup(values.group, options);
-  console.log(JSON.stringify(result));
-  return resultFileFailed(values, result.sessions) ? 1 : 0;
+  return printWaitResult(values, options, { waitForSessions, waitForGroup });
+}
+
+async function printWaitResult(
+  values: WaitValues,
+  options: WaitOptions,
+  {
+    waitForSessions,
+    waitForGroup,
+  }: Pick<
+    typeof import("./sessions-wait.ts"),
+    "waitForSessions" | "waitForGroup"
+  >,
+) {
+  try {
+    const result =
+      values.group === undefined
+        ? await waitForSessions(options)
+        : await waitForGroup(values.group, options);
+    console.log(JSON.stringify(result));
+    return resultFileFailed(values, result.sessions) ? 1 : 0;
+  } catch (error) {
+    if (isRequestConflict(error)) return printRequestConflict(error);
+    throw error;
+  }
 }
 
 function resultFileFailed(values: WaitValues, sessions: object[]) {

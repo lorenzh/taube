@@ -249,14 +249,23 @@ export function probeErrorCode(
   return "taube_failed";
 }
 
-export async function sshProbe(config: SshHostConfig, tracking: string[]) {
+export async function sshProbe(
+  config: SshHostConfig,
+  tracking: string[],
+  env: Record<string, string> = {},
+) {
   const bound =
     config.master === undefined ? await bindSshHost(config) : config;
   const deadline = Date.now() + 3000;
   const r = await probeCommand(
     bound,
     ["host-info", "--json"],
-    tracking.length ? { TAUBE_TRACK_SESSIONS: JSON.stringify(tracking) } : {},
+    {
+      ...env,
+      ...(tracking.length && {
+        TAUBE_TRACK_SESSIONS: JSON.stringify(tracking),
+      }),
+    },
     deadline,
   );
   if (r.code === 0) return r.stdout;

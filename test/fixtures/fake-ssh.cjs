@@ -104,7 +104,38 @@ function partialInventory(command, legacy) {
   );
   return;
 }
-function refuseChannel(options, destination, command) {
+function printProbe(stdout, fixture) {
+  const info = JSON.parse(stdout.toString());
+  if (fixture === "saturated") {
+    info.status.slots.free = 0;
+  } else {
+    delete info.canInitializeReplay;
+    delete info.receiverHomeError;
+    info.features =
+      fixture === "classic" ? ["launcher-consent-v1"] : ["request-replay-v1"];
+    delete info.receiverHomeId;
+    if (fixture === "malformed") info.receiverHomeId = "bad-id";
+  }
+  console.log(JSON.stringify(info));
+}
+function dispatchFault(command) {
+  if (command.includes("TAUBE_REPLAY_RELEASE="))
+    return process.env.FAKE_DROP_RELEASE === "1";
+  if (
+    !command.includes("'dispatch'") &&
+    !command.includes("'_replay-dispatch'")
+  )
+    return false;
+  if (process.env.FAKE_SKIP_DISPATCH === "1") process.exit(255);
+  return process.env.FAKE_DROP_RECEIPT === "1";
+}
+function childResult(child, probeFixture, dropReceipt) {
+  if (probeFixture && child.status === 0)
+    printProbe(child.stdout, probeFixture);
+  if (dropReceipt && child.status === 0 && child.stdout.length) return 255;
+  return child.status ?? 1;
+}
+function refuseConfiguredChannel(destination, command, options) {
   const refusal = join(process.env.FAKE_ROOT, `refuse-channel-${destination}`);
   if (
     fs.existsSync(refusal) &&
@@ -118,6 +149,15 @@ function refuseChannel(options, destination, command) {
     if (options.includes("ProxyCommand=false")) process.exit(255);
   }
 }
+function partialProbe(destination, command) {
+  const projectProbe =
+    destination === "project-only" && command.includes("'host-info'");
+  return (
+    destination === "partial" ||
+    destination === "partial-legacy" ||
+    projectProbe
+  );
+}
 function main() {
   const args = process.argv.slice(2);
   fs.appendFileSync(
@@ -129,7 +169,7 @@ function main() {
   if (flags.length) master(options, flags, args[0]);
   if (args.length !== 2) process.exit(2);
   const [destination, command] = args;
-  refuseChannel(options, destination, command);
+  refuseConfiguredChannel(destination, command, options);
   const errors = {
     denied: "Permission denied (password).",
     down: "ssh: connection refused",
@@ -155,25 +195,28 @@ function main() {
     console.log(JSON.stringify({ protocolVersion: 1, status: { slots: {} } }));
     return;
   }
-  const projectProbe =
-    destination === "project-only" && command.includes("'host-info'");
-  if (
-    destination === "partial" ||
-    destination === "partial-legacy" ||
-    projectProbe
-  ) {
+  if (partialProbe(destination, command))
     return partialInventory(command, destination === "partial-legacy");
-  }
-  const cwd = join(process.env.FAKE_ROOT, destination);
+  const dropReceipt = dispatchFault(command);
+  const probeFixture =
+    command.includes("'host-info'") &&
+    (process.env.FAKE_REPLAY_PROBE ||
+      (process.env.FAKE_SATURATE === destination ? "saturated" : undefined));
   const child = spawnSync("/bin/sh", ["-c", command], {
-    cwd,
-    stdio: "inherit",
+    cwd: join(process.env.FAKE_ROOT, destination),
+    stdio:
+      dropReceipt || probeFixture ? ["inherit", "pipe", "inherit"] : "inherit",
     env: {
       ...process.env,
-      LOSOFT_TAUBE_HOME: cwd,
-      ...(destination.startsWith("launcher-") && { PATH: cwd }),
+      ...(destination.startsWith("launcher-") && {
+        PATH: join(process.env.FAKE_ROOT, destination),
+      }),
+      LOSOFT_TAUBE_HOME: join(
+        process.env.FAKE_ROOT,
+        process.env.FAKE_EFFECTIVE_HOME ?? destination,
+      ),
     },
   });
-  process.exit(child.status ?? 1);
+  process.exit(childResult(child, probeFixture, dropReceipt));
 }
 main();

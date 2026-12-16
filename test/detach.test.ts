@@ -268,8 +268,11 @@ test(
         ).not.toContain(prompt);
       const duplicate = await run([...args, "--prompt", "duplicate"]);
       expect(duplicate.code).toBe(1);
-      expect(duplicate.out).toBe("");
-      expect(duplicate.err).toContain("already exists");
+      expect(JSON.parse(duplicate.out)).toMatchObject({
+        sessionId: null,
+        failure: { code: "request_id_conflict" },
+      });
+      expect(duplicate.out).not.toContain(prompt);
       expect(await readdir(join(home, "sessions"))).toEqual([name]);
       await release();
       const { sessions } = await json([
@@ -532,14 +535,12 @@ test(
   scaled(20_000),
 );
 
-test("losing the receipt reader closes the handshake before adapter launch", async () => {
+test("a detached dispatch without a request ID still requires a receipt reader", async () => {
   await adapter(peer);
   const prompt = "private\ninline instruction";
-  const { code, err } = await run(
-    [...dispatch, "--request-id", "unread", "--prompt", prompt],
-    "",
-    { pipeline: '"$@" | true' },
-  );
+  const { code, err } = await run([...dispatch, "--prompt", prompt], "", {
+    pipeline: '"$@" | true',
+  });
   expect(code).toBe(1);
   expect(err).toContain("EPIPE");
   expect(err).not.toContain(prompt);
@@ -548,13 +549,390 @@ test("losing the receipt reader closes the handshake before adapter launch", asy
   } = await json([
     "sessions",
     "wait",
-    "--request-id",
-    "unread",
+    (await json(["sessions", "list"])).sessions[0].id,
     "--timeout-ms",
     "5000",
   ]);
   expect(session).toMatchObject({ acpSessionId: null, status: "failed" });
   expect((await json(["sessions", "turns", session.id])).turns).toEqual([]);
+});
+
+test(
+  "an explicit request ID survives a broken receipt pipe and concurrent CLI retries",
+  async () => {
+    const instrumented = join(home, "instrumented.ts");
+    await writeFile(
+      instrumented,
+      `
+    import { appendFileSync } from "node:fs";
+    appendFileSync("starts", "start\\n");
+    await import(${JSON.stringify(heldPeer)});
+  `,
+    );
+    await writeFile(
+      join(project, ".acpxrc.json"),
+      JSON.stringify({
+        agents: {
+          codex: { argv: [process.execPath, instrumented, "codex"] },
+          claude: { argv: [process.execPath, instrumented, "claude"] },
+        },
+      }),
+    );
+    const prompt = "private instruction";
+    const request = [...dispatch, "--request-id", "retry"];
+    const args = [...request, "--prompt", prompt];
+    const wait = [
+      "sessions",
+      "wait",
+      "--request-id",
+      "retry",
+      "--timeout-ms",
+      "5000",
+      "--include-response",
+    ];
+    try {
+      const lost = await run(args, "", { pipeline: '"$@" | true' });
+      expect(lost.code).toBe(1);
+      expect(lost.err).toContain("EPIPE");
+      const [first, second] = await Promise.all([json(args), json(args)]);
+      expect(second).toEqual(first);
+      for (const conflictArgs of [
+        [...request, "--prompt", "different"],
+        args.map((value) => (value === "codex" ? "claude" : value)),
+        [...args, "--model", "alternate"],
+        [...args, "--allow", "read"],
+        [...args, "--permission-mode", "caller"],
+        [...args, "--cwd", home],
+      ]) {
+        const conflict = await run(conflictArgs);
+        expect(conflict.code).toBe(1);
+        expect(JSON.parse(conflict.out)).toMatchObject({
+          sessionId: null,
+          failure: { code: "request_id_conflict" },
+        });
+        expect(conflict.out + conflict.err).not.toContain(prompt);
+      }
+      const foreign = await run(args, "", {
+        env: { CLAUDE_CODE_SESSION_ID: "another-caller" },
+      });
+      expect(foreign.code).toBe(1);
+      expect(JSON.parse(foreign.out)).toMatchObject({
+        sessionId: null,
+        failure: { code: "request_id_conflict" },
+      });
+      expect(foreign.out + foreign.err).not.toContain(first.sessionId);
+      await writeFile(join(project, "release"), "");
+      expect((await json(wait)).sessions).toMatchObject([
+        {
+          id: first.sessionId,
+          response: `α\r\n${prompt}`,
+          status: "completed",
+        },
+      ]);
+      expect(await json(args)).toEqual(first);
+      expect(await readFile(join(project, "starts"), "utf8")).toBe("start\n");
+
+      const git = (...flags: string[]) =>
+        execFileSync("git", flags, { cwd: project, encoding: "utf8" }).trim();
+      git("init", "--quiet", "--template=");
+      git("add", "release");
+      git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "--no-gpg-sign",
+        "-qm",
+        "Fixture",
+      );
+      const concurrent = [
+        ...args.map((value) => (value === "retry" ? "fresh-race" : value)),
+        "--worktree",
+        "single-checkout",
+      ];
+      const [left, right] = await Promise.all([
+        json(concurrent),
+        json(concurrent),
+      ]);
+      expect(left).toEqual(right);
+      expect(left.sessionId).not.toBe(first.sessionId);
+      await json(["sessions", "wait", left.sessionId, "--timeout-ms", "5000"]);
+      expect(
+        git("branch", "--list", "taube/*", "--format=%(refname:short)"),
+      ).toBe("taube/single-checkout");
+      expect(await readFile(join(left.worktree.path, "starts"), "utf8")).toBe(
+        "start\n",
+      );
+    } finally {
+      await writeFile(join(project, "release"), "");
+    }
+  },
+  scaled(30_000),
+);
+
+test("a dead worker before start is replaced under its published receipt", async () => {
+  await adapter(peer);
+  const preload = join(home, "exit-after-receipt.cjs");
+  await writeFile(
+    preload,
+    `
+    if (process.argv.includes("_dispatch-worker")) {
+      const send = process.send.bind(process);
+      process.send = (message, handle, options, callback) =>
+        send(message, handle, options, error => {
+          if (message.status === "registered") process.exit(88);
+          callback?.(error);
+        });
+    }
+  `,
+  );
+  const request = [
+    ...dispatch,
+    "--request-id",
+    "unstarted",
+    "--prompt",
+    "once",
+  ];
+  const first = await run(request, "", {
+    env: { NODE_OPTIONS: `--require "${preload}"` },
+  });
+  expect(first.code, first.err).toBe(0);
+  const receipt = JSON.parse(first.out);
+  const [name] = await readdir(join(home, "sessions"));
+  const file = join(home, "sessions", name);
+  const { owner } = await Bun.file(file).json();
+  const deadline = Date.now() + scaled(5_000);
+  while (!(await ownerIsDead(owner)) && Date.now() < deadline) await delay(25);
+  expect(await ownerIsDead(owner)).toBe(true);
+  expect(await json(request)).toEqual(receipt);
+  const result = await json([
+    "sessions",
+    "wait",
+    "--request-id",
+    "unstarted",
+    "--include-response",
+    "--timeout-ms",
+    "5000",
+  ]);
+  expect(result.sessions).toMatchObject([
+    {
+      id: receipt.sessionId,
+      status: "completed",
+      response: expect.stringContaining('"instruction":"once"'),
+    },
+  ]);
+  const history = await json(["sessions", "turns", receipt.sessionId]);
+  expect(history.turns).toHaveLength(1);
+});
+
+test("retry recovers the winning session when the worker dies before receipt publication", async () => {
+  await adapter(peer);
+  const preload = join(home, "exit-before-receipt.cjs");
+  await writeFile(
+    preload,
+    `
+    if (process.argv.includes("_dispatch-worker")) {
+      const fs = require("node:fs/promises");
+      const open = fs.open;
+      fs.open = (path, flag, ...args) => {
+        if (flag === "ax" && path.endsWith(".ndjson")) process.exit(88);
+        return open(path, flag, ...args);
+      };
+      require("node:module").syncBuiltinESMExports();
+    }
+  `,
+  );
+  const request = [
+    ...dispatch,
+    "--request-id",
+    "before-receipt",
+    "--prompt",
+    "once",
+  ];
+  const first = await run(request, "", {
+    env: { NODE_OPTIONS: `--require "${preload}"` },
+  });
+  expect(first.code).toBe(1);
+  expect(first.out).toBe("");
+  const [name] = await readdir(join(home, "sessions"));
+  const { session, owner } = await Bun.file(
+    join(home, "sessions", name),
+  ).json();
+  const deadline = Date.now() + scaled(5_000);
+  while (!(await ownerIsDead(owner)) && Date.now() < deadline) await delay(25);
+  const receipt = await json(request);
+  expect(receipt.sessionId).toBe(session.id);
+  const waited = await json([
+    "sessions",
+    "wait",
+    receipt.sessionId,
+    "--timeout-ms",
+    "5000",
+  ]);
+  expect(waited.sessions).toMatchObject([
+    { id: receipt.sessionId, status: "completed", turnNumber: 1 },
+  ]);
+});
+
+const registrationCrashPreload = `
+  if (process.argv.includes("_dispatch-worker")) {
+    const boundary = process.env.FIXTURE_CRASH_BOUNDARY;
+    const fs = require("node:fs/promises");
+    const { basename, dirname } = require("node:path");
+    const { syncBuiltinESMExports } = require("node:module");
+    const { open, rename, link, writeFile } = fs;
+    const crashAfter = async (target) => {
+      const dir = await open(dirname(target), "r");
+      await dir.sync();
+      await dir.close();
+      process.exit(88);
+    };
+    fs.rename = async (from, to) => {
+      const privateRecord = to.includes("/request-registrations/") && to.endsWith(".json");
+      const state = privateRecord && JSON.parse(await fs.readFile(from, "utf8"));
+      const phase = state && state.phase;
+      await rename(from, to);
+      if ((boundary === "reservation" && phase === "reserved") ||
+          (boundary === "start" && phase === "started") ||
+          (boundary === "checkout-intent" && state.checkoutStarted) ||
+          (boundary === "checkout-marker" && to.endsWith("/taube.json")))
+        await crashAfter(to);
+    };
+    fs.link = async (from, to) => {
+      if (boundary === "lease" && to.includes("/sessions/request-")) process.exit(88);
+      await link(from, to);
+      if (boundary === "winner" && to.includes("/sessions/request-")) await crashAfter(to);
+    };
+    fs.writeFile = (path, ...args) => {
+      if (boundary === "unmarked-checkout" && typeof path === "string" &&
+          basename(path).startsWith("taube.") && path.endsWith(".tmp")) process.exit(88);
+      return writeFile(path, ...args);
+    };
+    syncBuiltinESMExports();
+  }
+`;
+
+test.each([
+  ["reservation", true, false],
+  ["lease", false, false],
+  ["winner", true, true],
+  ["checkout-intent", false, true],
+  ["unmarked-checkout", false, true],
+  ["checkout-marker", true, true],
+  ["start", false, false],
+] as const)(
+  "registration crash at %s preserves the winning identity",
+  async (boundary, recovers, worktree) => {
+    await adapter(peer);
+    const git = (...flags: string[]) =>
+      execFileSync("git", flags, { cwd: project, encoding: "utf8" }).trim();
+    if (worktree) {
+      git("init", "--quiet", "--template=");
+      git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "--allow-empty",
+        "--no-gpg-sign",
+        "-qm",
+        "Fixture",
+      );
+    }
+    const preload = join(home, "registration-crash.cjs");
+    await writeFile(preload, registrationCrashPreload);
+    const request = [
+      ...dispatch,
+      "--request-id",
+      "crash",
+      "--prompt",
+      "once",
+      ...(worktree ? ["--worktree", "winner"] : []),
+    ];
+    const fault = await run(request, "", {
+      env: {
+        NODE_OPTIONS: `--require "${preload}"`,
+        FIXTURE_CRASH_BOUNDARY: boundary,
+      },
+    });
+    expect(fault.code, fault.err).toBe(boundary === "start" ? 0 : 1);
+    const [name] = await readdir(join(home, "request-registrations"));
+    const path = join(home, "request-registrations", name);
+    const original = await Bun.file(path).json();
+    const deadline = Date.now() + scaled(5_000);
+    while (
+      !(await ownerIsDead(original.provisionalOwner)) &&
+      Date.now() < deadline
+    )
+      await delay(25);
+    expect(await ownerIsDead(original.provisionalOwner)).toBe(true);
+    if (!recovers) {
+      const failures = await Promise.all([run(request), run(request)]);
+      for (const result of failures) {
+        expect(result.code).toBe(1);
+        expect(JSON.parse(result.out)).toMatchObject({
+          failure: { code: "request_start_uncertain" },
+        });
+      }
+      expect(await Bun.file(path).json()).toEqual(original);
+      if (worktree)
+        expect(
+          git("branch", "--list", "taube/*", "--format=%(refname:short)"),
+        ).toBe(boundary === "checkout-intent" ? "" : "taube/winner");
+      return;
+    }
+    const [left, right] = await Promise.all([json(request), json(request)]);
+    expect(right).toEqual(left);
+    expect(left.sessionId).toBe(original.sessionId);
+    const waited = await json([
+      "sessions",
+      "wait",
+      left.sessionId,
+      "--timeout-ms",
+      "5000",
+    ]);
+    expect(waited.sessions).toMatchObject([
+      { id: original.sessionId, status: "completed", turnNumber: 1 },
+    ]);
+    if (worktree)
+      expect(
+        git("branch", "--list", "taube/*", "--format=%(refname:short)"),
+      ).toBe("taube/winner");
+  },
+);
+
+test("pruning retires a replay record and frees the explicit request ID", async () => {
+  await adapter(peer);
+  const request = [...dispatch, "--request-id", "pruned", "--prompt", "one"];
+  const first = await json(request);
+  await json(["sessions", "wait", first.sessionId, "--timeout-ms", "5000"]);
+  const [name] = await readdir(join(home, "sessions"));
+  const snapshot = await readFile(join(home, "sessions", name), "utf8");
+  expect(snapshot).not.toContain("fingerprint");
+  const registration = join(home, "request-registrations", name);
+  expect((await Bun.file(registration).stat()).mode & 0o777).toBe(0o600);
+  const backup = await readFile(registration);
+  await rm(registration);
+  const lostBinding = await run(request);
+  expect(lostBinding.code).toBe(1);
+  expect(JSON.parse(lostBinding.out)).toMatchObject({
+    failure: { code: "receiver_home_unverified" },
+  });
+  expect(await readFile(join(home, "sessions", name), "utf8")).toBe(snapshot);
+  await writeFile(registration, backup, { mode: 0o600 });
+  const aged = JSON.parse(snapshot);
+  aged.session.startedAt = "2020-01-01T00:00:00.000Z";
+  aged.session.finishedAt = "2020-01-01T00:01:00.000Z";
+  await writeFile(join(home, "sessions", name), JSON.stringify(aged));
+  expect(
+    await json(["sessions", "prune", "--older-than", "1d", "--apply"]),
+  ).toMatchObject({ deletedCount: 1 });
+  expect(await Bun.file(registration).exists()).toBe(false);
+  const later = await json(request);
+  expect(later.sessionId).not.toBe(first.sessionId);
+  await json(["sessions", "wait", later.sessionId, "--timeout-ms", "5000"]);
 });
 
 test(

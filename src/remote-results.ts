@@ -101,6 +101,8 @@ function waitWriter(
 ) {
   let failed = false;
   async function receive(value: unknown) {
+    if (isRecord(value) && value.status === "failed" && "failure" in value)
+      return value;
     const records = waitRecords(value);
     if (!directory && records.length > 1)
       throw new Error("Use --result-dir with several sessions.");

@@ -1,26 +1,43 @@
-import { parseArgs } from "node:util";
-import { fixCommand, fixHint, hostDiagnostic } from "./commands/hosts-cli.ts";
+import { randomUUID } from "node:crypto";
+import { type CallerFlags, callerEnv, resolveCaller } from "./caller.ts";
+import {
+  forwarded,
+  type Parsed,
+  placementArgs,
+  remoteArgs,
+  repository,
+  usesReceiverProject,
+} from "./commands/remote-options.ts";
+import { receiverHomeError } from "./config/receiver-home.ts";
 import type { DispatchDefaults } from "./contract.ts";
+import { classifyReplay } from "./dispatch/request-receipt.ts";
 import {
   type Defaults,
   effectiveDefaults,
-  type HostConfig,
   readConfig,
 } from "./dispatch-defaults.ts";
-import { describe } from "./host-status.ts";
+import { DispatchError } from "./dispatch-error.ts";
+import {
+  checkHostStatus,
+  describe,
+  RemotePreflightError,
+} from "./host-status.ts";
 import { parseAllowances, parsePermissionMode } from "./permission.ts";
 import { place } from "./placement.ts";
+import {
+  confirmReplayRoute,
+  negotiateReplay,
+  type RouteScope,
+  readReplayRoute,
+  releasePrunedRoute,
+  retryAutoRoute,
+  saveReplayRoute,
+  withReplayRoute,
+} from "./remote/replay-route.ts";
 import { remoteResults } from "./remote-results.ts";
 import { errorMessage } from "./shared/errors.ts";
-import {
-  bindSshHost,
-  type channelRefusalFix,
-  prepareRelay,
-  type SshHostConfig,
-  SshProbeError,
-} from "./ssh.ts";
+import { bindSshHost, prepareRelay, type SshHostConfig } from "./ssh.ts";
 import { defaultsTarget } from "./targets.ts";
-import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
 export type RemoteRequest = {
   defaults: Defaults;
@@ -29,106 +46,9 @@ export type RemoteRequest = {
   resolved?: DispatchDefaults;
   reservation?: string;
   repository?: { url: string; ref: string };
+  replayBinding?: string;
+  routeGeneration?: string;
 };
-const remoteFlags = ["host", "repo", "ref", "host-label", "host-wait-ms"];
-function options(argv: string[]) {
-  const strings = [
-    ...remoteFlags,
-    "output",
-    "prompt",
-    "prompt-file",
-    "request-id",
-    "session",
-    "alias",
-    "target",
-    "cwd",
-    "dispatcher",
-    "model",
-    "effort",
-    "mode",
-    "allow",
-    "permission-mode",
-    "caller-harness",
-    "caller-session-id",
-    "worktree",
-    "worktree-base",
-    "queue-timeout-ms",
-    "result-file",
-    "result-dir",
-    "group",
-    "id",
-    "status",
-    "timeout-ms",
-    "exact-turn",
-    "interrupt-timeout-ms",
-    "older-than",
-    "remove-worktree",
-  ];
-  const { tokens, positionals } = parseArgs({
-    args: rewriteWorktreeArgs(argv),
-    allowPositionals: true,
-    strict: false,
-    tokens: true,
-    options: Object.fromEntries(
-      strings.map((n) => [n, { type: "string", multiple: true }]),
-    ),
-  });
-  const values = new Map<string, string[]>(),
-    remove = new Set<number>();
-  const localOnly = new Set<number>();
-  for (const t of tokens) {
-    if (t.kind !== "option") continue;
-    values.set(t.name, [...(values.get(t.name) ?? []), t.value ?? ""]);
-    const transportOption = remoteFlags.includes(t.name);
-    const callerFile = ["result-file", "result-dir", "prompt-file"].includes(
-      t.name,
-    );
-    if (!transportOption && !callerFile) continue;
-    const indexes = transportOption ? remove : localOnly;
-    indexes.add(t.index);
-    if (!t.inlineValue) indexes.add(t.index + 1);
-  }
-  const stripped = argv.filter((_, i) => !remove.has(i));
-  const forwarded = argv.filter((_, i) => !remove.has(i) && !localOnly.has(i));
-  const get = (k: string) => values.get(k)?.at(-1);
-  return {
-    get,
-    values,
-    args: stripped,
-    forwarded,
-    positionals,
-  };
-}
-type Parsed = ReturnType<typeof options>;
-function repository(parsed: Parsed) {
-  const url = parsed.get("repo"),
-    ref = parsed.get("ref");
-  if (url === undefined && ref === undefined) return;
-  if (!url || !ref || parsed.values.has("cwd") || parsed.values.has("worktree"))
-    throw new Error(
-      "Use --repo URL and --ref REF together as the dispatch worktree.",
-    );
-  return { url, ref };
-}
-function callerEnv() {
-  const env: Record<string, string> = {};
-  for (const k of [
-    "TAUBE_INHERITED_CALLER_SIGNALS",
-    "TAUBE_DISPATCHER",
-    "CODEX_THREAD_ID",
-    "CODEX_TOOL_CALL_ID",
-    "CLAUDE_CODE_SESSION_ID",
-    "CLAUDECODE",
-    "CLAUDE_CODE_CHILD_SESSION",
-    "GROK_SESSION_ID",
-    "GROK_HOOK_EVENT",
-    "GROK_EVENT",
-  ]) {
-    const v = process.env[k];
-    if (v) env[k] = v;
-  }
-  return env;
-}
 function format(cmd: string, p: Parsed, d: DispatchDefaults) {
   if (cmd === "surfaces") return "raw";
   if (cmd === "dispatch")
@@ -145,20 +65,6 @@ function format(cmd: string, p: Parsed, d: DispatchDefaults) {
     ? "lines"
     : "json";
 }
-class RemotePreflightError extends Error {
-  readonly errorCode: string;
-  readonly fix?: typeof channelRefusalFix | null;
-  constructor(
-    message: string,
-    errorCode: string,
-    fix?: typeof channelRefusalFix | null,
-  ) {
-    super(message);
-    this.errorCode = errorCode;
-    this.fix = fix;
-  }
-}
-
 async function checkHost(
   name: string,
   config: Record<string, SshHostConfig>,
@@ -167,47 +73,8 @@ async function checkHost(
   if (!Object.hasOwn(config, name))
     throw new RemotePreflightError(`Unknown host ${name}.`, "unknown_host");
   const h = await describe(name, config[name]);
-  if (h.errorCode) {
-    const fix = h.fix;
-    if (fix && "argv" in fix)
-      throw new RemotePreflightError(
-        `${h.errorCode}: run ${fixCommand(fix)} in a terminal`,
-        h.errorCode,
-      );
-    throw new RemotePreflightError(hostDiagnostic(h), h.errorCode, fix);
-  }
-  if (!target) return;
-  const adapters = h.status?.adapters ?? [];
-  const adapter =
-    adapters.find((a) => a.id === target.typedId) ??
-    adapters.find((a) => a.id === target.id);
-  if (adapter?.errorCode === "adapter_missing") {
-    const hint = adapter.fix ? fixHint(adapter.fix, name) : "";
-    throw new RemotePreflightError(
-      `Adapter ${adapter.id} is missing on ${name}${hint}`,
-      adapter.errorCode,
-    );
-  }
+  checkHostStatus(h, target);
 }
-function placementArgs(p: Parsed, name: string) {
-  const labels = p.values.get("host-label") ?? [];
-  const raw = p.get("host-wait-ms");
-  if (name !== "auto" && (labels.length || raw !== undefined))
-    throw new Error("--host-label and --host-wait-ms require --host auto");
-  const wait = Number(raw ?? 0);
-  if (!Number.isSafeInteger(wait) || wait < 0)
-    throw new Error("invalid --host-wait-ms");
-  return { labels, wait };
-}
-function forwarded(command: string, p: Parsed) {
-  const args = [command, ...p.forwarded];
-  if (!p.values.has("prompt-file")) return { args };
-  const file = p.get("prompt-file");
-  if (!file || p.values.has("prompt"))
-    throw new Error("Choose --prompt or --prompt-file");
-  return { args, file };
-}
-
 function remoteOptions(
   command: string,
   p: Parsed,
@@ -233,16 +100,10 @@ async function reportRemotePreflight(
 ) {
   if (command !== "dispatch" || output !== "json") return;
   const { printPreflightFailure } = await import("./session-cli.ts");
-  if (error instanceof RemotePreflightError)
-    printPreflightFailure(error, error.errorCode, error.fix);
-  else if (error instanceof SshProbeError)
-    printPreflightFailure(error, error.errorCode, null);
-  else printPreflightFailure(error);
-}
-
-function usesReceiverProject(p: Parsed) {
-  return ["repo", "cwd", "worktree", "session", "alias"].some((key) =>
-    p.values.has(key),
+  printPreflightFailure(
+    error,
+    error instanceof RemotePreflightError ? error.errorCode : undefined,
+    error instanceof RemotePreflightError ? error.fix : undefined,
   );
 }
 
@@ -250,6 +111,7 @@ function dispatchArguments<T>(read: () => T): T {
   try {
     return read();
   } catch (error) {
+    if (error instanceof DispatchError) throw error;
     throw new RemotePreflightError(errorMessage(error), "invalid_arguments");
   }
 }
@@ -262,123 +124,286 @@ async function remoteConfig() {
   }
 }
 
-type Preflight = {
-  output?: string;
-  reservation?: Awaited<ReturnType<typeof place>>;
-};
-
-type LocalCommand = (
-  args: string[],
-  req?: RemoteRequest,
-  automaticGroup?: boolean,
-) => Promise<number>;
-
-async function bindHosts(
-  configured: Record<string, HostConfig>,
-  name: string,
-  labels: string[],
-) {
-  const relevant = Object.entries(configured).filter(
-    ([host, config]) =>
-      host === name ||
-      (name === "auto" &&
-        labels.every((label) => config.labels?.includes(label))),
-  );
-  return Object.fromEntries(
-    await Promise.all(
-      relevant.map(
-        async ([host, config]) => [host, await bindSshHost(config)] as const,
+async function destination(command: string, p: Parsed, name: string) {
+  let output = p.get("output");
+  try {
+    const { hosts: configured = {}, defaults = {} } = await remoteConfig();
+    const id = command === "dispatch" ? p.positionals[0] : undefined;
+    const target = id ? await defaultsTarget(id) : undefined;
+    const d = effectiveDefaults(defaults, target, {
+      permissionMode: dispatchArguments(() =>
+        parsePermissionMode(p.values.get("permission-mode")),
       ),
-    ),
-  );
-}
-
-function prepareDirectCommand(
-  command: string,
-  p: Parsed,
-  local: LocalCommand,
-  name: string,
-) {
-  if (command === "dispatch" && name === "auto" && p.values.has("target"))
-    return () => local([command, ...p.args], undefined, true);
-  if (name === "local" && !p.values.has("repo") && !p.values.has("ref")) {
-    dispatchArguments(() => placementArgs(p, name));
-    return () => local([command, ...p.args]);
-  }
-}
-
-async function prepareDispatch(
-  command: string,
-  p: Parsed,
-  local: LocalCommand,
-  preflight: Preflight,
-) {
-  const name = p.get("host") ?? "local";
-  const direct = prepareDirectCommand(command, p, local, name);
-  if (direct) return direct;
-  const { hosts: configured = {}, defaults = {} } = await remoteConfig();
-  const id = command === "dispatch" ? p.positionals[0] : undefined;
-  const target = id ? await defaultsTarget(id) : undefined;
-  const d = effectiveDefaults(
-    defaults,
-    target,
-    dispatchArguments(() => ({
-      permissionMode: parsePermissionMode(p.values.get("permission-mode")),
-      allow: parseAllowances(p.values.get("allow"), p.values.has("no-allow")),
+      allow: dispatchArguments(() =>
+        parseAllowances(p.values.get("allow"), p.values.has("no-allow")),
+      ),
       model: p.get("model"),
       effort: p.get("effort"),
       mode: p.get("mode"),
       output: p.get("output") as "text" | "json" | undefined,
-    })),
-  );
-  preflight.output = d.values.output;
-  const { placement, repo } = dispatchArguments(() =>
-    remoteOptions(command, p, name, d),
-  );
-  const hosts = await bindHosts(configured, name, placement.labels);
-  if (name !== "auto" && name !== "local" && command === "dispatch") {
-    // The receiver checks project-specific launchers in the requested directory.
-    await checkHost(name, hosts, usesReceiverProject(p) ? undefined : target);
-  }
-  if (name === "auto")
-    preflight.reservation = await place({
-      hosts,
-      target: id ?? "",
-      ...placement,
     });
-  const host = preflight.reservation?.host ?? name;
-  const req = {
-    defaults,
-    resolved: id ? d : undefined,
-    repository: repo,
-    reservation: preflight.reservation?.id,
-  };
-  if (host === "local") return () => local([command, ...p.args], req);
-  if (!Object.hasOwn(hosts, host))
-    throw new RemotePreflightError(`Unknown host ${host}.`, "unknown_host");
-  return prepareForward(command, p, { config: hosts[host], host, req, d });
+    output = d.values.output;
+    const { placement, repo } = dispatchArguments(() =>
+      remoteOptions(command, p, name, d),
+    );
+    const hosts = Object.fromEntries(
+      await Promise.all(
+        Object.entries(configured).map(
+          async ([label, config]) =>
+            [label, await bindSshHost(config)] as const,
+        ),
+      ),
+    );
+    return { repo, hosts, defaults, d, placement, target: id, adapter: target };
+  } catch (error) {
+    await reportRemotePreflight(command, output, error);
+    throw error;
+  }
 }
 
-async function prepareForward(
+function requestScope(p: Parsed, requestId: string): Promise<RouteScope> {
+  const flags = callerFlags(p);
+  const caller = resolveCaller(process.env, flags);
+  return import("./session-cli.ts").then(({ currentDispatcher }) => {
+    const dispatcher =
+      currentDispatcher(p.get("dispatcher"), caller) ??
+      `${caller.host}:${caller.conversationId}`;
+    return { caller, dispatcher, requestId };
+  });
+}
+
+function callerFlags(p: Parsed): CallerFlags {
+  return {
+    "caller-harness": p.values.get("caller-harness"),
+    "caller-session-id": p.values.get("caller-session-id"),
+  };
+}
+
+type Destination = Awaited<ReturnType<typeof destination>>;
+type Reservation = Awaited<ReturnType<typeof place>>;
+type Selection = {
+  host: string;
+  binding?: string;
+  reservation?: Reservation;
+  attemptId?: string;
+  routeGeneration?: string;
+  routeScope?: RouteScope;
+};
+
+async function newReplayRoute(input: {
+  name: string;
+  d: Destination;
+  scope: RouteScope;
+  inputs: string;
+  negotiate: (host: string) => ReturnType<typeof negotiateReplay>;
+}): Promise<Selection> {
+  const { name, d, scope, inputs, negotiate } = input;
+  const reservation =
+    name === "auto"
+      ? await place({
+          hosts: d.hosts,
+          target: d.target ?? "",
+          ...d.placement,
+          replay: true,
+        })
+      : undefined;
+  try {
+    const host = reservation?.host ?? name;
+    const { binding, fenced } = await negotiate(host);
+    const generation = fenced ? randomUUID() : undefined;
+    await saveReplayRoute(scope, {
+      host,
+      binding,
+      requestedHost: name,
+      generation,
+      inputs,
+      attempt: reservation && { id: reservation.id, pid: process.pid },
+    });
+    return { host, binding, reservation, routeGeneration: generation };
+  } catch (error) {
+    await reservation?.finish(false);
+    throw error;
+  }
+}
+
+function matchesRoute(
+  prior: { requestedHost: string; host: string; inputs: string },
+  name: string,
+  inputs: string,
+) {
+  return (
+    (name === prior.requestedHost || name === prior.host) &&
+    prior.inputs === inputs
+  );
+}
+
+async function selectReplayHost(
+  p: Parsed,
+  name: string,
+  d: Destination,
+  requestId: string,
+): Promise<Selection> {
+  const scope = await requestScope(p, requestId);
+  const negotiate = (host: string, expected?: string) => {
+    if (host !== "local" && !Object.hasOwn(d.hosts, host)) {
+      if (expected) throw receiverHomeError();
+      throw new RemotePreflightError(`Unknown host ${host}.`, "unknown_host");
+    }
+    return negotiateReplay({
+      host,
+      config: d.hosts[host],
+      expected,
+      target:
+        expected ||
+        name === "auto" ||
+        host === "local" ||
+        usesReceiverProject(p)
+          ? undefined
+          : d.adapter,
+      required: !!d.repo || name === "auto",
+      env: {
+        ...callerEnv(),
+        TAUBE_REPLAY_BOOTSTRAP: JSON.stringify({
+          flags: callerFlags(p),
+          dispatcher: scope.dispatcher,
+        }),
+      },
+    });
+  };
+  const inputs = JSON.stringify({
+    target: d.target,
+    labels: [...d.placement.labels].sort(),
+    repo: d.repo,
+  });
+  const result = await withReplayRoute(scope, async () => {
+    const prior = await readReplayRoute(scope);
+    const fresh = () => newReplayRoute({ name, d, scope, inputs, negotiate });
+    if (!prior) return fresh();
+    const env = {
+      ...callerEnv(),
+      TAUBE_REPLAY_LOOKUP: JSON.stringify({
+        ...scope,
+        flags: callerFlags(p),
+        binding: prior.binding,
+        generation: prior.generation,
+      }),
+    };
+    const { binding, fenced } = await negotiate(prior.host, prior.binding);
+    if (prior.generation && !fenced) throw receiverHomeError();
+    if (!matchesRoute(prior, name, inputs)) {
+      await releasePrunedRoute(
+        prior,
+        scope,
+        d.hosts[prior.host],
+        callerFlags(p),
+      );
+      return fresh();
+    }
+    if (prior.requestedHost === "auto")
+      return {
+        ...(await retryAutoRoute({
+          prior,
+          scope,
+          hosts: d.hosts,
+          target: d.target ?? "",
+          wait: d.placement.wait,
+          env,
+        })),
+        routeGeneration: prior.generation,
+      };
+    return { host: prior.host, binding, routeGeneration: prior.generation };
+  });
+  if (!result) throw new Error("Could not lock the request route.");
+  return { ...result, routeScope: scope };
+}
+
+async function collectionHost(
+  p: Parsed,
+  name: string,
+  d: Destination,
+): Promise<Selection> {
+  const routes = await Promise.all(
+    (p.values.get("request-id") ?? []).map(async (id) => {
+      const scope = await requestScope(p, id).catch(() => undefined);
+      return scope && readReplayRoute(scope, true);
+    }),
+  );
+  const bound = routes.filter((route) => route && route.binding !== "classic");
+  if (!bound.length) return { host: name };
+  const binding = bound[0]?.binding;
+  if (bound.some((route) => route?.host !== name || route.binding !== binding))
+    throw receiverHomeError();
+  await negotiateReplay({
+    host: name,
+    config: d.hosts[name],
+    required: true,
+    env: {},
+    expected: binding,
+  });
+  return { host: name, binding };
+}
+
+async function selectHost(
   command: string,
   p: Parsed,
-  {
-    config,
-    host,
-    req,
-    d,
-  }: {
-    config: SshHostConfig;
-    host: string;
-    req: RemoteRequest;
-    d: DispatchDefaults;
-  },
+  name: string,
+  d: Destination,
+): Promise<Selection> {
+  if (command === "sessions") return collectionHost(p, name, d);
+  const id = p.get("request-id");
+  if (
+    command === "dispatch" &&
+    id &&
+    classifyReplay({
+      detached: p.values.has("detach"),
+      requestId: id,
+      alias: p.values.has("alias"),
+      group: p.values.has("target"),
+    })
+  )
+    return selectReplayHost(p, name, d, id);
+  if (name === "auto") {
+    const reservation = await place({
+      hosts: d.hosts,
+      target: d.target ?? "",
+      ...d.placement,
+    });
+    return { host: reservation.host, reservation };
+  }
+  if (name !== "local" && command === "dispatch")
+    await checkHost(
+      name,
+      d.hosts,
+      usesReceiverProject(p) ? undefined : d.adapter,
+    );
+  return { host: name };
+}
+
+async function prepareForward(command: string, p: Parsed, d: DispatchDefaults) {
+  try {
+    return dispatchArguments(() => ({
+      ...forwarded(command, p),
+      results: remoteResults(command, p.positionals, p.values),
+    }));
+  } catch (error) {
+    await reportRemotePreflight(command, d.values.output, error);
+    throw error;
+  }
+}
+
+async function forwardRemote(
+  command: string,
+  p: Parsed,
+  hosts: Record<string, SshHostConfig>,
+  host: string,
+  req: RemoteRequest,
+  d: DispatchDefaults,
 ) {
-  const { args, file, results } = dispatchArguments(() => ({
-    ...forwarded(command, p),
-    results: remoteResults(command, p.positionals, p.values),
-  }));
-  args.push(...(results?.flags ?? []));
+  if (!Object.hasOwn(hosts, host)) throw new Error(`Unknown host ${host}.`);
+  const { args, file, results } = await prepareForward(command, p, d);
+  if (command === "dispatch" && req.routeGeneration)
+    args[0] = "_replay-dispatch";
+  if (results) args.push(...results.flags);
   const env = {
     ...callerEnv(),
     TAUBE_REMOTE_REQUEST: JSON.stringify({
@@ -387,7 +412,7 @@ async function prepareForward(
       relayResult: results && command === "dispatch",
     }),
   };
-  const run = await prepareRelay(config, {
+  const execute = await prepareRelay(hosts[host], {
     host,
     argv: args,
     env,
@@ -395,32 +420,97 @@ async function prepareForward(
     file,
     receive: results?.receive,
   });
-  return async () => {
-    const code = await run();
-    return results ? results.exitCode(code) : code;
-  };
+  const code = await execute();
+  return results ? results.exitCode(code) : code;
 }
+async function confirmSelection(code: number, selected: Selection) {
+  const { routeScope, binding } = selected;
+  if (code === 0 && routeScope && binding && binding !== "classic")
+    await confirmReplayRoute(routeScope, binding, selected.routeGeneration);
+}
+
+async function checkLocalPlacement(command: string, p: Parsed, name: string) {
+  try {
+    dispatchArguments(() => placementArgs(p, name));
+  } catch (error) {
+    await reportRemotePreflight(command, p.get("output"), error);
+    throw error;
+  }
+}
+type LocalCommand = (
+  args: string[],
+  req?: RemoteRequest,
+  automaticGroup?: boolean,
+) => Promise<number>;
 
 export async function remoteCommand(
   command: string,
   argv: string[],
   local: LocalCommand,
 ) {
-  const p = options(argv);
-  const preflight: Preflight = { output: p.get("output") };
-  let code = 1;
+  const p = remoteArgs(argv),
+    name = p.get("host") ?? "local";
+  if (command === "dispatch" && name === "auto" && p.values.has("target")) {
+    if (p.values.has("repo") || p.values.has("ref")) {
+      try {
+        dispatchArguments(() => repository(p));
+      } catch (error) {
+        await reportRemotePreflight(command, p.get("output"), error);
+        throw error;
+      }
+    }
+    return local([command, ...p.args], undefined, true);
+  }
+  if (name === "local" && !p.values.has("repo") && !p.values.has("ref")) {
+    await checkLocalPlacement(command, p, name);
+    return local([command, ...p.args]);
+  }
+  const dest = await destination(command, p, name);
+  let selected: Selection;
   try {
-    let run: () => Promise<number>;
-    try {
-      run = await prepareDispatch(command, p, local, preflight);
-    } catch (error) {
-      await reportRemotePreflight(command, preflight.output, error);
+    selected = await selectHost(command, p, name, dest);
+  } catch (error) {
+    if (!(error instanceof DispatchError)) {
+      await reportRemotePreflight(command, dest.d.values.output, error);
       throw error;
     }
-    // The local command or SSH receiver owns receipts after the handoff.
-    code = await run();
+    (await import("./session-cli.ts")).printPreflightFailure(error);
+    console.error(`taube: ${error.message}`);
+    return 1;
+  }
+  return dispatchToSelection(command, p, dest, selected, local);
+}
+
+async function dispatchToSelection(
+  command: string,
+  p: Parsed,
+  dest: Destination,
+  selected: Selection,
+  local: LocalCommand,
+) {
+  const { repo, hosts, defaults, d } = dest;
+  const { host, binding, reservation, attemptId } = selected;
+  if (binding === "classic")
+    console.error(
+      "taube: receipt replay unsupported; collect with sessions wait --request-id.",
+    );
+  let code = 1;
+  try {
+    const req = {
+      defaults,
+      resolved: command === "dispatch" && p.positionals.length ? d : undefined,
+      repository: repo,
+      reservation: reservation?.id ?? attemptId,
+      replayBinding: binding,
+      routeGeneration: selected.routeGeneration,
+    };
+    if (host === "local") code = await local([command, ...p.args], req);
+    else {
+      code = await forwardRemote(command, p, hosts, host, req, d);
+    }
+    await confirmSelection(code, selected);
     return code;
   } finally {
-    await preflight.reservation?.finish(code === 0 && p.values.has("detach"));
+    await reservation?.finish(code === 0 && p.values.has("detach"));
   }
 }

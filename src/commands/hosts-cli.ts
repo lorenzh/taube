@@ -1,8 +1,15 @@
 // Host inventory rendering and interactive connection commands.
 import { parseArgs } from "node:util";
+import { resolveCaller } from "../caller.ts";
 import { readConfig } from "../dispatch-defaults.ts";
-import { type describe, hostInfo, hostList } from "../host-status.ts";
-import { channelRefusalFix, sshConnect, sshDisconnect } from "../ssh.ts";
+import {
+  describe,
+  hostDiagnostic as diagnosticForHost,
+  fixHint,
+  hostInfo,
+  hostList,
+} from "../host-status.ts";
+import { sshConnect, sshDisconnect } from "../ssh.ts";
 
 const say = (json: boolean | undefined, value: object, line: string) =>
   console.log(json ? JSON.stringify(value) : line);
@@ -70,58 +77,6 @@ async function connectHost(args: string[]) {
   );
   return 0;
 }
-type Host = Awaited<ReturnType<typeof describe>>;
-
-export function fixCommand(
-  fix: Extract<NonNullable<Host["fix"]>, { argv: string[] }>,
-) {
-  return fix.argv
-    .map((arg) =>
-      /^[\w./@-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`,
-    )
-    .join(" ");
-}
-
-export function fixHint(
-  fix: Extract<NonNullable<Host["fix"]>, { argv: string[] }>,
-  name: string,
-) {
-  const where = fix.runOn === "host" ? ` on ${name}` : "";
-  return ` (run${where}: ${fixCommand(fix)})`;
-}
-
-export function hostDiagnostic(
-  h: Pick<Host, "name" | "errorCode" | "error" | "status">,
-) {
-  switch (h.errorCode) {
-    case "ssh_channel_refused":
-      return `ssh_channel_refused. ${channelRefusalFix.message}`;
-    case "connection_lost":
-      return "connection_lost: The shared SSH connection ended or was replaced. Check the connection before dispatching again.";
-    case "host_key_changed":
-      return "host_key_changed: verify the host fingerprint independently";
-    case "host_key_verification_failed":
-      return "host_key_verification_failed: check the SSH host key configuration";
-    case "taube_missing":
-      return `Taube was not found on ${h.name}. Install a compatible Taube CLI on the host or configure hosts.${h.name}.command.`;
-    case "incompatible_protocol":
-      return `incompatible_protocol: Use a compatible Taube receiver on ${h.name}.`;
-    case "invalid_host_info":
-      return "invalid_host_info: Check the receiver's host-info output for malformed data or shell startup banners.";
-    case "preflight_failed":
-      return `preflight_failed: Check the local Taube configuration and host inspection error (${h.error}).`;
-    case "max_sessions_mismatch":
-      return `max_sessions_mismatch: maxSessions mismatch for ${h.name}. Check the caller and receiver limits.`;
-    case "remote_command_failed":
-      return `remote_command_failed: check hosts.${h.name}.command (${h.error})`;
-    default:
-      if (!h.errorCode) return h.error ?? JSON.stringify(h.status);
-      if (h.error === h.errorCode || h.error?.startsWith(`${h.errorCode}: `))
-        return h.error;
-      return `${h.errorCode}: ${h.error?.replace(/^unreachable: /, "") ?? "Host check failed."}`;
-  }
-}
-
 function printHosts(hosts: Awaited<ReturnType<typeof hostList>>["hosts"]) {
   for (const h of hosts) {
     const state = hostDiagnostic(h);
@@ -141,20 +96,91 @@ export async function showHosts(command: string, args: string[]) {
     return connectHost(args.slice(1));
   if (command === "hosts" && args[0] === "disconnect")
     return disconnectHost(args.slice(1));
+  if (command === "hosts" && args[0] === "check") {
+    const { name, config } = await hostConfig(
+      "check",
+      args.slice(1).filter((arg) => arg !== "--json"),
+    );
+    const result = await describe(name, config);
+    console.log(JSON.stringify(result));
+    return result.reachable && result.compatible ? 0 : 1;
+  }
   const { values } = parseArgs({
     args,
     options: { json: { type: "boolean" } },
   });
   if (command === "host-info") {
-    console.log(
-      JSON.stringify(
-        await hostInfo(JSON.parse(process.env.TAUBE_TRACK_SESSIONS ?? "[]")),
-      ),
-    );
-    return 0;
+    return showHostInfo();
   }
   const result = await hostList((await readConfig()).hosts ?? {}, true);
   if (values.json) console.log(JSON.stringify(result));
   else printHosts(result.hosts);
   return 0;
+}
+async function showHostInfo() {
+  const release = process.env.TAUBE_REPLAY_RELEASE;
+  if (release) return reportRouteRelease(release);
+  console.log(
+    JSON.stringify(
+      await hostInfo(
+        JSON.parse(process.env.TAUBE_TRACK_SESSIONS ?? "[]"),
+        authorizedBootstrap(),
+        authorizedLookup(),
+      ),
+    ),
+  );
+  return 0;
+}
+function authorizedBootstrap() {
+  const raw = process.env.TAUBE_REPLAY_BOOTSTRAP;
+  if (!raw) return false;
+  const { flags, dispatcher } = JSON.parse(raw);
+  resolveCaller(process.env, flags);
+  if (typeof dispatcher !== "string" || !dispatcher.trim())
+    throw new Error("Missing authorized dispatcher.");
+  return true;
+}
+
+function authorizedLookup() {
+  const raw = process.env.TAUBE_REPLAY_LOOKUP;
+  if (!raw) return;
+  return authorizedReplayScope(raw);
+}
+
+function authorizedReplayScope(raw: string) {
+  const { flags, requestId, dispatcher, binding, generation } = JSON.parse(raw);
+  if (
+    typeof dispatcher !== "string" ||
+    !dispatcher.trim() ||
+    typeof requestId !== "string" ||
+    !requestId.trim()
+  )
+    throw new Error("Missing authorized dispatch scope.");
+  return {
+    caller: resolveCaller(process.env, flags),
+    requestId,
+    dispatcher,
+    binding,
+    generation,
+  };
+}
+
+async function reportRouteRelease(raw: string) {
+  const scope = authorizedReplayScope(raw);
+  const { releaseReceiverRoute } = await import("../dispatch/route-release.ts");
+  try {
+    const proof = await releaseReceiverRoute(
+      scope,
+      JSON.parse(raw).registered === true,
+    );
+    console.log(JSON.stringify({ replayRelease: proof }));
+  } catch (error) {
+    const { printPreflightFailure } = await import("../session-cli.ts");
+    printPreflightFailure(error);
+  }
+  return 0;
+}
+
+export function hostDiagnostic(host: Parameters<typeof diagnosticForHost>[0]) {
+  return diagnosticForHost(host);
 }

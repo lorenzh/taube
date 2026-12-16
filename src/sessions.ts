@@ -17,6 +17,7 @@ import {
 import { dirname, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { unknownCaller } from "./caller.ts";
+import { durableJson } from "./config/receiver-home.ts";
 import type {
   Caller,
   CallerIdentity,
@@ -38,7 +39,8 @@ import type {
   SessionStatus,
   Worktree,
 } from "./contract.ts";
-import { DispatchError } from "./dispatch-error.ts";
+import type { RequestRegistration } from "./dispatch/request-receipt.ts";
+import { DispatchError, requestConflict } from "./dispatch-error.ts";
 import { taubeHome } from "./home.ts";
 import { linuxHostId, recordedLocalBoot } from "./linux-boot.ts";
 
@@ -85,6 +87,8 @@ type Owner = {
 type CancelledTurn = { number: number; finishedAt: string };
 export type StoredSession = {
   owner?: Owner;
+  requestRegistration?: RequestRegistration;
+  replayBound?: true;
   session: SessionRecord;
   // Exact-turn readers can see an acknowledgement before the canonical end.
   cancelledTurns?: CancelledTurn[];
@@ -336,6 +340,84 @@ export async function publishJson(
   }
 }
 
+function duplicateRequest(session: SessionRecord, replayable: boolean) {
+  if (replayable) return requestConflict();
+  const { requestId, requestIdScope } = session;
+  return new Error(
+    requestIdScope === "caller-project"
+      ? `Alias ${requestId} already exists for this caller and project.`
+      : `Request ID ${requestId} already exists for this dispatcher.`,
+  );
+}
+
+async function claimSessionRecord(
+  record: StoredSession,
+  path: string,
+  lease: string,
+) {
+  const { session } = record;
+  const { id, requestId } = session;
+  // Claim a fresh ID so failed publication can safely remove its private lock.
+  await mkdir(dirname(lease), { recursive: true, mode: 0o700 });
+  await writeFile(`${lease}.lock`, "", { mode: 0o600, flag: "wx" });
+  try {
+    await withSessionLock(
+      id,
+      async () => {
+        await writeFile(lease, "", { mode: 0o600, flag: "wx" });
+        try {
+          if (record.replayBound) await durableJson(path, record, true);
+          else
+            await publishJson(
+              path,
+              record,
+              requestId === undefined ? rename : link,
+            );
+        } catch (error) {
+          await rm(lease, { force: true });
+          throw error;
+        }
+      },
+      undefined,
+      lease,
+    );
+  } catch (error) {
+    await rm(`${lease}.lock`, { force: true });
+    if (
+      requestId !== undefined &&
+      (error as NodeJS.ErrnoException).code === "EEXIST"
+    )
+      throw duplicateRequest(session, !!record.replayBound);
+    throw error;
+  }
+}
+
+async function reclaimSession(
+  record: StoredSession,
+  path: string,
+  lease: string,
+) {
+  const claimed = await withSessionLock(record.session.id, async () => {
+    const current: StoredSession = JSON.parse(await readFile(path, "utf8"));
+    if (
+      current.session.id !== record.session.id ||
+      !current.replayBound ||
+      !isActive(current.session.status) ||
+      current.session.adapterProcess !== null ||
+      current.session.promptDelivered !== false ||
+      !(await ownerIsDead(current.owner))
+    )
+      return false;
+    await writeFile(lease, "", { mode: 0o600 });
+    await durableJson(path, record);
+    return true;
+  });
+  if (!claimed)
+    throw new DispatchError("The original worker cannot be replaced.", {
+      code: "request_start_uncertain",
+    });
+}
+
 export async function startSession(
   target: string,
   cwd: string,
@@ -346,6 +428,8 @@ export async function startSession(
     launcher,
     requestId,
     requestIdScope,
+    requestRegistration,
+    reclaim,
     resumedFromSessionId,
     permissionMode = "deny",
     allowances = [],
@@ -373,6 +457,8 @@ export async function startSession(
     launcher?: SessionLauncher;
     requestId?: string;
     requestIdScope?: SessionRecord["requestIdScope"];
+    requestRegistration?: RequestRegistration;
+    reclaim?: SessionRecord;
     resumedFromSessionId?: string;
     permissionMode?: PermissionMode;
     allowances?: string[];
@@ -400,7 +486,7 @@ export async function startSession(
     slotWaitMs: 0,
   };
   const startedAt = new Date().toISOString();
-  let session: SessionRecord = {
+  let session: SessionRecord = reclaim ?? {
     workflow,
     group,
     worktree,
@@ -438,41 +524,14 @@ export async function startSession(
   };
   const path = sessionRecordPath(session);
   const lease = leasePath(id);
-  // Claim a fresh ID so failed publication can safely remove its private lock.
-  await mkdir(dirname(lease), { recursive: true, mode: 0o700 });
-  await writeFile(`${lease}.lock`, "", { mode: 0o600, flag: "wx" });
-  try {
-    await withSessionLock(
-      id,
-      async () => {
-        await writeFile(lease, "", { mode: 0o600, flag: "wx" });
-        try {
-          await publishJson(
-            path,
-            { session, owner },
-            requestId === undefined ? rename : link,
-          );
-        } catch (error) {
-          await rm(lease, { force: true });
-          throw error;
-        }
-      },
-      undefined,
-      lease,
-    );
-  } catch (error) {
-    await rm(`${lease}.lock`, { force: true });
-    if (
-      requestId !== undefined &&
-      (error as NodeJS.ErrnoException).code === "EEXIST"
-    )
-      throw new Error(
-        requestIdScope === "caller-project"
-          ? `Alias ${requestId} already exists for this caller and project.`
-          : `Request ID ${requestId} already exists for this dispatcher.`,
-      );
-    throw error;
-  }
+  const record: StoredSession = {
+    session,
+    owner,
+    replayBound: requestRegistration ? true : undefined,
+  };
+  if (reclaim) await reclaimSession(record, path, lease);
+  else await claimSessionRecord(record, path, lease);
+  let sessionRequestedMode = requestedMode;
   let pending = Promise.resolve();
   let closed = false;
   function close() {
@@ -530,6 +589,7 @@ export async function startSession(
     const snapshot = {
       owner,
       session,
+      replayBound: requestRegistration ? (true as const) : undefined,
       cancelledTurns: cancelledTurns.length ? cancelledTurns : undefined,
     };
     return checkedWrite(async () => {
@@ -564,6 +624,18 @@ export async function startSession(
           ...initialTiming,
           slotWaitMs: Math.max(0, now.getTime() - Date.parse(startedAt)),
         },
+      });
+    },
+    configureLauncher(
+      launcher: SessionLauncher,
+      mode?: string,
+      dispatchDefaults?: DispatchDefaults,
+    ) {
+      sessionRequestedMode = mode;
+      return update({
+        launcher,
+        dispatchDefaults,
+        sessionMode: { requested: mode ?? null, applied: null },
       });
     },
     get promptDelivered() {
@@ -671,7 +743,7 @@ export async function startSession(
     },
     setMode(applied: string | null, warning?: string) {
       return update({
-        sessionMode: { requested: requestedMode ?? null, applied },
+        sessionMode: { requested: sessionRequestedMode ?? null, applied },
         ...(warning && { warnings: [warning] }),
       });
     },
@@ -688,7 +760,10 @@ export async function startSession(
     ) =>
       update({
         acpSessionId,
-        sessionMode: { requested: requestedMode ?? null, applied: appliedMode },
+        sessionMode: {
+          requested: sessionRequestedMode ?? null,
+          applied: appliedMode,
+        },
         selectionConfigIds,
         selection: {
           ...session.selection,
