@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 const fs = require("node:fs");
 const { join } = require("node:path");
 const { spawnSync } = require("node:child_process");
@@ -39,7 +39,44 @@ function bind(path, next) {
   server.listen(path, next);
 }
 
-function master(options, flags, destination) {
+const fixtureFingerprint = `SHA256:${"A".repeat(43)}`;
+
+function agentEvidence(options, log) {
+  if (!log) return;
+  const mode = process.env.FAKE_AGENT_AUTH;
+  if (options.includes("AddKeysToAgent=yes") && mode === "load")
+    fs.writeFileSync(join(process.env.FAKE_ROOT, "agent-state"), "match");
+  if (mode === "vanish")
+    fs.writeFileSync(join(process.env.FAKE_ROOT, "agent-state"), "dead");
+  const lines = [
+    (mode === "fail" || mode === "fallback") &&
+      "debug1: sshconnect.c:maybe_add_key_to_agent():1625 (pid=123): could not add identity to agent: PRIVATE-FIXTURE (-27)",
+    mode === "vanish" &&
+      "debug3: sshconnect.c:maybe_add_key_to_agent():1608 (pid=123): no authentication agent, not adding key",
+    mode !== "unknown" &&
+      `debug1: sshconnect2.c:input_userauth_pk_ok():699 (pid=123): Server accepts key: PRIVATE-FIXTURE ${mode === "certificate" ? "ED25519-CERT" : "ED25519"} ${fixtureFingerprint} explicit${mode === "load" ? "" : " agent"}`,
+    mode === "load" &&
+      "debug1: sshconnect.c:maybe_add_key_to_agent():1623 (pid=123): identity added to agent: PRIVATE-FIXTURE",
+    mode === "fallback" &&
+      "debug1: sshconnect2.c:userauth_pubkey():1881 (pid=123): Trying private key: OTHER-FIXTURE",
+    'sshconnect2.c:userauth():469 (pid=123): Authenticated to pi5 ([127.0.0.1]:22) using "publickey".',
+  ];
+  fs.writeFileSync(log, lines.filter(Boolean).join("\n"), { mode: 0o600 });
+}
+
+function dumpConfig() {
+  console.error("OpenSSH_fixture");
+  if (process.env.FAKE_SSH_CONFIG)
+    console.error(
+      `debug1: Reading configuration data ${process.env.FAKE_SSH_CONFIG}`,
+    );
+  console.log(`addkeystoagent ${process.env.FAKE_AGENT_POLICY ?? "false"}`);
+  if (process.env.FAKE_EFFECTIVE_AGENT)
+    console.log(`identityagent ${process.env.FAKE_EFFECTIVE_AGENT}`);
+  if (process.env.FAKE_SSH_JUMP) console.log("proxyjump fixture-jump");
+}
+
+function master(options, flags, destination, log) {
   const path = controlPath(options);
   const marker = join(process.env.FAKE_ROOT, `master-${destination}`);
   if (!path) process.exit(2);
@@ -79,6 +116,7 @@ function master(options, flags, destination) {
     console.error("Permission denied (password).");
     process.exit(255);
   }
+  agentEvidence(options, log);
   bind(path, () => {
     fs.writeFileSync(marker, options.join("\n"));
     process.exit(0);
@@ -87,12 +125,15 @@ function master(options, flags, destination) {
 function parse(args) {
   const options = [];
   const flags = [];
+  let log;
   for (;;) {
-    if (args[0] === "-F") args.splice(0, 2);
+    if (args[0] === "-E") log = args.splice(0, 2)[1];
+    else if (["-G", "-vvv", "-N", "-f"].includes(args[0]))
+      flags.push(args.shift());
+    else if (args[0] === "-F") args.splice(0, 2);
     else if (args[0] === "-o") options.push(args.splice(0, 2)[1]);
     else if (args[0] === "-O") flags.push(`-O ${args.splice(0, 2)[1]}`);
-    else if (args[0] === "-N" || args[0] === "-f") flags.push(args.shift());
-    else return { options, flags };
+    else return { options, flags, log };
   }
 }
 function partialInventory(command, legacy) {
@@ -166,9 +207,10 @@ function main() {
     join(process.env.FAKE_ROOT, "calls"),
     `${JSON.stringify(args)}\n`,
   );
-  const { options, flags } = parse(args);
+  const { options, flags, log } = parse(args);
   if (args.shift() !== "--") process.exit(2);
-  if (flags.length) return master(options, flags, args[0]);
+  if (flags.includes("-G")) return dumpConfig();
+  if (flags.length) return master(options, flags, args[0], log);
   if (args.length !== 2) process.exit(2);
   const [destination, command] = args;
   const path = controlPath(options);

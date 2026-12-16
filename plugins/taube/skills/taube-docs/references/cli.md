@@ -35,7 +35,7 @@ This page is the reference for commands, flags, output and exit status. New to T
 | `taube config list [--effective [--target ID]]` | Prints the file, or the values and sources a dispatch to that target would use. |
 | `taube hosts [--passive] [--connected] [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Lists the local host and configured SSH hosts with reachability, load and free slots. |
 | `taube hosts check NAME [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Discover and verify the host launch environment. |
-| `taube hosts connect NAME [--persist DURATION\|forever] [--no-check]`, `taube hosts disconnect NAME [--force]` | [**Experimental**](remote-hosts.md#remote-hosts). Open or close a reusable SSH connection to a configured host. Connect can ask in the terminal for a key passphrase, password or host key. |
+| `taube hosts connect NAME [--persist DURATION\|forever] [--add-key] [--no-check]`, `taube hosts disconnect NAME [--force]` | [**Experimental**](remote-hosts.md#remote-hosts). Open or close a reusable SSH connection to a configured host. Connect can ask in the terminal for a key passphrase, password or host key. |
 | `taube host-info [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Prints this machine's host protocol version and status. Taube runs it on a remote host over SSH. |
 | `npx @losoft/taube auth check <target>` | Checks a target’s login status over ACP and saves the result. |
 | `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
@@ -643,6 +643,10 @@ JSON inventory includes `schemaVersion: 1`, `checkedAt` and the local CLI's `cap
 Use `taube hosts check NAME [--json]` to find and verify a remote Taube launcher. Taube tries the configured command first, including an explicit `["taube"]`, then the managed install for the local version, then the login PATH. It excludes incidental npx cache launchers. The verified PATH is passed to the launcher, Node and adapters. Node managers that load only in interactive shells are invisible to this check. Set PATH in the login profile or configure `hosts.NAME.command`.
 
 `taube hosts connect` attempts the check after opening or reusing the connection and includes the result under `check` in JSON. A failed check leaves the SSH connection open. Checks that require an approved master currently report `admission_unsupported`. Use `--no-check` to skip discovery and return `check: null`. A failed recheck invalidates the previous launch environment. Run `taube hosts check NAME` to repair it after fixing the reported problem.
+
+After successful SSH transport, JSON includes `host`, `status`, `persist`, `check`, `keyAgent` and `keySetup`. `--add-key` opts into OpenSSH agent retention. In a terminal, Taube may offer retention with a default of no. The SSH configuration's retention policy takes precedence. The agent and master have separate lifetimes.
+
+`keyAgent.status` is `skipped`, `ready`, `unknown` or `unavailable`. Exit 0 confirms the connection and the absence of a demonstrated adjunct failure. Check for `ready` if automation requires a retained key. An agent error with `key_add_failed` returns exit 1. `keySetup` is reserved for public-key setup and currently returns `{"status":"skipped"}`. Once implemented, requested setup contributes exit 1 for `failed` or `unverified`. An adjunct failure leaves the master open and still emits the full JSON result.
 
 Explicit checks can verify older compatible launchers. Automatic environment recovery and placement require the shipped read-only receiver entry, identified against the local bundle before invoking it. With an opaque wrapper or an unrecognized receiver build, run an explicit check to repair the launch environment for ordinary remote commands.
 

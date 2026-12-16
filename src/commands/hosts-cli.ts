@@ -1,8 +1,11 @@
 // Formats host inventory and handles explicit SSH connect and disconnect.
+import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { type HostConfig, readConfig } from "../dispatch-defaults.ts";
 import { failureFix, hostInfo, hostList } from "../host-status.ts";
+import { type ConnectResult, connectExit } from "../remote/connect-result.ts";
 import { checkEnvironment } from "../remote/host-check.ts";
+import type { KeyAgentResult } from "../remote/key-agent.ts";
 import { sshConnect, sshDisconnect } from "../ssh.ts";
 
 const say = (json: boolean | undefined, value: object, line: string) =>
@@ -76,6 +79,71 @@ async function checkHost(args: string[]) {
   say(values.json, check, checkLine(check));
   return check.errorCode ? 1 : 0;
 }
+async function offerKey(name: string) {
+  const prompt = createInterface({
+    input: process.stdin,
+    output: process.stderr,
+  });
+  try {
+    return await new Promise<boolean>((resolve) => {
+      prompt.once("close", () => resolve(false));
+      prompt.question(
+        `Keep the key for ${name} in the SSH agent? [y/N] `,
+        (answer) => resolve(/^y(?:es)?$/i.test(answer.trim())),
+      );
+    });
+  } finally {
+    prompt.close();
+  }
+}
+
+function agentLine(name: string, keyAgent: KeyAgentResult) {
+  if (keyAgent.status === "skipped") return;
+  if (keyAgent.status === "ready") return "SSH agent: ready.";
+  const failure = keyAgent.errorCode ? " (key_add_failed)" : "";
+  const prefix = `SSH agent: ${keyAgent.status}${failure}. The SSH connection remains available.`;
+  if (keyAgent.status === "unknown")
+    return `${prefix} To try retaining the key again, run taube hosts disconnect ${name} and taube hosts connect ${name} --add-key.`;
+  const platformHint: Record<string, string> = {
+    linux: "On Linux or WSL, keychain can manage an agent.",
+    darwin: "On macOS, see UseKeychain in the system ssh_config manual.",
+    win32: "On Windows, start the OpenSSH Authentication Agent service.",
+  };
+  return `${prefix} ${platformHint[process.platform] ?? "Start a local SSH agent."}`;
+}
+
+function connectionPersistence(raw?: string) {
+  const persist = raw ?? "8h";
+  if (
+    persist !== "forever" &&
+    (!/^(?:\d+[smhdw]?)+$/i.test(persist) || !/[1-9]/.test(persist))
+  )
+    throw new Error(
+      "--persist expects a nonzero OpenSSH time such as 30m, 8h or 1d, or forever",
+    );
+  return persist;
+}
+
+function printConnect(
+  json: boolean | undefined,
+  result: ConnectResult<Awaited<ReturnType<typeof hostCheck>> | null>,
+) {
+  const { host, status, persist, check, keyAgent } = result;
+  const until =
+    persist === "forever" ? "it closes" : `it has been idle for ${persist}`;
+  say(
+    json,
+    result,
+    status === "connected"
+      ? `${host}: connected; Taube reuses this SSH connection until ${until}.`
+      : `${host}: already connected`,
+  );
+  if (json) return;
+  if (check) console.log(checkLine(check));
+  const agent = agentLine(host, keyAgent);
+  if (agent) console.log(agent);
+}
+
 async function connectHost(args: string[]) {
   const { values, positionals } = parseArgs({
     args,
@@ -84,6 +152,7 @@ async function connectHost(args: string[]) {
       persist: { type: "string" },
       json: { type: "boolean" },
       "no-check": { type: "boolean" },
+      "add-key": { type: "boolean" },
       install: { type: "boolean" },
     },
   });
@@ -91,34 +160,33 @@ async function connectHost(args: string[]) {
   if (values["no-check"] && values.install)
     throw new Error("--no-check and --install cannot be combined");
   if (values.install) throw new Error("--install is unavailable");
-  const persist = values.persist ?? "8h";
-  if (
-    persist !== "forever" &&
-    (!/^(?:\d+[smhdw]?)+$/i.test(persist) || !/[1-9]/.test(persist))
-  )
-    throw new Error(
-      "--persist expects a nonzero OpenSSH time such as 30m, 8h or 1d, or forever",
-    );
+  const persist = connectionPersistence(values.persist);
   if (!values.json && !process.stdin.isTTY)
     console.error(
       "taube hosts connect: no terminal; SSH cannot ask for a passphrase or password.",
     );
-  const status = await sshConnect(
+  const { status, keyAgent } = await sshConnect(
     config,
     persist === "forever" ? "yes" : persist,
+    {
+      addKey: values["add-key"],
+      offer:
+        process.stdin.isTTY && process.stderr.isTTY
+          ? () => offerKey(name)
+          : undefined,
+    },
   );
   const check = values["no-check"] ? null : await hostCheck(name, config, true);
-  const until =
-    persist === "forever" ? "it closes" : `it has been idle for ${persist}`;
-  say(
-    values.json,
-    { host: name, status, persist, check },
-    status === "connected"
-      ? `${name}: connected; Taube reuses this SSH connection until ${until}.`
-      : `${name}: already connected`,
-  );
-  if (check && !values.json) console.log(checkLine(check));
-  return 0;
+  const result: ConnectResult<typeof check> = {
+    host: name,
+    status,
+    persist,
+    check,
+    keyAgent,
+    keySetup: { status: "skipped" },
+  };
+  printConnect(values.json, result);
+  return connectExit(result);
 }
 type Host = Awaited<ReturnType<typeof hostList>>["hosts"][number];
 

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstat, open, rm } from "node:fs/promises";
+import { lstat, mkdtemp, open, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
@@ -22,6 +23,12 @@ import {
 } from "./remote/host-check.ts";
 import { parseHostInfo } from "./remote/host-info-reader.ts";
 import { inspectionIdentity } from "./remote/inspection.ts";
+import {
+  agentTraceOptions,
+  finishKeyAgent,
+  planKeyAgent,
+  readEvidence,
+} from "./remote/key-agent.ts";
 import {
   invalidatePlan,
   type LaunchPlan,
@@ -285,15 +292,12 @@ export async function relay(
   }
 }
 
-async function runSsh(args: string[], interactive: boolean) {
-  const child = spawn("ssh", args, {
-    stdio: interactive ? "inherit" : ["ignore", "ignore", "pipe"],
-  });
-  const stderr = child.stderr ? text(child.stderr) : Promise.resolve("");
+async function runMaster(args: string[]) {
+  const child = spawn("ssh", args, { stdio: "inherit" });
   const code = await new Promise<number | null>((resolve, reject) =>
     child.once("error", reject).once("close", resolve),
   );
-  return { code, stderr: await stderr };
+  if (code !== 0) throw new Error(`ssh exited ${code}`);
 }
 const unsupported =
   "multiplexing_unsupported: set LOSOFT_TAUBE_HOME to a short path on a filesystem that supports Unix sockets.";
@@ -303,12 +307,18 @@ const unsupported =
  * can ask for a key passphrase, a password, a second factor or a host key.
  * `persist` is an OpenSSH time or "yes" for no idle limit.
  */
-export async function sshConnect(config: HostConfig, persist: string) {
+export async function sshConnect(
+  config: HostConfig,
+  persist: string,
+  consent: { addKey?: boolean; offer?: () => Promise<boolean> } = {},
+) {
   const socket = controlSocket(config);
   if (!socket || !(await prepareControl(socket))) throw new Error(unsupported);
-  const status = await withFileLock(`${markerPath(socket)}.lock`, async () => {
+  const args = masterArgs(config, persist, socket.option);
+  const plan = await planKeyAgent(args, consent.addKey ?? false, consent.offer);
+  const result = await withFileLock(`${markerPath(socket)}.lock`, async () => {
     if ((await inspectConnection(config)).connection === "open")
-      return "already_connected" as const;
+      return { status: "already_connected" as const, keyAgent: plan.result };
     await rm(markerPath(socket), { force: true });
     if (await liveIdentity(socket, config)) {
       const stopped = await controlCommand(socket, config.ssh, "stop");
@@ -317,42 +327,67 @@ export async function sshConnect(config: HostConfig, persist: string) {
     }
     // A dead master can leave its pathname behind after an abrupt exit.
     await rm(socket.path, { force: true });
-    await startMaster(config, persist, socket);
-    return "connected" as const;
+    const options = plan.add ? ["-o", "AddKeysToAgent=yes"] : [];
+    const log = await startMaster(
+      [...options, ...args],
+      socket.directory,
+      plan.observe,
+    );
+    await publishApproval(socket, config);
+    return {
+      status: "connected" as const,
+      keyAgent: await finishKeyAgent(plan, log),
+    };
   });
-  if (!status) throw new Error("Could not lock SSH connection state");
-  return status;
+  if (!result) throw new Error("Could not lock SSH connection state");
+  return result;
 }
+
+function masterArgs(config: HostConfig, persist: string, control: string) {
+  return [
+    "-o",
+    "BatchMode=no",
+    "-o",
+    "ControlMaster=yes",
+    "-o",
+    control,
+    "-o",
+    `ControlPersist=${persist}`,
+    "-o",
+    "ConnectTimeout=15",
+    "-o",
+    "ServerAliveInterval=30",
+    "-o",
+    "ServerAliveCountMax=3",
+    "-N",
+    "-f",
+    "--",
+    config.ssh,
+  ];
+}
+
 async function startMaster(
-  config: HostConfig,
-  persist: string,
-  socket: NonNullable<ReturnType<typeof controlSocket>>,
+  args: string[],
+  directory: string,
+  observe: Awaited<ReturnType<typeof planKeyAgent>>["observe"],
 ) {
-  const r = await runSsh(
-    [
-      "-o",
-      "BatchMode=no",
-      "-o",
-      "ControlMaster=yes",
-      "-o",
-      socket.option,
-      "-o",
-      `ControlPersist=${persist}`,
-      "-o",
-      "ConnectTimeout=15",
-      "-o",
-      "ServerAliveInterval=30",
-      "-o",
-      "ServerAliveCountMax=3",
-      "-N",
-      "-f",
-      "--",
-      config.ssh,
-    ],
-    true,
-  );
-  if (r.code !== 0) throw new Error(`ssh exited ${r.code}`);
-  await publishApproval(socket, config);
+  // Keep SSH's log separate from server banners and diagnostics. Limit
+  // extra logging to authentication routines in the persistent process.
+  const log =
+    observe?.direct && observe.trace
+      ? await mkdtemp(join(directory, "agent-")).catch(() => undefined)
+      : undefined;
+  if (!log) {
+    await runMaster(args);
+    return "";
+  }
+  const path = join(log, "ssh.log");
+  try {
+    await runMaster(["-E", path, ...agentTraceOptions, ...args]);
+    return (await readEvidence(path)) ?? "";
+  } finally {
+    await rm(log, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 /**
  * Closes the master connection. Without `force`, running sessions finish
