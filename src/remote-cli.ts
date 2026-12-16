@@ -395,54 +395,7 @@ async function remoteAttachmentRelay(command: string, p: Parsed) {
     };
   }
 }
-type AttachmentRelay = {
-  config: HostConfig;
-  host: string;
-  args: string[];
-  env: Record<string, string>;
-};
-
-async function downloadRemoteAttachment(
-  { config, host, args, env }: AttachmentRelay,
-  p: Parsed,
-) {
-  const directory = p.get("out") ?? p.get("output");
-  if (!directory) throw new Error("Supply -o DIR.");
-  let metadata: unknown;
-  const status = await relay(
-    config,
-    host,
-    [...args, "--relay-attachment-info"],
-    env,
-    "json",
-    undefined,
-    async (value) => {
-      metadata = value;
-    },
-  );
-  if (status !== 0) return status;
-  const { receiveDownload } = await import("./remote/attachment-download.ts");
-  const result = await receiveDownload({
-    directory,
-    id: p.positionals[2],
-    metadata,
-    transfer: (sink) =>
-      relay(config, host, [...args, "--relay-attachment-bytes"], env, { sink }),
-  });
-  if (result.path) console.log(JSON.stringify({ path: result.path }));
-  return result.code;
-}
-
-async function forwardRemote(
-  command: string,
-  p: Parsed,
-  hosts: Record<string, HostConfig>,
-  host: string,
-  req: RemoteRequest,
-  d: DispatchDefaults,
-) {
-  if (!Object.hasOwn(hosts, host)) throw new Error(`Unknown host ${host}.`);
-  const { args, file } = forwarded(command, p);
+function validateRemoteWait(command: string, p: Parsed) {
   if (
     command === "sessions" &&
     p.positionals[0] === "wait" &&
@@ -459,6 +412,19 @@ async function forwardRemote(
     throw new Error(
       "--until-question cannot be combined with exact turn or result options.",
     );
+}
+
+async function forwardRemote(
+  command: string,
+  p: Parsed,
+  hosts: Record<string, HostConfig>,
+  host: string,
+  req: RemoteRequest,
+  d: DispatchDefaults,
+) {
+  if (!Object.hasOwn(hosts, host)) throw new Error(`Unknown host ${host}.`);
+  const { args, file } = forwarded(command, p);
+  validateRemoteWait(command, p);
   const results = remoteResults(command, p.positionals, p.values);
   if (results) args.push(...results.flags);
   const attachment = await remoteAttachmentRelay(command, p);
@@ -472,11 +438,18 @@ async function forwardRemote(
       relayResult: results && command === "dispatch",
     }),
   };
-  if (command === "sessions" && p.positionals[0] === "attachment")
-    return downloadRemoteAttachment(
-      { config: hosts[host], host, args, env },
-      p,
+  if (command === "sessions" && p.positionals[0] === "attachment") {
+    const { downloadRemoteAttachment } = await import(
+      "./remote/attachment-download.ts"
     );
+    const result = await downloadRemoteAttachment(
+      { config: hosts[host], host, args, env },
+      p.positionals[2],
+      p.get("out") ?? p.get("output"),
+    );
+    if (result.path) console.log(JSON.stringify({ path: result.path }));
+    return result.code;
+  }
   const code = await relay(
     hosts[host],
     host,

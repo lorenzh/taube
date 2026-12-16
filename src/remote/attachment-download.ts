@@ -7,6 +7,7 @@ import { type Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { attachmentLimit } from "../sessions/attachments.ts";
 import { isRecord } from "../shared/record.ts";
+import { relay, type SshHostConfig } from "../ssh.ts";
 
 function downloadMetadata(value: unknown, id: string) {
   if (
@@ -66,4 +67,39 @@ export async function receiveDownload(options: {
   } finally {
     await rm(temporary, { force: true });
   }
+}
+
+type AttachmentRelay = {
+  config: SshHostConfig;
+  host: string;
+  args: string[];
+  env: Record<string, string>;
+};
+
+export async function downloadRemoteAttachment(
+  { config, host, args, env }: AttachmentRelay,
+  id: string,
+  directory: string | undefined,
+) {
+  if (!directory) throw new Error("Supply -o DIR.");
+  let metadata: unknown;
+  const status = await relay(
+    config,
+    host,
+    [...args, "--relay-attachment-info"],
+    env,
+    "json",
+    undefined,
+    async (value) => {
+      metadata = value;
+    },
+  );
+  if (status !== 0) return { code: status, path: undefined };
+  return receiveDownload({
+    directory,
+    id,
+    metadata,
+    transfer: (sink) =>
+      relay(config, host, [...args, "--relay-attachment-bytes"], env, { sink }),
+  });
 }
