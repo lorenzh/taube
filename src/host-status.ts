@@ -460,7 +460,7 @@ export async function hostList(
   return {
     schemaVersion: 1,
     checkedAt,
-    capabilities: { generationBoundSessions },
+    capabilities: { generationBoundSessions: generationBoundSessions() },
     hosts: rows.map((row) => row.host),
   };
 }

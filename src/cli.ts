@@ -80,7 +80,7 @@ export const commandHelp: Record<string, HelpEntry> = {
   hosts: {
     usage: [
       "  taube hosts [--passive] [--connected] [--json] (Experimental)",
-      "  taube hosts check NAME [--json] (Experimental)",
+      "  taube hosts check NAME [--connected-only --master-generation GENERATION] [--json] (Experimental)",
       "  taube hosts connect NAME [--persist DURATION|forever] [--no-check] [--json] (Experimental)",
       "  taube hosts disconnect NAME [--force] [--json] (Experimental)",
     ],
@@ -1221,12 +1221,15 @@ async function main([command, targetId, ...args]: string[]): Promise<number> {
   if (
     command &&
     command !== "sessions" &&
+    !(command === "hosts" && targetId === "check") &&
     [targetId, ...args].some(
       (arg) =>
         arg && /^--(?:connected-only|master-generation)(?:=|$)/.test(arg),
     )
   )
-    throw new Error("Generation-bound options require a sessions command");
+    throw new Error(
+      "Generation-bound options require a sessions command or hosts check",
+    );
   if (
     command &&
     ["dispatch", "surfaces", "sessions"].includes(command) &&
@@ -1280,7 +1283,14 @@ if (import.meta.main ?? true) {
       remoteRequest = JSON.parse(process.env.TAUBE_REMOTE_REQUEST);
       delete process.env.TAUBE_REMOTE_REQUEST;
     }
-    process.exitCode = await main(process.argv.slice(2));
+    const argv = process.argv.slice(2);
+    const { muxReceiverEntry, runMuxReceiver } = await import(
+      "./remote/mux-receiver.ts"
+    );
+    process.exitCode =
+      argv[0] === muxReceiverEntry
+        ? await runMuxReceiver(argv.slice(1), main)
+        : await main(argv);
   } catch (error) {
     const code =
       error instanceof CallerError || error instanceof ConfigError
