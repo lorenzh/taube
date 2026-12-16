@@ -195,6 +195,49 @@ class DriverTests(unittest.TestCase):
             self.relay(self.args | {"executable": {"inode": wrong}})
         self.assertEqual(self.operations, [])
 
+    def test_old_watch_finishes_on_first_endpoint_after_second_generation_opens(self):
+        opened = threading.Event()
+        finish_watch = threading.Event()
+        delivered = []
+
+        def endpoint(name, command):
+            def handle(server, request):
+                self.assertTrue(request.endswith(command.encode()))
+                for fd in self.descriptors(server):
+                    os.close(fd)
+                delivered.append((name, command))
+                send(server, words(driver["SESSION_OPENED"], 2, 42))
+                if name == "first":
+                    opened.set()
+                    self.assertTrue(finish_watch.wait(4))
+                send(server, words(driver["EXIT_MESSAGE"], 42, 0))
+            return handle
+
+        first = self.fixture(endpoint("first", "watch"))
+        second = self.fixture(endpoint("second", "list"))
+        completed = []
+        def watch():
+            completed.append(self.relay(self.args | {"command": "watch"}, time.monotonic() + 5))
+        with first:
+            active = threading.Thread(target=watch)
+            active.start()
+            try:
+                self.assertTrue(opened.wait(2))
+                Path(self.args["marker"]).unlink()
+                with patch.object(socket, "socket", side_effect=AssertionError("unexpected connection")):
+                    with self.assertRaises(driver["ConnectionLost"]):
+                        self.relay(self.args | {"command": "send"})
+                    driver["publish"](self.args["marker"], self.approval | {"generation": "second"})
+                    with self.assertRaises(driver["ConnectionLost"]):
+                        self.relay(self.args | {"command": "send"})
+                with second:
+                    self.assertEqual(self.relay(self.args | {"generation": "second", "command": "list"}), 0)
+            finally:
+                finish_watch.set()
+                active.join(3)
+        self.assertEqual(completed, [0])
+        self.assertEqual(delivered, [("first", "watch"), ("second", "list")])
+
     def test_pending_old_generation_is_rejected_and_new_generation_executes_once(self):
         outcomes = []
         def attempt():

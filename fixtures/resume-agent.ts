@@ -144,14 +144,17 @@ for await (const line of createInterface({ input: process.stdin })) {
         id,
         result: { sessionId: native, models: { currentModelId: "opus" } },
       });
-    } else if (mode === "catalog") {
+    } else if (mode === "catalog" || mode === "compact") {
       send({
         method: "session/update",
         params: {
           sessionId: native,
           update: {
             sessionUpdate: "available_commands_update",
-            availableCommands: [{ name: "inspect", description: "Inspect" }],
+            availableCommands:
+              mode === "compact"
+                ? [{ name: "compact", description: "Compact context" }]
+                : [{ name: "inspect", description: "Inspect" }],
           },
         },
       });
