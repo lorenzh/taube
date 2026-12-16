@@ -6,7 +6,7 @@ import { receiverHomeError, replayCapability } from "./config/receiver-home.ts";
 import type { HostConfig } from "./dispatch-defaults.ts";
 import { DispatchError } from "./dispatch-error.ts";
 import { taubeHome } from "./home.ts";
-import { describe, fixHint } from "./host-status.ts";
+import { describe } from "./host-status.ts";
 import { withFileLock } from "./session-lease.ts";
 import { publishJson } from "./sessions.ts";
 import { defaultsTarget } from "./targets.ts";
@@ -151,7 +151,7 @@ async function select(req: Request, adapter: string, path: string) {
     const diagnostics = hosts.flatMap((host) =>
       host.errorCode
         ? [
-            `${host.name}: ${host.errorCode}${host.fix ? fixHint(host.fix, host.name) : ""}`,
+            `${host.name}: ${host.errorCode}${host.fix && "message" in host.fix ? `. ${host.fix.message}` : ""}`,
           ]
         : [],
     );

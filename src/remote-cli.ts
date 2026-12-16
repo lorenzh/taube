@@ -11,11 +11,7 @@ import {
 import { receiverHomeError } from "./config/receiver-home.ts";
 import type { DispatchDefaults } from "./contract.ts";
 import { classifyReplay } from "./dispatch/request-receipt.ts";
-import {
-  type Defaults,
-  effectiveDefaults,
-  readConfig,
-} from "./dispatch-defaults.ts";
+import { type Defaults, effectiveDefaults } from "./dispatch-defaults.ts";
 import { DispatchError, requestConflict } from "./dispatch-error.ts";
 import {
   checkHostStatus,
@@ -24,6 +20,11 @@ import {
 } from "./host-status.ts";
 import { parseAllowances, parsePermissionMode } from "./permission.ts";
 import { place } from "./placement.ts";
+import {
+  dispatchArguments,
+  remoteConfig,
+  reportRemotePreflight,
+} from "./remote/preflight.ts";
 import {
   confirmReplayRoute,
   negotiateReplay,
@@ -35,8 +36,7 @@ import {
   withReplayRoute,
 } from "./remote/replay-route.ts";
 import { remoteResults } from "./remote-results.ts";
-import { errorMessage } from "./shared/errors.ts";
-import { bindSshHost, relay, type SshHostConfig } from "./ssh.ts";
+import { bindSshHost, prepareRelay, type SshHostConfig } from "./ssh.ts";
 import { defaultsTarget } from "./targets.ts";
 
 export type RemoteRequest = {
@@ -65,13 +65,15 @@ function format(cmd: string, p: Parsed, d: DispatchDefaults) {
     ? "lines"
     : "json";
 }
-async function checkHost(name: string, d: Destination, p: Parsed) {
-  if (!Object.hasOwn(d.hosts, name))
+async function checkHost(
+  name: string,
+  config: Record<string, SshHostConfig>,
+  target: Awaited<ReturnType<typeof defaultsTarget>> | undefined,
+) {
+  if (!Object.hasOwn(config, name))
     throw new RemotePreflightError(`Unknown host ${name}.`, "unknown_host");
-  checkHostStatus(
-    await describe(name, d.hosts[name]),
-    usesReceiverProject(p) ? undefined : d.adapter,
-  );
+  const h = await describe(name, config[name]);
+  checkHostStatus(h, target);
 }
 function remoteOptions(
   command: string,
@@ -89,37 +91,6 @@ function remoteOptions(
       "Remote dispatch requires --permission-mode deny; caller cannot relay across SSH.",
     );
   return { placement, repo };
-}
-
-async function reportRemotePreflight(
-  command: string,
-  output: string | undefined,
-  error: unknown,
-) {
-  if (command !== "dispatch" || output !== "json") return;
-  const { printPreflightFailure } = await import("./session-cli.ts");
-  printPreflightFailure(
-    error,
-    error instanceof RemotePreflightError ? error.errorCode : undefined,
-    error instanceof RemotePreflightError ? error.fix : undefined,
-  );
-}
-
-function dispatchArguments<T>(read: () => T): T {
-  try {
-    return read();
-  } catch (error) {
-    if (error instanceof DispatchError) throw error;
-    throw new RemotePreflightError(errorMessage(error), "invalid_arguments");
-  }
-}
-
-async function remoteConfig() {
-  try {
-    return await readConfig();
-  } catch (error) {
-    throw new RemotePreflightError(errorMessage(error), "invalid_config");
-  }
 }
 
 async function destination(command: string, p: Parsed, name: string) {
@@ -370,7 +341,12 @@ async function selectHost(
     });
     return { host: reservation.host, reservation };
   }
-  if (name !== "local" && command === "dispatch") await checkHost(name, d, p);
+  if (name !== "local" && command === "dispatch")
+    await checkHost(
+      name,
+      d.hosts,
+      usesReceiverProject(p) ? undefined : d.adapter,
+    );
   return { host: name };
 }
 
@@ -407,15 +383,18 @@ async function forwardRemote(
       relayResult: results && command === "dispatch",
     }),
   };
-  const code = await relay(
-    hosts[host],
+  const execute = await prepareRelay(hosts[host], {
     host,
-    args,
+    argv: args,
     env,
-    results?.format ?? format(command, p, d),
+    format: results?.format ?? format(command, p, d),
     file,
-    results?.receive,
-  );
+    receive: results?.receive,
+  }).catch(async (error: unknown) => {
+    await reportRemotePreflight(command, d.values.output, error);
+    throw error;
+  });
+  const code = await execute();
   return results ? results.exitCode(code) : code;
 }
 async function confirmSelection(code: number, selected: Selection) {

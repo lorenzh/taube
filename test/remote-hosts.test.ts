@@ -12,7 +12,8 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { hostDiagnostic, hostFailure } from "../src/host-status.ts";
+import { hostDiagnostic } from "../src/commands/hosts-cli.ts";
+import { hostFailure } from "../src/host-status.ts";
 import { probeErrorCode } from "../src/ssh.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
@@ -42,14 +43,15 @@ async function invoke(args: string[], env: NodeJS.ProcessEnv = {}) {
     stdout: "pipe",
     stderr: "pipe",
   });
-  return Promise.all([
+  const [out, err, code] = await Promise.all([
     new Response(p.stdout).text(),
     new Response(p.stderr).text(),
     p.exited,
   ]);
+  return { out, err, code };
 }
 async function run(args: string[], ok = true, env: NodeJS.ProcessEnv = {}) {
-  const [out, err, code] = await invoke(args, env);
+  const { out, err, code } = await invoke(args, env);
   expect(code, err + out).toBe(ok ? 0 : 1);
   return ok ? out : err + out;
 }
@@ -966,14 +968,14 @@ test.each([
       "build",
       ...flags,
     ];
-    const [out, err, code] = await invoke(args);
+    const { out, err, code } = await invoke(args);
     const text = { out, err, code };
     expect(text).toEqual({
       code: 1,
       out: "",
       err: `taube: ${groupAutoError}\n`,
     });
-    const [structuredOut, , structuredCode] = await invoke([
+    const { out: structuredOut, code: structuredCode } = await invoke([
       ...args,
       "--output=json",
     ]);
@@ -1178,20 +1180,24 @@ test("shared SSH channel refusal stops relays and dispatch after one SSH request
     errorCode: "ssh_channel_refused",
     fix: { command: null },
   });
-  const dispatch = await run(
-    [
-      "dispatch",
-      "fixture",
-      "--host",
-      "a",
-      "--prompt",
-      "overflow",
-      "--output",
-      "json",
-    ],
-    false,
-  );
-  expect(dispatch).toContain('"errorCode":"ssh_channel_refused"');
+  const dispatch = await invoke([
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--prompt",
+    "overflow",
+    "--output",
+    "json",
+  ]);
+  expect(dispatch.code).toBe(1);
+  expect(dispatch.out.trim().split("\n")).toHaveLength(1);
+  expect(JSON.parse(dispatch.out)).toMatchObject({
+    sessionId: null,
+    status: "failed",
+    errorCode: "ssh_channel_refused",
+    fix: { message: expect.stringContaining("batch waits"), command: null },
+  });
   const placement = await run(
     [
       "dispatch",
@@ -1400,7 +1406,7 @@ async function dispatchFailure(
   target = "fixture",
   extra: string[] = [],
 ) {
-  const [out, err, code] = await invoke([
+  const { out, err, code } = await invoke([
     "dispatch",
     target,
     "--host",
@@ -1455,6 +1461,14 @@ test("host probes classify launcher, protocol and SSH failures", async () => {
       "banner",
       `echo welcome; echo '{"protocolVersion":1}'`,
     ),
+    malformed: host("malformed"),
+    badLimit: {
+      ...(await launcher(
+        "bad-limit",
+        `echo '{"protocolVersion":1,"status":{"slots":{"limit":"2","free":2,"used":0},"targetSlots":{},"targetPools":{},"adapters":[]}}'`,
+      )),
+      maxSessions: 2,
+    },
     unknown: host("unknown"),
     changed: host("changed"),
     unverified: host("unverified"),
@@ -1470,6 +1484,8 @@ test("host probes classify launcher, protocol and SSH failures", async () => {
     startup: "taube_failed",
     legacy: "incompatible_protocol",
     banner: "invalid_host_info",
+    malformed: "invalid_host_info",
+    badLimit: "invalid_host_info",
     unknown: "host_key_unknown",
     changed: "host_key_changed",
     unverified: "host_key_verification_failed",
@@ -1502,7 +1518,12 @@ test("host probes classify launcher, protocol and SSH failures", async () => {
   });
   expect(byName.changed.error).toBe("host_key_unknown");
   const output = await run(["hosts"]);
-  expect(output).toContain("Use a compatible Taube receiver.");
+  expect(output).toContain("Use a compatible Taube receiver on legacy.");
+  expect(output).toContain(
+    "invalid_host_info: Check the receiver's host-info output",
+  );
+  expect(byName.malformed.error).toBe("Invalid host info status");
+  expect(byName.badLimit.error).toBe("Invalid host info status");
   expect(output).toContain("verify the host fingerprint independently");
   expect(output).toContain("hosts.wrapper.command");
   await Promise.all(
@@ -1550,11 +1571,20 @@ test("confirmed launcher absence and reserved host errors use synthetic evidence
       fix: null,
     });
   }
+  const local = hostFailure("local", "preflight_failed", "inspection failed");
+  expect(hostDiagnostic({ name: "local", ...local })).toContain(
+    "preflight_failed: Check the local Taube configuration",
+  );
 });
 
 test("remote dispatch serializes configuration, argument and fallback preflight codes once", async () => {
   expect((await dispatchFailure("unknown")).errorCode).toBe("unknown_host");
   expect((await dispatchFailure("")).errorCode).toBe("invalid_arguments");
+  for (const args of [["--repo", "X"], ["--ref", "main"], ["--repo="]]) {
+    const failure = await dispatchFailure("local", "fixture", args);
+    expect(failure.errorCode).toBe("invalid_arguments");
+    expect(failure.error).toContain("Use --repo URL and --ref REF together");
+  }
   expect(
     (await dispatchFailure("a", "fixture", ["--prompt-file", "prompt.txt"]))
       .errorCode,
@@ -1571,8 +1601,42 @@ test("remote dispatch serializes configuration, argument and fallback preflight 
       ])
     ).errorCode,
   ).toBe("preflight_failed");
+  const { out, code } = await invoke([
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--output",
+    "json",
+    "--prompt-file",
+    "no-such-prompt",
+  ]);
+  expect(code).toBe(1);
+  expect(out.trim().split("\n")).toHaveLength(1);
+  expect(JSON.parse(out)).toMatchObject({
+    errorCode: "preflight_failed",
+    sessionId: null,
+    status: "failed",
+  });
   await writeFile(join(home, "config.json"), "{");
   expect((await dispatchFailure("a")).errorCode).toBe("invalid_config");
+});
+
+test("dispatch reports an unknown target or invalid local arguments once", async () => {
+  const failure = await dispatchFailure("a", "not-a-known-target");
+  expect(failure.errorCode).toBe("target_unknown");
+  expect(failure.error).toContain("Unknown target not-a-known-target");
+
+  await localConfig(
+    { a: host("pi5") },
+    { agents: { fixture: { argv: adapter } } },
+  );
+  const local = await dispatchFailure("local", "fixture", [
+    "--prompt-file",
+    "also-a-prompt",
+  ]);
+  expect(local.errorCode).toBe("invalid_arguments");
+  expect(local.error).toContain("--prompt-file");
 });
 
 test("an unavailable adapter has a host-side fix and leaves other targets usable", async () => {
@@ -2295,7 +2359,7 @@ test("repository URL rejection is typed before SSH and at receiver ingress; cach
     [`git@fixture:/repo?signature=${token}`, "repo_url_has_credentials"],
     [`ext::${token}`, "repo_transport_denied"],
   ]) {
-    const [out, err, status] = await invoke(repositoryDispatch(url));
+    const { out, err, code: status } = await invoke(repositoryDispatch(url));
     expect(status).toBe(1);
     expect(JSON.parse(out).failure.code).toBe(code);
     expect(out + err).not.toContain(token);
@@ -2304,7 +2368,11 @@ test("repository URL rejection is typed before SSH and at receiver ingress; cach
     code: "ENOENT",
   });
   const receiverHome = join(dir, "pi5");
-  const [out, err, status] = await invoke(
+  const {
+    out,
+    err,
+    code: status,
+  } = await invoke(
     ["dispatch", "fixture", "--output", "json", "--prompt", "receiver ingress"],
     {
       LOSOFT_TAUBE_HOME: receiverHome,
@@ -2367,7 +2435,11 @@ test("repository inventory and failed checkout registration have no remote URL o
   await receiver("pi5", {
     agents: { fixture: { argv: [join(dir, "no-adapter")] } },
   });
-  const [out, err, status] = await invoke(
+  const {
+    out,
+    err,
+    code: status,
+  } = await invoke(
     repositoryDispatch(url, "--detach", "--request-id", "missing-adapter"),
   );
   expect(status, err + out).toBe(1);
@@ -2408,7 +2480,7 @@ exec "${actualGit}" "$@"
   await receiver("pi5", {
     repositoryTransfer: { idleTimeoutMs: 90, totalTimeoutMs: 10000 },
   });
-  const [out, err, code] = await invoke(repositoryDispatch(repo));
+  const { out, err, code } = await invoke(repositoryDispatch(repo));
   expect(code, out + err).toBe(1);
   expect(JSON.parse(out).failure.code).toBe("repo_transfer_timeout");
   expect(
@@ -2442,14 +2514,11 @@ exec "${actualGit}" "$@"
     ["add", "repositoryTransfer.totalTimeoutMs", "100"],
     ["set", "repositoryTransfer", "[]"],
   ]) {
-    const [invalid, diagnostic, exit] = await invoke([
-      "config",
-      action,
-      path,
-      value,
-      "--output",
-      "json",
-    ]);
+    const {
+      out: invalid,
+      err: diagnostic,
+      code: exit,
+    } = await invoke(["config", action, path, value, "--output", "json"]);
     expect(exit, invalid + diagnostic).toBe(1);
     expect(JSON.parse(invalid).error.code).toBe("invalid_config");
   }
@@ -2511,7 +2580,11 @@ require("node:module").syncBuiltinESMExports();
 `,
     );
     const args = repositoryDispatch(repo);
-    const [out, err, status] = await invoke(args, {
+    const {
+      out,
+      err,
+      code: status,
+    } = await invoke(args, {
       NODE_OPTIONS: `--require "${preload}"`,
       REPO_FAULT_URL: repo,
       REPO_FAULT_STAGE: boundary,
@@ -2528,7 +2601,7 @@ require("node:module").syncBuiltinESMExports();
     const raw = await readFile(join(directory, file ?? "missing"), "utf8");
     const before = JSON.parse(raw);
     if (boundary === "directory") {
-      const [again, diagnostic, exit] = await invoke(args);
+      const { out: again, err: diagnostic, code: exit } = await invoke(args);
       expect(exit, diagnostic + again).toBe(1);
       expect(JSON.parse(again).failure.code).toBe("repo_prepare_failed");
       await expect(stat(join(dir, "transferred"))).rejects.toMatchObject({
@@ -2571,7 +2644,7 @@ test("a classic request on an upgraded receiver blocks replay bootstrap and rema
     name.endsWith(".json"),
   );
   await rm(join(routes, route));
-  const retry = JSON.parse((await invoke(args))[0]);
+  const retry = JSON.parse((await invoke(args)).out);
   expect(retry.failure.code).toBe("request_id_conflict");
   await expect(
     stat(join(dir, "pi5", "receiver-identity")),
@@ -2670,7 +2743,7 @@ require("node:module").syncBuiltinESMExports();
       "--request-id",
       "repo-crash",
     );
-    const [, , code] = await invoke(args, {
+    const { code } = await invoke(args, {
       NODE_OPTIONS: `--require "${preload}"`,
       REPO_CRASH_BOUNDARY: boundary,
     });
@@ -2688,7 +2761,7 @@ require("node:module").syncBuiltinESMExports();
     const branch = `taube/run-${claim.owner.sessionId}`;
     const common = join(root, id);
     if (boundary === "marked") {
-      const [out, err, status] = await invoke(args);
+      const { out, err, code: status } = await invoke(args);
       expect(status, err + out).toBe(1);
       expect(JSON.parse(out).failure.code).toBe("repo_prepare_failed");
       expect(await readFile(stateFile, "utf8")).toBe(raw);
@@ -2793,7 +2866,7 @@ test("repository recovery verifies a binding, migrates it and archives the exact
   const fixture = await recoveryFixture();
   const { recovery, binding, bindingFile, common, receiver, stateFile } =
     fixture;
-  const [preview, , previewCode] = await recovery();
+  const { out: preview, code: previewCode } = await recovery();
   expect(previewCode).toBe(0);
   expect(JSON.parse(preview).bindings).toEqual([
     { sessionId: binding.sessionId, canMigrate: true, unresolved: false },
@@ -2804,7 +2877,11 @@ test("repository recovery verifies a binding, migrates it and archives the exact
     "--preview-token",
     JSON.parse(preview).previewToken,
   ];
-  const [adopted, adoptionError, adoptedCode] = await recovery(adopt);
+  const {
+    out: adopted,
+    err: adoptionError,
+    code: adoptedCode,
+  } = await recovery(adopt);
   expect(adoptedCode, adoptionError + adopted).toBe(0);
   expect(JSON.parse(adopted).generation).toBe(binding.generation + 1);
   const migrated = JSON.parse(await readFile(bindingFile, "utf8"));
@@ -2815,23 +2892,23 @@ test("repository recovery verifies a binding, migrates it and archives the exact
   });
   expect(migrated.evidence).toBeUndefined();
   expect(await git(common, "rev-parse", binding.ref)).toBe(binding.pin);
-  expect((await recovery(adopt))[0]).toBe(adopted);
-  const [archivePreview] = await recovery();
+  expect((await recovery(adopt)).out).toBe(adopted);
+  const { out: archivePreview } = await recovery();
   const token = JSON.parse(archivePreview).previewToken;
   expect(JSON.parse(archivePreview).bindings).toEqual([
     { sessionId: binding.sessionId, canMigrate: true, unresolved: true },
   ]);
   const before = await readFile(stateFile, "utf8");
   const archive = ["--set-aside", "--apply", "--preview-token", token];
-  const [refused, , refusedCode] = await recovery(archive);
+  const { out: refused, code: refusedCode } = await recovery(archive);
   expect(refusedCode).toBe(1);
   expect(JSON.parse(refused).failure.code).toBe("repo_generation_changed");
   expect(await readFile(stateFile, "utf8")).toBe(before);
-  const [archived, archiveError, archiveCode] = await recovery([
-    ...archive,
-    "--preserve-result",
-    binding.sessionId,
-  ]);
+  const {
+    out: archived,
+    err: archiveError,
+    code: archiveCode,
+  } = await recovery([...archive, "--preserve-result", binding.sessionId]);
   expect(archiveCode, archiveError + archived).toBe(0);
   const target = join(
     receiver,
@@ -2853,9 +2930,9 @@ test("repository recovery refuses changed pins and leaves the binding, state and
   await git(common, "update-ref", "-d", binding.ref, binding.pin);
   const files = [bindingFile, stateFile, join(common, "taube-generation")];
   const before = await Promise.all(files.map((file) => readFile(file, "utf8")));
-  const [preview] = await recovery();
+  const { out: preview } = await recovery();
   expect(JSON.parse(preview).bindings[0].canMigrate).toBe(false);
-  const [out, , code] = await recovery(["--adopt", "--apply"]);
+  const { out, code } = await recovery(["--adopt", "--apply"]);
   expect(code).toBe(1);
   expect(JSON.parse(out).failure.code).toBe("repo_generation_changed");
   expect(
@@ -2881,17 +2958,17 @@ require("node:module").syncBuiltinESMExports();
   );
   const args = ["--adopt", "--apply"];
   expect(
-    (await recovery(args, { NODE_OPTIONS: `--require "${preload}"` }))[2],
+    (await recovery(args, { NODE_OPTIONS: `--require "${preload}"` })).code,
   ).not.toBe(0);
   expect(JSON.parse(await readFile(bindingFile, "utf8")).generation).toBe(
     binding.generation,
   );
   const marker = await readFile(join(common, "taube-generation"), "utf8");
   expect(JSON.parse(marker).generation).toBe(binding.generation + 1);
-  const [out, , code] = await invoke(repositoryDispatch(repo));
+  const { out, code } = await invoke(repositoryDispatch(repo));
   expect(code).toBe(1);
   expect(JSON.parse(out).failure.code).toBe("repo_prepare_failed");
-  const [receipt, err, resumed] = await recovery(args);
+  const { out: receipt, err, code: resumed } = await recovery(args);
   expect(resumed, err + receipt).toBe(0);
   expect(await readFile(join(common, "taube-generation"), "utf8")).toBe(marker);
   expect(JSON.parse(await readFile(bindingFile, "utf8")).generation).toBe(
@@ -2911,7 +2988,7 @@ test("remote repository recovery refuses a cold identity and previews with the o
     "--dispatcher",
     "fixture",
   ];
-  const [out, , code] = await invoke(args);
+  const { out, code } = await invoke(args);
   expect(code).toBe(1);
   expect(JSON.parse(out).failure.code).toBe("receiver_home_unverified");
   await expect(stat(join(receiver, "receiver-identity"))).rejects.toMatchObject(
@@ -2958,8 +3035,8 @@ test("recovery proofs release only the exact archived generation after a crash",
   const { recovery, binding, bindingFile, stateFile, receiver, id, common } =
     fixture;
   const result = await recovery(["--adopt", "--apply"]);
-  expect(result[2], result[1]).toBe(0);
-  const generation = JSON.parse(result[0]).generation;
+  expect(result.code, result.err).toBe(0);
+  const generation = JSON.parse(result.out).generation;
   const restored = process.env.LOSOFT_TAUBE_HOME;
   process.env.LOSOFT_TAUBE_HOME = receiver;
   try {
@@ -2973,7 +3050,7 @@ test("recovery proofs release only the exact archived generation after a crash",
       oid: binding.pin,
       previous: binding.generation,
     });
-    const [preview] = await recovery();
+    const { out: preview } = await recovery();
     const args = [
       "--set-aside",
       "--apply",
@@ -2999,7 +3076,7 @@ require("node:module").syncBuiltinESMExports();
       [stateFile, bindingFile].map((file) => readFile(file, "utf8")),
     );
     expect(
-      (await recovery(args, { NODE_OPTIONS: `--require "${preload}"` }))[2],
+      (await recovery(args, { NODE_OPTIONS: `--require "${preload}"` })).code,
     ).not.toBe(0);
     await expect(stat(common)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(
@@ -3012,7 +3089,7 @@ require("node:module").syncBuiltinESMExports();
         [stateFile, bindingFile].map((file) => readFile(file, "utf8")),
       ),
     ).toEqual(before);
-    const [out, err, resumed] = await recovery(args);
+    const { out, err, code: resumed } = await recovery(args);
     expect(resumed, err + out).toBe(0);
     expect(
       await archivedRepositoryBinding(id, binding.sessionId, generation),

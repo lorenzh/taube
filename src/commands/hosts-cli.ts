@@ -1,15 +1,15 @@
-// Host inspection and connection commands keep discovery separate from dispatch.
+// Host inventory rendering and interactive connection commands.
 import { parseArgs } from "node:util";
 import { resolveCaller } from "../caller.ts";
 import { readConfig } from "../dispatch-defaults.ts";
 import {
   describe,
+  hostDiagnostic as diagnosticForHost,
   fixHint,
-  hostDiagnostic,
   hostInfo,
   hostList,
-  replayBootstrap,
 } from "../host-status.ts";
+import { replayBootstrap } from "../remote/host-replay.ts";
 import { sshConnect, sshDisconnect } from "../ssh.ts";
 
 const say = (json: boolean | undefined, value: object, line: string) =>
@@ -65,25 +65,24 @@ async function connectHost(args: string[]) {
     config,
     persist === "forever" ? "yes" : persist,
   );
-  const connected =
+  const lifetime =
     persist === "forever"
-      ? `${name}: connected; Taube reuses this SSH connection until it closes.`
-      : `${name}: connected; Taube reuses this SSH connection until it has been idle for ${persist}.`;
+      ? "until it closes"
+      : `until it has been idle for ${persist}`;
   say(
     values.json,
     { host: name, status, persist },
-    status === "connected" ? connected : `${name}: already connected`,
+    status === "connected"
+      ? `${name}: connected; Taube reuses this SSH connection ${lifetime}.`
+      : `${name}: already connected`,
   );
   return 0;
 }
 function printHosts(hosts: Awaited<ReturnType<typeof hostList>>["hosts"]) {
   for (const h of hosts) {
-    const state = hostDiagnostic(h).replace(
-      /^unreachable: /,
-      h.errorCode === "unreachable" ? "$&" : `${h.errorCode}: `,
-    );
+    const state = hostDiagnostic(h);
     console.log(
-      `${h.name} ${h.description ?? ""} ${h.labels.join(",")} ${state}${h.fix ? fixHint(h.fix, h.name) : ""}`,
+      `${h.name} ${h.description ?? ""} ${h.labels.join(",")} ${state}${h.fix && "argv" in h.fix ? fixHint(h.fix, h.name) : ""}`,
     );
     for (const adapter of h.status?.adapters ?? []) {
       if (adapter.errorCode === "adapter_missing" && adapter.fix)
@@ -172,4 +171,8 @@ async function reportRouteRelease(raw: string) {
     printPreflightFailure(error);
   }
   return 0;
+}
+
+export function hostDiagnostic(host: Parameters<typeof diagnosticForHost>[0]) {
+  return diagnosticForHost(host);
 }

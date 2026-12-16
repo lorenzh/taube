@@ -1,6 +1,13 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdir, open, readFile, rm } from "node:fs/promises";
+import {
+  chmod,
+  type FileHandle,
+  mkdir,
+  open,
+  readFile,
+  rm,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
@@ -120,7 +127,9 @@ type ProbeErrorCode =
   | "unreachable"
   | "taube_missing"
   | "remote_command_failed"
-  | "taube_failed";
+  | "taube_failed"
+  | "ssh_channel_refused"
+  | "connection_lost";
 
 export type HostErrorCode =
   | ProbeErrorCode
@@ -274,7 +283,7 @@ export async function sshProbe(
   const message = sshError(r.code, r.stderr || "probe timeout", bound.master);
   throw new SshProbeError(
     message,
-    message === "ssh_channel_refused" ? message : probeErrorCode(config, r),
+    message === "ssh_channel_refused" ? message : probeErrorCode(bound, r),
   );
 }
 function tag(value: unknown, host: string, turn: boolean): unknown {
@@ -324,17 +333,42 @@ async function relayOutput(
       await emit(line);
 }
 
-export async function relay(
+type RelayOptions = {
+  host: string;
+  argv: string[];
+  env: Record<string, string>;
+  format: "raw" | "json" | "lines";
+  file?: string;
+  receive?: Receive;
+};
+
+export async function prepareRelay(
   config: SshHostConfig,
-  host: string,
-  argv: string[],
-  env: Record<string, string>,
-  format: "raw" | "json" | "lines",
-  file?: string,
-  receive?: Receive,
+  options: RelayOptions,
 ) {
-  const { args, master } = await sshArgs(config, argv, env, Date.now() + 3000);
-  const input = file === undefined ? undefined : await open(file);
+  const transport = await sshArgs(
+    config,
+    options.argv,
+    options.env,
+    Date.now() + 3000,
+  );
+  const input =
+    options.file === undefined ? undefined : await open(options.file);
+  return async () => {
+    try {
+      return await relay(config, transport, options, input);
+    } finally {
+      await input?.close();
+    }
+  };
+}
+
+async function relay(
+  config: SshHostConfig,
+  { args, master }: Awaited<ReturnType<typeof sshArgs>>,
+  { host, argv, format, receive }: RelayOptions,
+  input?: FileHandle,
+) {
   const child = spawn("ssh", args, {
     stdio: [input?.fd ?? "inherit", "pipe", "pipe"],
   });
@@ -371,7 +405,6 @@ export async function relay(
   } finally {
     process.stdout.off("close", stop);
     if (child.exitCode === null) child.kill();
-    await input?.close();
   }
 }
 

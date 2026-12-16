@@ -664,9 +664,11 @@ Preview recovery with `taube repositories recover --id ID --dispatcher NAME`. Us
 | `max_sessions_mismatch` | The configured and reported global session limits disagree. |
 | `timeout`, `unreachable` | The SSH probe expired or could not reach the host. |
 
-Remote dispatch also uses `unknown_host` for an unconfigured name, `invalid_config` for a configuration read failure, `invalid_arguments` for rejected dispatch options, and `preflight_failed` for other preflight failures. `admission_unsupported` remains reserved. A refused channel on an explicit SSH master reports `ssh_channel_refused`. A lost or replaced master reports `connection_lost`. These failures end the operation without submitting it on another connection.
+Remote dispatch also uses `unknown_host` for an unconfigured name, `invalid_config` for a configuration read failure, `invalid_arguments` for rejected dispatch options, and `preflight_failed` for other preflight failures. The host error code `admission_unsupported` is reserved for a later remote-host feature.
 
 `adapter_missing` is reported on the affected entry in `status.adapters` when the receiver reports that its launcher is unavailable. The fix gives the receiver's install command when it has a known distribution. Older receivers may report only boolean availability, which is displayed as received. Other adapters on the same host can still run, and the receiver checks for project-local launchers in the requested worktree or directory.
+
+On a master opened with `taube hosts connect`, a refused session channel reports `ssh_channel_refused`. A lost or replaced binding reports `connection_lost`. The operation ends on that transport failure. For `ssh_channel_refused`, host discovery and dispatch preflight JSON include a `fix` with a guidance `message` and `command: null`. For `connection_lost`, the fix is null.
 
 [Installation](installation.md) · [Getting started](getting-started.md) · [Concepts](concepts.md) · [Troubleshooting](troubleshooting.md)
 

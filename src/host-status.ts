@@ -2,19 +2,15 @@ import { readFile, statfs } from "node:fs/promises";
 import { availableParallelism, freemem, loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import manifest from "../package.json" with { type: "json" };
-import { resolveCaller } from "./caller.ts";
-import {
-  receiverHomeId,
-  replayCapability,
-  routeFenceCapability,
-  verifyReceiverHome,
-} from "./config/receiver-home.ts";
-import {
-  type RequestScope,
-  registrationStatus,
-} from "./dispatch/request-receipt.ts";
+import type { RequestScope } from "./dispatch/request-receipt.ts";
 import { type HostConfig, readConfig } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
+import {
+  lookupReplay,
+  type ReplayLookup,
+  replayBootstrap,
+  replayInfo,
+} from "./remote/host-replay.ts";
 import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
@@ -111,62 +107,6 @@ async function homeDisk() {
         throw error;
       directory = parent;
     }
-  }
-}
-
-export function replayBootstrap(
-  env: NodeJS.ProcessEnv,
-): RequestScope | undefined {
-  const raw = env.TAUBE_REPLAY_BOOTSTRAP;
-  if (!raw) return;
-  const { flags, dispatcher, requestId } = JSON.parse(raw);
-  if (
-    typeof dispatcher !== "string" ||
-    !dispatcher.trim() ||
-    typeof requestId !== "string" ||
-    !requestId.trim()
-  )
-    throw new Error("Missing authorized dispatch scope.");
-  return { caller: resolveCaller(env, flags), dispatcher, requestId };
-}
-
-async function replayInfo(bootstrap?: RequestScope): Promise<{
-  features: string[];
-  receiverHomeId?: string;
-  receiverHomeError?: string;
-  canInitializeReplay?: boolean;
-  replayState?: "classic";
-}> {
-  try {
-    const state = bootstrap && (await registrationStatus(bootstrap));
-    if (state === "classic") return { features: [], replayState: "classic" };
-    const id = await receiverHomeId(state === "absent");
-    return id
-      ? {
-          features: [
-            replayCapability,
-            routeFenceCapability,
-            "repositories-recover",
-          ],
-          receiverHomeId: id,
-        }
-      : { features: ["repositories-recover"], canInitializeReplay: true };
-  } catch {
-    return { features: [], receiverHomeError: "receiver_home_unverified" };
-  }
-}
-
-type ReplayLookup = Parameters<typeof registrationStatus>[0] & {
-  binding: string;
-};
-
-async function lookupReplay(lookup?: ReplayLookup) {
-  if (!lookup) return {};
-  try {
-    await verifyReceiverHome(lookup.binding);
-    return { replayState: await registrationStatus(lookup) };
-  } catch {
-    return { replayState: "unverified" as const };
   }
 }
 
@@ -289,6 +229,19 @@ function describeInfo(info: Info, config?: HostConfig) {
   };
 }
 
+function slotCount(value: unknown): boolean {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function validSlots(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    (value.limit === null || slotCount(value.limit)) &&
+    (value.free === null || slotCount(value.free)) &&
+    slotCount(value.used)
+  );
+}
+
 function parseHostInfo(raw: string): Info {
   const info: unknown = JSON.parse(raw);
   if (!isRecord(info) || typeof info.protocolVersion !== "number")
@@ -297,9 +250,13 @@ function parseHostInfo(raw: string): Info {
     const status = info.status;
     if (
       !isRecord(status) ||
-      !isRecord(status.slots) ||
+      !validSlots(status.slots) ||
       !isRecord(status.targetSlots) ||
+      !Object.values(status.targetSlots).every(validSlots) ||
       !isRecord(status.targetPools) ||
+      !Object.values(status.targetPools).every(
+        (pool) => typeof pool === "string",
+      ) ||
       !Array.isArray(status.adapters) ||
       !status.adapters.every(
         (adapter) => isRecord(adapter) && typeof adapter.id === "string",
@@ -310,11 +267,10 @@ function parseHostInfo(raw: string): Info {
   return info as Info;
 }
 
-type ChannelFix = typeof channelRefusalFix;
 function failureFix(
   name: string,
   code: HostErrorCode,
-): Fix | ChannelFix | null {
+): Fix | typeof channelRefusalFix | null {
   if (code === "ssh_channel_refused") return channelRefusalFix;
   if (code === "auth_required" || code === "host_key_unknown")
     return { argv: ["taube", "hosts", "connect", name], runOn: "local" };
@@ -382,12 +338,12 @@ export async function describe(
     const code = e instanceof SshProbeError ? e.errorCode : errorCode;
     return {
       ...common,
-      ...hostFailure(name, code, errorMessage(e)),
       features: undefined,
       replayState: undefined,
       receiverHomeError: undefined,
       receiverHomeId: undefined,
       canInitializeReplay: undefined,
+      ...hostFailure(name, code, errorMessage(e)),
     };
   }
 }
@@ -412,7 +368,7 @@ export async function hostList(
   cached: boolean,
 ) {
   const file = join(taubeHome(), "host-status.json");
-  const key = JSON.stringify([3, config]);
+  const key = JSON.stringify([4, config]);
   const prior = cached && (await readCachedHosts(file, key));
   if (prior) return prior;
   const hosts = await Promise.all([
@@ -436,18 +392,20 @@ type Result = {
 type Host = Awaited<ReturnType<typeof describe>>;
 export type HostTarget = { id: string; typedId?: string };
 
-function fixCommand(fix: Fix) {
+export function fixCommand(
+  fix: Extract<NonNullable<Host["fix"]>, { argv: string[] }>,
+) {
   return fix.argv
     .map((arg) =>
-      /^[\w./@-]+$/.test(arg) || arg === "~/.local"
-        ? arg
-        : `'${arg.replaceAll("'", "'\\''")}'`,
+      /^[\w./@-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`,
     )
     .join(" ");
 }
 
-export function fixHint(fix: NonNullable<Host["fix"]>, name: string) {
-  if ("message" in fix) return ` ${fix.message}`;
+export function fixHint(
+  fix: Extract<NonNullable<Host["fix"]>, { argv: string[] }>,
+  name: string,
+) {
   const where = fix.runOn === "host" ? ` on ${name}` : "";
   return ` (run${where}: ${fixCommand(fix)})`;
 }
@@ -456,57 +414,71 @@ export function hostDiagnostic(
   h: Pick<Host, "name" | "errorCode" | "error" | "status">,
 ) {
   switch (h.errorCode) {
+    case "ssh_channel_refused":
+      return `ssh_channel_refused. ${channelRefusalFix.message}`;
+    case "connection_lost":
+      return "connection_lost: The shared SSH connection ended or was replaced. Check the connection before dispatching again.";
     case "host_key_changed":
       return "host_key_changed: verify the host fingerprint independently";
     case "host_key_verification_failed":
-      return "host_key_verification_failed";
+      return "host_key_verification_failed: check the SSH host key configuration";
     case "taube_missing":
       return `Taube was not found on ${h.name}. Install a compatible Taube CLI on the host or configure hosts.${h.name}.command.`;
     case "incompatible_protocol":
-      return `Incompatible host protocol on ${h.name}. Use a compatible Taube receiver.`;
+      return `incompatible_protocol: Use a compatible Taube receiver on ${h.name}.`;
+    case "invalid_host_info":
+      return "invalid_host_info: Check the receiver's host-info output for malformed data or shell startup banners.";
+    case "preflight_failed":
+      return `preflight_failed: Check the local Taube configuration and host inspection error (${h.error}).`;
     case "max_sessions_mismatch":
-      return `maxSessions mismatch for ${h.name}`;
+      return `max_sessions_mismatch: maxSessions mismatch for ${h.name}. Check the caller and receiver limits.`;
     case "remote_command_failed":
       return `remote_command_failed: check hosts.${h.name}.command (${h.error})`;
     default:
-      return h.error ?? JSON.stringify(h.status);
+      if (!h.errorCode) return h.error ?? JSON.stringify(h.status);
+      if (h.error === h.errorCode || h.error?.startsWith(`${h.errorCode}: `))
+        return h.error;
+      return `${h.errorCode}: ${h.error?.replace(/^unreachable: /, "") ?? "Host check failed."}`;
   }
 }
 
 export class RemotePreflightError extends Error {
   readonly errorCode: string;
-  readonly fix?: ChannelFix | null;
-  constructor(message: string, errorCode: string, fix?: ChannelFix | null) {
+  readonly fix?: typeof channelRefusalFix | null;
+  constructor(
+    message: string,
+    errorCode: string,
+    fix?: typeof channelRefusalFix | null,
+  ) {
     super(message);
     this.errorCode = errorCode;
     this.fix = fix;
   }
 }
 
-function hostStatusError(h: Host, code: HostErrorCode) {
-  const fix = h.fix;
-  const message =
-    fix && "runOn" in fix && fix.runOn === "local"
-      ? `${code}: run ${fixCommand(fix)} in a terminal`
-      : hostDiagnostic(h) + (fix ? fixHint(fix, h.name) : "");
-  return new RemotePreflightError(
-    message,
-    code,
-    fix && "message" in fix ? fix : undefined,
-  );
-}
-
-export function checkHostStatus(h: Host, target?: HostTarget) {
-  if (h.errorCode) throw hostStatusError(h, h.errorCode);
+export function checkHostStatus(
+  h: Awaited<ReturnType<typeof describe>>,
+  target?: HostTarget,
+) {
+  const name = h.name;
+  if (h.errorCode) {
+    const fix = h.fix;
+    if (fix && "argv" in fix)
+      throw new RemotePreflightError(
+        `${h.errorCode}: run ${fixCommand(fix)} in a terminal`,
+        h.errorCode,
+      );
+    throw new RemotePreflightError(hostDiagnostic(h), h.errorCode, fix);
+  }
   if (!target) return;
   const adapters = h.status?.adapters ?? [];
   const adapter =
     adapters.find((a) => a.id === target.typedId) ??
     adapters.find((a) => a.id === target.id);
   if (adapter?.errorCode === "adapter_missing") {
-    const hint = adapter.fix ? fixHint(adapter.fix, h.name) : "";
+    const hint = adapter.fix ? fixHint(adapter.fix, name) : "";
     throw new RemotePreflightError(
-      `Adapter ${adapter.id} is missing on ${h.name}${hint}`,
+      `Adapter ${adapter.id} is missing on ${name}${hint}`,
       adapter.errorCode,
     );
   }

@@ -9,13 +9,9 @@ import {
 import { readConfig } from "../dispatch-defaults.ts";
 import { DispatchError } from "../dispatch-error.ts";
 import { taubeHome } from "../home.ts";
-import {
-  checkHostStatus,
-  describe,
-  RemotePreflightError,
-} from "../host-status.ts";
-import { printPreflightFailure } from "../session-cli.ts";
-import { bindSshHost, relay } from "../ssh.ts";
+import { checkHostStatus, describe } from "../host-status.ts";
+import { printRemotePreflight } from "../remote/preflight.ts";
+import { bindSshHost, prepareRelay } from "../ssh.ts";
 import { idPattern } from "../worktrees/repository-record.ts";
 import { recoverRepository } from "../worktrees/repository-recovery.ts";
 
@@ -39,15 +35,13 @@ async function remoteRecovery(host: string, args: string[]) {
       { code: "host_too_old" },
     );
   if (!validReceiverHomeId(info.receiverHomeId)) throw receiverHomeError();
-  const code = await relay(
-    bound,
+  const execute = await prepareRelay(bound, {
     host,
-    ["repositories", "recover", ...args],
-    {
-      TAUBE_RECOVERY_RECEIVER: info.receiverHomeId,
-    },
-    "json",
-  );
+    argv: ["repositories", "recover", ...args],
+    env: { TAUBE_RECOVERY_RECEIVER: info.receiverHomeId },
+    format: "json",
+  });
+  const code = await execute();
   if (code === 0 && args.includes("--apply"))
     await unlink(join(taubeHome(), "host-status.json")).catch(() => undefined);
   return code;
@@ -60,11 +54,7 @@ export async function repositoriesCommand(
   try {
     return await executeRecovery(action, args);
   } catch (error) {
-    printPreflightFailure(
-      error,
-      error instanceof RemotePreflightError ? error.errorCode : undefined,
-      error instanceof RemotePreflightError ? error.fix : undefined,
-    );
+    await printRemotePreflight(error);
     return 1;
   }
 }

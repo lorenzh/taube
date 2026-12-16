@@ -112,6 +112,8 @@ export async function negotiateReplay(input: {
   const { host, config, required, env, expected } = input;
   const info = await describe(host, config);
   checkHostStatus(info, input.target);
+  if (!info.status?.slots || !Array.isArray(info.status.adapters))
+    throw receiverHomeError();
   if (expected === "classic") return { binding: expected, fenced: false };
   if (
     info.receiverHomeError ||
@@ -130,6 +132,7 @@ export async function negotiateReplay(input: {
     return requireReplayIdentity(info, expected);
   if (info.canInitializeReplay) {
     const bootstrap = await describe(host, config, [], env);
+    checkHostStatus(bootstrap);
     if (bootstrap.replayState === "classic") throw requestConflict();
     return requireReplayIdentity(bootstrap);
   }
