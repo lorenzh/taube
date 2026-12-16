@@ -472,6 +472,36 @@ function installDetail(cause: unknown) {
   return [message, diagnostic].filter(Boolean).join(" ");
 }
 
+export function managedPackage(
+  id: string,
+  command: string,
+  version: string | null,
+) {
+  if (
+    !/^[a-z][a-z0-9-]*$/.test(id) ||
+    !version ||
+    !/^\d+\.\d+\.\d+$/.test(version)
+  )
+    throw new Error("Invalid managed adapter identity.");
+  const directory = installationTree(id, command);
+  if (!directory || directory.split("-")[0] !== version)
+    throw new Error("The command is outside the managed package directory.");
+  const modules = join(taubeHome(), "adapters", id, directory, "node_modules");
+  const parts = relative(modules, command).split(sep);
+  const name = parts.splice(0, parts[0]?.startsWith("@") ? 2 : 1).join("/");
+  if (parts.length === 0 || !command.startsWith(modules + sep))
+    throw new Error("The command is outside the managed package directory.");
+  const manifest = {
+    id,
+    version,
+    name,
+    description: "",
+    distribution: { npx: { package: `${name}@${version}` } },
+  };
+  pinnedPackage(manifest, "npx");
+  return { manifest, directory };
+}
+
 export async function repairManagedNpm(
   id: string,
   command: string,
@@ -480,33 +510,7 @@ export async function repairManagedNpm(
   lock = withAdapterStateLock,
 ) {
   try {
-    if (
-      !/^[a-z][a-z0-9-]*$/.test(id) ||
-      !version ||
-      !/^\d+\.\d+\.\d+$/.test(version)
-    )
-      throw new Error("Invalid managed adapter identity.");
-    const directory = installationTree(id, command);
-    if (!directory || directory.split("-")[0] !== version)
-      throw new Error("The command is outside the managed package directory.");
-    const modules = join(
-      taubeHome(),
-      "adapters",
-      id,
-      directory,
-      "node_modules",
-    );
-    const parts = relative(modules, command).split(sep);
-    const name = parts.splice(0, parts[0]?.startsWith("@") ? 2 : 1).join("/");
-    if (parts.length === 0 || !command.startsWith(modules + sep))
-      throw new Error("The command is outside the managed package directory.");
-    const manifest = {
-      id,
-      version,
-      name,
-      description: "",
-      distribution: { npx: { package: `${name}@${version}` } },
-    };
+    const { manifest, directory } = managedPackage(id, command, version);
     await lock(
       id,
       async () => {

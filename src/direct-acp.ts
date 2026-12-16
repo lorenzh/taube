@@ -574,7 +574,10 @@ async function registerDispatch(
           options.requestId,
           id,
           options.worktreeBase,
-          options.worktreeSnapshot,
+          {
+            snapshot: options.worktreeSnapshot,
+            sshForwarded: options.sshForwarded,
+          },
         );
   const tree =
     plan?.tree ??

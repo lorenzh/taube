@@ -33,8 +33,7 @@ test("discovery reports an interruption before it resolves the adapter", async (
   const result = await discoverModels(silent, temporary, AbortSignal.abort());
   expect(result).toEqual({
     source: "unavailable",
-    worktreeCommand: undefined,
-    installedVersion: undefined,
+    installedOnlyEligible: false,
     modelIds: null,
     modelError: "Model discovery was interrupted.",
   });
