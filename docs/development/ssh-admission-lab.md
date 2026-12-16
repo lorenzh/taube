@@ -1,6 +1,6 @@
 # Disposable OpenSSH admission lab
 
-Run this lab in a throwaway Linux VM as a regular user with a working login shell. Install OpenSSH client and server, Python 3 and strace in the VM beforehand. Use a copy of this worktree. The only listener is a dedicated sshd on loopback. Keep the sshd and the two clients in foreground terminals. The lab uses a dedicated key, known-hosts file and configuration.
+Run this lab in a throwaway Linux VM as a regular user with a working login shell. Install OpenSSH client and server, Python 3 and strace in the VM beforehand. Use a copy of this worktree. The only listener is a dedicated sshd on loopback. Keep the dedicated sshd in a foreground terminal. The lab uses a dedicated key, known-hosts file and configuration.
 
 ## Fixture check
 
@@ -56,51 +56,18 @@ sudo /usr/sbin/sshd -D -E "$lab/sshd.log" -f "$lab/sshd_config"
 
 Some distributions require `sudo install -d -m 0755 /run/sshd` in the disposable VM. If the test account is locked, use an unlocked disposable account. Keep public-key-only authentication enabled.
 
-Open terminal 2 and terminal 3. Set `lab` in each to the printed literal directory. In terminal 2 run `ssh -F "$lab/ssh_config" -S "$lab/a" -MN lab`. In terminal 3 run `ssh -F "$lab/ssh_config" -S "$lab/b" -MN lab`. Check the two masters in terminal 4 with the commands below.
+Open a second terminal and set `lab` to the printed directory. Keep the port and disposable login from terminal 1. The checks below create their connections explicitly.
 
-```bash
-set -e
-ssh -F "$lab/ssh_config" -S "$lab/a" -O check lab
-ssh -F "$lab/ssh_config" -S "$lab/b" -O check lab
-sudo awk '/Accepted publickey/{count++} END{print count+0}' "$lab/sshd.log" > "$lab/auth.before"
-test "$(cat "$lab/auth.before")" -eq 2
-strace -f -e trace=connect,execve -o "$lab/trace" \
-  python3 -B test/remote/mux-admission.py --lab "$lab/a" "$lab/b" "$lab/journal"
-test "$(cat "$lab/journal")" = ran
-test "$(wc -l < "$lab/journal")" -eq 1
-test "$(grep -c 'execve(' "$lab/trace")" -eq 1
-if grep -E 'connect\(.*AF_INET6?' "$lab/trace"; then exit 1; fi
-sudo awk '/Accepted publickey/{count++} END{print count+0}' "$lab/sshd.log" > "$lab/auth.after"
-cmp "$lab/auth.before" "$lab/auth.after"
-```
+## Release evidence
 
-The driver runs one positive command through master A. It then verifies a new mux connection to A and pauses before requesting a session. It parks A's pathname, checks the absent-path case, moves B's live socket into A's pathname and exercises both the already-verified channel and a new admission using A's old generation. Both requests must be refused locally. The journal and sshd authentication counts must stay unchanged. The trace must show Unix connects only, with no SSH client launch. The driver restores the paths even on failure. Stop the foreground masters with Ctrl-C before running the persistent-master variant.
-
-## Release evidence still required
-
-Record the client and server versions and repeat against each supported runtime or keep admission disabled there. Exercise a real refusal with `MaxSessions 1` and an occupied channel. Verify the refusal diagnostic, no retry and no new authentication. Terminate the admitted master after a session request and verify the uncertain result with an operation journal. Exercise loss, replacement and approval revocation for every production probe and relay entry, including streamed watch, turns and permissions, before setting `generationBoundSessions` to true. A passing prototype run only establishes transport feasibility for the tested runtime.
-
-The prototype and integrated driver use Linux `SO_PEERCRED`, process start evidence and the OpenSSH mux v4 session protocol. The integrated driver verifies the command connection under the approval lock. Cancellation uses a versioned receiver entry point on the resulting SSH session. Passive inventory uses its own mux check.
-
-Repeat the transport check with the startup form Taube uses before drawing conclusions about production. Stop the foreground masters, then start disposable masters with the following commands while sshd is still running. The CLI's `-f` may change which process owns the listening socket relative to the PID reported by mux. Treat a PID mismatch or a missing peer process as a failed feasibility check for this startup form.
-
-```bash
-ssh -F "$lab/ssh_config" -S "$lab/a" -o ControlPersist=8h -N -f lab
-ssh -F "$lab/ssh_config" -S "$lab/b" -o ControlPersist=8h -N -f lab
-strace -f -e trace=connect,execve -o "$lab/persist.trace" \
-  python3 -B test/remote/mux-admission.py --lab "$lab/a" "$lab/b" "$lab/persist.journal"
-ssh -F "$lab/ssh_config" -S "$lab/a" -O exit lab
-ssh -F "$lab/ssh_config" -S "$lab/b" -O exit lab
-```
-
-Run the two `-O exit` commands after a failed driver run as well. If a reader sees capability `false`, Monitor #111 remains local while the production evidence is collected.
+Record the client and server versions for each supported runtime. Use an occupied channel with `MaxSessions 1` to check the refusal, receiver journal and authentication count. Use the installed matrix to check connection loss after a committed request, graceful rotation, caller cancellation and explicit recovery. The synthetic transport tests exercise peer identity and selection with disposable test endpoints.
 
 ## Verify the production inventory lifecycle
 
 With the disposable sshd still running, use this wrapper to point Taube at the lab SSH configuration. The receiver deliberately uses `false` as its Taube command so the test distinguishes transport from receiver readiness.
 
 ```bash
-rtk bun run build
+bun run build
 mkdir -p "$lab/bin" "$lab/tb"
 cat > "$lab/bin/ssh" <<'EOF_WRAPPER'
 #!/bin/sh
@@ -192,37 +159,7 @@ cat "$lab/commands"
 
 Match the source port in `commands` to the TCP connection of the recorded SSH PID. Record the PID, its parent, the process start fields, the generation and the SSH command line after the connecting CLI exits. Verify the detached child uses `-MN`, `ControlPersist=no` and `ForkAfterAuthentication=no`. Run the remaining lab commands in the same shell so `bound` retains the generation.
 
-Start a separate foreground replacement in another terminal with `/usr/bin/ssh -F "$lab/ssh_config" -S "$lab/b" -MN lab`. Run the missing and replacement cases below. Set the authentication baseline after starting B.
-
-```bash
-before=$(auth)
-mv "$socket" "$lab/parked"
-! bound list --all --output json
-ln "$lab/b" "$socket"
-! bound list --all --output json
-rm "$socket"
-mv "$lab/parked" "$socket"
-test "$(wc -l < "$lab/commands")" -eq 1
-test "$(auth)" -eq "$before"
-
-node "$cli" hosts disconnect lab --force --json
-for attempt in $(seq 1 50); do
-  test ! -S "$socket" && break
-  sleep 0.1
-done
-test ! -S "$socket"
-node "$cli" hosts connect lab --persist forever --json
-old=$gen
-gen=$(generation)
-test "$old" != "$gen"
-! node "$cli" sessions list --all --output json --host lab \
-  --connected-only --master-generation "$old"
-bound list --all --output json
-```
-
-Renames and hard links change socket ctime. If the restored alias fails the ownership check, disconnect still revokes approval and the supervisor drains its own master. If the alias remains after five seconds with no active sessions, record the failure and use `kill -TERM "$owner"` inside the disposable VM for cleanup. Never approve the replacement socket by editing an approval record.
-
-To force the later race, rerun the traced production request with `-xx -e trace=sendto,connect,execve -e inject=sendto:delay_enter=5s:when=3`. The driver sends greeting, liveness probe, then session request. After the trace shows the second send, move A's published alias aside and link B's live socket in its place using the commands above. Keep the trace and receiver journal. The only acceptable outcomes are a local refusal or delivery over the already-verified A descriptor. Correlate the receiver port with A and B independently. Repeat while rotating to a new explicit generation and while holding the guard past a blocked request's deadline. A stale record replay must fail even if its PID field is updated to a distinct live process. The socketpair test covers that identity check deterministically.
+Run the [installed Node CLI matrix](#installed-node-cli-session-matrix) to exercise generation rotation with an active watch using normal connect and disconnect commands. The receiver journal records the old and new SSH connections. The synthetic transport tests run with `python3 -B test/remote/test-mux-driver.py -v`.
 
 For the lifecycle checks, use `hosts connect lab --persist 3s` and verify idle expiry removes its record and published alias. Repeat with `--persist forever` and verify it stays open past that interval. Run `bound watch --all --output json` as a foreground streaming client, then test graceful disconnect from another terminal. Verify the passive view closes immediately and a new command cannot enter. Verify the running watch can finish. Repeat with `--force` and verify the active channel ends. Reconnect between cases and read each new generation. With `MaxSessions 1`, hold a watch open and issue `bound list --all --output json` to exercise the refusal. Record the receiver journal and authentication count.
 
@@ -272,7 +209,7 @@ Record the new marker, the actual `/proc/PID/exe`, and the admission trace from 
 
 ### Verify forced shutdown results
 
-Exercise `hosts disconnect lab --force --json` with an active admitted channel. OpenSSH 9.2p1 can close the mux connection after accepting termination. The driver accepts that EOF only after a complete termination request and confirmation that the pinned peer PID exited. An unreadable reply, a peer that remains alive, or an unverifiable replacement produces an error. Missing approval or an absent listener reports `not_connected`. Check that the active channel ends and that reconnect gives a new generation with usable capacity. The caller's `/tmp/exec-265-disconnect.py` is the independent real-sshd retest.
+Exercise `hosts disconnect lab --force --json` with an active admitted channel. OpenSSH 9.2p1 can close the mux connection after accepting termination. The driver accepts that EOF only after a complete termination request and confirmation that the pinned peer PID exited. An unreadable reply, a peer that remains alive, or an unverifiable replacement produces an error. Missing approval or an absent listener reports `not_connected`. Check that the active channel ends and that reconnect gives a new generation with usable capacity.
 
 ### Qualify receiver cancellation
 
@@ -362,11 +299,11 @@ Replay with a mismatched dispatcher, a malformed session ID, an existing newer r
 
 For ambiguous completion, arrange for the lab receiver wrapper to capture a successful queued or registered receipt while withholding stdout for that reply. Signal the local client after the capture and before publication. Confirm that the adapter or receiver journal shows just one accepted operation, no second SSH connection, and no retry. A broken transport with no trusted receipt reports `ssh_operation_uncertain` and `promptDelivered:null`. Check turns or the session list before issuing another reply. A repeated manual invocation is a new operation.
 
-Then run the Monitor #111 PTY positive action in its `test/fixtures/openssh-111/run.sh positive` lab, or the caller's `/tmp/exec-111-actions.py positive` wrapper. Confirm the Monitor's queued notice, exact adapter payload, receiver argv, and unchanged auth count. Keep the existing runtime, capacity, and cross-component release gates.
+Then run the Monitor #111 PTY positive action in its `test/fixtures/openssh-111/run.sh positive` lab. Confirm the Monitor's queued notice, exact adapter payload, receiver argv, and unchanged auth count. Keep the existing runtime, capacity, and cross-component release gates.
 
 ## Installed Node CLI session matrix
 
-Use a fresh disposable account and a fresh `/tmp/tb-mux.*` lab on the exact runtime above. Start only its loopback sshd, using the configuration from [lab setup](#set-up-the-lab). The matrix creates and authenticates both of its own masters. Prepare the account's default identity and known-hosts files as in [the integrated setup](#qualify-the-integrated-production-path). Leave the daemon log readable by the disposable account. The script refuses an existing matrix directory, so each replay needs a fresh lab.
+Use a fresh disposable account and a fresh `/tmp/tb-mux.*` lab on the exact runtime above. Start only its loopback sshd, using the configuration from [lab setup](#set-up-the-lab). The matrix creates and authenticates successive masters. Prepare the account's default identity and known-hosts files as in [the integrated setup](#qualify-the-integrated-production-path). Leave the daemon log readable by the disposable account. The script refuses an existing matrix directory, so each replay needs a fresh lab.
 
 From the candidate checkout with dependencies already provisioned:
 
@@ -392,6 +329,6 @@ python3 -B test/remote/installed-matrix.py \
   tee "$lab/matrix.log"
 ```
 
-This installs package contents offline from the tarball and supplies the checkout's existing dependencies. The normal packaged Node CLI is the receiver. The caller uses the extra qualification entry inside that installation. For the final normal-package replay after release approval, skip the qualification build and pass `--cli "$installed/dist/cli.js"`. Keep the tarball digest, `matrix.log`, `matrix/commands.jsonl`, `matrix/race.trace` and the sshd log. Stop the foreground sshd with Ctrl-C when finished and discard the VM or disposable account.
+This installs package contents offline from the tarball and supplies the checkout's existing dependencies. The normal packaged Node CLI is the receiver. The caller uses the extra qualification entry inside that installation. For the final normal-package replay after release approval, skip the qualification build and pass `--cli "$installed/dist/cli.js"`. Keep the tarball digest, `matrix.log`, `matrix/commands.jsonl` and the sshd log. Stop the foreground sshd with Ctrl-C when finished and discard the VM or disposable account.
 
-Real OpenSSH carries every admitted operation. The ACP adapter is deterministic and local. The fixture ages one generated terminal session for prune, holds the actual admission guard for cancellation and rotation, stops the actual driver at the syscall before mux delivery, and substitutes a second authenticated socket. It also withholds a genuine receiver receipt before terminating the recorded master by pidfd, so the client's unknown result follows an actual transport loss. The receiver journal includes the SSH source port for each invocation. Local socketpair tests remain the deterministic coverage for PID reuse and forced shutdown when peer exit cannot be confirmed.
+Real OpenSSH carries the admitted CLI operations. The ACP adapter is deterministic and local. The fixture ages one generated terminal session for prune and holds the admission guard to check caller cancellation. During a live watch it requests a graceful disconnect and explicitly reconnects. A request using the withdrawn generation fails on either side of the reconnect. The receiver journal identifies the watch on the old connection and the list on the new one. The fixture also withholds a genuine receiver receipt before terminating its own master, then checks the uncertain outcome and absence of an automatic retry. Each journal entry includes the SSH source port.

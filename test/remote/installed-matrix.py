@@ -6,7 +6,6 @@ import fcntl
 import json
 import os
 from pathlib import Path
-import re
 import signal
 import subprocess
 import sys
@@ -69,22 +68,19 @@ class Lab:
         self.cli = [self.node, str(args.cli.resolve())]
         self.log = self.root / "commands.jsonl"
         self.log.touch()
-        self.homes = {}
+        self.home = self.root / "host-config"
+        self.home.mkdir()
         self.children = []
         self.identity = ["--dispatcher", "lab"]
         peer = args.peer.resolve()
         write_json(self.work / ".acpxrc.json", {
             "agents": {"claude": {"argv": [self.node, str(peer), "mode-from-file"]}}
         })
-        for name in ("a", "b"):
-            home = self.root / name
-            home.mkdir()
-            self.homes[name] = home
-            write_json(home / "config.json", {"hosts": {"lab": {
-                "ssh": f"ssh://127.0.0.1:{args.port}",
-                "command": [sys.executable, str(Path(__file__).resolve()), "_receiver",
-                            str(self.root), *self.base],
-            }}})
+        write_json(self.home / "config.json", {"hosts": {"lab": {
+            "ssh": f"ssh://127.0.0.1:{args.port}",
+            "command": [sys.executable, str(Path(__file__).resolve()), "_receiver",
+                        str(self.root), *self.base],
+        }}})
 
     def env(self, home):
         env = os.environ.copy()
@@ -112,17 +108,17 @@ class Lab:
         )
         return json.loads(result.stdout) if expected is None else output
 
-    def host(self, home, *args):
-        return self.execute(["hosts", *args, "--json"], self.homes[home])
+    def host(self, *args):
+        return self.execute(["hosts", *args, "--json"], self.home)
 
-    def generation(self, home):
-        inventory = self.host(home, "--passive", "--connected")
+    def generation(self):
+        inventory = self.host("--passive", "--connected")
         require(inventory["capabilities"]["generationBoundSessions"] is True,
                 "Admission is disabled on this installed runtime")
         return inventory["hosts"][0]["masterGeneration"]
 
-    def marker(self, home):
-        markers = list((self.homes[home] / "ssh").glob("*.connected"))
+    def marker(self):
+        markers = list((self.home / "ssh").glob("*.connected"))
         require(len(markers) == 1, f"Expected one marker: {markers}")
         return markers[0]
 
@@ -138,7 +134,7 @@ class Lab:
                 "--master-generation", generation, *self.identity, *output]
 
     def session(self, generation, *args, expected=None):
-        return self.execute(self.bound(generation, *args), self.homes["a"],
+        return self.execute(self.bound(generation, *args), self.home,
                             expected=expected)
 
     def seed(self, prompt, request, mode="normal", permission="deny", detach=False):
@@ -156,13 +152,9 @@ class Lab:
                              *self.identity],
                             self.receiving, base=True)["sessions"][0]
 
-    def start(self, args, trace=None):
+    def start(self, args):
         command = [*self.cli, *args]
-        if trace is not None:
-            command = ["strace", "-f", "-o", str(trace), "-s", "64", "-x",
-                       "-e", "trace=connect,execve,sendto",
-                       "-e", "inject=sendto:signal=SIGSTOP:when=3", *command]
-        child = subprocess.Popen(command, cwd=self.caller, env=self.env(self.homes["a"]),
+        child = subprocess.Popen(command, cwd=self.caller, env=self.env(self.home),
                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True)
         self.children.append(child)
@@ -259,8 +251,8 @@ class Lab:
         require(self.auth() == before, "session operations opened a new login")
         self.report("eligible prune preview and apply")
 
-    def faults(self, gen):
-        marker = self.marker("a")
+    def cancel_queued(self, gen):
+        marker = self.marker()
         baseline = self.count(), self.auth()
         with Path(str(marker) + ".guard").open("a") as guard:
             fcntl.flock(guard, fcntl.LOCK_EX)
@@ -272,85 +264,43 @@ class Lab:
         require((self.count(), self.auth()) == baseline, "cancelled request escaped guard")
         self.report("queued admission cancellation")
 
-        self.host("b", "connect", "lab", "--persist", "forever")
-        baseline = self.count(), self.auth()
-        alias = marker.with_suffix("")
-        replacement = self.marker("b").with_suffix("")
-        parked = alias.with_suffix(".parked")
-        approval = json.loads(marker.read_text())
-        peer = int(approval["peer"].split(":")[1])
-        # Snapshot the approved master's client-side TCP port before fault injection.
-        sockets = subprocess.check_output(["ss", "-ntpH"], text=True).splitlines()
-        master_tcp, = [line.split()[3] for line in sockets if f"pid={peer}," in line]
-        approved_port = master_tcp.rsplit(":", 1)[1]
-        trace = self.root / "race.trace"
-        child = self.start(self.bound(gen, "list"), trace=trace)
-        def stopped_pid():
-            if trace.exists():
-                for pid in re.findall(r"^(\d+)\s+--- SIGSTOP ", trace.read_text(), re.M):
-                    with contextlib.suppress(FileNotFoundError):
-                        proc = Path(f"/proc/{pid}")
-                        if (b"\0relay\0" in (proc / "cmdline").read_bytes()
-                                and re.search(r"^State:\s+[tT]", (proc / "status").read_text(), re.M)):
-                            return int(pid)
-            return None
-        stopped = poll(stopped_pid, "SIGSTOP at the mux NEW_SESSION send")
-        try:
-            try:
-                alias.rename(parked)
-                os.link(replacement, alias)
-            finally:
-                os.kill(stopped, signal.SIGCONT)
-            out, err = child.communicate(timeout=15)
-            self.session(gen, "list", expected="connection_lost")
-            rows = [json.loads(row) for row in self.log.read_text().splitlines()[baseline[0]:]]
-            if child.returncode == 0:
-                row, = rows
-                require(row[0].split()[1] == approved_port, "command reached replacement")
-            else:
-                require(not rows and ("connection_lost" in err or
-                                      "ssh_operation_uncertain" in err), out + err)
-            require(self.auth() == baseline[1], "replacement caused authentication")
-            trace_text = trace.read_text()
-            require(r"\x10\x00\x00\x02" in trace_text, "trace lacks mux NEW_SESSION")
-            require(not re.search(r'connect\(.*AF_INET6?|execve\("[^"]*/ssh"',
-                                  trace_text), "race started an SSH transport")
-        finally:
-            if parked.exists():
-                alias.unlink(missing_ok=True)
-                parked.rename(alias)
-        self.report("replacement before and during mux dispatch")
+    def reconnect_with_watch(self, gen):
+        def commands():
+            return [json.loads(line) for line in self.log.read_text().splitlines()]
 
-        # Freeze the old request behind the guard, then rotate its original pathname.
-        with Path(str(marker) + ".guard").open("a") as guard:
-            fcntl.flock(guard, fcntl.LOCK_EX)
-            pending = self.start(self.bound(gen, "list"))
-            pending_pid = poll(lambda: self.relay_child(pending), "pending old relay")
-            os.kill(pending_pid, signal.SIGSTOP)
-            try:
-                poll(lambda: re.search(r"^State:\s+T",
-                                       Path(f"/proc/{pending_pid}/status").read_text(), re.M),
-                     "stopped old relay")
-                fcntl.flock(guard, fcntl.LOCK_UN)
-                # Renaming the alias changed ctime. Revocation can report an error.
-                with contextlib.suppress(RuntimeError):
-                    self.host("a", "disconnect", "lab")
-                poll(lambda: not alias.exists(), "old master cleanup")
-                self.host("a", "connect", "lab", "--persist", "forever")
-                new = self.generation("a")
-                baseline = self.count(), self.auth()
-            finally:
-                os.kill(pending_pid, signal.SIGCONT)
-        out, err = pending.communicate(timeout=10)
-        require(pending.returncode != 0 and "connection_lost" in err, out + err)
-        require(new != gen, "generation was reused")
-        self.session(gen, "list", expected="connection_lost")
-        require((self.count(), self.auth()) == baseline, "old generation delivered a command")
-        self.session(new, "list")
-        require((self.count(), self.auth()) == (baseline[0] + 1, baseline[1]),
-                "new generation did not execute exactly once")
-        self.report("explicit reconnect rotates approval")
-        return new
+        initial = self.count()
+        auth = self.auth()
+        session_id = self.seed("old generation", "rotation-source")["sessionId"]
+        watch = self.start(self.bound(gen, "watch", "--output", "json"))
+        poll(lambda: self.count() > initial, "old receiver watch")
+        old_peer, argv = commands()[initial]
+        require(argv[1:3] == ["sessions", "watch"], str(argv))
+        disconnect = self.start(["hosts", "disconnect", "lab", "--json"])
+        try:
+            poll(lambda: not self.host("--connected", "--passive")["hosts"],
+                 "withdrawn generation during graceful disconnect")
+            self.session(gen, "send", session_id, "--prompt", "revoked", expected="connection_lost")
+            require((self.count(), self.auth()) == (initial+1, auth),
+                    "withdrawn generation reached receiver")
+            require(watch.poll() is None, "old watch ended before reconnect")
+            connect = self.start(["hosts", "connect", "lab", "--persist", "forever", "--json"])
+            stdout, stderr = connect.communicate(timeout=20)
+            require(connect.returncode == 0, stdout + stderr)
+            fresh = self.generation()
+            require(fresh and fresh != gen and self.auth() == auth+1, "new generation not established")
+            self.session(gen, "send", session_id, "--prompt", "stale", expected="connection_lost")
+            self.session(fresh, "list")
+            rows = commands()[initial:]
+            require(len(rows) == 2 and rows[1][1][1:3] == ["sessions", "list"] and
+                    rows[1][0] != old_peer and self.auth() == auth+1, str(rows))
+        finally:
+            if watch.poll() is None:
+                watch.terminate()
+            watch.communicate(timeout=10)
+        stdout, stderr = disconnect.communicate(timeout=10)
+        require(disconnect.returncode == 0, stdout + stderr)
+        self.report("old watch, graceful disconnect, explicit reconnect and stale sends")
+        return fresh
 
     def uncertain(self, gen):
         live = self.seed("request permission", "uncertain", permission="caller",
@@ -365,7 +315,7 @@ class Lab:
                            if checkpoint.exists() and checkpoint.stat().st_size else None,
                            "durable receiver-side send receipt")
             require(receipt["sessionId"] == live and receipt["messageId"], str(receipt))
-            boot, peer, start = json.loads(self.marker("a").read_text())["peer"].split(":")
+            boot, peer, start = json.loads(self.marker().read_text())["peer"].split(":")
             with contextlib.ExitStack() as stack:
                 fd = os.pidfd_open(int(peer))
                 stack.callback(os.close, fd)
@@ -387,27 +337,23 @@ class Lab:
         self.report("committed send loses receipt without replay")
 
     def run(self):
-        available = self.host("a", "--passive")["capabilities"]["generationBoundSessions"]
+        available = self.host("--passive")["capabilities"]["generationBoundSessions"]
         require(available is True, "unsupported runtime or closed production gate")
-        # Fail before starting a master if the VM restricts ptrace.
-        check = subprocess.run(["strace", "-o", str(self.root / "ptrace.trace"),
-                                "/bin/true"], capture_output=True, text=True, timeout=5)
-        require(check.returncode == 0, "ptrace unavailable: " + check.stderr)
         try:
-            self.host("a", "connect", "lab", "--persist", "forever")
-            gen = self.generation("a")
+            self.host("connect", "lab", "--persist", "forever")
+            gen = self.generation()
             self.operations(gen)
-            self.uncertain(self.faults(gen))
+            self.cancel_queued(gen)
+            self.uncertain(self.reconnect_with_watch(gen))
         finally:
             for child in self.children:
                 if child.poll() is None:
                     child.kill()
                 child.communicate(timeout=5)
-            for name in self.homes:
-                try:
-                    self.host(name, "disconnect", "lab", "--force")
-                except (RuntimeError, subprocess.TimeoutExpired) as error:
-                    print(f"Cleanup {name}: {error}", file=sys.stderr)
+            try:
+                self.host("disconnect", "lab", "--force")
+            except (RuntimeError, subprocess.TimeoutExpired) as error:
+                print(f"Cleanup: {error}", file=sys.stderr)
 
 
 def main():
