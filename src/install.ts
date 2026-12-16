@@ -22,7 +22,7 @@ import { executableOnPath } from "./adapter.ts";
 import { taubeHome } from "./home.ts";
 import { packageBin } from "./path-adapter.ts";
 import {
-  binaryMember,
+  binaryDistribution,
   distribution,
   isManifest,
   type Manifest,
@@ -58,21 +58,7 @@ else:
 `;
 
 async function installBinary(entry: Manifest, dir: string) {
-  const { value } = distribution(entry, "binary");
-  const member = binaryMember(value.cmd);
-  if (typeof value.archive !== "string")
-    throw new Error("Missing archive URL.");
-  const url = new URL(value.archive);
-  if (
-    url.protocol !== "https:" &&
-    !(url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname))
-  )
-    throw new Error("Binary downloads require HTTPS or loopback HTTP.");
-  if (
-    value.sha256 !== undefined &&
-    (typeof value.sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(value.sha256))
-  )
-    throw new Error("Invalid archive SHA-256.");
+  const { sha256, member, url } = binaryDistribution(entry);
   const response = await fetch(url, { signal: AbortSignal.timeout(120000) });
   if (
     !response.ok ||
@@ -96,7 +82,7 @@ async function installBinary(entry: Manifest, dir: string) {
     }),
     createWriteStream(archive, { flags: "wx", mode: 0o600 }),
   );
-  if (value.sha256 && hash.digest("hex") !== value.sha256.toLowerCase())
+  if (sha256 && hash.digest("hex") !== sha256.toLowerCase())
     throw new Error("Archive SHA-256 mismatch.");
   return unpackBinary(dir, member, url, archive);
 }

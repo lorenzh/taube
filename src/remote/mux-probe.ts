@@ -5,7 +5,7 @@ import {
   type AdmissionRequest,
   isManagedDestination,
   muxQualification,
-  qualificationBuild,
+  usesManagedAdmission,
 } from "./admission.ts";
 import { configIdentity, controlSocket, inspectConnection } from "./control.ts";
 import { openMux } from "./mux.ts";
@@ -14,7 +14,7 @@ import { boundedText, type Probe, quote, SshProbeError } from "./ssh-probe.ts";
 // A managed target never falls back to an ordinary login after a missing or
 // failed observation. Observation selects the generation; the driver admits it.
 export async function currentSessionGeneration(config: HostConfig) {
-  if (!qualificationBuild() || !isManagedDestination(config.ssh)) return null;
+  if (!usesManagedAdmission(config.ssh)) return null;
   if (!muxQualification())
     throw new SshProbeError("admission_unsupported", "admission_unsupported");
   const connection = await inspectConnection(config);

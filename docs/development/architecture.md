@@ -148,6 +148,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 
 | File | Owns |
 | --- | --- |
+| `remote/qualification-policy.ts` | Records the exact evidenced runtime tuple and the reviewed release gate. |
 | `remote/admission.ts` | Generation token, admission request and classified failure contract. |
 | `remote/mux-reply.ts` | Validates the admitted full-reply form on both ends. |
 | `commands/mux-reply-cli.ts` | Routes an admitted full reply and prints its delivery receipt. |

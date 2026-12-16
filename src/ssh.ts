@@ -8,8 +8,7 @@ import { finished } from "node:stream/promises";
 import type { HostConfig } from "./dispatch-defaults.ts";
 import {
   type AdmissionRequest,
-  isManagedDestination,
-  qualificationBuild,
+  usesManagedAdmission,
 } from "./remote/admission.ts";
 import { checkedInspection } from "./remote/environment-probe.ts";
 import {
@@ -61,28 +60,20 @@ function sshError(code: number | null, stderr: string) {
     return "host_key_unknown";
   return `unreachable: ${stderr.trim() || `ssh exited ${code}`}`;
 }
-async function probeErrorCode(
+type ProbeEvidence = Pick<Probe, "code" | "stderr" | "timedOut"> & {
+  overflow?: boolean;
+  defaultLauncher?: "absent" | "present";
+};
+
+export function probeErrorCode(
   config: HostConfig,
-  r: Probe,
-  deadline: number,
-): Promise<ProbeErrorCode> {
-  if (r.timedOut) return "timeout";
-  if (r.overflow) return "invalid_host_info";
-  if (r.code === 255) return connectionErrorCode(config, r.stderr, deadline);
+  evidence: ProbeEvidence,
+): ProbeErrorCode {
+  if (evidence.timedOut) return "timeout";
+  if (evidence.overflow) return "invalid_host_info";
+  if (evidence.code === 255) return connectionErrorCode(evidence.stderr);
   if (config.command) return "remote_command_failed";
-  const notFound =
-    /taube: (?:command )?not found|(?:command not found|unknown command): taube/i;
-  if (r.code === 127 && notFound.test(r.stderr) && Date.now() < deadline) {
-    // Exit 127 can also come from inside a launcher. Check the same PATH.
-    const missing = "taube launcher absent";
-    const lookup = await probeCommand(
-      config,
-      `command -v 'taube' >/dev/null 2>&1 || printf '%s\\n' '${missing}'`,
-      deadline,
-    );
-    if (lookup.code === 0 && lookup.stdout.trim() === missing)
-      return "taube_missing";
-  }
+  if (evidence.defaultLauncher === "absent") return "taube_missing";
   return "taube_failed";
 }
 
@@ -97,15 +88,20 @@ async function legacyProbe(
     tracking ? { TAUBE_TRACK_SESSIONS: JSON.stringify(tracking) } : {},
   );
   const r = await probeCommand(config, command, deadline);
-  if (r.code === 0) return r.stdout;
+  if (r.code === 0 && !r.timedOut && !r.overflow) return r.stdout;
   // Releases before host protocol 1 reject host-info at command lookup.
-  if (r.code === 1 && /taube: Expected .*See taube --help/.test(r.stderr)) {
+  if (
+    !r.overflow &&
+    !r.timedOut &&
+    r.code === 1 &&
+    /taube: Expected .*See taube --help/.test(r.stderr)
+  ) {
     const version = await probeCommand(
       config,
       remoteCommand(config, ["--version"]),
       deadline,
     );
-    if (version.code === 0)
+    if (version.code === 0 && !version.overflow && !version.timedOut)
       return JSON.stringify({
         protocolVersion: 0,
         taubeVersion: version.stdout.trim(),
@@ -113,7 +109,7 @@ async function legacyProbe(
   }
   throw new SshProbeError(
     sshError(r.code, r.stderr || "probe timeout"),
-    await probeErrorCode(config, r, deadline),
+    probeErrorCode(config, r),
   );
 }
 export async function sshProbe(
@@ -299,7 +295,7 @@ async function startRelay(
         mediated: true,
       };
     }
-    const managed = qualificationBuild() && isManagedDestination(config.ssh);
+    const managed = usesManagedAdmission(config.ssh);
     const args = await sshArgs(
       config,
       command,

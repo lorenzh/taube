@@ -114,25 +114,30 @@ function master(options, flags, destination, log) {
   if (!path) process.exit(2);
   if (flags.includes("-O check")) {
     if (!fs.existsSync(path)) {
-      console.error(
-        `Control socket connect(${path}): No such file or directory`,
+      fs.writeSync(
+        2,
+        `Control socket connect(${path}): No such file or directory\n`,
       );
       process.exit(255);
     }
     const response = process.env.FAKE_MUX_RESPONSE;
     if (response === "failed") {
-      console.error("mux check failed");
+      fs.writeSync(2, "mux check failed\n");
       process.exit(255);
     }
     if (process.env.FAKE_REPLACE_ON_CHECK) {
       fs.renameSync(path, `${path}.previous`);
       return bind(path, () => {
-        console.error(`Master running (pid=${process.env.FAKE_MASTER_PID})`);
+        fs.writeSync(
+          2,
+          `Master running (pid=${process.env.FAKE_MASTER_PID})\n`,
+        );
         process.exit(0);
       });
     }
-    console.error(
-      response ?? `Master running (pid=${process.env.FAKE_MASTER_PID})`,
+    fs.writeSync(
+      2,
+      `${response ?? `Master running (pid=${process.env.FAKE_MASTER_PID})`}\n`,
     );
     process.exit(0);
   }
@@ -258,19 +263,18 @@ function main() {
       options.includes("ControlMaster=auto") &&
       !process.env.FAKE_NO_TRANSIENT
     )
-      return bind(path, () => runRemote(options, destination, command));
+      return bind(path, () => runRemote(destination, command));
   }
-  runRemote(options, destination, command);
+  runRemote(destination, command);
 }
-function runRemote(options, destination, command) {
+function runRemote(destination, command) {
   event("command", destination);
   const errors = {
     denied: "Permission denied (password).",
     down: "ssh: connection refused",
     unverified: "Host key verification failed.",
-    unknown: options.includes("StrictHostKeyChecking=yes")
-      ? "No ED25519 host key is known for unknown and you have requested strict checking.\nHost key verification failed."
-      : "Host key verification failed.",
+    unknown:
+      "No ED25519 host key is known for unknown and you have requested strict checking.\nHost key verification failed.",
     changed:
       "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.",
   };
