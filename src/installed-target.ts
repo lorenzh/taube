@@ -1,6 +1,7 @@
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
+  BinaryInstallRequired,
   launcherExecutable,
   planAdapter,
   readAgentConfig,
@@ -109,6 +110,7 @@ type Inspection = {
   installedVersion?: string;
   installedOnlyEligible: boolean;
   launchError?: string;
+  installMethod?: "binary";
 };
 
 // Use the selected launcher for both checks. A model probe can materialize it
@@ -166,6 +168,9 @@ export async function inspectAdapter(
       source: "unavailable",
       installedOnlyEligible: false,
       launchError: errorMessage(error),
+      ...(error instanceof BinaryInstallRequired && {
+        installMethod: "binary",
+      }),
     };
   }
 }

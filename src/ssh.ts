@@ -26,9 +26,8 @@ import { muxReceiverEntry } from "./remote/mux-receiver.ts";
 import { withFileLock } from "./session-lease.ts";
 
 const quote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
-async function sshArgs(config: HostConfig, command: string, strict = false) {
+async function sshArgs(config: HostConfig, command: string) {
   const options = ["BatchMode=yes", "ConnectTimeout=3"];
-  if (strict) options.push("StrictHostKeyChecking=yes");
   const explicit = muxQualification() ? undefined : controlSocket(config);
   const transient = controlSocket(config, true);
   const existing =
@@ -70,6 +69,15 @@ type ProbeErrorCode =
   | "remote_command_failed"
   | "taube_failed";
 
+export type HostErrorCode =
+  | ProbeErrorCode
+  | "invalid_host_info"
+  | "incompatible_protocol"
+  | "max_sessions_mismatch"
+  | "connection_lost"
+  | "admission_unsupported"
+  | "preflight_failed";
+
 export class SshProbeError extends Error {
   readonly errorCode: ProbeErrorCode;
   constructor(message: string, errorCode: ProbeErrorCode) {
@@ -82,9 +90,8 @@ async function probeCommand(
   config: HostConfig,
   command: string,
   deadline: number,
-  strict = false,
 ) {
-  const child = spawn("ssh", await sshArgs(config, command, strict), {
+  const child = spawn("ssh", await sshArgs(config, command), {
     stdio: ["ignore", "pipe", "pipe"],
     detached: process.platform !== "win32",
   });
@@ -128,18 +135,8 @@ function hostKeyError(stderr: string) {
     return "host_key_verification_failed";
 }
 
-async function connectionErrorCode(
-  config: HostConfig,
-  stderr: string,
-  deadline: number,
-): Promise<ProbeErrorCode> {
+function connectionErrorCode(stderr: string): ProbeErrorCode {
   const keyError = hostKeyError(stderr);
-  // Batch mode can omit the reason for a failed host-key check. Strict
-  // checking supplies it without accepting a key during diagnosis.
-  if (keyError === "host_key_verification_failed" && Date.now() < deadline) {
-    const strict = await probeCommand(config, ":", deadline, true);
-    if (strict.code === 255) return hostKeyError(strict.stderr) ?? keyError;
-  }
   if (keyError) return keyError;
   if (/Permission denied \(|Too many authentication failures/i.test(stderr))
     return "auth_required";
@@ -147,27 +144,20 @@ async function connectionErrorCode(
   return "unreachable";
 }
 
-async function probeErrorCode(
+// The bounded POSIX probe in #263 will supply lookup evidence independent
+// of the exit status and diagnostic text from executing the launcher.
+export type ProbeEvidence = Pick<Probe, "code" | "stderr" | "timedOut"> & {
+  defaultLauncher?: "absent" | "present";
+};
+
+export function probeErrorCode(
   config: HostConfig,
-  r: Probe,
-  deadline: number,
-): Promise<ProbeErrorCode> {
-  if (r.timedOut) return "timeout";
-  if (r.code === 255) return connectionErrorCode(config, r.stderr, deadline);
+  evidence: ProbeEvidence,
+): ProbeErrorCode {
+  if (evidence.timedOut) return "timeout";
+  if (evidence.code === 255) return connectionErrorCode(evidence.stderr);
   if (config.command) return "remote_command_failed";
-  const notFound =
-    /taube: (?:command )?not found|(?:command not found|unknown command): taube/i;
-  if (r.code === 127 && notFound.test(r.stderr) && Date.now() < deadline) {
-    // Exit 127 can also come from inside a launcher. Check the same PATH.
-    const missing = "taube launcher absent";
-    const lookup = await probeCommand(
-      config,
-      `command -v 'taube' >/dev/null 2>&1 || printf '%s\\n' '${missing}'`,
-      deadline,
-    );
-    if (lookup.code === 0 && lookup.stdout.trim() === missing)
-      return "taube_missing";
-  }
+  if (evidence.defaultLauncher === "absent") return "taube_missing";
   return "taube_failed";
 }
 
@@ -229,7 +219,7 @@ export async function sshProbe(
   }
   throw new SshProbeError(
     sshError(r.code, r.stderr || "probe timeout"),
-    await probeErrorCode(config, r, deadline),
+    probeErrorCode(config, r),
   );
 }
 function tag(value: unknown, host: string, turn: boolean): unknown {
