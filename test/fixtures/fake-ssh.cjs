@@ -105,9 +105,8 @@ function main() {
     denied: "Permission denied (password).",
     down: "ssh: connection refused",
     unverified: "Host key verification failed.",
-    unknown: options.includes("StrictHostKeyChecking=yes")
-      ? "No ED25519 host key is known for unknown and you have requested strict checking.\nHost key verification failed."
-      : "Host key verification failed.",
+    unknown:
+      "No ED25519 host key is known for unknown and you have requested strict checking.\nHost key verification failed.",
     changed:
       "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.",
   };

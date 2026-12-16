@@ -12,6 +12,9 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { hostFailure } from "../src/host-status.ts";
+import { hostDiagnostic } from "../src/remote-cli.ts";
+import { probeErrorCode } from "../src/ssh.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
@@ -236,7 +239,11 @@ test("parallel probes, protocol, authentication, cache, deadlines and private co
   );
 });
 
-async function dispatchFailure(host: string, target = "fixture") {
+async function dispatchFailure(
+  host: string,
+  target = "fixture",
+  extra: string[] = [],
+) {
   const [out, err, code] = await invoke([
     "dispatch",
     target,
@@ -246,6 +253,7 @@ async function dispatchFailure(host: string, target = "fixture") {
     "json",
     "--prompt",
     "x",
+    ...extra,
   ]);
   expect(code, `${host}: ${err}`).toBe(1);
   expect(out.trim().split("\n"), host).toHaveLength(1);
@@ -268,6 +276,11 @@ test("host probes classify launcher, protocol and SSH failures", async () => {
       ...(await launcher("wrapper", "exit 127")),
       command: ["./taube"],
     },
+    wrapper126: {
+      ...(await launcher("wrapper126", "exit 126")),
+      command: ["./taube"],
+    },
+    explicit: { ...(await launcher("explicit")), command: ["taube"] },
     internal: await launcher(
       "internal",
       "echo 'taube: command not found' >&2; exit 127",
@@ -291,7 +304,9 @@ test("host probes classify launcher, protocol and SSH failures", async () => {
     slow: host("slow"),
   });
   const expected = {
-    missing: "taube_missing",
+    missing: "taube_failed",
+    explicit: "remote_command_failed",
+    wrapper126: "remote_command_failed",
     wrapper: "remote_command_failed",
     internal: "taube_failed",
     nonexec: "taube_failed",
@@ -307,27 +322,22 @@ test("host probes classify launcher, protocol and SSH failures", async () => {
   const byName = Object.fromEntries(
     hosts.map((h: { name: string }) => [h.name, h]),
   );
+  const destinations = (await readFile(join(dir, "calls"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => (JSON.parse(line) as string[]).at(-2));
+  for (const name of ["launcher-missing", "unknown", "changed", "unverified"])
+    expect(
+      destinations.filter((destination) => destination === name),
+    ).toHaveLength(1);
   for (const [name, code] of Object.entries(expected)) {
     expect(byName[name].errorCode, `${name}: ${byName[name].error}`).toBe(code);
-    if (!["missing", "legacy", "unknown"].includes(name))
-      expect(byName[name].fix).toBeNull();
+    if (name !== "unknown") expect(byName[name].fix).toBeNull();
   }
-  const install = {
-    argv: [
-      "npm",
-      "i",
-      "-g",
-      "--prefix",
-      "~/.local",
-      expect.stringMatching(/^@losoft\/taube@\d/),
-    ],
-    runOn: "host",
-  };
-  expect(byName.missing.fix).toEqual(install);
   expect(byName.legacy).toMatchObject({
     taubeVersion: "0.1.0",
     error: null,
-    fix: install,
+    fix: null,
   });
   expect(byName.unknown).toMatchObject({
     error: "host_key_unknown",
@@ -335,7 +345,7 @@ test("host probes classify launcher, protocol and SSH failures", async () => {
   });
   expect(byName.changed.error).toBe("host_key_unknown");
   const output = await run(["hosts"]);
-  expect(output).toContain("npm i -g --prefix ~/.local @losoft/taube@");
+  expect(output).toContain("Use a compatible Taube receiver.");
   expect(output).toContain("verify the host fingerprint independently");
   expect(output).toContain("hosts.wrapper.command");
   await Promise.all(
@@ -343,6 +353,69 @@ test("host probes classify launcher, protocol and SSH failures", async () => {
       expect((await dispatchFailure(name)).errorCode).toBe(code);
     }),
   );
+});
+
+test("confirmed launcher absence and reserved host errors use synthetic evidence", () => {
+  const name = "receiver";
+  const evidence = {
+    code: 127,
+    stderr: "taube: command not found",
+    timedOut: false,
+  };
+  const error = "unreachable: taube: command not found";
+  expect(probeErrorCode({ ssh: name }, evidence)).toBe("taube_failed");
+  const code = probeErrorCode(
+    { ssh: name },
+    { ...evidence, defaultLauncher: "absent" },
+  );
+  expect(code).toBe("taube_missing");
+  expect(
+    probeErrorCode(
+      { ssh: name, command: ["taube"] },
+      { ...evidence, defaultLauncher: "absent" },
+    ),
+  ).toBe("remote_command_failed");
+  const result = hostFailure(name, code, error);
+  expect(result).toMatchObject({
+    error,
+    errorCode: "taube_missing",
+    fix: null,
+  });
+  expect(hostDiagnostic({ name, ...result })).toBe(
+    "Taube was not found on receiver. Install a compatible Taube CLI on the host or configure hosts.receiver.command.",
+  );
+  for (const reserved of [
+    "connection_lost",
+    "admission_unsupported",
+  ] as const) {
+    expect(hostFailure(name, reserved, error)).toMatchObject({
+      errorCode: reserved,
+      fix: null,
+    });
+  }
+});
+
+test("remote dispatch serializes configuration, argument and fallback preflight codes once", async () => {
+  expect((await dispatchFailure("unknown")).errorCode).toBe("unknown_host");
+  expect((await dispatchFailure("")).errorCode).toBe("invalid_arguments");
+  expect(
+    (await dispatchFailure("a", "fixture", ["--prompt-file", "prompt.txt"]))
+      .errorCode,
+  ).toBe("invalid_arguments");
+  expect(
+    (await dispatchFailure("a", "fixture", ["--permission-mode", "caller"]))
+      .errorCode,
+  ).toBe("invalid_arguments");
+  expect(
+    (
+      await dispatchFailure("auto", "fixture", [
+        "--host-label",
+        "never-matches",
+      ])
+    ).errorCode,
+  ).toBe("preflight_failed");
+  await writeFile(join(home, "config.json"), "{");
+  expect((await dispatchFailure("a")).errorCode).toBe("invalid_config");
 });
 
 test("an unavailable adapter has a host-side fix and leaves other targets usable", async () => {
