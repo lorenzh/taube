@@ -32,6 +32,10 @@ export function controlSocket(
     Buffer.byteLength(path) + 17 > (process.platform === "linux" ? 107 : 103)
   )
     return undefined;
+  return socketAt(directory, path);
+}
+
+function socketAt(directory: string, path: string) {
   return {
     directory,
     path,
@@ -43,6 +47,29 @@ export type Socket = NonNullable<ReturnType<typeof controlSocket>>;
 export const markerPath = (socket: Socket) => `${socket.path}.connected`;
 const missing = (error: unknown) =>
   (error as NodeJS.ErrnoException).code === "ENOENT";
+
+export async function legacyBinding(base: Socket) {
+  const marker = markerPath(base);
+  const raw = await readFile(marker, "utf8").catch((error) => {
+    if (!missing(error)) throw error;
+  });
+  if (raw === undefined) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {}
+  const name = isRecord(value) ? value.socketName : value;
+  const socket =
+    typeof name === "string" && /^[a-f0-9]{20}$/.test(name)
+      ? socketAt(base.directory, join(base.directory, name))
+      : base;
+  return { marker, raw, socket };
+}
+
+export function newLegacySocket(base: Socket) {
+  const name = randomBytes(10).toString("hex");
+  return { name, socket: socketAt(base.directory, join(base.directory, name)) };
+}
 
 export async function supportsSockets(directory: string): Promise<boolean> {
   try {
@@ -128,11 +155,11 @@ export const configIdentity = (config: HostConfig) =>
   createHash("sha256").update(JSON.stringify(config)).digest("hex");
 
 async function approvedGeneration(
-  socket: Socket,
+  base: Socket,
   config: HostConfig,
   identity: NonNullable<Awaited<ReturnType<typeof liveIdentity>>>,
 ) {
-  const path = markerPath(socket);
+  const path = markerPath(base);
   const marker = await lstat(path).catch((error) => {
     if (!missing(error)) throw error;
   });
@@ -178,17 +205,23 @@ async function approvedGeneration(
   return value.generation;
 }
 
-export async function publishApproval(socket: Socket, config: HostConfig) {
+export async function publishApproval(
+  base: Socket,
+  socket: Socket,
+  config: HostConfig,
+  socketName: string,
+) {
   const identity = await liveIdentity(socket, config);
   if (!identity)
     throw new Error("SSH master could not be verified after startup");
-  await publishJson(markerPath(socket), {
+  await publishJson(markerPath(base), {
     schemaVersion: 1,
     destination: config.ssh,
     configIdentity: configIdentity(config),
     generation: randomBytes(24).toString("hex"),
     peer: identity.peer,
     socket: identity.socket.legacy,
+    socketName,
   });
 }
 
@@ -199,13 +232,15 @@ export async function inspectConnection(config?: HostConfig) {
     masterGeneration: null,
   };
   if (!config) return empty;
-  const socket = controlSocket(config);
+  const base = controlSocket(config);
   try {
-    if (!socket || !(await supportsSockets(socket.directory)))
+    if (!base || !(await supportsSockets(base.directory)))
       return { ...empty, connectionErrorCode: "multiplexing_unsupported" };
+    const binding = muxQualification() ? null : await legacyBinding(base);
+    const socket = binding?.socket ?? base;
     const identity = await liveIdentity(socket, config);
     const generation =
-      identity && (await approvedGeneration(socket, config, identity));
+      identity && (await approvedGeneration(base, config, identity));
     return {
       ...empty,
       connection: generation ? ("open" as const) : ("none" as const),

@@ -163,11 +163,11 @@ export type AdmissionRequest = {
 export function admissionFailure(host: string, supported: boolean) {
   return supported
     ? {
-        errorCode: "connection_lost",
+        errorCode: "connection_lost" as const,
         fix: {
           argv: ["taube", "hosts", "connect", host],
           runOn: "local" as const,
         },
       }
-    : { errorCode: "admission_unsupported", fix: null };
+    : { errorCode: "admission_unsupported" as const, fix: null };
 }

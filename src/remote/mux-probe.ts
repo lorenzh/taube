@@ -9,7 +9,8 @@ import {
 } from "./admission.ts";
 import { configIdentity, controlSocket, inspectConnection } from "./control.ts";
 import { openMux } from "./mux.ts";
-import { boundedText, type Probe, quote, SshProbeError } from "./ssh-probe.ts";
+import { SshProbeError } from "./ssh-errors.ts";
+import { boundedText, type Probe, quote } from "./ssh-probe.ts";
 
 // A managed target never falls back to an ordinary login after a missing or
 // failed observation. Observation selects the generation; the driver admits it.

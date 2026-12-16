@@ -1,46 +1,78 @@
 // Runs bounded SSH probes and classifies transport failures.
 import { spawn } from "node:child_process";
-import { lstat } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import type { Readable } from "node:stream";
 import type { HostConfig } from "../dispatch-defaults.ts";
 import { isManagedDestination, muxQualification } from "./admission.ts";
-import { controlSocket, prepareControl } from "./control.ts";
+import {
+  controlSocket,
+  legacyBinding,
+  liveIdentity,
+  prepareControl,
+} from "./control.ts";
+import {
+  channelRefusalFix,
+  type ProbeErrorCode,
+  SshProbeError,
+} from "./ssh-errors.ts";
 
 export const quote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
-export async function sshArgs(
-  config: HostConfig,
-  command: string,
-  strict = false,
-  reuseExplicit = true,
-) {
-  const options = ["BatchMode=yes", "ConnectTimeout=3"];
-  if (strict) options.push("StrictHostKeyChecking=yes");
-  if (!reuseExplicit)
-    return [
-      ...options.flatMap((o) => ["-o", o]),
-      "-o",
-      "ControlMaster=no",
-      "-o",
-      "ControlPath=none",
-      "--",
-      config.ssh,
-      command,
-    ];
-  const explicit =
-    isManagedDestination(config.ssh) && muxQualification()
+type Master = NonNullable<Awaited<ReturnType<typeof legacyBinding>>>;
+export type SshHostConfig = HostConfig & { master?: Master | null };
+
+export async function bindSshHost(config: HostConfig): Promise<SshHostConfig> {
+  const base =
+    muxQualification() && isManagedDestination(config.ssh)
       ? undefined
       : controlSocket(config, false, "explicit");
+  // Binding metadata must not become part of the persisted host identity.
+  const bound: SshHostConfig = { ...config };
+  Object.defineProperty(bound, "master", {
+    value: base ? await legacyBinding(base) : null,
+  });
+  return bound;
+}
+
+async function masterIsLive(config: HostConfig, master: Master) {
+  try {
+    if ((await readFile(master.marker, "utf8")) !== master.raw) return false;
+    return !!(await liveIdentity(master.socket, config));
+  } catch {
+    return false;
+  }
+}
+
+export async function sshArgs(
+  config: SshHostConfig,
+  command: string,
+  isolated = false,
+) {
+  const options = ["BatchMode=yes", "ConnectTimeout=3"];
+  let master = isolated ? null : config.master;
+  if (master === undefined) master = (await bindSshHost(config)).master;
   const transient = controlSocket(config, true);
-  const existing =
-    explicit && (await lstat(explicit.path).catch(() => undefined));
-  // Batch fallback must never create a master at the explicit socket path.
-  if (existing?.isSocket() && explicit)
-    options.push("ControlMaster=no", "ControlPersist=no", explicit.option);
-  else if (transient && (await prepareControl(transient)))
+  if (master) {
+    if (!(await masterIsLive(config, master)))
+      throw new SshProbeError("connection_lost", "connection_lost");
+    // OpenSSH can fall back after a failed mux request with ControlMaster=no.
+    options.push(
+      "ControlMaster=no",
+      "ControlPersist=no",
+      master.socket.option,
+      "ProxyCommand=false",
+    );
+  } else if (!isolated && transient && (await prepareControl(transient)))
     options.push("ControlMaster=auto", transient.option, "ControlPersist=60");
   else options.push("ControlMaster=no", "ControlPath=none");
-  return [...options.flatMap((o) => ["-o", o]), "--", config.ssh, command];
+  const args = [
+    ...options.flatMap((o) => ["-o", o]),
+    "--",
+    config.ssh,
+    command,
+  ];
+  return { args, master };
 }
+
 export async function boundedText(
   stream: Readable,
   limit: number,
@@ -59,56 +91,13 @@ export async function boundedText(
   return Buffer.concat(buffers).toString("utf8");
 }
 
-export type ProbeErrorCode =
-  | "auth_required"
-  | "host_key_unknown"
-  | "host_key_changed"
-  | "host_key_verification_failed"
-  | "timeout"
-  | "unreachable"
-  | "taube_missing"
-  | "remote_command_failed"
-  | "taube_failed"
-  | "admission_unsupported"
-  | "connection_lost"
-  | "invalid_host_info"
-  | "incompatible_protocol"
-  | "inspection_unsupported"
-  | "node_missing"
-  | "node_too_old"
-  | "unsupported_remote_platform"
-  | "check_superseded"
-  | "check_in_progress"
-  | "launch_state_failed"
-  | "ssh_channel_refused"
-  | "mux_request_refused"
-  | "ssh_operation_uncertain";
-
-export type HostErrorCode =
-  | ProbeErrorCode
-  | "max_sessions_mismatch"
-  | "preflight_failed";
-
-export class SshProbeError extends Error {
-  readonly errorCode: ProbeErrorCode;
-  constructor(message: string, errorCode: ProbeErrorCode) {
-    super(message);
-    this.errorCode = errorCode;
-  }
-}
-
 export async function probeCommand(
   config: HostConfig,
   command: string,
   deadline: number,
-  options: { strict?: boolean; isolated?: boolean } = {},
+  options: { isolated?: boolean } = {},
 ) {
-  const args = await sshArgs(
-    config,
-    command,
-    options.strict,
-    !options.isolated,
-  );
+  const { args, master } = await sshArgs(config, command, options.isolated);
   if (Date.now() >= deadline)
     throw new SshProbeError("probe timeout", "timeout");
   const child = spawn("ssh", args, {
@@ -143,12 +132,51 @@ export async function probeCommand(
         child.once("error", reject).once("close", resolve),
       ),
     ]);
+    if (code === 255 && !timedOut && !overflow) {
+      const error = await transportError(config, master, stderr);
+      if (error) throw error;
+    }
     return { code, stderr, stdout, timedOut, overflow };
   } finally {
     clearTimeout(timer);
   }
 }
 export type Probe = Awaited<ReturnType<typeof probeCommand>>;
+
+export function sshError(
+  code: number | null,
+  stderr: string,
+  master?: Master | null,
+) {
+  if (
+    master &&
+    code === 255 &&
+    /^mux_client_request_session: session request failed: Session open refused by peer\r?$/m.test(
+      stderr,
+    )
+  )
+    return "ssh_channel_refused";
+  if (code === 255 && /Permission denied \(/.test(stderr))
+    return "auth_required";
+  if (code === 255 && /Host key verification failed/.test(stderr))
+    return "host_key_unknown";
+  return `unreachable: ${stderr.trim() || `ssh exited ${code}`}`;
+}
+
+export async function transportError(
+  config: HostConfig,
+  master: Master | null | undefined,
+  stderr: string,
+) {
+  const message = sshError(255, stderr, master);
+  if (message === "ssh_channel_refused")
+    return new SshProbeError(
+      `${message}. ${channelRefusalFix.message}`,
+      message,
+    );
+  if (master && !(await masterIsLive(config, master)))
+    return new SshProbeError("connection_lost", "connection_lost");
+}
 
 function hostKeyError(stderr: string) {
   if (/REMOTE HOST IDENTIFICATION HAS CHANGED/.test(stderr))
@@ -173,12 +201,12 @@ export function connectionErrorCode(stderr: string): ProbeErrorCode {
 }
 
 export async function probeEnvironment(
-  config: HostConfig,
+  config: SshHostConfig,
   command: string,
   deadline: number,
 ) {
   const reply = await probeCommand(config, command, deadline, {
-    isolated: true,
+    isolated: !config.master,
   });
   if (reply.timedOut) throw new SshProbeError("probe timeout", "timeout");
   if (reply.overflow)

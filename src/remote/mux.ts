@@ -1,5 +1,6 @@
 // Runs the Linux mux driver with a separate control result pipe.
 import { type ChildProcess, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { addAbortSignal, type Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import {
@@ -9,8 +10,13 @@ import {
   muxQualification,
 } from "./admission.ts";
 import { markerPath, type Socket } from "./control.ts";
-import driver from "./mux-driver.py" with { type: "text" };
+import { channelRefusalFix, SshProbeError } from "./ssh-errors.ts";
 import { ttyName } from "./tty.ts";
+
+// Node can run the source entry point directly. Bun embeds the bundled asset.
+const driver = import.meta.url.endsWith(".ts")
+  ? readFileSync(new URL("./mux-driver.py", import.meta.url), "utf8")
+  : (await import("./mux-driver-asset.ts")).default;
 
 type Streams = "ignore" | "pipe";
 const teardownMs = 2000;
@@ -39,7 +45,8 @@ function spawnDriver(
 
 function args({ socket, ...request }: DriverContext) {
   const executable = muxExecutable();
-  if (!executable) throw new Error("admission_unsupported");
+  if (!executable)
+    throw new SshProbeError("admission_unsupported", "admission_unsupported");
   return {
     ...request,
     path: socket.path,
@@ -82,9 +89,11 @@ export function openMux(
   command: string,
   prompt?: Readable,
 ) {
-  if (!muxQualification()) throw new Error("admission_unsupported");
+  if (!muxQualification())
+    throw new SshProbeError("admission_unsupported", "admission_unsupported");
   const { signal, ...context } = request;
-  if (signal?.aborted) throw new Error("connection_lost");
+  if (signal?.aborted)
+    throw new SshProbeError("connection_lost", "connection_lost");
   const child = spawnDriver(
     "relay",
     { ...args({ ...context, socket }), command, teardownMs },
@@ -94,10 +103,11 @@ export function openMux(
   const done = controlResult(child).then(([code, result]) => {
     const lines = result.trim().split("\n");
     if (lines.includes("connection_lost") || !lines[0])
-      throw new Error("connection_lost");
+      throw new SshProbeError("connection_lost", "connection_lost");
     if (lines.includes("ssh_channel_refused"))
-      throw new Error(
-        "ssh_channel_refused: Free a channel, use --detach for dispatches, batch waits, or ask the host administrator to review MaxSessions.",
+      throw new SshProbeError(
+        `ssh_channel_refused: ${channelRefusalFix.message}`,
+        "ssh_channel_refused",
       );
     if (lines.includes("mux_request_refused"))
       throw new Error("mux_request_refused");
