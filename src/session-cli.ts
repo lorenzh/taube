@@ -123,7 +123,11 @@ export async function confirmedProject(
   return actual;
 }
 
-export function printPreflightFailure(error: unknown, errorCode?: string) {
+export function printPreflightFailure(
+  error: unknown,
+  errorCode?: string,
+  fix?: { message: string; command: string | null } | null,
+) {
   console.log(
     JSON.stringify({
       sessionId: null,
@@ -134,6 +138,7 @@ export function printPreflightFailure(error: unknown, errorCode?: string) {
       status: "failed",
       exitCode: exitCodes.failure,
       error: error instanceof Error ? error.message : String(error),
+      fix,
       failure:
         error instanceof CallerError
           ? { code: error.code }
