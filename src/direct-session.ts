@@ -16,6 +16,7 @@ import type {
 import { DispatchError } from "./dispatch-error.ts";
 import { ModeError } from "./permission.ts";
 import type { DispatchProvenance } from "./sessions.ts";
+import { isRecord } from "./shared/record.ts";
 import type { Target } from "./targets.ts";
 
 export type DirectOptions = DispatchProvenance & {
@@ -105,7 +106,7 @@ export class GenericAcpClient implements AcpClient {
       throw new Error("The adapter did not return an ACP session ID.");
     return session;
   }
-  async openSession(cwd: string, acpSessionId?: string) {
+  async openSession(cwd: string, acpSessionId?: string, workflow = false) {
     const init = await this.initialize();
     if (acpSessionId !== undefined) {
       const capabilities = init.agentCapabilities;
@@ -133,6 +134,7 @@ export class GenericAcpClient implements AcpClient {
             });
           throw error;
         });
+      if (workflow) verifyLoadedIdentity(loaded, acpSessionId, method);
       return {
         ...loaded,
         sessionId: acpSessionId,
@@ -147,6 +149,23 @@ export class GenericAcpClient implements AcpClient {
       agentInfo: init.agentInfo,
     };
   }
+}
+
+function verifyLoadedIdentity(
+  result: unknown,
+  expected: string,
+  method: string,
+) {
+  // ACP allows a void session/load response, encoded as a successful null
+  // result by the SDK. It still acknowledges the request for the expected ID.
+  if (result === null && method === "session/load") return;
+  if (
+    !isRecord(result) ||
+    ("sessionId" in result && result.sessionId !== expected)
+  )
+    throw new DispatchError("ACP did not confirm the requested conversation.", {
+      code: "load_unsupported",
+    });
 }
 
 function modelSelector(options: SessionConfigOption[]) {

@@ -33,16 +33,18 @@ export type Conversation = {
   native: string;
   sessionId: string;
   cwd: string;
+  schemaText?: string;
   checked?: { mode: Mode; fingerprint: unknown; path: string };
 };
 type Pending = {
-  prompt: string;
+  prompt?: string;
+  recovery?: boolean;
   correction: number;
   retry: number;
   conv?: Conversation;
   reply?: string;
 };
-type Attempt = { start: WorkflowEvent; end?: Fields };
+type Attempt = { start: WorkflowEvent; end?: Fields; selected?: Fields };
 
 function parent(path: string) {
   if (path.endsWith("]")) return path.replace(/\[\d+\]$/, "");
@@ -127,6 +129,17 @@ export class WorkflowReplay {
         this.executed.add(path);
         this.attempts.set(path, { start: e });
         break;
+      case "prompt_selected": {
+        const attempt = this.attempts.get(path);
+        if (
+          !attempt ||
+          attempt.start.data.requestId !== data.requestId ||
+          attempt.selected
+        )
+          throw Error(`Unmatched prompt selection at ${path}.`);
+        attempt.selected = data;
+        break;
+      }
       case "dispatch_finished":
         this.finishAttempt(path, data);
         break;
@@ -220,7 +233,10 @@ export class WorkflowReplay {
       if (this.covered(path)) continue;
       markAncestors(accounted, path);
       try {
-        this.pending.set(path, await this.resolve(path, attempt, sessions));
+        this.pending.set(
+          path,
+          await this.resolve(path, attempt, sessions, interrupted),
+        );
       } catch (error) {
         diagnoses.push(
           `${path} (${attempt.start.data.requestId}): ${error instanceof Error ? error.message : error}`,
@@ -256,8 +272,11 @@ export class WorkflowReplay {
     path: string,
     attempt: Attempt,
     sessions: SessionRecord[],
+    interrupted: boolean,
   ): Promise<Pending> {
     const { start, end } = attempt;
+    if (end?.preparationMismatch)
+      throw Error("Dispatch changed the prepared conversation.");
     const turn = start.data;
     const record = findSessionByRequestId(
       sessions,
@@ -271,25 +290,25 @@ export class WorkflowReplay {
       if (!queued) this.checkFollowUp(start, source);
     }
     const evidence = await attemptEvidence(start, end, source, queued);
-    const pending = pendingAttempt(turn);
+    const pending = pendingAttempt(attempt);
     const reply = completedReply(end) ?? evidence?.reply;
     const sourceConv = this.originalConversation(start, sessions);
     const resolved =
       reply !== undefined
         ? this.completed(path, pending, attempt, reply, source, sessions)
-        : this.uncompleted(start, attempt, source, {
+        : this.uncompleted(attempt, source, {
             sessions,
             evidence,
             queued,
             sourceConv,
             record,
+            interrupted,
           });
     if (resolved.conv) resolved.conv.checked = recordedMode(start);
     return resolved;
   }
   private uncompleted(
-    start: WorkflowEvent,
-    { end }: Attempt,
+    attempt: Attempt,
     source: SessionRecord | undefined,
     {
       sessions,
@@ -297,35 +316,58 @@ export class WorkflowReplay {
       queued,
       sourceConv,
       record,
+      interrupted,
     }: {
       sessions: SessionRecord[];
       evidence: Awaited<ReturnType<typeof readAttemptTurn>> | undefined;
       queued: boolean;
       sourceConv?: Conversation;
       record?: SessionRecord;
+      interrupted: boolean;
     },
   ) {
+    const { end } = attempt;
     if (end?.status === "completed" || record?.status === "completed")
       throw Error("Completed dispatch has no recoverable reply.");
-    return this.failed(
-      start,
-      fields(end?.failure).code ?? record?.failure?.code,
-      source,
-      sessions,
-      deliveryState(end, record, evidence, queued),
-      sourceConv,
-    );
+    const delivery = deliveryState(end, record, evidence, queued);
+    const code = fields(end?.failure).code ?? record?.failure?.code;
+    // The writer syncs prompt_selected before releasing any bytes to the child.
+    // After an interruption, a missing selection can prove it never released one.
+    if (
+      interrupted &&
+      attempt.start.data.preparedDelivery === true &&
+      !attempt.selected &&
+      delivery !== true &&
+      !evidence?.ambiguous &&
+      [undefined, "owner_lost", "prompt_empty"].includes(
+        code as string | undefined,
+      )
+    )
+      return this.failed(
+        attempt,
+        "transport_closed",
+        source,
+        sessions,
+        false,
+        sourceConv,
+      );
+    if (delivery === null)
+      throw Error(
+        "Delivery unresolved; the pending prompt may already have been delivered.",
+      );
+    return this.failed(attempt, code, source, sessions, delivery, sourceConv);
   }
   private failed(
-    start: WorkflowEvent,
+    attempt: Attempt,
     code: unknown,
     source: SessionRecord | undefined,
     sessions: SessionRecord[],
-    delivery: boolean | null,
+    delivery: boolean,
     sourceConv?: Conversation,
   ) {
+    const { start } = attempt;
     const turn = start.data;
-    const pending = pendingAttempt(turn);
+    const pending = pendingAttempt(attempt);
     if (permanent.has(String(code))) throw Error(String(code));
     if (delivery === false) {
       if (!new TerminalFailure("", code, false).retryable)
@@ -348,9 +390,8 @@ export class WorkflowReplay {
     return {
       ...pending,
       conv,
-      prompt: pending.correction
-        ? pending.prompt
-        : "Finish the pending workflow step in this conversation. Return its final result.",
+      recovery: true,
+      prompt: recoveryPrompt(pending, attempt.selected?.prompt ?? turn.prompt),
     };
   }
   private checkFollowUp(start: WorkflowEvent, s: SessionRecord) {
@@ -657,9 +698,27 @@ function deliveryState(
   return values.includes(false) ? false : null;
 }
 
-function pendingAttempt(turn: Fields) {
+function recoveryPrompt(pending: Pending, previous: unknown) {
+  const prompt = pending.correction
+    ? "Correct the pending workflow result in this conversation. Return a corrected final JSON value."
+    : "Finish the pending workflow step in this conversation. Return its final result.";
+  if (
+    pending.recovery ||
+    previous === prompt ||
+    (typeof previous === "string" &&
+      previous.startsWith(`${prompt}\n\nReturn JSON matching this schema:\n`))
+  )
+    throw Error(
+      "The recovery prompt was already delivered; no repeat is allowed.",
+    );
+  return prompt;
+}
+
+function pendingAttempt({ start: { data: turn } }: Attempt) {
+  const prompt = turn.pendingPrompt ?? turn.prompt;
   return {
-    prompt: String(turn.prompt),
+    prompt: typeof prompt === "string" ? prompt : undefined,
+    recovery: turn.recovery === true,
     correction: Number(turn.correction ?? 0),
     retry: Number(turn.retry ?? 0),
   };

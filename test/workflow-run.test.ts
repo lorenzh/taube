@@ -10,6 +10,8 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import reviewOwnership from "../plugins/taube/skills/taube-docs/references/examples/review-ownership.json";
+import { sessionRecordName } from "../src/sessions.ts";
 import { terminalReply } from "../src/workflow-dispatch.ts";
 import { defaultLimits } from "../src/workflow-format.ts";
 import { createRun, type WorkflowJournal } from "../src/workflow-journal.ts";
@@ -291,7 +293,7 @@ async function readResult(child: ReturnType<typeof startCli>) {
 async function cli(args: string[], source: string) {
   return readResult(startCli(args, source));
 }
-async function installPeer() {
+async function installPeer(peer = "workflow-peer.ts", args = [cwd]) {
   const root = join(cwd, "adapters", "claude-acp");
   await mkdir(root, { recursive: true });
   await writeFile(
@@ -309,12 +311,332 @@ async function installPeer() {
       installation: {
         version: "1.0.0",
         command: node,
-        args: [resolve(import.meta.dir, "../fixtures/workflow-peer.ts"), cwd],
+        args: [resolve(import.meta.dir, "../fixtures", peer), ...args],
         env: {},
       },
     }),
   );
 }
+async function peerRows(file = join(cwd, "trace")) {
+  return (await readFile(file, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+}
+
+async function capturePreparation(dropResumed = false) {
+  await writeFile(
+    join(cwd, "capture.cjs"),
+    `
+    if (process.argv[2] === "dispatch" && process.send) {
+      const send = process.send.bind(process);
+      process.send = (message, callback) => {
+        if (message.workflowPrepared) {
+          const { native, resumed, sessionId } = message.workflowPrepared;
+          if (resumed && ${dropResumed}) {
+            callback(null);
+            return true;
+          }
+          require("node:fs").appendFileSync(
+            require("node:path").join(process.env.LOSOFT_TAUBE_HOME, "acp-order"),
+            JSON.stringify({ event: "prepared", native, resumed, sessionId }) + "\\n"
+          );
+        }
+        return send(message, callback);
+      };
+    }
+  `,
+  );
+}
+
+test("bundled review ownership sends focused repair in round one and keeps the second verifier blind", async () => {
+  await installPeer();
+  await capturePreparation();
+  const { code, result } = await cli(
+    ["-", "--accept-edits"],
+    JSON.stringify(reviewOwnership),
+  );
+  expect(result.error).toBeNull();
+  expect(code).toBe(0);
+  expect(result.output.count).toBe(2);
+
+  const [implement, verify, repair, implementAgain, verifyAgain] =
+    await peerRows();
+  expect(await peerRows()).toHaveLength(5);
+  expect(implement.history).toEqual([
+    "Correct broken local links in README.md. Preserve any repairs already made.",
+  ]);
+  expect(repair.history.at(-1)).toBe(
+    "Address the verifier's findings: LINK_FINDING_01",
+  );
+  expect(implementAgain.history.at(-1)).toBe(
+    "Check the updated README.md for any remaining broken local links.",
+  );
+  expect(repair.native).toBe(implement.native);
+  expect(implementAgain.native).toBe(implement.native);
+  expect(verifyAgain.native).not.toBe(verify.native);
+  expect(verifyAgain.native).not.toBe(implement.native);
+  expect(verifyAgain.history).toEqual(verify.history);
+  expect(verifyAgain.history[0]).toContain(
+    "Independently check the current README.md",
+  );
+  for (const row of [implement, repair, implementAgain])
+    expect(row.mode).toBe("acceptEdits");
+  for (const row of [verify, verifyAgain]) expect(row.mode).toBe("default");
+
+  const order = await peerRows(join(cwd, "acp-order"));
+  const expected = [implement, verify, repair, implementAgain, verifyAgain];
+  expect(order.map((row) => row.event)).toEqual([
+    "new",
+    "mode",
+    "prepared",
+    "prompt",
+    "new",
+    "mode",
+    "prepared",
+    "prompt",
+    "load",
+    "mode",
+    "prepared",
+    "prompt",
+    "load",
+    "mode",
+    "prepared",
+    "prompt",
+    "new",
+    "mode",
+    "prepared",
+    "prompt",
+  ]);
+  expect(order.map((row) => row.native)).toEqual(
+    expected.flatMap((row) => Array(4).fill(row.native)),
+  );
+  expect(
+    order.filter((row) => row.event === "prepared").map((row) => row.sessionId),
+  ).toEqual(expected.map((row) => row.session));
+});
+
+const schemaOpening = {
+  agent: "claude",
+  continue: "owner",
+  prompt: "OPEN_SCHEMA",
+  followUpPrompt: `NEW_FINDING_\${$round}`,
+  schema: { type: "object", required: ["count"] },
+};
+
+test("focused messages keep schema validation and send changed schemas through generated steps", async () => {
+  await installPeer();
+  await capturePreparation();
+  const child = {
+    steps: {
+      loop: {
+        repeat: { max: 2 },
+        steps: { owner: schemaOpening },
+      },
+      verify: {
+        continue: "owner",
+        prompt: "OPEN_DO_NOT_SEND",
+        followUpPrompt: "CHANGED_FINDING",
+        schema: { type: "object", properties: { count: { minimum: 4 } } },
+      },
+    },
+  };
+  const { code, result } = await cli(
+    ["-"],
+    JSON.stringify({
+      version: 1,
+      steps: {
+        allowed: { agent: "claude", when: "false", prompt: "unused" },
+        generated: { workflow: JSON.stringify(child) },
+      },
+    }),
+  );
+  expect(result.error).toBeNull();
+  expect(code).toBe(0);
+  const rows = await peerRows();
+  expect(new Set(rows.map((row) => row.native)).size).toBe(1);
+  expect(rows.map((row) => row.history.at(-1))).toEqual([
+    'OPEN_SCHEMA\n\nReturn JSON matching this schema:\n{"type":"object","required":["count"]}',
+    "NEW_FINDING_2",
+    expect.stringMatching(/^Correct your final JSON value\./),
+    'CHANGED_FINDING\n\nReturn JSON matching this schema:\n{"type":"object","properties":{"count":{"minimum":4}}}',
+  ]);
+  expect(result.output.generated.verify).toEqual({ count: 4 });
+  expect(result.totals.schemaRetries).toBe(1);
+});
+
+test.each(["refuse", "wrong-id", "missing-ack", "unconfirmed-mode"])(
+  "workflow preparation stops prompt delivery after %s",
+  async (fault) => {
+    await installPeer();
+    await capturePreparation(fault === "missing-ack");
+    if (fault === "unconfirmed-mode") await writeFile(join(cwd, fault), "");
+    else if (fault !== "missing-ack")
+      await writeFile(join(cwd, "load-fault"), fault);
+    const { code, result } = await cli(
+      ["-"],
+      JSON.stringify({
+        version: 1,
+        steps: {
+          open: { agent: "claude", prompt: "OPEN_ONLY" },
+          follow: {
+            continue: "open",
+            ...(fault === "missing-ack" && { timeout: 5 }),
+            prompt: "UNAUTHORIZED_FRESH_START",
+            followUpPrompt: "PRIVATE_FINDING",
+          },
+        },
+      }),
+    );
+    expect(code).toBe(1);
+    expect(String(result.error)).toContain(
+      {
+        refuse: "Recorded history unavailable",
+        "wrong-id": "did not confirm the requested conversation",
+        "missing-ack": "exceeded step timeout",
+        "unconfirmed-mode": "mode",
+      }[fault],
+    );
+    const rows = await peerRows();
+    expect(rows.map((row) => row.history)).toEqual([["OPEN_ONLY"]]);
+    expect(
+      (await peerRows(join(cwd, "acp-order"))).filter(
+        (row) => row.event === "new",
+      ),
+    ).toHaveLength(1);
+    const events = await peerRows(join(result.journal, "events.jsonl"));
+    expect(
+      events.filter(
+        (row) => row.path === "follow" && row.type === "prompt_selected",
+      ),
+    ).toEqual([]);
+    expect(
+      events.find(
+        (row) => row.path === "follow" && row.type === "dispatch_finished",
+      )?.data.promptDelivered,
+    ).toBe(false);
+    expect((await continueCli(result.runId)).code).toBe(1);
+    expect(await peerRows()).toHaveLength(1);
+  },
+);
+
+test("focused continuation restores model and effort before prompt delivery", async () => {
+  await installPeer("resume-agent.ts", ["selection-edit-modes"]);
+  await writeFile(join(cwd, "capture.cjs"), "");
+  const { code, result } = await cli(
+    ["-"],
+    JSON.stringify({
+      version: 1,
+      steps: {
+        open: {
+          agent: "claude",
+          model: "fixture/v1",
+          effort: "deep thought",
+          prompt: "OPEN_SELECTION",
+        },
+        verify: {
+          continue: "open",
+          prompt: "OPEN_RECHECK",
+          followUpPrompt: "FOCUSED_SELECTION",
+        },
+      },
+    }),
+  );
+  expect(result.error).toBeNull();
+  expect(code).toBe(0);
+  const trace = await peerRows();
+  const prompts = trace.filter((row) => row.method === "session/prompt");
+  expect(prompts.map((row) => row.params.prompt[0].text)).toEqual([
+    "OPEN_SELECTION",
+    "FOCUSED_SELECTION",
+  ]);
+  expect(prompts[1].params.sessionId).toBe(prompts[0].params.sessionId);
+  const resume = trace.filter((row) => row.pid === prompts[1].pid);
+  expect(resume.map((row) => row.method)).toEqual([
+    "initialize",
+    "session/load",
+    "session/set_config_option",
+    "session/set_config_option",
+    "session/set_config_option",
+    "session/prompt",
+  ]);
+  expect(resume.slice(2, 5).map((row) => row.params.value)).toEqual([
+    "fixture/v1",
+    "deep thought",
+    "default",
+  ]);
+});
+
+test("workflow continue resends uncertain schema without duplicating a delivered focused prompt", async () => {
+  await installPeer();
+  await capturePreparation();
+  const { result } = await cli(
+    ["-"],
+    JSON.stringify({
+      version: 1,
+      steps: {
+        loop: {
+          repeat: { max: 2 },
+          steps: {
+            owner: {
+              ...schemaOpening,
+              followUpPrompt: "PAUSE_FOCUSED_FINDING",
+            },
+          },
+        },
+      },
+    }),
+  );
+  expect(result.status).toBe("failed");
+  const [, delivered] = await peerRows();
+  const eventPath = join(result.journal, "events.jsonl");
+  const turnPath = join(cwd, "turns", `${delivered.session}.ndjson`);
+  const last = (await peerRows(join(result.journal, "events.jsonl"))).find(
+    (event) =>
+      event.type === "dispatch_finished" && event.path === "loop#2.owner",
+  );
+  const sessionPath = join(
+    cwd,
+    "sessions",
+    sessionRecordName({
+      id: delivered.session,
+      dispatcher: result.runId,
+      requestId: last.data.requestId,
+    }),
+  );
+  const files = [eventPath, turnPath, sessionPath];
+  const saved = await Promise.all(files.map((file) => readFile(file, "utf8")));
+  const uncertain = (text: string) =>
+    text.replaceAll(/"promptDelivered"\s*:\s*true/g, '"promptDelivered":null');
+  const events = saved[0]
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  for (const event of events)
+    if (event.type === "dispatch_finished" && event.path === "loop#2.owner")
+      event.data.promptDelivered = null;
+  await writeFile(
+    eventPath,
+    `${events.map((event) => JSON.stringify(event)).join("\n")}\n`,
+  );
+  await writeFile(turnPath, uncertain(saved[1]));
+  await writeFile(sessionPath, uncertain(saved[2]));
+  const blocked = await continueCli(result.runId);
+  expect(blocked.code).toBe(1);
+  expect(blocked.err).toContain("Delivery unresolved");
+  expect(await peerRows()).toHaveLength(2);
+  await Promise.all(files.map((file, i) => writeFile(file, saved[i])));
+  const resumed = await continueCli(result.runId);
+  expect(resumed.code, resumed.err).toBe(0);
+  const rows = await peerRows();
+  expect(new Set(rows.map((row) => row.native)).size).toBe(1);
+  expect(rows.map((row) => row.history.at(-1))).toEqual([
+    expect.stringContaining("OPEN_SCHEMA"),
+    "PAUSE_FOCUSED_FINDING",
+    expect.stringMatching(/^Finish.*\n\nReturn JSON matching this schema:/),
+  ]);
+});
+
 async function localCommand(...args: string[]) {
   const proc = Bun.spawn(
     [node, resolve(import.meta.dir, "../src/cli.ts"), ...args],
@@ -521,7 +843,12 @@ test("workflow continuation rejects substituted recorded launcher provenance", a
       version: 1,
       steps: {
         open: { agent: "claude", prompt: "open" },
-        verify: { continue: "open", prompt: "verify", readOnly: true },
+        verify: {
+          continue: "open",
+          prompt: "verify",
+          followUpPrompt: "PRIVATE_FINDING",
+          readOnly: true,
+        },
       },
     }),
   );
@@ -1782,7 +2109,10 @@ test("workflow continue restores dynamic output and round-one state while correc
     (e) => e.epoch === 2 && e.type === "dispatch_started",
   );
   expect(starts.map((e) => e.path)).toEqual(["use/loop#2.report"]);
-  expect(starts[0].data.prompt).toStartWith("Correct");
+  const selected = events.find(
+    (e) => e.epoch === 2 && e.type === "prompt_selected",
+  );
+  expect(selected.data.prompt).toStartWith("Correct");
   const trace = (await readFile(join(cwd, "trace"), "utf8"))
     .trim()
     .split("\n")
