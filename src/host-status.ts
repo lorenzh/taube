@@ -8,7 +8,13 @@ import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
 import { isRecord } from "./shared/record.ts";
-import { type HostErrorCode, SshProbeError, sshProbe } from "./ssh.ts";
+import {
+  channelRefusalFix,
+  type HostErrorCode,
+  type SshHostConfig,
+  SshProbeError,
+  sshProbe,
+} from "./ssh.ts";
 import {
   compactAdapter,
   type HostAdapter,
@@ -260,7 +266,11 @@ function parseHostInfo(raw: string): Info {
   return info as Info;
 }
 
-function failureFix(name: string, code: HostErrorCode): Fix | null {
+function failureFix(
+  name: string,
+  code: HostErrorCode,
+): Fix | typeof channelRefusalFix | null {
+  if (code === "ssh_channel_refused") return channelRefusalFix;
   if (code === "auth_required" || code === "host_key_unknown")
     return { argv: ["taube", "hosts", "connect", name], runOn: "local" };
   return null;
@@ -284,7 +294,7 @@ export function hostFailure(
 
 export async function describe(
   name: string,
-  config?: HostConfig,
+  config?: SshHostConfig,
   tracking: string[] = [],
 ) {
   const common = {
@@ -319,7 +329,7 @@ export async function hostList(
   cached: boolean,
 ) {
   const file = join(taubeHome(), "host-status.json");
-  const key = JSON.stringify([3, config]);
+  const key = JSON.stringify([4, config]);
   if (cached) {
     try {
       const prior = JSON.parse(await readFile(file, "utf8"));

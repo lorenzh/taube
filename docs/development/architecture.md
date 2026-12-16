@@ -53,7 +53,8 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `workflow-expression.ts`, `workflow-template.ts` | Compile JSONata and collect lexical reads from expressions and prompt placeholders. |
 | `workflow-evaluator.ts`, `workflow-worker.ts`, `workflow-value.ts` | Serialize evaluations per run, enforce worker deadlines and check JSON result boundaries. |
 | `config-cli.ts` | The `config` command. |
-| `remote-cli.ts` | The `hosts` and `host-info` commands and every command that carries `--host`, `--repo` or `--ref`. |
+| `remote-cli.ts` | Dispatch, discovery and session commands that carry `--host`, `--repo` or `--ref`. |
+| `commands/hosts-cli.ts` | Host inventory, diagnostic rendering and interactive SSH connection commands. |
 | `worktree-args.ts` | Rewrites a bare `--worktree` flag so that `parseArgs` accepts it. |
 | `prompt.ts` | Reads the prompt from `--prompt`, `--prompt-file` or stdin. |
 | `home.ts` | Resolves the Taube home and builds the environment for child processes. |

@@ -2,6 +2,7 @@ import { realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { executableOnPath, parseArgv, readAgentConfig } from "./adapter.ts";
 import { readAuth } from "./auth-state.ts";
+import { DispatchError } from "./dispatch-error.ts";
 import { taubeHome } from "./home.ts";
 import type { Registration } from "./install.ts";
 import { cachedNpmBins } from "./npm-bins.ts";
@@ -266,11 +267,12 @@ export async function unknownTarget(
       return true;
     return false;
   });
-  return new Error(
+  return new DispatchError(
     `Unknown target ${id}.` +
       (candidates.length
         ? ` Matches: ${candidates.map((entry) => `${id} → ${entry.id}`).join(", ")}.`
         : " Browse taube surfaces --registry for available IDs."),
+    { code: "target_unknown" },
   );
 }
 
