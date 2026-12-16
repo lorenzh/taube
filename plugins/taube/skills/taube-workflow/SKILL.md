@@ -9,6 +9,26 @@ Use [taube-orchestrating](../taube-orchestrating/SKILL.md) for manually coordina
 
 Read the [workflow reference](../taube-docs/references/workflow.md). Choose inputs, an observable output, installed targets and the smallest grants the task needs. Use an absolute workflow filename when authoring outside the execution directory. Bound loops, spreads and dispatch attempts, including schema corrections.
 
+## Save a reusable workflow
+
+> “I'll want to do this again.”
+
+Save a named workflow when the roles, checks and stopping rules should stay consistent. For occasional work with changing roles or requirements, keep a short brief and [coordinate the jobs directly](../taube-orchestrating/SKILL.md). Reuse choices the user has made. Ask only for a decision that affects access, conversation independence, the round budget or model cost.
+
+Use the [bounded discussion example](../taube-docs/references/examples/bounded-discussion.json) and [role settings guide](../taube-docs/references/workflow.md#configure-roles). Check that its role defaults fit the installed adapters. Pin selections the task depends on and expose settings the caller can safely override. In the example, the mediator's target is pinned, the participants' targets have defaults, and the decision topic is run input. Preserve any required differences between roles when overriding their targets.
+
+With Taube 0.9.0+, save the example as `.taube/workflows/boundedDiscussion.json` in the invocation project. From that project, try the commands below with your execution directory. Use the same input and setting overrides for validation and execution. Follow [Validate and run](#validate-and-run) for a stub check and live confirmation.
+
+```sh
+taube workflow show boundedDiscussion
+taube workflow validate boundedDiscussion --cwd DIR --input 'topic=Should we keep both output formats?'
+taube workflow run boundedDiscussion --cwd DIR --input 'topic=Should we keep both output formats?'
+```
+
+Check the installed command and feature support first. Older strict validators reject metadata, settings and focused follow-up fields. Use supported direct dispatches when those features are unavailable, or explain the 0.9.0 requirement. A passing stub checks control flow. Live launcher or mode availability and model selection still need confirmation. If a mapping is untrusted, use a compatible launcher within the existing grants.
+
+Return the workflow location, settings the caller can override and the checked output from the run. Distinguish replies received, engine completion and the application result, such as a discussion exhausting its rounds with a decision still open. If a fallback recovered an answer, report how it was obtained and which checks remain open.
+
 ## Choose conversation ownership
 
 Before generating or starting a loop, summarize the user's explicit conversation choices by prompt step. Treat repeated appearances of a role as separate decisions, even within one round.

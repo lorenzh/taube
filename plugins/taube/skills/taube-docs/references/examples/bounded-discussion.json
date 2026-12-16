@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "description": "Compare independent opinions and discuss unresolved points for up to two rounds.",
+  "inputs": { "topic": "string" },
+  "settings": {
+    "first.agent": { "type": "agent", "default": "codex" },
+    "second.agent": { "type": "agent", "default": "claude" }
+  },
+  "steps": {
+    "rounds": {
+      "repeat": {
+        "max": 2,
+        "until": "$mediator.ready",
+        "state": {
+          "init": "{'openPoints': []}",
+          "next": "{'openPoints': $mediator.openPoints}"
+        }
+      },
+      "steps": {
+        "first": {
+          "agent": { "$setting": "first.agent" },
+          "continue": "first",
+          "readOnly": true,
+          "prompt": "Give an independent recommendation on this decision: ${$inputs.topic}. Explain the evidence and what could change your view. Return an assessment.",
+          "followUpPrompt": "Reconsider your recommendation in light of the mediator's open points: ${$state.openPoints}. Return an updated assessment.",
+          "schema": {
+            "type": "object",
+            "required": ["assessment"],
+            "properties": { "assessment": { "type": "string" } }
+          }
+        },
+        "second": {
+          "agent": { "$setting": "second.agent" },
+          "continue": "second",
+          "readOnly": true,
+          "prompt": "Give an independent recommendation on this decision: ${$inputs.topic}. Explain the evidence and what could change your view. Return an assessment.",
+          "followUpPrompt": "Reconsider your recommendation in light of the mediator's open points: ${$state.openPoints}. Return an updated assessment.",
+          "schema": {
+            "type": "object",
+            "required": ["assessment"],
+            "properties": { "assessment": { "type": "string" } }
+          }
+        },
+        "mediator": {
+          "agent": "claude",
+          "continue": "mediator",
+          "readOnly": true,
+          "prompt": "Help decide: ${$inputs.topic}. Compare these independent assessments and their evidence: ${$first.assessment} and ${$second.assessment}. Return a recommendation and the open points. Set ready only if there is enough evidence to decide.",
+          "followUpPrompt": "Reassess the open points ${$state.openPoints} using the revised assessments: ${$first.assessment} and ${$second.assessment}. Update the recommendation and remaining open points. Set ready only if there is enough evidence to decide.",
+          "schema": {
+            "type": "object",
+            "required": ["ready", "recommendation", "openPoints"],
+            "properties": {
+              "ready": { "type": "boolean" },
+              "recommendation": { "type": "string" },
+              "openPoints": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      }
+    }
+  },
+  "output": "$rounds"
+}
