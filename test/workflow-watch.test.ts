@@ -1,13 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import {
-  appendFile,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -27,6 +20,7 @@ import { runWorkflow } from "../src/workflow-run.ts";
 import { validateWorkflow } from "../src/workflow-validate.ts";
 import { watchDetail, watchList } from "../src/workflow-watch.ts";
 import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { installWorkflowAdapter } from "./fixtures/workflow-adapter.ts";
 
 useCliTestTimeout();
 
@@ -390,7 +384,7 @@ test("watch expands a running generated spread and reconnects before the next ch
   const inner = {
     steps: {
       fan: {
-        agent: "claude",
+        agent: "codex",
         prompt: "RAW_PROMPT",
         spread: "[1]",
         worktree: "shared",
@@ -401,7 +395,7 @@ test("watch expands a running generated spread and reconnects before the next ch
   const workflow = {
     version: 1,
     steps: {
-      declared: { agent: "claude", when: "false", prompt: "unused" },
+      declared: { agent: "codex", when: "false", prompt: "unused" },
       loop: {
         repeat: {
           max: 1,
@@ -411,35 +405,8 @@ test("watch expands a running generated spread and reconnects before the next ch
       },
     },
   };
-  const adapter = join(home, "adapters", "claude-acp");
-  await mkdir(adapter, { recursive: true });
-  await writeFile(
-    join(adapter, "active.json"),
-    JSON.stringify({
-      manifest: {
-        id: "claude-acp",
-        name: "Claude",
-        version: "1.0.0",
-        description: "fixture",
-        distribution: {
-          npx: { package: "@agentclientprotocol/claude-agent-acp@1.0.0" },
-        },
-      },
-      installation: {
-        command: process.execPath,
-        args: [],
-        env: {},
-        version: "1.0.0",
-      },
-    }),
-  );
-  const program = await validateWorkflow(
-    JSON.stringify(workflow),
-    home,
-    [],
-    false,
-    { live: { edits: true } },
-  );
+  await installWorkflowAdapter(home, "codex-acp");
+  const program = await validateWorkflow(JSON.stringify(workflow), home);
   expect(program.result.problems).toEqual([]);
   await createRun(
     id,

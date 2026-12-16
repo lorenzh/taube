@@ -81,7 +81,12 @@ export const outputFields: OutputFields = {
     ),
   ],
   dispatch: [
-    record("id", "reportedModel", "resumedFromSessionId"),
+    record(
+      "id",
+      "reportedModel",
+      "resumedFromSessionId",
+      "worktree.dirtyAtStart",
+    ),
     cliOnly("the receipt of a detached dispatch", "sessionId", "requestId"),
     cliOnly("the legacy code of a failed JSON dispatch", "errorCode"),
   ],

@@ -12,7 +12,7 @@ import {
   validateWorkflow,
 } from "../workflow-validate.ts";
 
-const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const workflowName = /^(?:[A-Za-z_][A-Za-z0-9_]*|[a-z]+(?:-[a-z]+)+)$/;
 const hint = "For an explicit path use taube workflow run './flows/mine.json'.";
 type Root = { scope: "project" | "home"; dir: string };
 type Candidate = { root: Root; file: string };
@@ -52,7 +52,7 @@ async function discover(requested?: string) {
     for (const entry of root.files) {
       const name = entry.slice(0, -5);
       const file = join(root.dir, entry);
-      if (!identifier.test(name)) {
+      if (!workflowName.test(name)) {
         hints.push(
           `Use an explicit path: taube workflow run '${file.replaceAll("'", "'\\''")}'`,
         );
@@ -98,8 +98,10 @@ async function origin(arg: string, cwd: string): Promise<Origin> {
       basename: basename(arg, ".json"),
       shadowed: [],
     };
-  if (!identifier.test(arg))
-    throw Error(`Use an identifier for the workflow name. ${hint}`);
+  if (!workflowName.test(arg))
+    throw Error(
+      `Use kebab-case or a legacy identifier for the workflow name. ${hint}`,
+    );
   const { candidates } = await discover(arg);
   return named(arg, candidates.get(arg) ?? []);
 }
