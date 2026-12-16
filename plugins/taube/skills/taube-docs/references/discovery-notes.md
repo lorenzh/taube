@@ -9,15 +9,15 @@ The `launcher.source` field shows how dispatch selects its launcher for the dire
 | Source | Meaning |
 | --- | --- |
 | `user-config` | Dispatch uses the configured target’s literal argument array from the user registry overlay or legacy `config.json`. |
-| `worktree-override` | Dispatch uses the target's `argv` from the local `.acpxrc.json`. Discovery shows the configured executable, even if it is missing. Discovery keeps its arguments and environment private. |
+| `worktree-override` | Dispatch uses the target's `argv` from the local `.acpxrc.json`. Discovery keeps its arguments and environment private. |
 | `path` | Dispatch uses the matching executable found on `PATH` or in an off-PATH user directory. |
 | `registry-install` | Dispatch uses the active private install selected by `taube install`. |
 | `managed` | Dispatch runs the pinned npm bin from Taube’s managed installation. |
-| `npx` | Dispatch runs the registry npm package through npx on Windows. |
+| `npx` | Dispatch installs the pinned package with npm on POSIX or invokes npx on Windows. |
 | `uvx` | Dispatch runs the pinned Python tool through uvx. |
 | `unavailable` | Dispatch could not resolve a launcher. Check the launcher installation and the local `.acpxrc.json`. |
 
-`availability: "installed"` means Taube selected a local launcher. An explicit worktree override can name a missing executable. Check `modelError` after a model probe. Resolution errors happen before dispatch registers a session. A launcher that resolves and then fails to spawn can leave a failed record.
+`availability: "installed"` means Taube selected a local launcher. A missing worktree command stays visible with source `unavailable` and a diagnostic. Taube never silently substitutes another launcher. Check `modelError` after a model probe. Resolution errors happen before dispatch registers a session. A launcher that resolves and then fails to spawn can leave a failed record.
 
 The `authenticated` and `checkedAt` fields report the cached authentication check.
 
@@ -35,7 +35,7 @@ When the adapter advertises native modes, `modeIds` lists their IDs. Discovery d
 
 For example, if you have OpenCode installed, run `taube surfaces opencode --models` to see which models it reports.
 
-To list the targets of a configured [remote host](remote-hosts.md), run `taube surfaces --host NAME`. `taube hosts --json` shows which hosts are reachable and which adapters on them are signed in.
+[**Experimental**](remote-hosts.md#remote-hosts). To list the targets of a configured remote host, run `taube surfaces --host NAME`. `taube hosts --json` shows which hosts are reachable and the last known authentication status of their adapters.
 
 ## Registry and installation
 
@@ -43,9 +43,9 @@ To start a job using only an existing adapter, run `taube dispatch TARGET --inst
 
 `taube surfaces --registry` prints the stable ACP index as `version` and `agents`. The index supplies target names, descriptions, versions and distributions. Taube caches the validated index under its home. Catalog lookups refresh the index when the cache is missing or at least one hour old. Refresh requests time out after three seconds. After a failed refresh, Taube reuses any stale index and waits five minutes before trying again. Catalog refreshes leave registered versions and installed executables untouched.
 
-Dispatch resolves targets from cached entries of any age and fills missing IDs from the bundled snapshot. After startup, Taube checks eligible adapters for updates in the background at most once per target per day.
+Plain discovery and dispatch resolve targets from cached entries of any age and fills missing IDs from the bundled snapshot. After startup, Taube checks eligible adapters for updates in the background at most once per target per day.
 
-On refresh failure, the catalog lists a `warning`. The local listing reports it in `registryWarning`. Fetch warnings include a recognized cause code when available, such as `Fetch failed (ENOTFOUND).` If the catalog has a warning and no entries, `surfaces --registry` exits 1. Set `TAUBE_OFFLINE=1` to skip refreshes or `TAUBE_REGISTRY_FILE` to use a local index. The local target listing can use the bundled snapshot with a cold cache in offline mode. [Stable ACP Registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json)
+On refresh failure, the catalog lists a `warning`. The local listing uses `registryWarning` for local registry problems. Fetch warnings include a recognized cause code when available, such as `Fetch failed (ENOTFOUND).` If the catalog has a warning and no entries, `surfaces --registry` exits 1. Set `TAUBE_OFFLINE=1` to skip refreshes or `TAUBE_REGISTRY_FILE` to use a local index. Plain `surfaces` and `host-info` always use local or bundled data, even with a cold cache and network access. [Stable ACP Registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json)
 
 Local listing also uses the stable index to recognize executables already on PATH. Only absolute PATH directories participate. Detection reads files and never runs a candidate or package manager.
 

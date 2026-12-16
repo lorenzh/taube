@@ -1,12 +1,16 @@
-import { isAbsolute, resolve } from "node:path";
+import { stat } from "node:fs/promises";
+import { resolve } from "node:path";
 import {
-  executableOnPath,
+  launcherExecutable,
+  planAdapter,
   readAgentConfig,
   resolveAdapter,
 } from "./adapter.ts";
 import type { SessionLauncher } from "./contract.ts";
 import { DispatchError } from "./dispatch-error.ts";
 import { targetIdPattern } from "./registry-overlay.ts";
+import { errorMessage } from "./shared/errors.ts";
+import type { LauncherSource } from "./targets/availability.ts";
 import { findTarget, type Target } from "./targets.ts";
 
 export async function installedTarget(id: string, cwd: string) {
@@ -55,15 +59,8 @@ function checkedLauncher(
     default:
       throw unavailable(target, "launcher requires a package runner");
   }
-  const candidate =
-    !isAbsolute(launcher.command) && /[/\\]/.test(launcher.command)
-      ? resolve(cwd, launcher.command)
-      : launcher.command;
-  const command = executableOnPath(candidate, true);
-  if (
-    !command ||
-    (process.platform === "win32" && /\.(bat|cmd)$/i.test(command))
-  )
+  const command = launcherExecutable(launcher.command, cwd);
+  if (!command)
     throw unavailable(target, `missing executable ${launcher.command}`);
   return { ...launcher, command };
 }
@@ -102,5 +99,73 @@ export async function installedAdapter(
       target,
       error instanceof Error ? error.message : String(error),
     );
+  }
+}
+
+type Inspection = {
+  source: LauncherSource;
+  worktreeCommand?: string;
+  registryCommand?: string;
+  installedVersion?: string;
+  installedOnlyEligible: boolean;
+  launchError?: string;
+};
+
+// Use the selected launcher for both checks. A model probe can materialize it
+// or change the worktree before a second lookup.
+export function inspectPlan(
+  target: Target,
+  cwd: string,
+  plan: Awaited<ReturnType<typeof planAdapter>>,
+): Inspection {
+  if ("manifest" in plan)
+    return {
+      source: plan.source,
+      registryCommand: plan.command,
+      installedOnlyEligible: false,
+    };
+  const { source, installedVersion, registryCommand } = plan;
+  const worktreeCommand =
+    source === "worktree-override" ? plan.command : undefined;
+  const installedOnlyEligible =
+    source !== "npx" &&
+    source !== "uvx" &&
+    (source !== "path" || plan.verified === true);
+  if (installedOnlyEligible) {
+    try {
+      checkedLauncher(target, cwd, plan.launcher);
+    } catch (error) {
+      return {
+        source: "unavailable",
+        worktreeCommand,
+        installedOnlyEligible: false,
+        launchError: errorMessage(error),
+      };
+    }
+  }
+  return {
+    source,
+    worktreeCommand,
+    registryCommand,
+    installedVersion,
+    installedOnlyEligible,
+  };
+}
+
+export async function inspectAdapter(
+  target: Target,
+  cwd: string,
+): Promise<Inspection> {
+  try {
+    // Without a directory we cannot rule out a higher priority worktree override.
+    if (!target.argv && !(await stat(cwd)).isDirectory())
+      throw new Error(`Cannot inspect launcher overrides in ${cwd}.`);
+    return inspectPlan(target, cwd, await planAdapter(target, cwd));
+  } catch (error) {
+    return {
+      source: "unavailable",
+      installedOnlyEligible: false,
+      launchError: errorMessage(error),
+    };
   }
 }

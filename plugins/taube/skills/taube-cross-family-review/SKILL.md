@@ -11,6 +11,8 @@ Keep the implementation and review in separate conversations. Start, wait for an
 
 ## Select the reviewer
 
+[**Experimental**](../taube-docs/references/remote-hosts.md#remote-hosts). Choose remote execution only when the user explicitly requests it. Report failures as failures of the experimental remote-host feature. Use the receipt’s `host` for subsequent operations and keep follow-ups on that host.
+
 Read the implementation run's `selection.confirmed` and its concrete `reportedModel` when available. Use these records to establish the family. If the family is unknown, resolve it with the user.
 Run `taube surfaces --models --cwd DIR`. Choose an available model from a different family and a supported effort. Check `installedVersion` and `latestVersion` if adapter capabilities differ.
 If no suitable reviewer is available, report the missing family.
@@ -40,7 +42,7 @@ taube sessions wait --request-id review-1 --include-result
 Check status, exit code and the reviewer's recorded model evidence. Confirm the families differ before attributing an independent verdict.
 Wait follows the newest run from any run ID or request ID, including a failed follow-up superseded by a retry. Read the returned `id`, run-local `turnNumber` and optional `followedFrom`. Use `--exact` for the originally selected run.
 If a run's receipt has a `host`, pass `--host NAME` on its waits and follow-ups. Add `--permission-mode deny` to each remote `dispatch --session` follow-up; a configured `caller` default otherwise rejects it.
-If a run failed, inspect `taube sessions turns ID` and recover any completed reply before retrying.
+If a run failed, inspect `taube sessions turns ID` (with `--host NAME` for a remote run) and recover any completed reply before retrying.
 Use the run `timing` in `taube sessions wait` output to explain delays. `firstOutputAt` marks the first output of the run, `permissionWaitMs` measures time with a pending permission and `queueWaitMs` sums waits for delivered queued messages.
 
 ## Fix and re-review

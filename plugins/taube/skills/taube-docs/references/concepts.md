@@ -84,6 +84,6 @@ Turn history contains the full prompts and the visible replies. It can hold sour
 | Message ID (`messageId`) | One queued message | Nowhere. Match it in `sessions turns` to check delivery. |
 | Group name | The members of one group dispatch | `--group NAME` |
 
-A remote run's ID belongs to its host. Pass the receipt's `host` as `--host NAME` with it. See [Remote hosts](remote-hosts.md).
+[**Experimental**](remote-hosts.md#remote-hosts). A remote run's ID belongs to its host. Pass the receipt's `host` as `--host NAME` with it.
 
 [Getting started](getting-started.md) · [CLI reference](cli.md)
