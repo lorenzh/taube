@@ -4,14 +4,11 @@ import { dirname, join } from "node:path";
 import manifest from "../package.json" with { type: "json" };
 import { type HostConfig, readConfig } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
-import {
-  admissionFailure,
-  generationBoundSessions,
-} from "./remote/admission.ts";
+import { generationBoundSessions } from "./remote/admission.ts";
 import { inspectConnection } from "./remote/control.ts";
 import { parseHostInfo } from "./remote/host-info-reader.ts";
 import { launchState } from "./remote/launch-state.ts";
-import { SshProbeError } from "./remote/ssh-probe.ts";
+import { type HostErrorCode, SshProbeError } from "./remote/ssh-probe.ts";
 import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
@@ -96,16 +93,10 @@ function poolStatus(
   return { targetPools, targetSlots };
 }
 type Fix = { argv: string[]; runOn: "host" | "local" };
-const installMethods = ["npx", "binary", "uvx"];
+const installMethods = ["npx", "binary"];
 
-function adapterFix(
-  id: string,
-  distribution: { npx?: unknown; binary?: unknown; uvx?: unknown } | undefined,
-): Fix | null {
-  const method = installMethods.find(
-    (kind) => distribution && Object.hasOwn(distribution, kind),
-  );
-  return method
+function adapterFix(id: string, method?: string): Fix | null {
+  return method && installMethods.includes(method)
     ? { argv: ["taube", "install", id, method], runOn: "host" }
     : null;
 }
@@ -131,7 +122,7 @@ async function homeDisk() {
 export async function hostInfo(tracking?: string[]) {
   const [config, { targets }, sessions, aliases, repos] = await Promise.all([
     readConfig(),
-    surfaces({ full: true }),
+    surfaces(),
     listSessions(),
     sessionTargetAliases(),
     repositories(),
@@ -147,14 +138,12 @@ export async function hostInfo(tracking?: string[]) {
   );
   const adapters = targets.map((target) => {
     const adapter = compactAdapter(target);
-    return adapter.available
-      ? adapter
-      : {
+    return adapter.launcherSource === "unavailable"
+      ? {
           ...adapter,
-          ...adapterFinding(
-            adapterFix(adapter.id, target.registry?.distribution),
-          ),
-        };
+          ...adapterFinding(adapterFix(adapter.id, target.installMethod)),
+        }
+      : adapter;
   });
   return {
     ...(tracking && {
@@ -250,18 +239,6 @@ function readStatus(status: Info["status"]) {
   };
 }
 
-const installTaube: Fix = {
-  argv: [
-    "npm",
-    "i",
-    "-g",
-    "--prefix",
-    "~/.local",
-    `${manifest.name}@${manifest.version}`,
-  ],
-  runOn: "host",
-};
-
 function describeInfo(info: Info, config?: HostConfig) {
   const compatible = info.protocolVersion === 1;
   const status = compatible ? readStatus(info.status) : null;
@@ -277,19 +254,31 @@ function describeInfo(info: Info, config?: HostConfig) {
     taubeVersion: info.taubeVersion ?? null,
     error: null,
     errorCode: compatible ? capacityError : ("incompatible_protocol" as const),
-    fix: compatible ? null : installTaube,
+    fix: null,
     status,
   };
 }
 
-export function failureFix(name: string, code: string): Fix | null {
-  if (code === "connection_lost") {
-    const fix = admissionFailure(name, true).fix;
-    return fix && { argv: fix.argv, runOn: "local" };
-  }
+export function failureFix(name: string, code: HostErrorCode): Fix | null {
   if (code === "auth_required" || code === "host_key_unknown")
     return { argv: ["taube", "hosts", "connect", name], runOn: "local" };
-  return code === "taube_missing" ? installTaube : null;
+  return null;
+}
+
+export function hostFailure(
+  name: string,
+  errorCode: HostErrorCode,
+  error: string,
+) {
+  return {
+    reachable: false,
+    compatible: null,
+    taubeVersion: null,
+    error,
+    errorCode,
+    fix: failureFix(name, errorCode),
+    status: null,
+  };
 }
 
 function hostIdentity(name: string, config?: HostConfig) {
@@ -308,9 +297,7 @@ export async function describe(
   deadline?: number,
 ) {
   const common = hostIdentity(name, config);
-  let errorCode: "unreachable" | "taube_failed" | "invalid_host_info" = config
-    ? "unreachable"
-    : "taube_failed";
+  let errorCode: HostErrorCode = config ? "unreachable" : "preflight_failed";
   try {
     let info: Info;
     if (config) {
@@ -328,16 +315,7 @@ export async function describe(
     };
   } catch (e) {
     const code = e instanceof SshProbeError ? e.errorCode : errorCode;
-    return {
-      ...common,
-      reachable: false,
-      compatible: null,
-      taubeVersion: null,
-      error: errorMessage(e),
-      errorCode: code,
-      fix: failureFix(name, code),
-      status: null,
-    };
+    return { ...common, ...hostFailure(name, code, errorMessage(e)) };
   }
 }
 type Observation = Awaited<ReturnType<typeof describe>>;
@@ -432,7 +410,7 @@ export async function hostList(
   mode: InventoryMode,
 ) {
   const file = join(taubeHome(), "host-status.json");
-  const key = JSON.stringify([3, config]);
+  const key = JSON.stringify([4, config]);
   const prior = await readInventoryCache(file, key);
   const entries: [string, HostConfig?][] = [
     ["local"],

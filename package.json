@@ -28,6 +28,7 @@
   },
   "files": [
     "dist",
+    "!dist/qualification/**",
     "schemas/workflow-v1.json",
     "plugins",
     "!plugins/**/tests",

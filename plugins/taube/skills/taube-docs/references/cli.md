@@ -122,6 +122,8 @@ Use letters, digits, dots, underscores or hyphens for the name. Start with a let
 
 The detached receipt, foreground JSON result, session record and wait entry include the path, branch, starting commit (`base`), requested ref or original branch (`baseRef`), `dirtyAtStart`, and the creating session’s `rootSessionId`. Follow-ups reuse the worktree and start their own sample sequence. The receipt starts with `changes: null`. At each turn end and at session end Taube measures changed files, lines added and removed, commits since the base, uncommitted entries, merge status and whether the worktree exists. Each Git call has a 10-second timeout. On error the record retains the previous counts and adds `changesError`. Watch emits one ordered status event per sample, including before a replacement snapshot. Status filters apply to each sample.
 
+For a local checkout-based worktree, `dirtyAtStart` is true when the source checkout had uncommitted changes and the worktree starts at that checkout's HEAD commit, leaving those changes behind. Remote worktrees retain `false`.
+
 The Claude permission pane refuses shell grants outside the caller’s directory. This also applies to worktree shell requests in caller permission mode.
 
 ## List sessions
@@ -653,13 +655,15 @@ Explicit checks can verify older compatible launchers. Automatic environment rec
 | `auth_required`, `host_key_unknown` | Run `taube hosts connect NAME` locally in a terminal. |
 | `host_key_changed` | Verify the fingerprint independently before accepting a new host key. |
 | `host_key_verification_failed` | SSH rejected the host key without a confirmed cause. |
-| `taube_missing` | The default Taube launcher is missing. Run the provided versioned npm install command on the host. |
+| `taube_missing` | Probe evidence confirms the default launcher is absent. Install a compatible Taube CLI on the host or configure `hosts.NAME.command`. |
 | `remote_command_failed` | Check the configured launcher in `hosts.NAME.command`. |
 | `taube_failed` | The default launcher failed. Check the SSH diagnostic for startup errors. |
 | `invalid_host_info` | The reply is invalid. Check for output such as a shell startup banner. |
-| `incompatible_protocol` | Run the provided npm command to install the local Taube version on the host. |
+| `incompatible_protocol` | Use a compatible Taube receiver. |
 | `max_sessions_mismatch` | The configured and reported global session limits disagree. |
 | `timeout`, `unreachable` | The SSH probe expired or could not reach the host. |
+
+Remote dispatch also uses `unknown_host` for an unconfigured name, `invalid_config` for a configuration read failure, `invalid_arguments` for rejected dispatch options, and `preflight_failed` for other preflight failures. The host error codes `connection_lost` and `admission_unsupported` are reserved for later remote-host features.
 
 `adapter_missing` is reported on the affected entry in `status.adapters` when the receiver reports that its launcher is unavailable. The fix gives the receiver's install command when it has a known distribution. Older receivers may report only boolean availability, which is displayed as received. Other adapters on the same host can still run, and the receiver checks for project-local launchers in the requested worktree or directory.
 

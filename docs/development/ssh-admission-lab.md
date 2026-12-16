@@ -122,7 +122,7 @@ Record `none → open → none` for lab, with a generation only on the open rows
 
 ## Qualify the integrated production path
 
-Use the isolated Linux/OpenSSH 9.2p1 Debian-2+deb12u10 VM and Node 24. Keep the loopback sshd running. Use a disposable login account with an unused default SSH key path and known-hosts file. The driver invokes the distro executable directly and isolates its effective configuration with `-F /dev/null`. Use an explicit destination URI and the account's default key files. Build a local qualification artifact from the verified native binary. The standard build keeps the capability false. See the [evidence and outstanding qualification matrix](ssh-admission-qualification.md).
+Use the isolated x86_64 Linux `6.8.0-137-generic` VM with OpenSSH 9.2p1 Debian-2+deb12u10, Node `v24.23.0` and system Python `3.11.2`. Keep the loopback sshd running. Use a disposable login account with an unused default SSH key path and known-hosts file. The driver invokes the distro executable directly and isolates its effective configuration with `-F /dev/null`. Use an explicit destination URI and the account's default key files. Build a local qualification artifact from the verified native binary. The standard build keeps the capability false. See the [evidence and outstanding qualification matrix](ssh-admission-qualification.md).
 
 ```bash
 node --version
@@ -133,6 +133,7 @@ dpkg -V openssh-client
 /usr/bin/ssh -V
 sha=$(sha256sum /usr/bin/ssh | cut -d' ' -f1)
 printf 'OpenSSH executable SHA-256 %s\n' "$sha"
+test "$sha" = 04f2ff5f506a3f332e7adeb1478a4c551ae74acdd328e6fb5c2495664d4064e6 || exit 1
 bun run build
 bun build src/cli.ts --define TAUBE_MUX_QUALIFICATION=true \
   --define "TAUBE_MUX_SSH_SHA256=\"$sha\"" \
@@ -275,7 +276,7 @@ Exercise `hosts disconnect lab --force --json` with an active admitted channel. 
 
 Use a receiver built from the same worktree. Admitted requests use the private `_mux-operation-v1` entry. It reads a framed prompt and keeps the channel's input open as a lifetime signal. EOF signals SIGTERM in that specific receiver CLI, including an idle watch. A receiver without the entry rejects the request before starting the underlying operation. On local SIGTERM or deadline, the driver gives SSH up to two seconds to deliver EOF and collect exit status on the existing channel. The original deadline still governs dispatch and the start of cancellation. Graceful disconnect lets admitted operations finish. Forced disconnect closes their transport.
 
-The earlier integrated 9.2p1 runs and the current profile replay requirements are recorded in the [qualification matrix](ssh-admission-qualification.md). Closing the mux connection alone left an idle remote watch alive after five seconds. Re-run using the new receiver and check the receiver PID directly, with stdout still open. The receiver wrapper journals its PID and uses `exec node` so that PID identifies the running CLI.
+The caller verified that SIGTERM retired an idle watch and that a continuous receiver retired after its deadline. Replay on the merged receiver and check the receiver PID directly, with stdout still open. The receiver wrapper journals its PID and uses `exec node` so that PID identifies the running CLI. [Qualification record](ssh-admission-qualification.md)
 
 ```bash
 before=$(auth)

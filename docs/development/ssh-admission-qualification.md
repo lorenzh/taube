@@ -1,38 +1,79 @@
 # SSH admission qualification record
 
-Shipping admission remains closed. The test target is Linux with OpenSSH_9.2p1 Debian-2+deb12u10 and Node 24. The caller reported the results below for the previous qualification build against a private loopback sshd. The report did not include artifact hashes, Node patch, Python version, kernel or architecture. It establishes behavior on that test setup. It grants no support to another package revision, architecture, operating system, launcher or receiver.
+Shipping admission is closed. The caller reported real v2 evidence on the tuple below. The lab artifact used the pinned transport and the ordinary receiver CLI. The report covers its tested artifacts and operations.
+
+| Component | Evidence |
+| --- | --- |
+| OpenSSH client | Debian `OpenSSH_9.2p1 Debian-2+deb12u10`, native `/usr/bin/ssh` |
+| SSH executable SHA-256 | `04f2ff5f506a3f332e7adeb1478a4c551ae74acdd328e6fb5c2495664d4064e6` |
+| Client runtime | Node `v24.23.0`, system Python `3.11.2` |
+| OS | Linux `6.8.0-137-generic`, x86_64 |
 
 ## Caller evidence
 
 | Check | Reported observation |
 | --- | --- |
-| Provenance and command delivery | The detached master survived its launcher. The admitted list reached the receiver once. Missing socket and stale generation were rejected with unchanged authentication count. |
-| Streaming, cancellation and deadline | The real watch emitted a snapshot. Local SIGTERM retired its idle receiver. A continuous stream with a 600 ms deadline ended at about 800 ms, with unchanged authentication count. |
-| Lifecycle and contention | `MaxSessions=1` refused a competing list with unchanged authentication count. Graceful drain, forced shutdown and withdrawal passed. Three-second idle expiry followed the last active channel. A forever master stayed open. |
-| Interactive authentication | A cold real PTY host-key prompt and a synthetic encrypted-key prompt completed without echo. The master survived. |
-| Consumers | The actual #263 read-only check ran on the admitted transport. Actual Monitor #111 in an offline PTY started zero watches with unchanged authentication. An admitted host started exactly one watch, with unchanged authentication. Monitor `q` retired that watch receiver. |
+| Delivery and binding | One admitted list invocation reached the receiver, with no second SSH login. Wrong and exchanged actual master sockets and mismatched approval fields were refused. Stale and missing generations were refused. |
+| Effective configuration | The pinned launch ignored risky user SSH configuration. |
+| Lifecycle | Forced disconnect of the live verified generation returned `disconnected`. Later absence returned `not_connected`. Watch/drain, `MaxSessions=1` refusal, finite three-second idle expiry after the last channel, and forever passed. |
+| Interactive authentication | Cold real PTY host-key and passphrase prompts passed. |
+| Streaming and cancellation | A silent watch stopped on local SIGTERM. A continuously writing receiver stopped after its deadline. |
+| Monitor #111 | The actual pinned stdio and PTY paths verified watch, turns, remote interrupt and stop, isolated group stop, withdrawal, and the complete multiline reply under the owning dispatcher. The reply used the admitted generation with no second login. |
+| #263 | The caller verified the v2 paths described in R6. |
 
-## Build and runtime policy
+## Normal-package policy
 
-The regular build advertises `generationBoundSessions:false`. It preserves legacy explicit connections and ordinary SSH, with paired admission requests returning `admission_unsupported`. A lab artifact needs both build-time qualification settings from the [integrated lab](ssh-admission-lab.md#qualify-the-integrated-production-path). An environment variable or inventory row cannot change the gate.
+The checked-in [release policy](../../src/remote/qualification-policy.ts) keeps `productionAdmissionApproved` false. Enabling it in a reviewed release change will make the normal package evaluate the **same exact runtime tuple** as the qualification build. Admission still requires the root-owned native ELF with the pinned SHA-256 and exact Debian build identifier, system Python with the Linux mux and PID primitives, and a live v2 approval bound to the peer. See [runtime checks](../../src/remote/admission.ts) and [ownership checks](../../src/remote/mux-driver.py). Changing environment variables grants no authority.
 
-The lab gate requires Linux, Node major 24, the fixed system Python with the required Linux socket and process primitives, and a root-owned ELF at `/usr/bin/ssh` with the exact Debian build identifier and the pinned SHA-256. The lab accepts the Node 24 major to collect evidence. A shipping allowlist must record the exercised Node and Python builds, Linux architecture, and package digest before the default changes. A version banner from a PATH wrapper is insufficient. The driver pins the checked executable during launch and compares the communicating process's executable inode with the expected inode at dispatch. The v2 approval also binds the destination, configuration, kernel peer, process and supervisor start identities, socket, and generation. See [runtime gate](../../src/remote/admission.ts) and [ownership checks](../../src/remote/mux-driver.py). This policy trusts the local OS installation and the Taube user's account. It provides no isolation from modification by root or arbitrary code running as that user.
+The separate qualification build requires the explicit compile-time flag and the exact digest. `dist/qualification` is excluded from npm packaging. The candidate invokes the pinned executable with an isolated SSH configuration and an explicit `ssh://` destination. Unmatched runtimes retain ordinary SSH behavior in the normal package and have generation-bound admission disabled. The release gate does not change legacy connection support.
 
-The candidate uses `-F /dev/null` and an explicit destination. OpenSSH user and system configuration, including `Include`, `Match exec`, proxies, forwarding and startup overrides, stay outside the candidate profile. Ordinary named sessions on managed destinations select the current approved generation and use the same guarded admission as a token-pinned request. Missing or invalid approval fails closed. Legacy destinations keep their ordinary SSH policy. The new pinned, isolated profile supersedes the earlier PATH-based lab wrapper. Replay the caller's positive checks under this profile before using them as shipping evidence.
+Ordinary named sessions on managed destinations select the current approved generation and use the same guarded admission as a token-pinned request. Missing or invalid approval fails closed. Legacy destinations keep their ordinary SSH policy.
 
-## Outstanding matrix
+## Remaining checks before enabling
 
-| ID | Remaining case and pass condition | Check path |
-| --- | --- | --- |
-| R1 | Record artifact SHA, the signed Debian package revision and executable digest, kernel, architecture, exact Node and Python versions, receiver build, and #263 and #111 revisions. Replay the caller results above on the pinned v2 profile. Correlate the single admitted command's source port to the approved executable and process. | [Pinned lab build and positive run](ssh-admission-lab.md#qualify-the-integrated-production-path) |
-| R2 | With two already-authenticated real masters, replace the socket before connection and between identity verification and command delivery. Record the receiving generation for each attempt. Only the approved peer may receive the command. Repeat with an occupied unapproved socket, legacy self-forking master, v1 record, changed config or destination, wrong launcher and changed supervisor or start identity. Record unchanged auth and zero fallback SSH connections. The local socketpair tests cover marker, destination, configuration, executable, supervisor and start-identity refusal without a real server. Missing and stale requests already passed on the earlier profile. | [Replacement and provenance lab](ssh-admission-lab.md#qualify-the-integrated-production-path), [driver fixtures](../../test/remote/test-mux-driver.py) |
-| R3 | Hold an old-generation request pending while revoking and reconnecting, then release the request. Verify the old request and later replay both fail, and the newly approved generation works exactly once. Cancel a request still waiting to dispatch. Kill the real master after dispatch and confirm an uncertain result with zero retry. | [Rotation, race and deadlines](ssh-admission-lab.md#qualify-the-integrated-production-path), [guard and rotation fixtures](../../test/remote/test-mux-driver.py) |
-| R4 | Put a spoofing `ssh` and `python3` first on PATH and add `Include`, `Match exec`, proxy, forwarding and fork options to the disposable account. Re-run the pinned profile against sshd. Capture ignored command sentinels, zero extra exec or network activity during admission, and the expected peer executable. Repeat with a wrong digest and wrong installed revision, which must keep capability false and refuse startup. | [Candidate policy tests](../../test/remote/mux-candidate.test.ts), [unsafe configuration and executable replay](ssh-admission-lab.md#replay-unsafe-configuration-and-executable-selection) |
-| R5 | Finish the real operation matrix under v2. Cover `sessions` shorthand and `list`, `watch`, finite and watched `turns` including deltas, `permissions` with and without `--wait`, `permission` with `--option` and `--cancel`, `wait`, `resume`, `continue`, `send` including interrupt, `compact`, `stop` and `prune`. Use disposable sessions and verify each command, stream and result path. Include piped and file prompt input, older receiver refusal before operation, idle and continuous cancellation, deadline, graceful drain, forced exit, idle expiry, forever and an actual encrypted private key. | [Sessions entry and argument validation](../../src/remote-cli.ts), [receiver and cancellation lab](ssh-admission-lab.md#qualify-receiver-cancellation), [legacy and result tests](../../test/remote-hosts.test.ts) |
-| R6 | Repeat actual #263 read-only validation through the v2 driver. Expire the original deadline, revoke approval, and replace the master during validation. Verify zero receiver writes, zero fallback, and no publication or reuse of a stale launch plan. Exercise an older receiver without the private entry point. | [Shared probe entry](../../src/ssh.ts), [qualification lab](ssh-admission-lab.md#qualify-receiver-cancellation), [#263 consumer](https://github.com/lorenzh/taube/issues/263) |
-| R7 | Repeat the actual Monitor offline, first-watch and `q` cases with v2. Test legacy CLI, missing, false and malformed capability, invalid or missing generation, passive-only approval, and admission refusal. Verify zero remote operations before strict positive capability and host evidence. While watching, rotate generation, withdraw capability, and lose approval. Verify old receiver retirement, restart only after new eligible evidence, and generation flags on every routed remote operation. Replay the full-reply queue, resume, rejected routing and missing-receipt cases. | [Monitor lab checklist](ssh-admission-lab.md#qualify-receiver-cancellation), [full reply](ssh-admission-lab.md#qualify-monitor-full-replies), [#111 consumer](https://github.com/lorenzh/taube-monitor/issues/111) |
-| R8 | Verify #260 on the landing base and run the complete repository and real-remote checks against the release artifact. Confirm the standard build remains closed until the upstream and consumer checks above are complete. | [Remote suite entry](../../test/remote/run.sh), [release procedure](releasing.md) |
+1. **R6, receiver check integration.** The caller verified ordinary and pinned v2 session lists without a second login, stale, expired and revoked approval refusal, and explicit inspection of a released 0.7.0 receiver whose implicit inspection was refused. Passive inspection left local and receiver SHA snapshots unchanged. The slow-profile check returned in 5.28 seconds. Replay these cases on the final candidate and record replacement during validation and stale-plan publication refusal. [Shared probe](../../src/ssh.ts) · [#263](https://github.com/lorenzh/taube/issues/263)
+2. **Final candidate replay.** Record the candidate commit and package integrity. Replay the caller's reported successes on that artifact, along with these cases where local fixtures or earlier prototype results are the only evidence, or where the caller supplied no result:
 
-The local v2 driver fixtures and candidate policy tests pass. Legacy remote-host fixtures still need a clean R8 run. The concurrent placement fixture and replacement/PID inventory fixture also failed on an untouched `c1045e5` archive in this environment. The passive-filter fixture also failed on the v2 worktree in the isolated rerun and passed on the base comparison. Its regression status remains unresolved. These are fixture results, with no live sshd started.
+   | Area | Cases still to record on the pinned candidate |
+   | --- | --- |
+   | Identity at delivery | Exchange the live socket between peer verification and the session request. Check the receiver journal against each master's TCP connection. Rotate approval while an old request awaits admission, and replay a marker with a reused process identifier. |
+   | Channel teardown | Cancel or expire a request waiting on admission. Lose the channel after a mutating operation is accepted and before its receipt arrives. Verify uncertain completion and exactly one receiver operation. Exercise forced shutdown with a still-live or unverifiable peer and distinguish the error from a missing master. |
+   | Session command coverage | Exercise wait with caller-side result file and directory, permission listing/wait and decision/cancel, plain send, standalone resume and continue, compact and prune where eligible for remote use. Exercise take-no-action refusal with a receiver missing the private entry point. |
+   | Monitor activation | Verify local-only behavior for older CLI, absent, false, malformed or refused capability, and unusable generation. Rotate a live generation and verify the previous watch ends and the next watch waits for a new eligible observation. |
 
-Other operating systems, Node majors, OpenSSH versions or Debian revisions, wrapper-based and self-forking launches stay disabled. Additional support would require separate evidence and an explicit policy change. If a release also introduces #264 authentication or operation confirmations, apply #264's originating-operation and evidence-publication gates before enabling its automatic consumers.
+   [Integrated lab](ssh-admission-lab.md#qualify-the-integrated-production-path) · [Cancellation](ssh-admission-lab.md#qualify-receiver-cancellation) · [Monitor full reply](ssh-admission-lab.md#qualify-monitor-full-replies)
+3. **R8, merged and packed verification.** The incoming merge side is `e9becd6`, which contains the corrected #260 diagnostics. Run the repository and real-remote checks below on the final candidate and inspect the normal tarball. The caller owns the final release candidate rerun.
+
+In the caller's lab workspace, the existing independent entry points are:
+
+```bash
+python3 /tmp/v2-263.py
+python3 /tmp/exec-265-disconnect.py
+python3 /tmp/exec-111-pinned.py positive-immutable
+```
+
+These wrappers expect the same checkout layout, fixture image and lab support files as the caller's original runs. [Standalone lab preparation](ssh-admission-lab.md#set-up-the-lab) · [Candidate build and provenance](ssh-admission-lab.md#qualify-the-integrated-production-path)
+
+From the candidate checkout:
+
+```bash
+bun install --frozen-lockfile
+bun run check
+bun run build
+bun test
+python3 -B test/remote/test-mux-driver.py -v
+python3 -B test/remote/test-mux-admission.py -v
+bun test test/remote/mux-candidate.test.ts test/remote/mux-reply.test.ts test/remote/mux-cancellation.test.ts
+docker build -t taube-remote-test:node24 test/remote
+bun run test:remote
+
+pack=$(mktemp -d)
+npm pack . --offline --ignore-scripts --pack-destination "$pack"
+pkg=$(find "$pack" -maxdepth 1 -name '*.tgz' -print -quit)
+if tar -tzf "$pkg" | grep '^package/dist/qualification/'; then exit 1; fi
+npm install --prefix "$pack/consumer" --ignore-scripts --no-audit --no-fund "$pkg"
+LOSOFT_TAUBE_HOME="$pack/home" "$pack/consumer/node_modules/.bin/taube" hosts --passive --json |
+  jq -e '.capabilities.generationBoundSessions == false'
+```
+
+After the checks are reviewed, change only `productionAdmissionApproved` to true in the policy, rebuild and repack through the same normal commands, and rerun the packaged inventory and admitted list on the exact tuple. The packaged CLI must advertise true there, reject stale or absent approval without authentication, and advertise false for the unsupported comparison runtime. Keep #264's originating-operation and evidence-publication gates for any automatic consumers introduced with that feature.

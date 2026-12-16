@@ -2,7 +2,7 @@
 import { parseArgs } from "node:util";
 import { type HostConfig, readConfig } from "../dispatch-defaults.ts";
 import { failureFix, hostInfo, hostList } from "../host-status.ts";
-import { generationPattern } from "../remote/admission.ts";
+import { admissionFailure, generationPattern } from "../remote/admission.ts";
 import { checkEnvironment } from "../remote/host-check.ts";
 import { sshConnect, sshDisconnect } from "../ssh.ts";
 
@@ -60,7 +60,10 @@ async function hostCheck(
     node: result.node,
     platform: result.platform,
     errorCode: result.errorCode,
-    fix: result.errorCode && failureFix(host, result.errorCode),
+    fix:
+      result.errorCode === "connection_lost"
+        ? admissionFailure(host, true).fix
+        : result.errorCode && failureFix(host, result.errorCode),
   };
 }
 function checkLine(check: Awaited<ReturnType<typeof hostCheck>>) {
@@ -143,9 +146,7 @@ type Host = Awaited<ReturnType<typeof hostList>>["hosts"][number];
 export function fixCommand(fix: NonNullable<Host["fix"]>) {
   return fix.argv
     .map((arg) =>
-      /^[\w./@-]+$/.test(arg) || arg === "~/.local"
-        ? arg
-        : `'${arg.replaceAll("'", "'\\''")}'`,
+      /^[\w./@-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`,
     )
     .join(" ");
 }
@@ -163,8 +164,10 @@ export function hostDiagnostic(
       return "host_key_changed: verify the host fingerprint independently";
     case "host_key_verification_failed":
       return "host_key_verification_failed";
+    case "taube_missing":
+      return `Taube was not found on ${h.name}. Install a compatible Taube CLI on the host or configure hosts.${h.name}.command.`;
     case "incompatible_protocol":
-      return "incompatible host protocol";
+      return `Incompatible host protocol on ${h.name}. Use a compatible Taube receiver.`;
     case "max_sessions_mismatch":
       return `maxSessions mismatch for ${h.name}`;
     case "remote_command_failed":

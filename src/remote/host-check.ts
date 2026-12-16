@@ -2,9 +2,8 @@
 import { type HostConfig, readConfig } from "../dispatch-defaults.ts";
 import {
   type AdmissionRequest,
-  isManagedDestination,
   muxQualification,
-  qualificationBuild,
+  usesManagedAdmission,
 } from "./admission.ts";
 import { configIdentity, inspectConnection } from "./control.ts";
 import { environmentCommand, readFrame } from "./environment-probe.ts";
@@ -251,11 +250,7 @@ function checkRoute(
   previous: string | null,
   connection: Connection,
 ) {
-  if (
-    !route.generation &&
-    qualificationBuild() &&
-    isManagedDestination(route.config.ssh)
-  )
+  if (!route.generation && usesManagedAdmission(route.config.ssh))
     return finding(
       muxQualification() ? "connection_lost" : "admission_unsupported",
     );
@@ -350,9 +345,7 @@ function legacyBatchRelay(
   scope: { stored: string | null; relay?: boolean },
 ) {
   return (
-    !!scope.relay &&
-    scope.stored === null &&
-    !(qualificationBuild() && isManagedDestination(config.ssh))
+    !!scope.relay && scope.stored === null && !usesManagedAdmission(config.ssh)
   );
 }
 
