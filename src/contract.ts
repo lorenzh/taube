@@ -210,9 +210,7 @@ export type SessionProgress = {
 } & Partial<Record<"step" | "total", number>>;
 
 /** Since 0.9.0. Public lifecycle summaries omit private question content. */
-type QuestionEvent = {
-  at: string;
-  questionId: string;
+type QuestionEvent = Record<"at" | "questionId", string> & {
   /** Since 0.9.0. Omitted on entries without an admission kind. */
   kind?: "text" | "single" | "multi";
 };
@@ -263,6 +261,8 @@ export interface SessionRecord
   group?: Group;
   /** Since 0.7.0. */
   host?: string;
+  /** Since 0.9.0. Display name of the machine that relayed this run over SSH. */
+  origin?: { hostname: string };
   /** Since 0.6.0. */
   worktree?: Worktree;
   /** Since 0.6.0. */

@@ -1,3 +1,4 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname } from "node:path";
@@ -79,21 +80,51 @@ for (const [method, boundary] of [
       ? wrapped(path, ...args)
       : original(path, ...args);
 }
-const writeFile = fs.writeFile.bind(fs);
-const submissionPayload = instrument(writeFile, "submission-payload");
-const submissionManifest = instrument(writeFile, "submission-manifest");
-fs.writeFile = (path, ...args) => {
+const rawWriteSync = fsSync.writeFileSync.bind(fsSync);
+function holdSync() {
+  fired = true;
+  rawWriteSync(`${home}/fault-held`, "");
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  for (let attempt = 0; attempt < 400; attempt++) {
+    if (fsSync.existsSync(`${home}/fault-release`)) break;
+    if (attempt === 399)
+      throw new Error("Unreleased persistence test barrier.");
+    Atomics.wait(sleeper, 0, 0, 20);
+  }
+}
+function instrumentSync(method, boundary) {
+  return (...args) => {
+    const active =
+      process.env.CALLER_FAULT_ARMED === "1" && !fired && boundary === stage;
+    if (active && side === "before") fault();
+    if (active && side === "hold") holdSync();
+    const result = method(...args);
+    if (active && side === "after-hold") holdSync();
+    if (active && side === "after") fault();
+    return result;
+  };
+}
+const submissionPayload = instrumentSync(rawWriteSync, "submission-payload");
+const submissionManifest = instrumentSync(rawWriteSync, "submission-manifest");
+fsSync.writeFileSync = (path, ...args) => {
   if (
     typeof path === "string" &&
-    basename(dirname(dirname(dirname(path)))) === "submissions"
+    basename(dirname(dirname(process.cwd()))) === "submissions"
   )
-    return (
-      basename(path) === "manifest.json"
-        ? submissionManifest
-        : submissionPayload
-    )(path, ...args);
-  return writeFile(path, ...args);
+    return (path === "manifest.json" ? submissionManifest : submissionPayload)(
+      path,
+      ...args,
+    );
+  return rawWriteSync(path, ...args);
 };
+const rawUnlinkSync = fsSync.unlinkSync.bind(fsSync);
+const recordlessUnlink = instrumentSync(rawUnlinkSync, "recordless-unlink");
+fsSync.unlinkSync = (path) =>
+  typeof path === "string" &&
+  /^[a-f0-9]{64}$/.test(path) &&
+  basename(dirname(process.cwd())) === "attachments"
+    ? recordlessUnlink(path)
+    : rawUnlinkSync(path);
 syncBuiltinESMExports();
 
 const link = fs.link.bind(fs);

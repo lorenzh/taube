@@ -1,7 +1,6 @@
 // Keeps attachment bytes out of the answer control frame and binds them to one caller and question.
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, rm, rmdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { CallerIdentity } from "../contract.ts";
 import { taubeHome } from "../home.ts";
 import { currentOwner } from "../sessions.ts";
@@ -12,6 +11,8 @@ import {
   checkAttachmentTotal,
   readBounded,
 } from "./attachments.ts";
+
+import { unlinkSubmission, writeSubmission } from "./submission-store.ts";
 
 export type AnswerActor = CallerIdentity & { dispatcher: string | null };
 type File = { name: string; data: string };
@@ -100,25 +101,11 @@ export async function stageSubmission(binding: Submission, files: File[]) {
   if (Buffer.byteLength(content) > maxManifest)
     throw new Error("Attachment manifest is too large.");
   const id = randomUUID();
-  const path = submissionPath(binding.sessionId, id);
-  await mkdir(dirname(path), { mode: 0o700, recursive: true });
-  await mkdir(path, { mode: 0o700 });
-  try {
-    // Record ownership before payload writes so prune can identify a submitter
-    // killed while copying bytes. The broker still verifies every payload.
-    await writeFile(join(path, "manifest.json"), content, {
-      flag: "wx",
-      mode: 0o600,
-    });
-    const payloads = new Map(
-      encoded.map(({ metadata, bytes }) => [metadata.sha256, bytes]),
-    );
-    for (const [digest, bytes] of payloads)
-      await writeFile(join(path, digest), bytes, { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    await removeSubmission(binding.sessionId, id);
-    throw error;
-  }
+  submissionPath(binding.sessionId, id);
+  const payloads = new Map(
+    encoded.map(({ metadata, bytes }) => [metadata.sha256, bytes]),
+  );
+  writeSubmission(binding.sessionId, id, content, payloads);
   return id;
 }
 
@@ -178,15 +165,6 @@ export async function readSubmission(
 }
 
 export async function removeSubmission(sessionId: string, id: string) {
-  const path = submissionPath(sessionId, id);
-  const entries = await readdir(path);
-  for (const name of entries) {
-    if (name === "manifest.json") continue;
-    if (!digestPattern.test(name))
-      throw new Error("Unexpected attachment submission entry.");
-    await rm(join(path, name), { force: true });
-  }
-  if (entries.includes("manifest.json"))
-    await rm(join(path, "manifest.json"), { force: true });
-  await rmdir(path);
+  submissionPath(sessionId, id);
+  unlinkSubmission(sessionId, id);
 }

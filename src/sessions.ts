@@ -390,6 +390,7 @@ export async function startSession(
     requestedMode,
     acceptEdits,
     caller = unknownCaller,
+    origin,
     dispatcherCwd,
     dispatcherProject,
     group,
@@ -404,6 +405,7 @@ export async function startSession(
     queued?: boolean;
     onFenced?: () => void;
     caller?: Caller;
+    origin?: SessionRecord["origin"];
     targetId?: string;
     launcher?: SessionLauncher;
     requestId?: string;
@@ -461,6 +463,7 @@ export async function startSession(
     cwd,
     dispatcher,
     caller,
+    origin,
     dispatcherCwd,
     dispatcherProject,
     status: queued ? "queued" : "running",

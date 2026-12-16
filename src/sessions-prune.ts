@@ -4,14 +4,17 @@ import {
   constants,
   type Dirent,
   fstatSync,
+  fsyncSync,
   lstatSync,
   openSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmdirSync,
   statSync,
   unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -642,38 +645,148 @@ function maySweepRecordless(run: PruneRun, id: string) {
   );
 }
 
+const recordlessRoots = [
+  "attachments",
+  "submissions",
+  "briefs",
+  "questions",
+  "sessions",
+];
+type StoreAge = { identity: string; mtime: number };
+
+function scanRecordlessRoot(
+  root: string,
+  candidates: Map<string, Record<string, StoreAge>>,
+) {
+  for (const name of readdirSync(".")) {
+    const id =
+      root === "questions" && name.endsWith(".json") ? name.slice(0, -5) : name;
+    if (!uuidPattern.test(id)) continue;
+    const stat = lstatSync(name, { bigint: true, throwIfNoEntry: false });
+    if (!stat) continue;
+    const stores = candidates.get(id) ?? {};
+    stores[root] = {
+      identity: `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`,
+      mtime: Number(stat.mtimeNs) / 1e6,
+    };
+    candidates.set(id, stores);
+  }
+}
+
+function recordlessStores() {
+  const candidates = new Map<string, Record<string, StoreAge>>();
+  for (const root of recordlessRoots)
+    inStore(join(taubeHome(), root), () =>
+      scanRecordlessRoot(root, candidates),
+    );
+  return candidates;
+}
+
+function recordlessMarker(id: string) {
+  return `.caller-prune.${id}.json`;
+}
+
+function priorStoreAges(run: PruneRun, id: string) {
+  return inDirectory(run.directory, () => {
+    const name = recordlessMarker(id);
+    const stat = lstatSync(name, { throwIfNoEntry: false });
+    if (
+      !stat?.isFile() ||
+      stat.nlink !== 1 ||
+      stat.size > 4096 ||
+      stat.mode & 0o077 ||
+      (process.getuid && stat.uid !== process.getuid())
+    )
+      return;
+    return readRecord(name) as unknown as Record<string, StoreAge> | undefined;
+  });
+}
+
+function eligibleStoreAges(
+  run: PruneRun,
+  id: string,
+  stores: Record<string, StoreAge>,
+) {
+  const prior = priorStoreAges(run, id);
+  const ages: Record<string, StoreAge> = {};
+  for (const [root, current] of Object.entries(stores)) {
+    const previous = prior?.[root];
+    const effective =
+      previous?.identity === current.identity &&
+      typeof previous.mtime === "number"
+        ? Math.min(current.mtime, previous.mtime)
+        : current.mtime;
+    if (!(effective < run.cutoff)) return;
+    ages[root] = { ...current, mtime: effective };
+  }
+  return ages;
+}
+
 function oldRecordlessStores(run: PruneRun) {
   if (run.options.dispatcher !== null) return [];
-  const home = taubeHome();
-  const roots = ["attachments", "submissions", "briefs", "questions"].map(
-    (name) => join(home, name),
-  );
-  const candidates = new Map<string, boolean>();
-  for (const dir of roots)
-    inStore(dir, () => {
-      for (const name of readdirSync(".")) {
-        const id =
-          dir.endsWith("/questions") && name.endsWith(".json")
-            ? name.slice(0, -5)
-            : name;
-        if (!uuidPattern.test(id)) continue;
-        const old = beforeCutoff(name, run.cutoff);
-        candidates.set(id, old && (candidates.get(id) ?? true));
-      }
-    });
-  return [...candidates]
-    .filter(([id, old]) => old && maySweepRecordless(run, id))
+  return [...recordlessStores()]
+    .filter(
+      ([id, stores]) =>
+        eligibleStoreAges(run, id, stores) && maySweepRecordless(run, id),
+    )
     .map(([id]) => id)
     .sort();
+}
+
+function saveStoreAges(
+  run: PruneRun,
+  id: string,
+  ages: Record<string, StoreAge>,
+) {
+  const prior = priorStoreAges(run, id);
+  if (
+    prior &&
+    Object.entries(ages).every(
+      ([root, age]) =>
+        prior[root]?.identity === age.identity &&
+        prior[root]?.mtime === age.mtime,
+    )
+  )
+    return;
+  inDirectory(run.directory, () => {
+    const path = recordlessMarker(id);
+    if (existsAt(path) && !prior)
+      throw new Error("Unverified recordless prune marker.");
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    const file = openSync(temporary, "wx", 0o600);
+    try {
+      try {
+        writeFileSync(file, JSON.stringify(ages));
+        fsyncSync(file);
+      } finally {
+        closeSync(file);
+      }
+      renameSync(temporary, path);
+      if (process.platform !== "win32") {
+        const directory = openSync(".", constants.O_RDONLY);
+        try {
+          fsyncSync(directory);
+        } finally {
+          closeSync(directory);
+        }
+      }
+    } finally {
+      removeRegular(temporary);
+    }
+  });
 }
 
 async function sweepRecordless(run: PruneRun, ids: string[]) {
   for (const id of ids) {
     try {
       await withSessionLock(id, async () => {
-        if (!oldRecordlessStores(run).includes(id) || (await holdsSlot(id)))
-          return;
+        if ((await holdsSlot(id)) || !maySweepRecordless(run, id)) return;
+        const stores = recordlessStores().get(id);
+        const ages = stores && eligibleStoreAges(run, id, stores);
+        if (!ages) return;
+        saveStoreAges(run, id, ages);
         pruneCallerStores(id);
+        inDirectory(run.directory, () => removeRegular(recordlessMarker(id)));
         run.result.removedRecordlessStoreIds ??= [];
         run.result.removedRecordlessStoreIds.push(id);
       });

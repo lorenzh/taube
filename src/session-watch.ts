@@ -128,6 +128,8 @@ function sameDetails(before: SessionRecord, session: SessionRecord) {
     before.selection?.confirmed?.effort ===
       session.selection?.confirmed?.effort &&
     before.reportedModel === session.reportedModel &&
+    before.origin?.hostname === session.origin?.hostname &&
+    before.worktree?.dirtyAtStart === session.worktree?.dirtyAtStart &&
     before.interrupted?.length === session.interrupted?.length
   );
 }

@@ -247,6 +247,7 @@ type FollowUpOptions = {
   relayResult?: boolean;
   remote?: boolean;
   remoteAnswers?: true;
+  origin?: SessionRecord["origin"];
   outputSource?: "cli" | "defaults" | "builtin";
   queueTimeoutMs?: number;
   resultFile?: string;
@@ -340,6 +341,7 @@ async function runResumedSession(
     queueTimeoutMs,
     remote,
     remoteAnswers,
+    origin,
     relayResult,
     target: selectedTarget,
     byAlias = false,
@@ -371,6 +373,7 @@ async function runResumedSession(
     target,
     {
       requestId,
+      origin,
       installedOnly,
       queueTimeoutMs,
       ...prompt,
@@ -767,7 +770,7 @@ async function resumeSession(
   command: "resume" | "continue",
   args: string[],
   help: string,
-  remote?: RemoteRequest,
+  request?: RemoteRequest,
 ) {
   const { values, positionals } = parseArgs({
     args,
@@ -790,7 +793,7 @@ async function resumeSession(
     console.log(help);
     return 0;
   }
-  const defaults = remote?.defaults ?? (await readConfig()).defaults;
+  const defaults = request?.defaults ?? (await readConfig()).defaults;
   const output = values.output ?? defaults?.output ?? "text";
   if (output !== "text" && output !== "json")
     throw new Error("--output must be text or json.");
@@ -829,8 +832,9 @@ async function resumeSession(
         installedOnly: values["installed-only"],
         queueTimeoutMs: queueTimeout(values["queue-timeout-ms"]),
         permissionMode,
-        remote: !!remote,
-        remoteAnswers: remote?.remoteAnswers,
+        remote: !!request?.defaults,
+        origin: request?.origin,
+        remoteAnswers: request?.remoteAnswers,
         acceptEdits: parseEditMode(values),
         allowances: parseAllowances(values.allow, values["no-allow"]),
         outputSource: outputSource(values.output, defaults?.output),
@@ -1983,7 +1987,7 @@ function sessionLine(session: SessionRecord, time: string) {
   const context = contextWindow
     ? `${contextWindow.used ?? "-"}/${contextWindow.size ?? "-"}`
     : "-";
-  return [
+  const columns = [
     time,
     session.id?.slice(0, 8),
     session.requestId,
@@ -1994,7 +1998,9 @@ function sessionLine(session: SessionRecord, time: string) {
     context,
     ...(session.progress ? [session.progress.phase] : []),
     ...(session.questionPending ? ["question pending"] : []),
-  ]
+  ];
+  if (session.origin?.hostname) columns.push(session.origin.hostname);
+  return columns
     .map((value) => value?.replace(/[\r\n\u2028\u2029]+/gu, " ") ?? "-")
     .join(" ");
 }
@@ -2011,7 +2017,7 @@ function watchText(event: SessionEvent) {
 type SessionsCommand = (
   args: string[],
   help: string,
-  remote?: RemoteRequest,
+  request?: RemoteRequest,
 ) => Promise<number>;
 
 function questionsCommand(
@@ -2077,10 +2083,10 @@ const sessionsCommands = new Map<string, SessionsCommand>([
 export async function showSessions(
   args: string[],
   help: string,
-  remote?: RemoteRequest,
+  request?: RemoteRequest,
 ) {
   const command = sessionsCommands.get(args[0]);
-  if (command) return command(args.slice(1), help, remote);
+  if (command) return command(args.slice(1), help, request);
   return listOrWatchSessions(args, help);
 }
 
@@ -2263,19 +2269,42 @@ async function listAll({
   status,
   output,
 }: ListOptions) {
-  const sessions = (await listSessions()).filter(
+  const matching = (await listSessions()).filter((session) =>
+    matchesStatus(session, status),
+  );
+  const sessions = matching.filter(
     (session) =>
       (dispatcher === null || session.dispatcher === dispatcher) &&
-      (!matchesCaller || matchesCaller(session)) &&
-      matchesStatus(session, status),
+      (!matchesCaller || matchesCaller(session)),
   );
+  const outOfScope =
+    !sessions.length && matching.length
+      ? {
+          sessions: matching.length,
+          remote: matching.filter((session) => session.origin).length,
+        }
+      : undefined;
   if (output === "text") {
-    console.log("TIME ID REQUEST TARGET STATUS MODEL/EFFORT CTX USED/SIZE");
+    const header = "TIME ID REQUEST TARGET STATUS MODEL/EFFORT CTX USED/SIZE";
+    console.log(
+      sessions.some((session) => session.origin?.hostname)
+        ? `${header} ORIGIN`
+        : header,
+    );
     for (const session of sessions)
       console.log(sessionLine(session, session.startedAt));
   } else
     console.log(
-      JSON.stringify({ sessions: sessions.map(publicSession) }, null, 2),
+      JSON.stringify(
+        { sessions: sessions.map(publicSession), outOfScope },
+        null,
+        2,
+      ),
     );
+  if (outOfScope) {
+    const hint = `${outOfScope.sessions} sessions of other callers; taube sessions list --all shows them.`;
+    if (output === "text") console.log(hint);
+    else console.error(hint);
+  }
   return 0;
 }

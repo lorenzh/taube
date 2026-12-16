@@ -1,7 +1,6 @@
 import { accessSync, constants as fsConstants, statSync } from "node:fs";
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, stat } from "node:fs/promises";
 import {
-  basename,
   delimiter,
   dirname,
   extname,
@@ -12,10 +11,16 @@ import {
 import type { SessionLauncher } from "./contract.ts";
 import { taubeChildEnv } from "./home.ts";
 import type { Registration, withAdapterStateLock } from "./install.ts";
-import { latestNpmBins, npmBins } from "./npm-bins.ts";
+import { cachedNpmBins } from "./npm-bins.ts";
 import { packageBin } from "./path-adapter.ts";
-import { distribution, type Manifest, pinnedPackage } from "./registry.ts";
+import {
+  binaryMember,
+  distribution,
+  type Manifest,
+  pinnedPackage,
+} from "./registry.ts";
 import { reservedTargetId, targetTaubeFields } from "./registry-overlay.ts";
+import { errorMessage } from "./shared/errors.ts";
 import { isRecord } from "./shared/record.ts";
 import type { Target } from "./targets.ts";
 
@@ -101,7 +106,9 @@ async function packageLauncher(spec: string, launcher: string) {
   // Standard Windows npm installs place the JS entry point beside the npx shim.
   const entry = join(dirname(npx), "node_modules", "npm", "bin", "npx-cli.js");
   try {
-    await access(entry);
+    await access(entry, fsConstants.R_OK);
+    if (!(await stat(entry)).isFile())
+      throw new Error("Invalid npx entry point.");
   } catch (cause) {
     throw new Error(
       `Could not find npx-cli.js beside ${npx}. Install ${launcher} as a native executable.`,
@@ -120,30 +127,56 @@ export type Adapter = {
   installedVersion?: string;
   installedRegistryId?: string;
   verified?: boolean;
+  registryCommand?: string;
 };
 
-async function registryNpx(entry: Manifest) {
+type Runner = { launcher: SessionLauncher; registryCommand: string };
+
+type PendingNpm = {
+  source: "npx";
+  command: string;
+  manifest: Manifest;
+  restore?: SessionLauncher;
+};
+
+async function npmRoute(
+  entry: Manifest,
+  restore?: SessionLauncher,
+): Promise<PendingNpm | Runner> {
   const { name, version, spec } = pinnedPackage(entry, "npx");
-  const bins = await npmBins([entry], false);
+  const bins = await cachedNpmBins();
   const published = bins[spec];
-  const bin =
-    published === undefined
-      ? (packageBin(name, latestNpmBins(name, bins))?.name ?? basename(name))
-      : packageBin(name, published)?.name;
-  if (!bin)
+  const bin = packageBin(name, published)?.name;
+  if (published !== undefined && !bin)
     throw new Error(
       `No unambiguous npm package executable for ${spec}. Configure literal argv.`,
+    );
+  // POSIX reads the bin from the actual pinned install. Windows must name it
+  // before invoking npx, so neither a historical bin nor a basename is proof.
+  if (process.platform !== "win32") {
+    if (!executableOnPath("npm", true))
+      throw new Error(
+        `npm is required on PATH. Run taube install ${entry.id} npx or configure literal argv.`,
+      );
+    return { source: "npx", command: bin ?? "npm", manifest: entry, restore };
+  }
+  if (!bin)
+    throw new Error(
+      `Cannot determine the exact npx executable for ${spec}. Configure literal argv.`,
     );
   const { args, env } = distribution(entry, "npx");
   const runner = await packageLauncher(spec, bin);
   return {
-    source: "npx",
-    ...runner,
-    args: [...runner.args, ...args],
-    spec,
-    version,
-    defaults: env,
-  } satisfies SessionLauncher;
+    registryCommand: bin,
+    launcher: {
+      source: "npx",
+      ...runner,
+      args: [...runner.args, ...args],
+      spec,
+      version,
+      defaults: env,
+    },
+  };
 }
 
 export class PathInitializationError extends Error {
@@ -234,7 +267,7 @@ function adapterLauncher(fields: ReturnType<typeof targetTaubeFields>) {
   };
 }
 
-function registryUvx(manifest: Manifest): SessionLauncher {
+function registryUvx(manifest: Manifest): Runner {
   const { name, version } = pinnedPackage(manifest, "uvx");
   const runner = executableOnPath("uvx", true);
   if (!runner || requiresWindowsShell(runner))
@@ -244,80 +277,134 @@ function registryUvx(manifest: Manifest): SessionLauncher {
   const spec = `${name}==${version}`;
   const { args, env: defaults } = distribution(manifest, "uvx");
   return {
-    source: "uvx",
-    command: runner,
-    args: ["--from", spec, name, ...args],
-    defaults,
-    spec,
-    version,
+    registryCommand: name,
+    launcher: {
+      source: "uvx",
+      command: runner,
+      args: ["--from", spec, name, ...args],
+      defaults,
+      spec,
+      version,
+    },
   };
 }
 
-export async function resolveAdapter(
+function installationLauncher(
+  installed: NonNullable<Registration["installation"]>,
+): SessionLauncher {
+  return {
+    source: installed.managed ? "managed" : "registry-install",
+    command: installed.command,
+    args: installed.args,
+    defaults: installed.env,
+    binDirectory: installed.binDirectory,
+    version: installed.version,
+  };
+}
+
+function validateInstallation(installId: string, installed: SessionLauncher) {
+  if (
+    !isAbsolute(installed.command) ||
+    !executableOnPath(installed.command, true) ||
+    requiresWindowsShell(installed.command)
+  )
+    throw new Error(
+      `Installed adapter is unavailable at ${installed.command}. Run taube install ${installId} ${installed.binDirectory ? "npx" : "binary"}.`,
+    );
+}
+
+async function registryRoute(target: Target): Promise<Runner | PendingNpm> {
+  const { manifest } = target;
+  const installId = target.registryId ?? target.id;
+  const errors: string[] = [];
+  if (manifest?.distribution.npx) {
+    try {
+      return await npmRoute(manifest);
+    } catch (error) {
+      errors.push(errorMessage(error));
+    }
+  }
+  if (manifest?.distribution.uvx) {
+    try {
+      return registryUvx(manifest);
+    } catch (error) {
+      errors.push(errorMessage(error));
+    }
+  }
+  if (manifest?.distribution.binary) {
+    try {
+      binaryMember(distribution(manifest, "binary").value.cmd);
+      errors.push(
+        `No matching PATH installation for ${target.id}. Run taube install ${installId} binary or configure literal argv.`,
+      );
+    } catch (error) {
+      errors.push(errorMessage(error));
+    }
+  }
+  throw new Error(
+    errors.join(" ") ||
+      `No matching PATH installation for ${target.id}. Configure literal argv or run taube install ${installId} <npx|binary>.`,
+  );
+}
+
+type Selection = { localOnly?: boolean; recorded?: SessionLauncher };
+
+export function launcherExecutable(command: string, cwd: string) {
+  const candidate =
+    !isAbsolute(command) && /[/\\]/.test(command)
+      ? resolve(cwd, command)
+      : command;
+  const executable = executableOnPath(candidate, true);
+  if (executable && !requiresWindowsShell(executable)) return executable;
+}
+
+async function selectedLauncher(
   target: Target,
   cwd: string,
-  {
-    signal,
-    localOnly = false,
-    materialize = !localOnly,
-    recorded,
-    lock,
-  }: {
-    signal?: AbortSignal;
-    materialize?: boolean;
-    localOnly?: boolean;
-    recorded?: SessionLauncher;
-    lock?: typeof withAdapterStateLock;
-  } = {},
-): Promise<Adapter> {
-  if (!recorded && target.configError) throw new Error(target.configError);
-  const installId = target.registryId ?? target.id;
+  { localOnly, recorded }: Selection,
+) {
   const fields = targetTaubeFields(target);
-  const launch = adapterLauncher(fields);
-  async function restoreManaged(command: string, version: string | null) {
-    if (!materialize || localOnly || executableOnPath(command, true)) return;
-    const { repairManagedNpm } = await import("./install.ts");
-    await repairManagedNpm(installId, command, version, signal, lock);
-  }
-  if (recorded) {
-    if (recorded.source === "managed")
-      await restoreManaged(recorded.command, recorded.version);
-    return launch(recorded);
-  }
-
-  const override = await configuredLauncher(target, cwd, fields);
-  if (override) return launch(override);
-  function installedAdapter(
-    installed: NonNullable<Registration["installation"]>,
+  const override = recorded ?? (await configuredLauncher(target, cwd, fields));
+  const selected =
+    override ??
+    (target.installation && installationLauncher(target.installation));
+  if (!selected) return;
+  const installId = target.registryId ?? target.id;
+  if (
+    !localOnly &&
+    selected.source === "managed" &&
+    !executableOnPath(selected.command, true)
   ) {
-    if (
-      !isAbsolute(installed.command) ||
-      !executableOnPath(installed.command, true) ||
-      requiresWindowsShell(installed.command)
-    )
-      throw new Error(
-        `Installed adapter is unavailable at ${installed.command}. Run taube install ${installId} ${installed.binDirectory ? "npx" : "binary"}.`,
-      );
-    return launch(
-      {
-        source: installed.managed ? "managed" : "registry-install",
-        command: installed.command,
-        args: installed.args,
-        defaults: installed.env,
-        binDirectory: installed.binDirectory,
-        version: installed.version,
-      },
-      installed.version,
+    const { managedPackage } = await import("./install.ts");
+    const { manifest } = managedPackage(
+      installId,
+      selected.command,
+      selected.version,
     );
+    const route = await npmRoute(manifest, selected);
+    if ("manifest" in route) return route;
+    throw new Error("Cannot restore a managed installation through npx.");
   }
-  if (target.installation) {
-    if (target.installation.managed)
-      await restoreManaged(
-        target.installation.command,
-        target.installation.version,
-      );
-    return installedAdapter(target.installation);
-  }
+  if (!override) validateInstallation(installId, selected);
+  if (recorded && !launcherExecutable(recorded.command, cwd))
+    throw new Error(
+      `Missing recorded executable ${recorded.command} for ${installId}.`,
+    );
+  return adapterLauncher(fields)(
+    selected,
+    override ? undefined : target.installation?.version,
+  );
+}
+
+export async function planAdapter(
+  target: Target,
+  cwd: string,
+  { localOnly, recorded }: Selection = {},
+): Promise<Adapter | PendingNpm> {
+  if (!recorded && target.configError) throw new Error(target.configError);
+  const selected = await selectedLauncher(target, cwd, { localOnly, recorded });
+  if (selected) return selected;
+  const launch = adapterLauncher(targetTaubeFields(target));
   if (target.detected) {
     const {
       command,
@@ -345,24 +432,40 @@ export async function resolveAdapter(
       `Another registry entry claims the PATH executable for ${target.id}. Check taube surfaces for the matching registry ID or configure literal argv.`,
     );
   if (localOnly) throw new Error("No eligible local launcher");
-  return registryAdapter();
-  async function registryAdapter() {
-    const { manifest } = target;
-    if (manifest?.distribution.npx) {
-      if (process.platform === "win32")
-        return launch(await registryNpx(manifest));
-      if (materialize) {
-        const { materializeNpm } = await import("./install.ts");
-        return installedAdapter(await materializeNpm(manifest, signal, lock));
-      }
-    }
-    if (manifest?.distribution.uvx) return launch(registryUvx(manifest));
-    if (manifest?.distribution.binary)
-      throw new Error(
-        `No matching PATH installation for ${target.id}. Run taube install ${installId} binary or configure literal argv.`,
-      );
-    throw new Error(
-      `No matching PATH installation for ${target.id}. Configure literal argv or run taube install ${installId} <npx|binary>.`,
+  const route = await registryRoute(target);
+  if ("manifest" in route) return route;
+  return { ...launch(route.launcher), registryCommand: route.registryCommand };
+}
+
+export async function resolveAdapter(
+  target: Target,
+  cwd: string,
+  {
+    signal,
+    lock,
+    ...selection
+  }: Selection & {
+    signal?: AbortSignal;
+    lock?: typeof withAdapterStateLock;
+  } = {},
+): Promise<Adapter> {
+  const plan = await planAdapter(target, cwd, selection);
+  if (!("manifest" in plan)) return plan;
+  const { materializeNpm, repairManagedNpm } = await import("./install.ts");
+  const launch = adapterLauncher(targetTaubeFields(target));
+  const { manifest, restore } = plan;
+  if (restore) {
+    await repairManagedNpm(
+      manifest.id,
+      restore.command,
+      restore.version,
+      signal,
+      lock,
     );
+    return launch(restore, restore.version ?? undefined);
   }
+  const installed = await materializeNpm(manifest, signal, lock);
+  const launcher = installationLauncher(installed);
+  validateInstallation(manifest.id, launcher);
+  return launch(launcher, installed.version);
 }

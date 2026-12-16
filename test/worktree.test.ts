@@ -31,6 +31,7 @@ import {
   git,
   planWorktree,
   withWorktreeLock,
+  worktreeSnapshot,
 } from "../src/worktree.ts";
 import { rewriteWorktreeArgs } from "../src/worktree-args.ts";
 import { noCaller } from "./fixtures/caller-env.ts";
@@ -60,7 +61,11 @@ afterEach(async () => {
   else process.env.LOSOFT_TAUBE_HOME = previousHome;
   await rm(tmp, { recursive: true, force: true });
 });
-async function command(args: string[], success = true) {
+async function command(
+  args: string[],
+  success = true,
+  env: Record<string, string> = {},
+) {
   const child = Bun.spawn(["node", cli, ...args], {
     cwd: root,
     env: {
@@ -70,6 +75,7 @@ async function command(args: string[], success = true) {
       HOME: tmp,
       TAUBE_DISPATCHER: "fixture",
       GIT_CEILING_DIRECTORIES: tmp,
+      ...env,
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -154,12 +160,19 @@ test("optional name rewrite includes the first and last argument", () => {
 test("isolated dispatch, receipts, wait and follow-up samples", async () => {
   await adapter();
   const a = await dispatch(["--worktree", "one"]);
-  const b = await dispatch(["--worktree=two", "--detach"]);
+  const b = await dispatch([
+    "--worktree=two",
+    "--worktree-base",
+    "HEAD",
+    "--detach",
+  ]);
   expect(b.worktree).toMatchObject({
     changes: null,
     changesSeq: 0,
     path: join(root, ".worktrees", "two"),
     branch: "taube/two",
+    baseRef: "HEAD",
+    dirtyAtStart: true,
   });
   expect(a.worktree).toMatchObject({
     path: join(root, ".worktrees", "one"),
@@ -172,6 +185,7 @@ test("isolated dispatch, receipts, wait and follow-up samples", async () => {
   });
   const waited = await command(["sessions", "wait", b.sessionId]);
   expect(waited.sessions[0].worktree.changesSeq).toBe(2);
+  expect(waited.sessions[0].worktree.dirtyAtStart).toBe(true);
   const follow = await command([
     "dispatch",
     "--session",
@@ -188,7 +202,7 @@ test("isolated dispatch, receipts, wait and follow-up samples", async () => {
   const done = await command(["sessions", "wait", follow.sessionId]);
   expect(done.sessions[0]).toMatchObject({
     cwd: join(a.worktree.path, "sub"),
-    worktree: { rootSessionId: a.sessionId, changesSeq: 2 },
+    worktree: { rootSessionId: a.sessionId, changesSeq: 2, dirtyAtStart: true },
   });
   const samples = (
     await readFile(
@@ -212,6 +226,172 @@ test("isolated dispatch, receipts, wait and follow-up samples", async () => {
     ),
   ).toHaveLength(2);
 });
+test.each(["clean", "tracked", "untracked"])(
+  "snapshot compares commit identity from a %s checkout",
+  async (state) => {
+    const previous = (await git(root, "rev-parse", "HEAD")).trim();
+    const head = await commit(root);
+    await git(root, "branch", "alias", head);
+    await git(root, "tag", "-am", "base alias", "same", head);
+    await git(root, "update-ref", "refs/remotes/origin/main", head);
+    if (state === "tracked") await writeFile(join(sub, "tracked"), "edit");
+    if (state === "untracked") await writeFile(join(sub, "untracked"), "new");
+    for (const ref of [
+      undefined,
+      "HEAD",
+      "alias",
+      "same",
+      head,
+      "origin/main",
+    ]) {
+      expect(await worktreeSnapshot(sub, ref)).toEqual({
+        base: head,
+        baseRef: ref ?? "main",
+        dirtyAtStart: state !== "clean",
+      });
+    }
+    await git(root, "update-ref", "refs/remotes/origin/main", previous);
+    for (const ref of [previous, "origin/main"]) {
+      expect(await worktreeSnapshot(sub, ref)).toEqual({
+        base: previous,
+        baseRef: ref,
+        dirtyAtStart: false,
+      });
+    }
+  },
+);
+test("an unborn checkout can dispatch from an explicit commit", async () => {
+  await adapter();
+  await git(root, "checkout", "--orphan", "new");
+  await expect(worktreeSnapshot(sub)).rejects.toThrow("HEAD^{commit}");
+  await expect(worktreeSnapshot(sub, "unknown")).rejects.toThrow(
+    "unknown^{commit}",
+  );
+  const result = await dispatch([
+    "--worktree=unborn",
+    "--worktree-base",
+    "main",
+  ]);
+  expect(result.worktree).toMatchObject({
+    baseRef: "main",
+    dirtyAtStart: false,
+  });
+});
+test("a broken source HEAD is a Git error even with a valid explicit base", async () => {
+  await git(root, "symbolic-ref", "HEAD", "refs/heads/broken");
+  await writeFile(join(root, ".git/refs/heads/broken"), `${"a".repeat(40)}\n`);
+  await expect(worktreeSnapshot(sub, "main")).rejects.toThrow("HEAD^{commit}");
+});
+test("a non-commit branch tip is not an unborn checkout", async () => {
+  const blob = await git(root, "rev-parse", "main:sub/tracked");
+  await git(root, "symbolic-ref", "HEAD", "refs/heads/blob");
+  await writeFile(join(root, ".git/refs/heads/blob"), blob);
+  await expect(worktreeSnapshot(sub, "main")).rejects.toThrow("HEAD^{commit}");
+});
+test("different-base dispatch leaves edits behind and preserves false on reuse", async () => {
+  const oldBase = (await git(root, "rev-parse", "HEAD")).trim();
+  await commit(root);
+  await adapter();
+  await writeFile(join(sub, "tracked"), "edited");
+  const result = await dispatch([
+    "--worktree=older",
+    "--worktree-base",
+    oldBase,
+  ]);
+  expect(result.worktree).toMatchObject({
+    base: oldBase,
+    baseRef: oldBase,
+    dirtyAtStart: false,
+    rootSessionId: result.sessionId,
+  });
+  const treeSub = join(result.worktree.path, "sub");
+  expect(await readFile(join(treeSub, "tracked"), "utf8")).toBe("base\n");
+  expect(await readFile(join(sub, "tracked"), "utf8")).toBe("edited");
+  expect(await Bun.file(join(treeSub, ".acpxrc.json")).exists()).toBe(false);
+  await writeFile(join(treeSub, "tracked"), "edit inside the worktree");
+  const follow = await command([
+    "dispatch",
+    "--session",
+    result.sessionId,
+    "--prompt",
+    "again",
+    "--detach",
+  ]);
+  expect(follow.worktree).toMatchObject({
+    dirtyAtStart: false,
+    rootSessionId: result.sessionId,
+  });
+  const {
+    sessions: [waited],
+  } = await command(["sessions", "wait", follow.sessionId]);
+  const watched = await command([
+    "sessions",
+    "watch",
+    "--id",
+    follow.sessionId,
+    "--once",
+  ]);
+  const stored = await Bun.file(
+    join(home, "sessions", `${follow.sessionId}.json`),
+  ).json();
+  expect(waited.status).toBe("completed");
+  expect(waited.worktree.dirtyAtStart).toBe(false);
+  expect(watched.session.worktree).toEqual(waited.worktree);
+  expect(stored.session.worktree).toEqual(waited.worktree);
+});
+test.each([true, false])(
+  "group preserves the shared snapshot (%s)",
+  async (sameBase) => {
+    const previous = (await git(root, "rev-parse", "HEAD")).trim();
+    const head = await commit(root);
+    const base = sameBase ? head : previous;
+    await git(root, "update-ref", "refs/remotes/origin/main", base);
+    await adapter();
+    const { participants } = await command([
+      "dispatch",
+      "--target",
+      "claude",
+      "--target",
+      "claude",
+      "--detach",
+      "--group",
+      "comparison",
+      "--cwd",
+      sub,
+      "--prompt",
+      "test",
+      "--worktree",
+      "--worktree-base",
+      "origin/main",
+    ]);
+    const { sessions } = await command([
+      "sessions",
+      "wait",
+      "--group",
+      "comparison",
+    ]);
+    expect(participants).toHaveLength(2);
+    expect(sessions).toHaveLength(2);
+    for (const member of participants) {
+      const expected = {
+        base,
+        baseRef: "origin/main",
+        dirtyAtStart: sameBase,
+        rootSessionId: member.sessionId,
+        branch: `taube/${member.requestId}`,
+      };
+      expect(member.worktree).toMatchObject(expected);
+      expect(
+        sessions.find(
+          (session: { id: string }) => session.id === member.sessionId,
+        ),
+      ).toMatchObject({
+        worktree: expected,
+        status: "completed",
+      });
+    }
+  },
+);
 test("preflight rejects invalid names, refs, collisions and non-repositories before registration", async () => {
   await adapter();
   for (const flags of [
@@ -848,6 +1028,10 @@ test("built watch stream reports both live turns and the terminal sample", async
     TAUBE_DISPATCHER: "fixture",
     TAUBE_TEST_SEND_TRACE: trace,
     TAUBE_TEST_SEND_RELEASE: release,
+    TAUBE_REMOTE_REQUEST: JSON.stringify({
+      defaults: {},
+      origin: { hostname: "remote-sender" },
+    }),
   };
   await mkdir(home, { recursive: true });
   await writeFile(
@@ -891,6 +1075,11 @@ test("built watch stream reports both live turns and the terminal sample", async
   try {
     let observed = await next();
     expect(observed.type).toBe("snapshot");
+    expect(
+      observed.sessions.find(
+        (session: { id: string }) => session.id === blocker.id,
+      ),
+    ).not.toHaveProperty("origin");
     while (!reportsQueuedSession(observed)) observed = await next();
     await loseBlockerOwner(blocker.id);
     while ((await next()).session?.failure?.code !== "owner_lost") {}
@@ -906,7 +1095,17 @@ test("built watch stream reports both live turns and the terminal sample", async
       .find((name) => name.endsWith(".json") && name !== `${blocker.id}.json`)
       ?.slice(0, -5);
     if (!id) throw new Error("Missing session record.");
-    await command(["sessions", "send", id, "--prompt", "hold next turn"]);
+    const queued = await command(
+      ["dispatch", "--session", id, "--prompt", "hold next turn"],
+      true,
+      {
+        TAUBE_REMOTE_REQUEST: JSON.stringify({
+          defaults: {},
+          origin: { hostname: "another-sender" },
+        }),
+      },
+    );
+    expect(queued).toMatchObject({ sessionId: id, status: "queued" });
     await writeFile(join(root, ".worktrees/turns/local"), "one\n");
     await writeFile(release, "");
     while (!(await Bun.file(trace).text()).includes("hold next turn"))
@@ -919,7 +1118,20 @@ test("built watch stream reports both live turns and the terminal sample", async
       ["running", 2, 0],
       ["completed", 3, 0],
     ]);
+    const terminal = JSON.parse(stream.at(-1) ?? "{}");
+    expect(terminal.session).toMatchObject({
+      id,
+      status: "completed",
+      origin: { hostname: "remote-sender" },
+    });
     await expectMonitorDecodes(stream);
+    await expectMonitorDecodes(
+      stream.map((line) =>
+        JSON.stringify(JSON.parse(line), (key, value) =>
+          key === "origin" ? undefined : value,
+        ),
+      ),
+    );
   } finally {
     watcher.kill();
     lines.close();

@@ -72,6 +72,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 
 | File | Owns |
 | --- | --- |
+| `targets/availability.ts` | Maps launcher sources to availability and reads protocol 1 adapter evidence. |
 | `targets.ts` | Finds a target by name or alias and builds the `surfaces` listing. |
 | `registry.ts` | Fetches, validates and caches the ACP registry index. Picks the distribution for the current platform. |
 | `registry-snapshot.ts`, `registry-snapshot.json` | The bundled registry index for offline use. `bun run registry:snapshot` refreshes the JSON. |
@@ -123,6 +124,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `sessions/question-pool.ts` | Reserves a per-home question slot until settlement or process exit. |
 | `sessions/question-recovery.ts` | Commits closure of a pending question after a confirmed terminal session record. |
 | `sessions/answer-submission.ts` | Stages answer attachments outside the control channel and verifies their caller, question and digest. |
+| `sessions/submission-store.ts` | Pins staged attachment directories for writes and cleanup. |
 | `sessions/answer-header.ts` | Authenticates the declared answer frame length before payload admission. |
 | `sessions/question.ts` | Validates questions, answers, progress and question deadlines. |
 | `sessions/attachment-frames.ts` | Encodes and verifies bounded binary SSH submission frames. |
@@ -167,7 +169,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | File | Owns |
 | --- | --- |
 | `ssh.ts` | Builds the `ssh` command line, relays a remote command and manages the control connections of `hosts connect`. |
-| `host-status.ts` | The status of a host: slots, adapters, repositories and disk. `host-info` prints it for the local machine; `describe` reads it from a remote host. |
+| `host-status.ts` | The status of a host: slots, adapters, repositories and disk. `host-info` and the internal read-only entry `_inspect-host-v1` print it for the local machine; `describe` reads it from a remote host. |
 | `placement.ts` | `--host auto`: chooses a host and holds a reservation for it. |
 | `remote-results.ts` | Receives the result that a remote run relays and writes the local result file. |
 

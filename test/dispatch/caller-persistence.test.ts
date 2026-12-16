@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test";
 import {
+  mkdir,
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
+  symlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
@@ -463,6 +466,134 @@ async function waitForMarker(path: string) {
   }
   throw new Error(`Missing persistence marker ${path}`);
 }
+
+function startFaultBarrier(
+  home: string,
+  boundary: string,
+  side: string,
+  source: string,
+) {
+  return Bun.spawn(
+    [
+      Bun.which("node") ?? "node",
+      "--import",
+      hook,
+      "--input-type=module",
+      "-e",
+      source,
+    ],
+    {
+      env: {
+        ...process.env,
+        LOSOFT_TAUBE_HOME: home,
+        CALLER_FAULT_AT: boundary,
+        CALLER_FAULT_SIDE: side,
+        CALLER_FAULT_ARMED: "1",
+      },
+      stderr: "pipe",
+    },
+  );
+}
+
+test.skipIf(process.platform !== "linux")(
+  "staging refuses publication after a submission directory swap",
+  async () => {
+    const home = await mkdtemp(join(tmpdir(), "taube-submission-swap-"));
+    const sessionId = "3aaad00d-0000-4000-8000-000000000000";
+    const store = resolve(
+      import.meta.dir,
+      "../../src/sessions/answer-submission.ts",
+    );
+    const child = startFaultBarrier(
+      home,
+      "submission-payload",
+      "hold",
+      `
+    import { stageSubmission } from ${JSON.stringify(store)};
+    await stageSubmission({sessionId:${JSON.stringify(sessionId)}, questionId:"fixture",
+      actor:{host:"codex", conversationId:"fixture", dispatcher:null}},
+      [{name:"fixture.txt", data:Buffer.from("private bytes").toString("base64")}]);
+  `,
+    );
+    try {
+      await waitForMarker(join(home, "fault-held"));
+      const root = join(home, "submissions", sessionId);
+      const [entry] = await readdir(root);
+      const folder = join(root, entry);
+      const destination = join(home, "replacement");
+      await mkdir(destination);
+      await writeFile(join(destination, "keep"), "original");
+      await rename(root, join(home, "moved-session"));
+      await mkdir(root);
+      await symlink(destination, folder);
+      await writeFile(join(home, "fault-release"), "");
+      expect(await child.exited).not.toBe(0);
+      expect(await new Response(child.stderr).text()).toContain(
+        "changed during staging",
+      );
+      expect(await readdir(destination)).toEqual(["keep"]);
+      expect(await readFile(join(destination, "keep"), "utf8")).toBe(
+        "original",
+      );
+    } finally {
+      if (child.exitCode === null) child.kill("SIGKILL");
+      await child.exited;
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+  15_000,
+);
+
+test.skipIf(process.platform !== "linux").each([false, true])(
+  "recordless prune resumes a killed sweep and preserves replacement stores (%s)",
+  async (replace) => {
+    const home = await mkdtemp(join(tmpdir(), "taube-recordless-retry-"));
+    const id = "3aaad00d-0000-4000-8000-000000000000";
+    const folder = join(home, "attachments", id);
+    const prune = resolve(import.meta.dir, "../../src/sessions-prune.ts");
+    const source = `
+      import { pruneSessions } from ${JSON.stringify(prune)};
+      console.log(JSON.stringify(await pruneSessions({olderThan:"30d", dispatcher:null, apply:true})));
+    `;
+    await mkdir(join(home, "sessions"), { recursive: true });
+    await mkdir(folder, { recursive: true });
+    const names = ["a".repeat(64), "b".repeat(64)];
+    for (const name of names) await writeFile(join(folder, name), "old");
+    await utimes(folder, 1, 1);
+    const child = startFaultBarrier(
+      home,
+      "recordless-unlink",
+      "after-hold",
+      source,
+    );
+    try {
+      await waitForMarker(join(home, "fault-held"));
+      expect(await readdir(folder)).toHaveLength(1);
+      child.kill("SIGKILL");
+      await child.exited;
+      if (replace) {
+        await rename(folder, join(home, "old"));
+        await mkdir(folder);
+        await writeFile(join(folder, names[0]), "replacement");
+      }
+      const result = await faultProcess(home, source);
+      if (replace) {
+        expect(result.removedRecordlessStoreIds).toBeUndefined();
+        expect(await readFile(join(folder, names[0]), "utf8")).toBe(
+          "replacement",
+        );
+      } else {
+        expect(result.removedRecordlessStoreIds).toEqual([id]);
+        expect(await readdir(join(home, "attachments"))).toEqual([]);
+      }
+    } finally {
+      if (child.exitCode === null) child.kill("SIGKILL");
+      await child.exited;
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+  15_000,
+);
 
 test.skipIf(process.platform !== "linux")(
   "prune can identify a submitter killed before writing its attachment payload",

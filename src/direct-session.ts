@@ -24,6 +24,7 @@ import type { Target } from "./targets.ts";
 export type DirectOptions = DispatchProvenance & {
   requiredCallerTools?: readonly CallerTool[];
   questionDeadlineMs?: number;
+  origin?: SessionRecord["origin"];
   workflow?: SessionRecord["workflow"];
   installedOnly?: boolean;
   group?: SessionRecord["group"];
@@ -35,6 +36,7 @@ export type DirectOptions = DispatchProvenance & {
   queueTimeoutMs?: number;
   remote?: boolean;
   remoteAnswers?: true;
+  sshForwarded?: boolean;
   repository?: { url: string; ref: string };
   reservedQueueSeq?: number;
   worktree?: string;

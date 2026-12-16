@@ -98,7 +98,12 @@ export const outputFields: OutputFields = {
     ),
   ],
   dispatch: [
-    record("id", "reportedModel", "resumedFromSessionId"),
+    record(
+      "id",
+      "reportedModel",
+      "resumedFromSessionId",
+      "worktree.dirtyAtStart",
+    ),
     callerState,
     cliOnly("the receipt of a detached dispatch", "sessionId", "requestId"),
     cliOnly("the legacy code of a failed JSON dispatch", "errorCode"),
@@ -112,10 +117,23 @@ export const outputFields: OutputFields = {
       "failure.code",
       "selection.confirmed",
       "reportedModel",
+      "origin.hostname",
+      "worktree.dirtyAtStart",
+    ),
+    cliOnly(
+      "the list-only scope aggregate",
+      "outOfScope.sessions",
+      "outOfScope.remote",
     ),
   ],
   "sessions watch": [
-    record("acpSessionId", "permissionPending", "failure.code"),
+    record(
+      "acpSessionId",
+      "permissionPending",
+      "failure.code",
+      "origin.hostname",
+      "worktree.dirtyAtStart",
+    ),
     callerState,
     callerEvent(
       "type",
