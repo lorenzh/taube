@@ -22,7 +22,7 @@ const adapter = ["node", join(root, "dist/taube-test-acp.js")];
 let dir: string, home: string;
 const json = (path: string, data: unknown) =>
   writeFile(path, JSON.stringify(data));
-async function run(args: string[], ok = true) {
+async function invoke(args: string[]) {
   const p = Bun.spawn([...command, ...args], {
     cwd: dir,
     env: {
@@ -44,6 +44,10 @@ async function run(args: string[], ok = true) {
     new Response(p.stderr).text(),
     p.exited,
   ]);
+  return { out, err, code };
+}
+async function run(args: string[], ok = true) {
+  const { out, err, code } = await invoke(args);
   expect(code, err + out).toBe(ok ? 0 : 1);
   return ok ? out : err + out;
 }
@@ -65,6 +69,16 @@ async function receiver(ssh: string, extra: object = {}) {
     ...extra,
   });
 }
+async function eligibleReceiver() {
+  await receiver("pi5", {
+    maxSessions: 2,
+    maxSessionsPerTarget: { fixture: 2 },
+  });
+  await json(join(dir, "pi5/auth/fixture.json"), {
+    authenticated: true,
+    checkedAt: new Date().toISOString(),
+  });
+}
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "tb-"));
   home = join(dir, "local");
@@ -74,6 +88,96 @@ beforeEach(async () => {
   await localConfig({ a: host("pi5") });
 });
 afterEach(() => rm(dir, { recursive: true, force: true }));
+
+const groupAutoError =
+  "Group dispatch does not support --host auto. Use --host NAME for the whole group, or dispatch each job separately with a positional target and --host auto.";
+const groupDispatch = ["dispatch", "--detach", "--prompt", "x"];
+const groupTargets = ["--target", "fixture", "--target=fixture"];
+
+test.each([
+  ["named with separate flags", ["--group", "pair", "--host", "auto"]],
+  [
+    "unnamed with inline flags and a wait",
+    ["--host=auto", "--host-wait-ms=1500"],
+  ],
+] as const)(
+  "automatic group dispatch rejects %s before placement",
+  async (_, flags) => {
+    await eligibleReceiver();
+    const args = [
+      ...groupDispatch,
+      ...groupTargets,
+      "--host-label",
+      "build",
+      ...flags,
+    ];
+    const text = await invoke(args);
+    expect(text).toEqual({
+      code: 1,
+      out: "",
+      err: `taube: ${groupAutoError}\n`,
+    });
+    const structured = await invoke([...args, "--output=json"]);
+    expect(structured.code).toBe(1);
+    expect(JSON.parse(structured.out)).toEqual({
+      sessionId: null,
+      promptDelivered: false,
+      resultFile: null,
+      resultFileSource: null,
+      reportedModelSource: "unavailable",
+      status: "failed",
+      exitCode: 1,
+      error: groupAutoError,
+      errorCode: "group_auto_unsupported",
+      text: "",
+    });
+    expect(await readdir(dir)).not.toContain("calls");
+    expect(await readdir(home)).toEqual(["config.json"]);
+  },
+);
+
+test.each([
+  [["--target", "fixture"], "Provide at least two --target specifications."],
+  [
+    ["--target", "fixture,bad=x", "--target", "fixture"],
+    "Invalid or duplicate --target field: bad=x.",
+  ],
+  [[...groupTargets, "--group", "bad/name"], "Invalid --group name."],
+] as const)(
+  "automatic group dispatch preserves syntax validation for %j",
+  async (flags, error) => {
+    expect(
+      await run([...groupDispatch, "--host=auto", ...flags], false),
+    ).toContain(error);
+    expect(await readdir(dir)).not.toContain("calls");
+  },
+);
+
+test("remote groups use a named host and positional dispatches can use automatic placement", async () => {
+  await eligibleReceiver();
+  const single = await dispatch("--host=auto", "--host-label=build");
+  expect(single).toMatchObject({ host: "a", status: "completed" });
+  const group = await call(
+    ...groupDispatch,
+    ...groupTargets,
+    "--group",
+    "pair",
+    "--host",
+    "a",
+  );
+  expect(group).toMatchObject({ group: "pair", status: "registered" });
+  const { sessions } = await call(
+    "sessions",
+    "wait",
+    "--group",
+    "pair",
+    "--host",
+    "a",
+  );
+  expect(sessions).toHaveLength(2);
+  for (const session of sessions)
+    expect(session).toMatchObject({ host: "a", status: "completed" });
+});
 test("host config validates atomic edits and labels", async () => {
   const cfg = (...a: string[]) => call("config", ...a, "--output", "json");
   await cfg("add", "hosts.a.labels", "large");
