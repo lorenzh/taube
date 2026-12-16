@@ -44,7 +44,7 @@ function partialInventory(command, legacy) {
       protocolVersion: 1,
       taubeVersion: "fixture",
       status: {
-        slots: { limit: null },
+        slots: { limit: null, free: null, used: 0 },
         targetSlots: {},
         targetPools: {},
         adapters: [
@@ -120,6 +120,10 @@ function main() {
   }
   if (destination === "old") {
     console.log(JSON.stringify({ protocolVersion: 2, taubeVersion: "older" }));
+    return;
+  }
+  if (destination === "malformed") {
+    console.log(JSON.stringify({ protocolVersion: 1, status: { slots: {} } }));
     return;
   }
   const projectProbe =

@@ -11,7 +11,7 @@ import { parseAllowances, parsePermissionMode } from "./permission.ts";
 import { place } from "./placement.ts";
 import { remoteResults } from "./remote-results.ts";
 import { errorMessage } from "./shared/errors.ts";
-import { relay, sshConnect, sshDisconnect } from "./ssh.ts";
+import { prepareRelay, sshConnect, sshDisconnect } from "./ssh.ts";
 import { defaultsTarget } from "./targets.ts";
 import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
@@ -110,26 +110,30 @@ export function hostDiagnostic(
     case "host_key_changed":
       return "host_key_changed: verify the host fingerprint independently";
     case "host_key_verification_failed":
-      return "host_key_verification_failed";
+      return "host_key_verification_failed: check the SSH host key configuration";
     case "taube_missing":
       return `Taube was not found on ${h.name}. Install a compatible Taube CLI on the host or configure hosts.${h.name}.command.`;
     case "incompatible_protocol":
-      return `Incompatible host protocol on ${h.name}. Use a compatible Taube receiver.`;
+      return `incompatible_protocol: Use a compatible Taube receiver on ${h.name}.`;
+    case "invalid_host_info":
+      return "invalid_host_info: Check the receiver's host-info output for malformed data or shell startup banners.";
+    case "preflight_failed":
+      return `preflight_failed: Check the local Taube configuration and host inspection error (${h.error}).`;
     case "max_sessions_mismatch":
-      return `maxSessions mismatch for ${h.name}`;
+      return `max_sessions_mismatch: maxSessions mismatch for ${h.name}. Check the caller and receiver limits.`;
     case "remote_command_failed":
       return `remote_command_failed: check hosts.${h.name}.command (${h.error})`;
     default:
-      return h.error ?? JSON.stringify(h.status);
+      if (!h.errorCode) return h.error ?? JSON.stringify(h.status);
+      if (h.error === h.errorCode || h.error?.startsWith(`${h.errorCode}: `))
+        return h.error;
+      return `${h.errorCode}: ${h.error?.replace(/^unreachable: /, "") ?? "Host check failed."}`;
   }
 }
 
 function printHosts(hosts: Awaited<ReturnType<typeof hostList>>["hosts"]) {
   for (const h of hosts) {
-    const state = hostDiagnostic(h).replace(
-      /^unreachable: /,
-      h.errorCode === "unreachable" ? "$&" : `${h.errorCode}: `,
-    );
+    const state = hostDiagnostic(h);
     console.log(
       `${h.name} ${h.description ?? ""} ${h.labels.join(",")} ${state}${h.fix ? fixHint(h.fix, h.name) : ""}`,
     );
@@ -385,67 +389,86 @@ async function remoteConfig() {
   }
 }
 
-async function destination(command: string, p: Parsed, name: string) {
-  let output = p.get("output");
-  try {
-    const { hosts = {}, defaults = {} } = await remoteConfig();
-    const id = command === "dispatch" ? p.positionals[0] : undefined;
-    const target = id ? await defaultsTarget(id) : undefined;
-    const d = effectiveDefaults(defaults, target, {
-      permissionMode: dispatchArguments(() =>
-        parsePermissionMode(p.values.get("permission-mode")),
-      ),
-      allow: dispatchArguments(() =>
-        parseAllowances(p.values.get("allow"), p.values.has("no-allow")),
-      ),
+type Preflight = {
+  output?: string;
+  reservation?: Awaited<ReturnType<typeof place>>;
+};
+
+type LocalCommand = (args: string[], req?: RemoteRequest) => Promise<number>;
+
+async function prepareDispatch(
+  command: string,
+  p: Parsed,
+  local: LocalCommand,
+  preflight: Preflight,
+) {
+  const name = p.get("host") ?? "local";
+  if (name === "local" && !p.values.has("repo") && !p.values.has("ref")) {
+    dispatchArguments(() => placementArgs(p, name));
+    return () => local([command, ...p.args]);
+  }
+  const { hosts = {}, defaults = {} } = await remoteConfig();
+  const id = command === "dispatch" ? p.positionals[0] : undefined;
+  const target = id ? await defaultsTarget(id) : undefined;
+  const d = effectiveDefaults(
+    defaults,
+    target,
+    dispatchArguments(() => ({
+      permissionMode: parsePermissionMode(p.values.get("permission-mode")),
+      allow: parseAllowances(p.values.get("allow"), p.values.has("no-allow")),
       model: p.get("model"),
       effort: p.get("effort"),
       mode: p.get("mode"),
       output: p.get("output") as "text" | "json" | undefined,
+    })),
+  );
+  preflight.output = d.values.output;
+  const { placement, repo } = dispatchArguments(() =>
+    remoteOptions(command, p, name, d),
+  );
+  if (name !== "auto" && name !== "local" && command === "dispatch") {
+    // The receiver checks project-specific launchers in the requested directory.
+    await checkHost(name, hosts, usesReceiverProject(p) ? undefined : target);
+  }
+  if (name === "auto")
+    preflight.reservation = await place({
+      hosts,
+      target: id ?? "",
+      ...placement,
     });
-    output = d.values.output;
-    const { placement, repo } = dispatchArguments(() =>
-      remoteOptions(command, p, name, d),
-    );
-    if (name !== "auto" && name !== "local" && command === "dispatch") {
-      // Host inventory describes its probe cwd. A project may supply its own
-      // adapter after the receiver opens the requested directory or session.
-      await checkHost(name, hosts, usesReceiverProject(p) ? undefined : target);
-    }
-    const reservation =
-      name === "auto"
-        ? await place({ hosts, target: id ?? "", ...placement })
-        : undefined;
-    const host = reservation?.host ?? name;
-    return { repo, hosts, defaults, reservation, host, d };
-  } catch (error) {
-    await reportRemotePreflight(command, output, error);
-    throw error;
-  }
-}
-async function prepareForward(command: string, p: Parsed, d: DispatchDefaults) {
-  try {
-    return dispatchArguments(() => ({
-      ...forwarded(command, p),
-      results: remoteResults(command, p.positionals, p.values),
-    }));
-  } catch (error) {
-    await reportRemotePreflight(command, d.values.output, error);
-    throw error;
-  }
+  const host = preflight.reservation?.host ?? name;
+  const req = {
+    defaults,
+    resolved: id ? d : undefined,
+    repository: repo,
+    reservation: preflight.reservation?.id,
+  };
+  if (host === "local") return () => local([command, ...p.args], req);
+  if (!Object.hasOwn(hosts, host))
+    throw new RemotePreflightError(`Unknown host ${host}.`, "unknown_host");
+  return prepareForward(command, p, { config: hosts[host], host, req, d });
 }
 
-async function forwardRemote(
+async function prepareForward(
   command: string,
   p: Parsed,
-  hosts: Record<string, HostConfig>,
-  host: string,
-  req: RemoteRequest,
-  d: DispatchDefaults,
+  {
+    config,
+    host,
+    req,
+    d,
+  }: {
+    config: HostConfig;
+    host: string;
+    req: RemoteRequest;
+    d: DispatchDefaults;
+  },
 ) {
-  if (!Object.hasOwn(hosts, host)) throw new Error(`Unknown host ${host}.`);
-  const { args, file, results } = await prepareForward(command, p, d);
-  if (results) args.push(...results.flags);
+  const { args, file, results } = dispatchArguments(() => ({
+    ...forwarded(command, p),
+    results: remoteResults(command, p.positionals, p.values),
+  }));
+  args.push(...(results?.flags ?? []));
   const env = {
     ...callerEnv(),
     TAUBE_REMOTE_REQUEST: JSON.stringify({
@@ -454,52 +477,40 @@ async function forwardRemote(
       relayResult: results && command === "dispatch",
     }),
   };
-  const code = await relay(
-    hosts[host],
+  const run = await prepareRelay(config, {
     host,
-    args,
+    argv: args,
     env,
-    results?.format ?? format(command, p, d),
+    format: results?.format ?? format(command, p, d),
     file,
-    results?.receive,
-  );
-  return results ? results.exitCode(code) : code;
+    receive: results?.receive,
+  });
+  return async () => {
+    const code = await run();
+    return results ? results.exitCode(code) : code;
+  };
 }
+
 export async function remoteCommand(
   command: string,
   argv: string[],
-  local: (args: string[], req?: RemoteRequest) => Promise<number>,
+  local: LocalCommand,
 ) {
-  const p = options(argv),
-    name = p.get("host") ?? "local";
-  if (name === "local" && !p.get("repo") && !p.get("ref")) {
-    try {
-      dispatchArguments(() => placementArgs(p, name));
-    } catch (error) {
-      await reportRemotePreflight(command, p.get("output"), error);
-      throw error;
-    }
-    return local([command, ...p.args]);
-  }
-  const { repo, hosts, defaults, reservation, host, d } = await destination(
-    command,
-    p,
-    name,
-  );
+  const p = options(argv);
+  const preflight: Preflight = { output: p.get("output") };
   let code = 1;
   try {
-    const req = {
-      defaults,
-      resolved: command === "dispatch" && p.positionals.length ? d : undefined,
-      repository: repo,
-      reservation: reservation?.id,
-    };
-    if (host === "local") code = await local([command, ...p.args], req);
-    else {
-      code = await forwardRemote(command, p, hosts, host, req, d);
+    let run: () => Promise<number>;
+    try {
+      run = await prepareDispatch(command, p, local, preflight);
+    } catch (error) {
+      await reportRemotePreflight(command, preflight.output, error);
+      throw error;
     }
+    // The local command or SSH receiver owns receipts after the handoff.
+    code = await run();
     return code;
   } finally {
-    await reservation?.finish(code === 0 && p.values.has("detach"));
+    await preflight.reservation?.finish(code === 0 && p.values.has("detach"));
   }
 }

@@ -298,6 +298,14 @@ test("host probes classify launcher, protocol and SSH failures", async () => {
       "banner",
       `echo welcome; echo '{"protocolVersion":1}'`,
     ),
+    malformed: host("malformed"),
+    badLimit: {
+      ...(await launcher(
+        "bad-limit",
+        `echo '{"protocolVersion":1,"status":{"slots":{"limit":"2","free":2,"used":0},"targetSlots":{},"targetPools":{},"adapters":[]}}'`,
+      )),
+      maxSessions: 2,
+    },
     unknown: host("unknown"),
     changed: host("changed"),
     unverified: host("unverified"),
@@ -313,6 +321,8 @@ test("host probes classify launcher, protocol and SSH failures", async () => {
     startup: "taube_failed",
     legacy: "incompatible_protocol",
     banner: "invalid_host_info",
+    malformed: "invalid_host_info",
+    badLimit: "invalid_host_info",
     unknown: "host_key_unknown",
     changed: "host_key_changed",
     unverified: "host_key_verification_failed",
@@ -345,7 +355,12 @@ test("host probes classify launcher, protocol and SSH failures", async () => {
   });
   expect(byName.changed.error).toBe("host_key_unknown");
   const output = await run(["hosts"]);
-  expect(output).toContain("Use a compatible Taube receiver.");
+  expect(output).toContain("Use a compatible Taube receiver on legacy.");
+  expect(output).toContain(
+    "invalid_host_info: Check the receiver's host-info output",
+  );
+  expect(byName.malformed.error).toBe("Invalid host info status");
+  expect(byName.badLimit.error).toBe("Invalid host info status");
   expect(output).toContain("verify the host fingerprint independently");
   expect(output).toContain("hosts.wrapper.command");
   await Promise.all(
@@ -393,11 +408,20 @@ test("confirmed launcher absence and reserved host errors use synthetic evidence
       fix: null,
     });
   }
+  const local = hostFailure("local", "preflight_failed", "inspection failed");
+  expect(hostDiagnostic({ name: "local", ...local })).toContain(
+    "preflight_failed: Check the local Taube configuration",
+  );
 });
 
 test("remote dispatch serializes configuration, argument and fallback preflight codes once", async () => {
   expect((await dispatchFailure("unknown")).errorCode).toBe("unknown_host");
   expect((await dispatchFailure("")).errorCode).toBe("invalid_arguments");
+  for (const args of [["--repo", "X"], ["--ref", "main"], ["--repo="]]) {
+    const failure = await dispatchFailure("local", "fixture", args);
+    expect(failure.errorCode).toBe("invalid_arguments");
+    expect(failure.error).toContain("Use --repo URL and --ref REF together");
+  }
   expect(
     (await dispatchFailure("a", "fixture", ["--prompt-file", "prompt.txt"]))
       .errorCode,
@@ -414,6 +438,23 @@ test("remote dispatch serializes configuration, argument and fallback preflight 
       ])
     ).errorCode,
   ).toBe("preflight_failed");
+  const [out, , code] = await invoke([
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--output",
+    "json",
+    "--prompt-file",
+    "no-such-prompt",
+  ]);
+  expect(code).toBe(1);
+  expect(out.trim().split("\n")).toHaveLength(1);
+  expect(JSON.parse(out)).toMatchObject({
+    errorCode: "preflight_failed",
+    sessionId: null,
+    status: "failed",
+  });
   await writeFile(join(home, "config.json"), "{");
   expect((await dispatchFailure("a")).errorCode).toBe("invalid_config");
 });

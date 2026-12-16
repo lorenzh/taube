@@ -222,6 +222,19 @@ function describeInfo(info: Info, config?: HostConfig) {
   };
 }
 
+function slotCount(value: unknown): boolean {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function validSlots(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    (value.limit === null || slotCount(value.limit)) &&
+    (value.free === null || slotCount(value.free)) &&
+    slotCount(value.used)
+  );
+}
+
 function parseHostInfo(raw: string): Info {
   const info: unknown = JSON.parse(raw);
   if (!isRecord(info) || typeof info.protocolVersion !== "number")
@@ -230,9 +243,13 @@ function parseHostInfo(raw: string): Info {
     const status = info.status;
     if (
       !isRecord(status) ||
-      !isRecord(status.slots) ||
+      !validSlots(status.slots) ||
       !isRecord(status.targetSlots) ||
+      !Object.values(status.targetSlots).every(validSlots) ||
       !isRecord(status.targetPools) ||
+      !Object.values(status.targetPools).every(
+        (pool) => typeof pool === "string",
+      ) ||
       !Array.isArray(status.adapters) ||
       !status.adapters.every(
         (adapter) => isRecord(adapter) && typeof adapter.id === "string",

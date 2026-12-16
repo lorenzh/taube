@@ -1,6 +1,14 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, open, rm, stat, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  type FileHandle,
+  mkdir,
+  open,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
@@ -231,17 +239,36 @@ async function relayOutput(
       await emit(line);
 }
 
-export async function relay(
-  config: HostConfig,
-  host: string,
-  argv: string[],
-  env: Record<string, string>,
-  format: "raw" | "json" | "lines",
-  file?: string,
-  receive?: Receive,
+type RelayOptions = {
+  host: string;
+  argv: string[];
+  env: Record<string, string>;
+  format: "raw" | "json" | "lines";
+  file?: string;
+  receive?: Receive;
+};
+
+export async function prepareRelay(config: HostConfig, options: RelayOptions) {
+  const args = await sshArgs(
+    config,
+    remoteCommand(config, options.argv, options.env),
+  );
+  const input =
+    options.file === undefined ? undefined : await open(options.file);
+  return async () => {
+    try {
+      return await relay(args, options, input);
+    } finally {
+      await input?.close();
+    }
+  };
+}
+
+async function relay(
+  args: string[],
+  { host, argv, format, receive }: RelayOptions,
+  input?: FileHandle,
 ) {
-  const args = await sshArgs(config, remoteCommand(config, argv, env));
-  const input = file === undefined ? undefined : await open(file);
   const child = spawn("ssh", args, {
     stdio: [input?.fd ?? "inherit", "pipe", "pipe"],
   });
@@ -268,7 +295,6 @@ export async function relay(
   } finally {
     process.stdout.off("close", stop);
     if (child.exitCode === null) child.kill();
-    await input?.close();
   }
 }
 
