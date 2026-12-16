@@ -20,6 +20,7 @@ import { runWorkflow } from "../src/workflow-run.ts";
 import { validateWorkflow } from "../src/workflow-validate.ts";
 import { watchDetail, watchList } from "../src/workflow-watch.ts";
 import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { installWorkflowAdapter } from "./fixtures/workflow-adapter.ts";
 
 useCliTestTimeout();
 
@@ -383,7 +384,7 @@ test("watch expands a running generated spread and reconnects before the next ch
   const inner = {
     steps: {
       fan: {
-        agent: "fixture",
+        agent: "codex",
         prompt: "RAW_PROMPT",
         spread: "[1]",
         worktree: "shared",
@@ -394,7 +395,7 @@ test("watch expands a running generated spread and reconnects before the next ch
   const workflow = {
     version: 1,
     steps: {
-      declared: { agent: "fixture", when: "false", prompt: "unused" },
+      declared: { agent: "codex", when: "false", prompt: "unused" },
       loop: {
         repeat: {
           max: 1,
@@ -404,10 +405,7 @@ test("watch expands a running generated spread and reconnects before the next ch
       },
     },
   };
-  await writeFile(
-    join(home, ".acpxrc.json"),
-    JSON.stringify({ agents: { fixture: { argv: [process.execPath] } } }),
-  );
+  await installWorkflowAdapter(home, "codex-acp");
   const program = await validateWorkflow(JSON.stringify(workflow), home);
   expect(program.result.problems).toEqual([]);
   await createRun(
