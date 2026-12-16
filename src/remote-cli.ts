@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { parseArgs } from "node:util";
 import { type CallerFlags, callerEnv, resolveCaller } from "./caller.ts";
+import { hostHint } from "./commands/hosts-cli.ts";
+import { type Parsed, remoteArgs } from "./commands/remote-options.ts";
 import { receiverHomeError } from "./config/receiver-home.ts";
 import type { DispatchDefaults } from "./contract.ts";
 import { classifyReplay } from "./dispatch/request-receipt.ts";
@@ -25,9 +26,8 @@ import {
   withReplayRoute,
 } from "./remote/replay-route.ts";
 import { remoteResults } from "./remote-results.ts";
-import { relay } from "./ssh.ts";
+import { bindSshHost, relay, type SshHostConfig } from "./ssh.ts";
 import { defaultsTarget } from "./targets.ts";
-import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
 export type RemoteRequest = {
   defaults: Defaults;
@@ -39,76 +39,6 @@ export type RemoteRequest = {
   replayBinding?: string;
   routeGeneration?: string;
 };
-const remoteFlags = ["host", "repo", "ref", "host-label", "host-wait-ms"];
-function options(argv: string[]) {
-  const strings = [
-    ...remoteFlags,
-    "output",
-    "prompt",
-    "prompt-file",
-    "request-id",
-    "session",
-    "alias",
-    "target",
-    "cwd",
-    "dispatcher",
-    "model",
-    "effort",
-    "mode",
-    "allow",
-    "permission-mode",
-    "caller-harness",
-    "caller-session-id",
-    "worktree",
-    "worktree-base",
-    "queue-timeout-ms",
-    "result-file",
-    "result-dir",
-    "group",
-    "id",
-    "status",
-    "timeout-ms",
-    "exact-turn",
-    "interrupt-timeout-ms",
-    "older-than",
-    "remove-worktree",
-  ];
-  const { tokens, positionals } = parseArgs({
-    args: rewriteWorktreeArgs(argv),
-    allowPositionals: true,
-    strict: false,
-    tokens: true,
-    options: Object.fromEntries(
-      strings.map((n) => [n, { type: "string", multiple: true }]),
-    ),
-  });
-  const values = new Map<string, string[]>(),
-    remove = new Set<number>();
-  const localOnly = new Set<number>();
-  for (const t of tokens) {
-    if (t.kind !== "option") continue;
-    values.set(t.name, [...(values.get(t.name) ?? []), t.value ?? ""]);
-    const transportOption = remoteFlags.includes(t.name);
-    const callerFile = ["result-file", "result-dir", "prompt-file"].includes(
-      t.name,
-    );
-    if (!transportOption && !callerFile) continue;
-    const indexes = transportOption ? remove : localOnly;
-    indexes.add(t.index);
-    if (!t.inlineValue) indexes.add(t.index + 1);
-  }
-  const stripped = argv.filter((_, i) => !remove.has(i));
-  const forwarded = argv.filter((_, i) => !remove.has(i) && !localOnly.has(i));
-  const get = (k: string) => values.get(k)?.at(-1);
-  return {
-    get,
-    values,
-    args: stripped,
-    forwarded,
-    positionals,
-  };
-}
-type Parsed = ReturnType<typeof options>;
 function repository(parsed: Parsed) {
   const url = parsed.get("repo"),
     ref = parsed.get("ref");
@@ -139,23 +69,22 @@ function format(cmd: string, p: Parsed, d: DispatchDefaults) {
 async function checkHost(
   name: string,
   output: "text" | "json",
-  config: NonNullable<Awaited<ReturnType<typeof readConfig>>["hosts"]>,
+  config: Record<string, SshHostConfig>,
 ) {
   if (!Object.hasOwn(config, name)) throw new Error(`Unknown host ${name}.`);
   const h = await describe(name, config[name]);
   if (!h.reachable) {
-    const error = new Error(
-      h.error === "auth_required" || h.error === "host_key_unknown"
-        ? `${h.error}: run taube hosts connect ${name} in a terminal`
-        : (h.error ?? "unreachable"),
-    );
+    const hint = h.error ? hostHint[h.error] : undefined;
+    const error = new Error(hint?.(h) ?? h.error ?? "unreachable");
     if (output === "json") {
       const { printPreflightFailure } = await import("./session-cli.ts");
       printPreflightFailure(
         error,
-        h.error === "auth_required" || h.error === "host_key_unknown"
-          ? h.error
-          : "unreachable",
+        h.errorCode ??
+          (h.error === "auth_required" || h.error === "host_key_unknown"
+            ? h.error
+            : "unreachable"),
+        h.fix,
       );
     }
     throw error;
@@ -189,7 +118,23 @@ async function destination(command: string, p: Parsed, name: string) {
   if (command !== "dispatch" && (name === "auto" || repo))
     throw new Error("Automatic placement and --repo require dispatch.");
 
-  const { hosts = {}, defaults = {} } = await readConfig();
+  const { hosts: configured = {}, defaults = {} } = await readConfig();
+  const hosts = Object.fromEntries(
+    await Promise.all(
+      Object.entries(configured)
+        .filter(
+          ([host, config]) =>
+            host === name ||
+            (name === "auto" &&
+              placement.labels.every((label) =>
+                config.labels?.includes(label),
+              )),
+        )
+        .map(
+          async ([host, config]) => [host, await bindSshHost(config)] as const,
+        ),
+    ),
+  );
   const target = command === "dispatch" ? p.positionals[0] : undefined;
   const d = effectiveDefaults(
     defaults,
@@ -454,20 +399,27 @@ async function confirmSelection(code: number, selected: Selection) {
     await confirmReplayRoute(routeScope, binding, selected.routeGeneration);
 }
 
+type LocalCommand = (
+  args: string[],
+  req?: RemoteRequest,
+  automaticGroup?: boolean,
+) => Promise<number>;
+
 export async function remoteCommand(
   command: string,
   argv: string[],
-  local: (args: string[], req?: RemoteRequest) => Promise<number>,
+  local: LocalCommand,
 ) {
-  const p = options(argv),
+  const p = remoteArgs(argv),
     name = p.get("host") ?? "local";
   if (!name) throw new Error("Specify --host NAME or --host auto.");
+  if (command === "dispatch" && name === "auto" && p.values.has("target"))
+    return local([command, ...p.args], undefined, true);
   if (name === "local" && !p.get("repo") && !p.get("ref")) {
     placementArgs(p, name);
     return local([command, ...p.args]);
   }
   const dest = await destination(command, p, name);
-  const { repo, hosts, defaults, d } = dest;
   let selected: Selection;
   try {
     selected = await selectHost(command, p, name, dest);
@@ -477,6 +429,17 @@ export async function remoteCommand(
     console.error(`taube: ${error.message}`);
     return 1;
   }
+  return dispatchToSelection(command, p, dest, selected, local);
+}
+
+async function dispatchToSelection(
+  command: string,
+  p: Parsed,
+  dest: Destination,
+  selected: Selection,
+  local: LocalCommand,
+) {
+  const { repo, hosts, defaults, d } = dest;
   const { host, binding, reservation, attemptId } = selected;
   if (binding === "classic")
     console.error(

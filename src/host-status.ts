@@ -13,7 +13,7 @@ import { type HostConfig, readConfig } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
 import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
-import { sshProbe } from "./ssh.ts";
+import { channelRefusalFix, type SshHostConfig, sshProbe } from "./ssh.ts";
 import {
   compactAdapter,
   type HostAdapter,
@@ -200,7 +200,7 @@ function readStatus(status: Info["status"]) {
 }
 export async function describe(
   name: string,
-  config?: HostConfig,
+  config?: SshHostConfig,
   tracking: string[] = [],
   probeEnv: Record<string, string> = {},
 ) {
@@ -229,9 +229,12 @@ export async function describe(
       compatible: info.protocolVersion === 1,
       taubeVersion: info.taubeVersion ?? null,
       error: null,
+      errorCode: undefined,
+      fix: undefined,
       status: info.protocolVersion === 1 ? readStatus(info.status) : null,
     };
   } catch (e) {
+    const error = (e as Error).message;
     return {
       ...common,
       reachable: false,
@@ -242,7 +245,12 @@ export async function describe(
       canInitializeReplay: undefined,
       compatible: null,
       taubeVersion: null,
-      error: (e as Error).message,
+      error,
+      ...(error === "ssh_channel_refused" && {
+        errorCode: error,
+        fix: channelRefusalFix,
+      }),
+      ...(error === "connection_lost" && { errorCode: error, fix: null }),
       status: null,
     };
   }

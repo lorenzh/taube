@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import { resolveCaller } from "../caller.ts";
 import { readConfig } from "../dispatch-defaults.ts";
 import { describe, hostInfo, hostList } from "../host-status.ts";
-import { sshConnect, sshDisconnect } from "../ssh.ts";
+import { channelRefusalFix, sshConnect, sshDisconnect } from "../ssh.ts";
 
 const say = (json: boolean | undefined, value: object, line: string) =>
   console.log(json ? JSON.stringify(value) : line);
@@ -69,10 +69,12 @@ async function connectHost(args: string[]) {
   );
   return 0;
 }
-const hostHint: Record<
+export const hostHint: Record<
   string,
   (h: { name: string; ssh?: string | null }) => string
 > = {
+  ssh_channel_refused: () =>
+    `ssh_channel_refused. ${channelRefusalFix.message}`,
   auth_required: (h) => `auth_required (run: taube hosts connect ${h.name})`,
   host_key_unknown: (h) =>
     `host_key_unknown (run: taube hosts connect ${h.name} to confirm the host key)`,

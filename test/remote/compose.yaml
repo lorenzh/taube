@@ -10,7 +10,10 @@ x-host: &host
     timeout: 1s
     retries: 20
 services:
-  host-a: *host
+  host-a:
+    <<: *host
+    environment:
+      TAUBE_REMOTE_CHANNEL_LIMIT: ${TAUBE_REMOTE_CHANNEL_LIMIT:-0}
   host-b: *host
   git: *host
   client: *host

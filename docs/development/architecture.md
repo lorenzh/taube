@@ -100,6 +100,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `worktrees/recover-checkout.ts` | Verify a winning checkout or create it from its recorded Git store after an interruption. |
 | `config/receiver-home.ts` | Durable receiver-home identity, bootstrap history and verification. |
 | `remote/replay-route.ts` | Caller-side replay routes and receiver negotiation. |
+| `commands/remote-options.ts` | Parses remote options and selects which arguments reach the receiver. |
 | `commands/hosts-cli.ts` | Host inspection and SSH connection commands. |
 | `sessions/wait-timeout.ts` | Timeout validation shared by session waits. |
 | `dispatch/request-receipt.ts` | Fingerprint explicit detached requests and look up their registration receipts in the dispatcher scope. |
