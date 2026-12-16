@@ -49,6 +49,8 @@ Host lab
 EOF_CONFIG
 printf 'Use this lab directory in each terminal: %s\n' "$lab"
 sudo /usr/sbin/sshd -t -f "$lab/sshd_config"
+touch "$lab/sshd.log"
+chmod 600 "$lab/sshd.log"
 sudo /usr/sbin/sshd -D -E "$lab/sshd.log" -f "$lab/sshd_config"
 ```
 
@@ -361,3 +363,35 @@ Replay with a mismatched dispatcher, a malformed session ID, an existing newer r
 For ambiguous completion, arrange for the lab receiver wrapper to capture a successful queued or registered receipt while withholding stdout for that reply. Signal the local client after the capture and before publication. Confirm that the adapter or receiver journal shows just one accepted operation, no second SSH connection, and no retry. A broken transport with no trusted receipt reports `ssh_operation_uncertain` and `promptDelivered:null`. Check turns or the session list before issuing another reply. A repeated manual invocation is a new operation.
 
 Then run the Monitor #111 PTY positive action in its `test/fixtures/openssh-111/run.sh positive` lab, or the caller's `/tmp/exec-111-actions.py positive` wrapper. Confirm the Monitor's queued notice, exact adapter payload, receiver argv, and unchanged auth count. Keep the existing runtime, capacity, and cross-component release gates.
+
+## Installed Node CLI session matrix
+
+Use a fresh disposable account and a fresh `/tmp/tb-mux.*` lab on the exact runtime above. Start only its loopback sshd, using the configuration from [lab setup](#set-up-the-lab). The matrix creates and authenticates both of its own masters. Prepare the account's default identity and known-hosts files as in [the integrated setup](#qualify-the-integrated-production-path). Leave the daemon log readable by the disposable account. The script refuses an existing matrix directory, so each replay needs a fresh lab.
+
+From the candidate checkout with dependencies already provisioned:
+
+```bash
+set -euo pipefail
+bun run build
+npm pack . --offline --ignore-scripts --pack-destination "$lab"
+tarball=$(find "$lab" -maxdepth 1 -name '*.tgz' -print -quit)
+sha256sum "$tarball"
+mkdir "$lab/installed"
+tar -xzf "$tarball" -C "$lab/installed"
+installed="$lab/installed/package"
+ln -s "$PWD/node_modules" "$lab/installed/node_modules"
+sha=$(sha256sum /usr/bin/ssh | cut -d' ' -f1)
+bun build src/cli.ts --define TAUBE_MUX_QUALIFICATION=true \
+  --define "TAUBE_MUX_SSH_SHA256=\"$sha\"" \
+  --target=node --packages=external --outdir="$installed/dist/qualification"
+node_bin=$(command -v node)
+python3 -B test/remote/installed-matrix.py \
+  --cli "$installed/dist/qualification/cli.js" \
+  --receiver-cli "$installed/dist/cli.js" \
+  --node "$node_bin" --port "$port" --sshd-log "$lab/sshd.log" |
+  tee "$lab/matrix.log"
+```
+
+This installs package contents offline from the tarball and supplies the checkout's existing dependencies. The normal packaged Node CLI is the receiver. The caller uses the extra qualification entry inside that installation. For the final normal-package replay after release approval, skip the qualification build and pass `--cli "$installed/dist/cli.js"`. Keep the tarball digest, `matrix.log`, `matrix/commands.jsonl`, `matrix/race.trace` and the sshd log. Stop the foreground sshd with Ctrl-C when finished and discard the VM or disposable account.
+
+Real OpenSSH carries every admitted operation. The ACP adapter is deterministic and local. The fixture ages one generated terminal session for prune, holds the actual admission guard for cancellation and rotation, stops the actual driver at the syscall before mux delivery, and substitutes a second authenticated socket. It also withholds a genuine receiver receipt before terminating the recorded master by pidfd, so the client's unknown result follows an actual transport loss. The receiver journal includes the SSH source port for each invocation. Local socketpair tests remain the deterministic coverage for PID reuse and forced shutdown when peer exit cannot be confirmed.

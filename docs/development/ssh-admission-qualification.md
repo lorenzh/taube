@@ -19,7 +19,7 @@ Shipping admission is closed. The caller reported real v2 evidence on the tuple 
 | Interactive authentication | Cold real PTY host-key and passphrase prompts passed. |
 | Streaming and cancellation | A silent watch stopped on local SIGTERM. A continuously writing receiver stopped after its deadline. |
 | Monitor #111 | The actual pinned stdio and PTY paths verified watch, turns, remote interrupt and stop, isolated group stop, withdrawal, and the complete multiline reply under the owning dispatcher. The reply used the admitted generation with no second login. |
-| #263 | The caller's v2 check is in progress. |
+| #263 | The integration owner reports that `73dcd4a` passed three real SSH labs covering token-free passive list, older receiver, replacement and withdrawal, and bounded timeout. Integration-head replay remains with that owner. |
 
 ## Normal-package policy
 
@@ -39,7 +39,7 @@ The separate qualification build requires the explicit compile-time flag and the
    | Session command coverage | Exercise wait with caller-side result file and directory, permission listing/wait and decision/cancel, plain send, standalone resume and continue, compact and prune where eligible for remote use. Exercise take-no-action refusal with a receiver missing the private entry point. |
    | Monitor activation | Verify local-only behavior for older CLI, absent, false, malformed or refused capability, and unusable generation. Rotate a live generation and verify the previous watch ends and the next watch waits for a new eligible observation. |
 
-   [Integrated lab](ssh-admission-lab.md#qualify-the-integrated-production-path) · [Cancellation](ssh-admission-lab.md#qualify-receiver-cancellation) · [Monitor full reply](ssh-admission-lab.md#qualify-monitor-full-replies)
+   Run the installed matrix for the #261 command and transport cases. Keep PID reuse and forced shutdown without provable exit in the deterministic driver suite. Monitor's owner runs the consumer matrix separately. [Installed Node CLI matrix](ssh-admission-lab.md#installed-node-cli-session-matrix) · [Cancellation](ssh-admission-lab.md#qualify-receiver-cancellation) · [Monitor full reply](ssh-admission-lab.md#qualify-monitor-full-replies)
 3. **R8, merged and packed verification.** The incoming merge side is `e9becd6`, which contains the corrected #260 diagnostics. Run the repository and real-remote checks below on the final candidate and inspect the normal tarball. The caller owns the final release candidate rerun.
 
 In the caller's lab workspace, the existing independent entry points are:
