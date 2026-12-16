@@ -27,36 +27,62 @@ No daemon exists. All shared state is in the [Taube home](#taube-home).
 
 ### Command line
 
-New command modules go into `commands/` (see [Code structure](code-structure.md)). It holds only `commands/dispatch-options.ts` so far; the other command modules still sit in `src/`.
+Put new command modules in `commands/` (see [Code structure](code-structure.md)). Some older entry points still sit directly in `src/`.
 
 | File | Owns |
 | --- | --- |
 | `cli.ts` | Entry point. Help texts, the command table, the early flags `--version` and `--print-home`, the internal worker entries, argument parsing for `dispatch` and routing to the other modules. |
 | `commands/dispatch-options.ts` | Data only: the help line of every flag and the rows of the dispatch option table in the CLI guide. `cli.ts` renders its help from it, and `bun run docs:generate` writes the table from it. It imports no other module. |
 | `session-cli.ts` | The `sessions` subcommands: list, watch, wait, turns, send, compact, stop, resume, continue, permissions, permission and prune. Also `runDispatch` and `dispatchToSession`, which decide between a foreground run, a detached run, a queued follow-up and a resume. |
-| `commands/workflow-inspect.ts` | Render definition lists and details in text or JSON. |
-| `workflow/definitions.ts` | Discover project and personal definitions, enforce containment and load metadata. |
-| `workflow/selections.ts` | Inspect step fields and resolve typed settings from overrides or a saved snapshot. |
-| `workflow/targets.ts` | Check effective launcher eligibility and restrict dynamic children to outer targets. |
-| `workflow-cli.ts` | Read a workflow file or stdin, parse validation flags, and print the report. |
-| `workflow-watch.ts`, `workflow-projection.ts`, `workflow-nodes.ts`, `workflow-public-event.ts` | Stream scoped summaries, step trees and public journal metadata. |
-| `workflow-journal.ts`, `workflow-store.ts`, `workflow-result.ts`, `workflow-commands.ts`, `workflow-trees.ts` (owned run checkouts and spread placement), `workflow-claims.ts`, `workflow-prune.ts` | Persist workflow events, bind worktree claims, publish epoch results and implement run inspection and stop. |
-| `workflow-detach.ts` | Start an independent workflow owner and collect its registration receipt. |
-| `workflow-permissions.ts` | Authorize the initiating caller and list pending requests across a run’s step sessions. |
-| `workflow-run.ts`, `workflow-dispatch.ts`, `workflow-lifecycle.ts` | Schedule workflow steps and dispatch local conversation turns. |
-| `workflow-replay.ts` | Restore workflow checkpoints and reconcile failed attempts before continuation. |
-| `workflow-stubs.ts` | Resolve stub replies against checked step definitions and execution paths. |
-| `workflow-schema.ts` | Extract and check structured replies and construct schema stubs. |
-| `workflow-validate.ts` | Walk workflow scopes and compute the dispatch bound before target resolution. |
-| `workflow-format.ts` | Check workflow structure against the shipped v1 schema. |
-| `workflow-json.ts`, `workflow-input.ts` | Reject duplicate JSON keys and check declared and supplied inputs. |
-| `workflow-expression.ts`, `workflow-template.ts` | Compile JSONata and collect lexical reads from expressions and prompt placeholders. |
-| `workflow-evaluator.ts`, `workflow-worker.ts`, `workflow-value.ts` | Serialize evaluations per run, enforce worker deadlines and check JSON result boundaries. |
 | `config-cli.ts` | The `config` command. |
 | `remote-cli.ts` | The `hosts` and `host-info` commands and every command that carries `--host`, `--repo` or `--ref`. |
 | `worktree-args.ts` | Rewrites a bare `--worktree` flag so that `parseArgs` accepts it. |
 | `prompt.ts` | Reads the prompt from `--prompt`, `--prompt-file` or stdin. |
 | `home.ts` | Resolves the Taube home and builds the environment for child processes. |
+
+### Workflows
+
+#### Where do I change it?
+
+- **Which definitions `taube workflow list` and `taube workflow show` find:** `cli.ts` routes to `workflow-cli.ts`, which delegates to `commands/workflow-inspect.ts`. Discovery and loading belong to `workflow/definitions.ts`; text and JSON rendering belong to the command.
+- **What `taube workflow watch` reports:** `workflow-cli.ts` delegates to `workflow-watch.ts`. The watch reads the run journal and uses `RunProjection` in `workflow-projection.ts` to build the live summary it streams.
+- **What `taube workflow wait` returns:** `workflow-cli.ts` reads the terminal result through `workflow-result.ts`. The result uses `run_finished` for the terminal status and any `run_output` from the same epoch for the workflow output. The engine can be `completed` while the workflow's output says `needs_decision` (see [#359](https://github.com/lorenzh/taube/issues/359)). Use the terminal result for business output, not the live summary.
+
+#### Definitions and validation
+
+| File | Owns |
+| --- | --- |
+| `commands/workflow-inspect.ts` | Render definition lists and details in text or JSON. |
+| `workflow/definitions.ts` | Discover project and personal definitions, enforce containment and load metadata. |
+| `workflow/selections.ts` | Inspect step fields and resolve typed settings from overrides or a saved snapshot. |
+| `workflow/targets.ts` | Check effective launcher eligibility and restrict dynamic children to outer targets. |
+| `workflow-schema.ts` | Extract and check structured replies and construct schema stubs. |
+| `workflow-validate.ts` | Walk workflow scopes and compute the dispatch bound before target resolution. |
+| `workflow-format.ts` | Check workflow structure against the shipped v1 schema. |
+| `workflow-json.ts`, `workflow-input.ts` | Reject duplicate JSON keys and check declared and supplied inputs. |
+| `workflow-expression.ts`, `workflow-template.ts` | Compile JSONata and collect lexical reads from expressions and prompt placeholders. |
+
+#### Execution and persistence
+
+| File | Owns |
+| --- | --- |
+| `workflow-detach.ts` | Start an independent workflow owner and collect its registration receipt. |
+| `workflow-run.ts`, `workflow-dispatch.ts`, `workflow-lifecycle.ts` | Schedule workflow steps and dispatch local conversation turns. |
+| `workflow-replay.ts` | Restore workflow checkpoints and reconcile failed attempts before continuation. |
+| `workflow-stubs.ts` | Resolve stub replies against checked step definitions and execution paths. |
+| `workflow-evaluator.ts`, `workflow-worker.ts`, `workflow-value.ts` | Serialize evaluations per run, enforce worker deadlines and check JSON result boundaries. |
+| `workflow-journal.ts`, `workflow-store.ts` | Persist workflow events and manage run state and continuation. |
+| `workflow-trees.ts`, `workflow-claims.ts`, `workflow-prune.ts` | Manage owned run checkouts, spread placement, worktree claims and pruning. |
+
+#### Commands, observation and results
+
+| File | Owns |
+| --- | --- |
+| `workflow-cli.ts` | Route workflow subcommands, parse their arguments, and print results. |
+| `workflow-watch.ts`, `workflow-projection.ts`, `workflow-nodes.ts`, `workflow-public-event.ts` | Stream scoped summaries, step trees and public journal metadata. |
+| `workflow-result.ts` | Derive the terminal result from the journal, publish it for that epoch, and recover it for readers. |
+| `workflow-commands.ts` | Read run details and implement stop. |
+| `workflow-permissions.ts` | Authorize the initiating caller and list pending requests across a run’s step sessions. |
 
 ### Configuration and caller identity
 
