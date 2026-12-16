@@ -15,7 +15,7 @@ const trace = [
   "sshconnect.c:maybe_add_key_to_agent():*",
   "sshconnect2.c:input_userauth_pk_ok():*",
   "sshconnect2.c:input_userauth_failure():*",
-  "sshconnect2.c:userauth():*",
+  "sshconnect2.c:ssh_userauth2():*",
   "sshconnect2.c:userauth_pubkey():*",
 ].join(",");
 
@@ -202,37 +202,58 @@ function unavailablePlan(status: AgentInventory["status"]): AgentPlan {
   };
 }
 
-function authenticationEvidence(log: string) {
-  const lines = log
-    .split(/\r?\n/)
-    .map((line) =>
-      line.replace(
-        /^(debug[123]: )?sshconnect2?\.c:[a-z_]+\(\):\d+ \(pid=\d+\): /,
-        "$1",
-      ),
-    );
-  const authenticated = lines.findIndex((line) =>
-    line.startsWith("Authenticated to "),
-  );
+type AuthenticationTrace = { log: string; pid: number };
+
+function authenticationLines({ log, pid }: AuthenticationTrace) {
+  // OpenSSH's LogVerbose tags identify the emitting function and process.
+  // Ignore untagged text, including messages that resemble OpenSSH events.
+  const lines: string[] = [];
+  // The client writes CRLF-delimited records. Ignore embedded LF and a
+  // trailing fragment rather than treating either as a new record.
+  for (const line of log.split("\r\n").slice(0, -1)) {
+    const tag =
+      /^(?:debug[123]: )?(sshconnect2?\.c:[a-z_0-9]+)\(\):\d+ \(pid=(\d+)\): (.*)$/.exec(
+        line,
+      );
+    if (tag && Number(tag[2]) === pid) lines.push(`${tag[1]}: ${tag[3]}`);
+  }
+  return lines;
+}
+
+function authenticationEvidence(trace: AuthenticationTrace | undefined) {
+  const lines = trace ? authenticationLines(trace) : [];
+  // In OpenSSH 9.2 ssh_userauth2 emits the completion after userauth succeeds.
+  // Server accepts key is earlier, before the client signs with the key.
+  const completed = (line: string) =>
+    line.startsWith("sshconnect2.c:ssh_userauth2: Authenticated to ");
+  const authenticated = lines.findIndex(completed);
   if (
     authenticated < 0 ||
+    authenticated !== lines.findLastIndex(completed) ||
     !lines[authenticated].endsWith(' using "publickey".')
   )
     return { failed: false };
   const before = lines.slice(0, authenticated);
   const attempt = before.slice(
     before.findLastIndex((line) =>
-      /^debug1: (?:Authentications that can continue:|Trying private key:|Offering public key:)/.test(
+      /^sshconnect2\.c:(?:input_userauth_failure: Authentications that can continue:|userauth_pubkey: (?:Trying private key:|Offering public key:))/.test(
         line,
       ),
     ) + 1,
   );
   const failed = attempt.some(
     (line) =>
-      /^debug1: could not add identity to agent: .+ \(-?\d+\)$/.test(line) ||
-      line === "debug3: no authentication agent, not adding key",
+      /^sshconnect\.c:maybe_add_key_to_agent: could not add identity to agent: .+ \(-?\d+\)$/.test(
+        line,
+      ) ||
+      line ===
+        "sshconnect.c:maybe_add_key_to_agent: no authentication agent, not adding key",
   );
-  const partial = before.some((line) => line.endsWith("with partial success."));
+  const partial = before.some((line) =>
+    /^sshconnect2\.c:input_userauth_failure: Authenticated using "[^"]+" with partial success\.$/.test(
+      line,
+    ),
+  );
   return {
     failed,
     fingerprint: partial ? undefined : acceptedFingerprint(attempt),
@@ -241,10 +262,10 @@ function authenticationEvidence(log: string) {
 
 function acceptedFingerprint(attempt: string[]) {
   const accepted = attempt.findLast((line) =>
-    line.startsWith("debug1: Server accepts key:"),
+    line.startsWith("sshconnect2.c:input_userauth_pk_ok: Server accepts key:"),
   );
   const match =
-    /^debug1: Server accepts key: (.+) (?:RSA|DSA|ECDSA|ED25519) (SHA256:[A-Za-z0-9+/]{43})(?: explicit)?( agent)?$/.exec(
+    /^sshconnect2\.c:input_userauth_pk_ok: Server accepts key: (.+) (?:RSA|DSA|ECDSA|ED25519) (SHA256:[A-Za-z0-9+/]{43})(?: explicit)?( agent)?$/.exec(
       accepted ?? "",
     );
   // An agent listing includes free-form comments. Require independent client
@@ -252,19 +273,21 @@ function acceptedFingerprint(attempt: string[]) {
   if (
     match &&
     (match[3] ||
-      attempt.includes(`debug1: identity added to agent: ${match[1]}`))
+      attempt.includes(
+        `sshconnect.c:maybe_add_key_to_agent: identity added to agent: ${match[1]}`,
+      ))
   )
     return match[2];
 }
 
 export async function finishKeyAgent(
   plan: AgentPlan,
-  log: string,
+  trace?: AuthenticationTrace,
 ): Promise<KeyAgentResult> {
   if (!plan.observe) return plan.result;
   const { socket, direct } = plan.observe;
   const agent = await inventory(socket);
-  const proof = authenticationEvidence(direct ? log : "");
+  const proof = authenticationEvidence(direct ? trace : undefined);
   const failed = proof.failed;
   if (failed)
     return {

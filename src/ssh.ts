@@ -298,6 +298,7 @@ async function runMaster(args: string[]) {
     child.once("error", reject).once("close", resolve),
   );
   if (code !== 0) throw new Error(`ssh exited ${code}`);
+  return child.pid;
 }
 const unsupported =
   "multiplexing_unsupported: set LOSOFT_TAUBE_HOME to a short path on a filesystem that supports Unix sockets.";
@@ -328,7 +329,7 @@ export async function sshConnect(
     // A dead master can leave its pathname behind after an abrupt exit.
     await rm(socket.path, { force: true });
     const options = plan.add ? ["-o", "AddKeysToAgent=yes"] : [];
-    const log = await startMaster(
+    const trace = await startMaster(
       [...options, ...args],
       socket.directory,
       plan.observe,
@@ -336,7 +337,7 @@ export async function sshConnect(
     await publishApproval(socket, config);
     return {
       status: "connected" as const,
-      keyAgent: await finishKeyAgent(plan, log),
+      keyAgent: await finishKeyAgent(plan, trace),
     };
   });
   if (!result) throw new Error("Could not lock SSH connection state");
@@ -379,12 +380,14 @@ async function startMaster(
       : undefined;
   if (!log) {
     await runMaster(args);
-    return "";
+    return;
   }
   const path = join(log, "ssh.log");
   try {
-    await runMaster(["-E", path, ...agentTraceOptions, ...args]);
-    return (await readEvidence(path)) ?? "";
+    const pid = await runMaster(["-E", path, ...agentTraceOptions, ...args]);
+    const evidence = await readEvidence(path);
+    if (pid !== undefined && evidence !== undefined)
+      return { pid, log: evidence };
   } finally {
     await rm(log, { recursive: true, force: true }).catch(() => undefined);
   }

@@ -48,20 +48,52 @@ function agentEvidence(options, log) {
     fs.writeFileSync(join(process.env.FAKE_ROOT, "agent-state"), "match");
   if (mode === "vanish")
     fs.writeFileSync(join(process.env.FAKE_ROOT, "agent-state"), "dead");
+  fs.writeFileSync(log, authenticationLog(options, mode), { mode: 0o600 });
+}
+
+function authenticationLog(options, mode) {
+  const pid = `(pid=${process.pid})`;
   const lines = [
-    (mode === "fail" || mode === "fallback") &&
-      "debug1: sshconnect.c:maybe_add_key_to_agent():1625 (pid=123): could not add identity to agent: PRIVATE-FIXTURE (-27)",
-    mode === "vanish" &&
-      "debug3: sshconnect.c:maybe_add_key_to_agent():1608 (pid=123): no authentication agent, not adding key",
+    `debug1: sshconnect2.c:input_userauth_failure():628 ${pid}: Authentications that can continue: publickey,password`,
+    `debug1: sshconnect2.c:userauth_pubkey():1867 ${pid}: Offering public key: PRIVATE-FIXTURE ED25519 ${fixtureFingerprint} explicit`,
     mode !== "unknown" &&
-      `debug1: sshconnect2.c:input_userauth_pk_ok():699 (pid=123): Server accepts key: PRIVATE-FIXTURE ${mode === "certificate" ? "ED25519-CERT" : "ED25519"} ${fixtureFingerprint} explicit${mode === "load" ? "" : " agent"}`,
+      `debug1: sshconnect2.c:input_userauth_pk_ok():716 ${pid}: Server accepts key: PRIVATE-FIXTURE ${mode === "certificate" ? "ED25519-CERT" : "ED25519"} ${fixtureFingerprint} explicit${mode === "load" ? "" : " agent"}`,
+    (mode === "fail" || mode === "fallback") &&
+      `debug1: sshconnect.c:maybe_add_key_to_agent():1625 ${pid}: could not add identity to agent: PRIVATE-FIXTURE (-27)`,
+    mode === "vanish" &&
+      `debug3: sshconnect.c:maybe_add_key_to_agent():1608 ${pid}: no authentication agent, not adding key`,
     mode === "load" &&
-      "debug1: sshconnect.c:maybe_add_key_to_agent():1623 (pid=123): identity added to agent: PRIVATE-FIXTURE",
+      `debug1: sshconnect.c:maybe_add_key_to_agent():1623 ${pid}: identity added to agent: PRIVATE-FIXTURE`,
     mode === "fallback" &&
-      "debug1: sshconnect2.c:userauth_pubkey():1881 (pid=123): Trying private key: OTHER-FIXTURE",
-    'sshconnect2.c:userauth():469 (pid=123): Authenticated to pi5 ([127.0.0.1]:22) using "publickey".',
+      `debug1: sshconnect2.c:userauth_pubkey():1881 ${pid}: Trying private key: OTHER-FIXTURE`,
+    mode === "partial" &&
+      `sshconnect2.c:input_userauth_failure():623 ${pid}: Authenticated using "publickey" with partial success.`,
+    ...completionLog(options, mode, pid),
   ];
-  fs.writeFileSync(log, lines.filter(Boolean).join("\n"), { mode: 0o600 });
+  return `${lines.filter(Boolean).join("\r\n")}\r\n`;
+}
+
+function completionLog(options, mode, pid) {
+  const completion = 'Authenticated to pi5 ([127.0.0.1]:22) using "publickey".';
+  const tracesCompletion = options.some((option) =>
+    /^LogVerbose=.*sshconnect2\.c:ssh_userauth2\(\):\*/.test(option),
+  );
+  return [
+    mode === "injected" && completion,
+    mode === "wrong-pid" &&
+      `sshconnect2.c:ssh_userauth2():469 (pid=1): ${completion}`,
+    mode === "wrong-function" &&
+      `sshconnect2.c:userauth_pubkey():1867 ${pid}: ${completion}`,
+    mode === "embedded-line" &&
+      `diagnostic\nsshconnect2.c:ssh_userauth2():469 ${pid}: ${completion}`,
+    mode === "duplicate-completion" &&
+      `sshconnect2.c:ssh_userauth2():469 ${pid}: ${completion}`,
+    tracesCompletion &&
+      !["injected", "wrong-pid", "wrong-function", "embedded-line"].includes(
+        mode,
+      ) &&
+      `sshconnect2.c:ssh_userauth2():469 ${pid}: ${["password", "duplicate-completion"].includes(mode) ? completion.replace('"publickey"', '"password"') : completion}`,
+  ];
 }
 
 function dumpConfig() {
