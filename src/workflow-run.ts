@@ -18,6 +18,7 @@ import {
 import { EmptyResult, WorkflowEvaluator } from "./workflow-evaluator.ts";
 import { lines } from "./workflow-expression.ts";
 import { type Fields, fields } from "./workflow-format.ts";
+import type { WriterRecordKind } from "./workflow-journal.ts";
 import { workflowEntries } from "./workflow-json.ts";
 import { RunLifecycle, WorkflowLimit } from "./workflow-lifecycle.ts";
 import type { Conversation, WorkflowReplay } from "./workflow-replay.ts";
@@ -72,7 +73,7 @@ type Options = {
   stub?: Fields | WorkflowStubs;
   dispatch?: typeof dispatchTurn;
   runId?: string;
-  event?: (type: string, path: string | null, data: Fields) => void;
+  event?: (type: WriterRecordKind, path: string | null, data: Fields) => void;
   onReady?: (stop: () => void) => void;
 };
 function checkPrompt(prompt: string) {
@@ -151,7 +152,7 @@ class Run {
         this.options.modes ??
         (await prepareWorkflowModes(this.program, this.options));
   }
-  event(type: string, path: string | null, data: Fields) {
+  event(type: WriterRecordKind, path: string | null, data: Fields) {
     try {
       this.options.event?.(type, path, data);
     } catch (e) {

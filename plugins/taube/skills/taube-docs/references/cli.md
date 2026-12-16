@@ -95,7 +95,7 @@ With this flag, Taube skips adapter downloads, repairs, and background update ch
 | `--mode ID` | Configured target mode, otherwise the adapter default | Request an advertised session mode. Choose one mode flag. |
 | `--result-file PATH` | Unset | Save the latest turn’s answer to PATH. See [Wait and collect results](parallel-jobs.md#wait-and-collect-results). |
 | `--worktree [NAME]` | Off | Run the new conversation in its own Git worktree. See [Dispatch in a git worktree](#dispatch-in-a-git-worktree). |
-| `--host NAME\|auto` | Local | [**Experimental**](remote-hosts.md#remote-hosts). Run on a configured SSH host, or let Taube pick one with `auto`. |
+| `--host NAME\|auto` | Local | [**Experimental**](remote-hosts.md#remote-hosts). Run on a configured SSH host. Use `auto` with a positional target to let Taube pick a host. |
 | `--host-label LABEL`, `--host-wait-ms MS` | No label, `0` | [**Experimental**](remote-hosts.md#remote-hosts). With `--host auto`, require a host label (repeatable) or wait for a free slot. |
 | `--repo URL --ref REF` | Unset | [**Experimental**](remote-hosts.md#remote-hosts). Fetch a committed ref into a fresh worktree on the receiving host. Use it in place of `--cwd` and `--worktree`. |
 | `--caller-harness NAME --caller-session-id ID` | Automatic detection | Supply the calling harness and its conversation ID together after `caller_required` or `caller_ambiguous`. Also available on `sessions resume` and `sessions continue`. |
@@ -398,6 +398,8 @@ Add `--demo` to try it with sample sessions. The monitor needs Bun 1.4.2 or late
 
 ## Stream contract
 
+Since 0.9.0 each new workflow summary carries `summaryVersion: 1`. The top-level fields `maxDispatches`, `runTimeout` (seconds) and `concurrency` report the effective saved launch budgets. The `cwd` field identifies the invocation directory. The `observedHarnesses` array lists distinct harness names from dispatch receipts in first-seen order across epochs. The `journalEpoch` field identifies the committed journal epoch. Historical data can omit any unknown value. A summary without the version marker still uses the base v1 format.
+
 `@losoft/taube/contract` exports the types of the JSON that `taube sessions watch` and `taube sessions turns` print. A program that reads these streams can import the types instead of copying them.
 
 ```ts
@@ -636,6 +638,8 @@ If Taube reports an empty instruction, send a non-empty brief on stdin. If the a
 
 Configure SSH hosts under `hosts.NAME` in `config.json`, list them with `taube hosts` and dispatch with `--host NAME` or `--host auto`. For remote discovery and session commands, pass the named host with `--host NAME`. See the [remote-host guide](remote-hosts.md#remote-hosts) for setup and placement.
 
+On a master opened with `taube hosts connect`, a refused session channel reports `ssh_channel_refused`. A lost or replaced binding reports `connection_lost`. The operation ends on that transport failure. Host discovery JSON includes `errorCode` and a nullable `fix` with `message` and `command` for these diagnostics.
+
 [Installation](installation.md) · [Getting started](getting-started.md) · [Concepts](concepts.md) · [Troubleshooting](troubleshooting.md)
 
 ## Workflows
@@ -688,7 +692,7 @@ Add `--permission-mode caller` to a detached run to answer step requests. From t
 
 `taube workflow watch [--once] [--mine | --dispatcher ID | --all]` emits version-1 NDJSON. The first `snapshot` lists matching runs, newest first. A changed run produces a `run` line and removal of its directory produces `removed`. Use `--once` to exit after the snapshot. The default and `--mine` select the launching dispatcher. Each run also identifies its own dispatcher (the run ID) and its caller.
 
-Add `--id RUN` to receive a `tree` of pending and executed steps with its `throughSeq` watermark. Subsequent `event` lines carry the journal discriminator in `event.type`. Display replayed events through the watermark in the journal. Apply only higher sequence numbers to the tree. Reconnect for a fresh tree. A terminal run emits `end` and exits.
+Add `--id RUN` to receive a `tree` of pending and executed steps with its `throughSeq` watermark, followed by a `run` summary since 0.9.0. The stream replays journal events in sequence order and then follows live events and summary changes. Each `event` line carries the public discriminator in `event.type`. An `opaque` event carries the original journal discriminator in `event.data.sourceType`. Display replayed events through the watermark in the journal. Apply only higher sequence numbers to the tree. Reconnect for a fresh tree. A terminal run emits its final `run` summary immediately before `end` and exits.
 
 `@losoft/taube/contract` exports `workflowStreamVersion` and `WorkflowStreamLine`. Check the version first. Treat unsupported major versions as incompatible and skip unknown line types and fields within version 1. Public events describe inputs, items and results by name, type, count or size where applicable. Read prompts and replies through scoped session turns. Workflow sessions carry optional `workflow: {runId, step}`. Engine turns name the step issuing the turn, and manual follow-ups retain their source binding.
 

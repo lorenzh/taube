@@ -394,7 +394,7 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   dispatch: {
     usage: [
-      "  taube dispatch --target SPEC --target SPEC ... --detach [--group NAME] [--worktree | --shared-cwd] [--result-dir DIR]",
+      "  taube dispatch --target SPEC --target SPEC ... --detach [--group NAME] [--host NAME] [--worktree | --shared-cwd] [--result-dir DIR]",
       `  taube dispatch --session ID [--detach] [--result-file PATH] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
       `  taube dispatch [<target>] --alias NAME [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
       `  taube dispatch <target> [--installed-only] [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--mode ID | --accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
@@ -893,6 +893,7 @@ type DispatchRequestFields = {
 };
 
 type DispatchContext = {
+  automaticGroup: boolean;
   dispatchDefaults: DispatchDefaults;
   defaults?: Defaults;
   request: DispatchRequest;
@@ -901,10 +902,7 @@ type DispatchContext = {
   sessionCli: SessionCli;
 };
 
-async function dispatchGroupCommand(
-  { request, dispatcher, provenance, defaults }: DispatchContext,
-  targets: string[],
-) {
+function checkGroupOptions(request: DispatchRequest) {
   const { settings, resultFile } = request;
   if (
     !request.detach ||
@@ -921,6 +919,32 @@ async function dispatchGroupCommand(
   if (resultFile) throw new Error("Use --result-dir with several targets.");
   if (settings.worktree)
     throw new Error("Use --worktree without a name with several targets.");
+}
+
+async function dispatchGroupCommand(
+  {
+    request,
+    dispatcher,
+    provenance,
+    defaults,
+    automaticGroup,
+    dispatchDefaults,
+    sessionCli,
+  }: DispatchContext,
+  targets: string[],
+) {
+  checkGroupOptions(request);
+  const { settings } = request;
+  if (automaticGroup) {
+    const { planGroup } = await import("./groups.ts");
+    planGroup(targets, dispatcher, settings.group);
+    const error = new Error(
+      "Group dispatch does not support --host auto. Use --host NAME for the whole group, or dispatch each job separately with a positional target and --host auto.",
+    );
+    if (dispatchDefaults.values.output === "json")
+      sessionCli.printPreflightFailure(error, "group_auto_unsupported");
+    throw error;
+  }
   const { dispatchGroup } = await import("./detach.ts");
   return dispatchGroup(
     import.meta.url,
@@ -1117,6 +1141,7 @@ async function dispatchCommand(
   _command: string,
   targetId: string | undefined,
   args: string[],
+  automaticGroup = false,
 ) {
   const { findTarget } = await import("./targets.ts");
   const sessionCli = await import("./session-cli.ts");
@@ -1173,6 +1198,7 @@ async function dispatchCommand(
     parsed.values["installed-only"] && !!(request.session || request.alias),
   );
   return routeDispatch({
+    automaticGroup,
     dispatchDefaults,
     defaults,
     request,
@@ -1234,7 +1260,11 @@ async function main([command, targetId, ...args]: string[]): Promise<number> {
     return (await import("./remote-cli.ts")).remoteCommand(
       command,
       targetId === undefined ? [] : [targetId, ...args],
-      async (argv, req) => {
+      async (argv, req, automaticGroup) => {
+        if (automaticGroup) {
+          const [cmd, first, ...rest] = argv;
+          return dispatchCommand(cmd, first, rest, automaticGroup);
+        }
         remoteRequest = req;
         return main(argv);
       },
