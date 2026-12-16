@@ -5,6 +5,9 @@ import { open } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { isAbsolute } from "node:path";
 
+import { muxSshAdd } from "./admission.ts";
+import { managedConfigCommand } from "./mux.ts";
+
 export type KeyAgentResult = {
   status: "skipped" | "ready" | "unknown" | "unavailable";
   errorCode?: "key_add_failed";
@@ -114,10 +117,11 @@ type AgentInventory =
 
 async function inventory(
   socket: string | null | undefined,
+  executable: string,
 ): Promise<AgentInventory> {
   if (socket === undefined) return { status: "unknown" };
   if (socket === null) return { status: "unavailable" };
-  const { code, stdout } = await query("ssh-add", ["-l", "-E", "sha256"], {
+  const { code, stdout } = await query(executable, ["-l", "-E", "sha256"], {
     ...process.env,
     LC_ALL: "C",
     SSH_AUTH_SOCK: socket,
@@ -136,11 +140,16 @@ async function inventory(
 type AgentPlan = {
   result: KeyAgentResult;
   add: boolean;
-  observe?: { socket: string; direct: boolean; trace: boolean };
+  observe?: { socket: string; sshAdd: string; direct: boolean; trace: boolean };
 };
 
-async function destinationAgent(args: string[]) {
-  const { code, stdout, stderr } = await query("ssh", ["-vvv", "-G", ...args]);
+type AgentRoute = { argv: string[]; managed: boolean };
+
+async function destinationAgent({ argv, managed }: AgentRoute) {
+  const [ssh, ...args] = argv;
+  const { code, stdout, stderr } = managed
+    ? await query(...managedConfigCommand([ssh, ...agentTraceOptions, ...args]))
+    : await query(ssh, ["-vvv", "-G", ...args]);
   const settings = new Map(
     stdout.split(/\r?\n/).map((line) => {
       const space = line.indexOf(" ");
@@ -149,7 +158,10 @@ async function destinationAgent(args: string[]) {
   );
   const policy = settings.get("addkeystoagent");
   if (code !== 0 || policy === undefined) return;
-  const unset = ["no", "false"].includes(policy) && (await unsetPolicy(stderr));
+  // The managed argv supplies -F /dev/null and no retention override.
+  const unset =
+    ["no", "false"].includes(policy) &&
+    (managed || (await unsetPolicy(stderr)));
   const direct = ["proxycommand", "proxyjump"].every((key) =>
     [undefined, "none"].includes(settings.get(key)),
   );
@@ -157,41 +169,46 @@ async function destinationAgent(args: string[]) {
 }
 
 export async function planKeyAgent(
-  args: string[],
+  route: AgentRoute,
   explicit: boolean,
   offer?: () => Promise<boolean>,
 ): Promise<AgentPlan> {
   const skipped: AgentPlan = { result: { status: "skipped" }, add: false };
+  const sshAdd = route.managed ? muxSshAdd : "ssh-add";
   if (!explicit) {
     if (!offer) return skipped;
-    const candidate = await destinationAgent(args);
+    const candidate = await destinationAgent(route);
     if (
       !candidate?.unset ||
-      (await inventory(candidate.socket)).status !== "reachable"
+      (await inventory(candidate.socket, sshAdd)).status !== "reachable"
     )
       return skipped;
     if (!(await offer())) return skipped;
   }
   // The prompt may have been open while configuration or reachability changed.
-  const effective = await destinationAgent(args);
+  const effective = await destinationAgent(route);
   if (!effective) return unavailablePlan("unknown");
   const { unset, socket, direct } = effective;
-  const agent = await inventory(socket);
+  const agent = await inventory(socket, sshAdd);
   if (agent.status !== "reachable" || !socket)
     return unavailablePlan(agent.status);
   // Probe support before passing LogVerbose to older client versions.
-  const log = await query("ssh", [
-    "-G",
-    "-F",
-    "/dev/null",
-    ...agentTraceOptions,
-    "--",
-    "localhost",
-  ]);
+  const trace =
+    route.managed ||
+    (
+      await query(route.argv[0], [
+        "-G",
+        "-F",
+        "/dev/null",
+        ...agentTraceOptions,
+        "--",
+        "localhost",
+      ])
+    ).code === 0;
   return {
     result: { status: "unknown" },
     add: unset,
-    observe: { socket, direct, trace: log.code === 0 },
+    observe: { socket, sshAdd, direct, trace },
   };
 }
 
@@ -285,8 +302,8 @@ export async function finishKeyAgent(
   trace?: AuthenticationTrace,
 ): Promise<KeyAgentResult> {
   if (!plan.observe) return plan.result;
-  const { socket, direct } = plan.observe;
-  const agent = await inventory(socket);
+  const { socket, sshAdd, direct } = plan.observe;
+  const agent = await inventory(socket, sshAdd);
   const proof = authenticationEvidence(direct ? trace : undefined);
   const failed = proof.failed;
   if (failed)

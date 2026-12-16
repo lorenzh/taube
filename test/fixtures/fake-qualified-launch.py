@@ -8,15 +8,29 @@ import sys
 if len(sys.argv) < 7:
     sys.exit(0)  # The qualification runtime probe.
 action, args = sys.argv[5], json.loads(sys.argv[6])
+root = Path(os.environ["FAKE_ROOT"])
+if action == "config":
+    assert args["executable"]["inode"] == os.environ["FAKE_MANAGED_INODE"]
+    argv = args["argv"]
+    assert argv[0] == str(root / "pinned" / "ssh")
+    assert argv[argv.index("-F") + 1] == "/dev/null"
+    assert argv[-1] == "ssh://fixture@127.0.0.1:40261"
+    with (root / "config-queries").open("a") as calls:
+        calls.write(json.dumps(argv) + "\n")
+    print("addkeystoagent false")
+    sys.exit(0)
+
 path, marker = Path(args["path"]), Path(args["marker"])
 if action == "stop":
+    existed = marker.exists()
     path.unlink(missing_ok=True)
     marker.unlink(missing_ok=True)
+    os.write(3, b"disconnected\n" if existed else b"not_connected\n")
     sys.exit(0)
 
 assert action == "launch"
 argv = args["argv"]
-assert argv[0] == "ssh" and "-MN" in argv and "-f" not in argv
+assert argv[0] == str(root / "pinned" / "ssh") and "-MN" in argv and "-f" not in argv
 assert "ControlPersist=no" in argv and "ForkAfterAuthentication=no" in argv
 assert "ClearAllForwardings=yes" in argv and "PermitLocalCommand=no" in argv
 root = Path(os.environ["FAKE_ROOT"])
@@ -45,8 +59,9 @@ info = path.stat()
 boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 start = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
 marker.write_text(json.dumps({
-    "schemaVersion": 1, "launch": "detached-mux-v1", "generation": "fixture-generation",
+    "schemaVersion": 1, "launch": "detached-mux-v2", "generation": "fixture-generation",
     "destination": args["destination"], "configIdentity": args["configIdentity"],
+    "executable": args["executable"]["inode"],
     "peer": f"{boot}:{pid}:{start}", "socket": f"{info.st_dev}:{info.st_ino}:{info.st_ctime_ns}",
 }))
 marker.chmod(0o600)

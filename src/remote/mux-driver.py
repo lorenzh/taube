@@ -3,6 +3,7 @@
 import argparse
 import errno
 import fcntl
+import hashlib
 import json
 import array
 import ctypes
@@ -45,20 +46,30 @@ def remaining(deadline):
     return seconds
 
 
-def exact(sock, length, deadline=None):
+class MuxEOF(OSError):
+    """The peer closed the connection between frames."""
+
+
+class MuxUnavailable(OSError):
+    """No listener was present at the approved socket."""
+
+
+def exact(sock, length, deadline=None, eof_at_start=False):
     data = b""
     while len(data) < length:
         if deadline is not None:
             sock.settimeout(remaining(deadline))
         chunk = sock.recv(length - len(data))
         if not chunk:
-            raise OSError("mux connection closed")
+            if eof_at_start and not data:
+                raise MuxEOF("mux peer closed the connection")
+            raise OSError("truncated mux frame")
         data += chunk
     return data
 
 
 def receive(sock, deadline=None):
-    length, = struct.unpack("!I", exact(sock, 4, deadline))
+    length, = struct.unpack("!I", exact(sock, 4, deadline, eof_at_start=True))
     if length > 65536:
         raise OSError("oversize mux packet")
     return exact(sock, length, deadline)
@@ -96,13 +107,19 @@ class ConnectionLost(OSError):
 
 class Mux:
     def __init__(self, path, deadline, host=None):
-        self.identity = snapshot(path)
+        try:
+            self.identity = snapshot(path)
+        except FileNotFoundError as error:
+            raise MuxUnavailable("mux socket is missing") from error
         self.socket = socket.socket(socket.AF_UNIX)
         self.deadline = deadline
         self.path = path
         self.host = host
         try:
-            self.io(self.socket.connect, path)
+            try:
+                self.io(self.socket.connect, path)
+            except (FileNotFoundError, ConnectionRefusedError) as error:
+                raise MuxUnavailable("mux listener is unavailable") from error
             self.identity += peer(self.socket)
             if snapshot(path) != self.identity[:3]:
                 raise OSError("socket changed during connect")
@@ -145,9 +162,35 @@ class Mux:
         return exit_code
 
     def stop(self, force):
-        self.io(send, self.socket, words(0x10000005 if force else 0x10000009, 2))
-        if self.io(receive, self.socket, self.deadline) != words(0x80000001, 2):
-            raise OSError("master refused shutdown")
+        peer_fd = None
+        try:
+            if force and hasattr(os, "pidfd_open"):
+                pid, _, start = self.identity[3:]
+                try:
+                    peer_fd = os.pidfd_open(pid)
+                except OSError as error:
+                    if error.errno != errno.ENOSYS:
+                        raise
+                if peer_fd is not None and process_fields(pid)[19] != start:
+                    raise OSError("verified SSH master changed before shutdown")
+            self.io(send, self.socket, words(0x10000005 if force else 0x10000009, 2))
+            try:
+                reply = self.io(receive, self.socket, self.deadline)
+            except MuxEOF:
+                # OpenSSH can close after TERMINATE without acknowledging it.
+                # Only the exit of the pinned peer resolves that outcome.
+                if force and peer_fd is not None:
+                    poll = select.poll()
+                    poll.register(peer_fd, select.POLLIN)
+                    timeout_ms = max(0, self.deadline - time.monotonic()) * 1000
+                    if any(events & select.POLLIN for _, events in poll.poll(timeout_ms)):
+                        return
+                raise OSError("SSH shutdown outcome unknown: mux closed without confirmation") from None
+            if reply != words(0x80000001, 2):
+                raise OSError("master refused shutdown or sent an invalid reply")
+        finally:
+            if peer_fd is not None:
+                os.close(peer_fd)
 
 
 class Refused(Exception):
@@ -221,16 +264,35 @@ def lease(args, generation, deadline, shared=False):
     return lock(args["marker"] + "." + generation + ".lease", deadline, shared)
 
 
+def executable_identity(info):
+    return f"{info.st_dev}:{info.st_ino}"
+
+
+def candidate_executable(args, fd):
+    info = os.fstat(fd)
+    expected = args["executable"]
+    with os.fdopen(os.dup(fd), "rb") as stream:
+        image = stream.read()
+    if (executable_identity(info) != expected["inode"] or not stat.S_ISREG(info.st_mode)
+            or info.st_uid != 0 or info.st_mode & 0o022
+            or hashlib.sha256(image).hexdigest() != expected["sha256"]):
+        raise OSError("SSH executable changed before launch")
+
+
 def verified(args, marker, deadline):
     if (not marker or marker.get("schemaVersion") != 1
-            or marker.get("launch") != "detached-mux-v1"
+            or marker.get("launch") != "detached-mux-v2"
+            or marker.get("executable") != args["executable"]["inode"]
             or marker.get("generation") != args["generation"]
             or marker.get("destination") != args["destination"]
             or marker.get("configIdentity") != args["configIdentity"]):
         raise OSError("unapproved mux generation")
     mux = Mux(args["path"], deadline)
     try:
-        parent = int(process_fields(mux.identity[3])[1])
+        pid = mux.identity[3]
+        if executable_identity(os.stat(f"/proc/{pid}/exe")) != marker["executable"]:
+            raise OSError("mux peer executable differs from the approved SSH executable")
+        parent = int(process_fields(pid)[1])
         owner = process_key(parent, process_fields(parent)[19])
         if marker.get("owner") != owner:
             raise OSError("mux launch supervisor changed")
@@ -286,13 +348,15 @@ def relay(args, deadline, descriptors=(0, 1, 2), started=lambda: None):
 def shutdown(args, deadline):
     with guard(args, deadline):
         marker = read_marker(args["marker"])
-        if not marker or marker.get("launch") != "detached-mux-v1":
+        if marker is None and not os.path.lexists(args["marker"]):
             return False
+        if not marker or marker.get("launch") != "detached-mux-v2":
+            raise OSError("could not verify the SSH shutdown approval")
         request = {**args, "generation": marker.get("generation"), "configIdentity": marker.get("configIdentity")}
         os.unlink(args["marker"])
         try:
             mux = verified(request, marker, deadline)
-        except OSError:
+        except MuxUnavailable:
             return False
         try:
             unlink_owned(args["path"], marker["socket"])
@@ -337,11 +401,12 @@ def wait_for_master(args, child, deadline):
     while child.poll() is None and time.monotonic() < deadline:
         try:
             mux = Mux(args["path"], min(deadline, time.monotonic() + 0.5))
-        except (FileNotFoundError, ConnectionRefusedError):
+        except MuxUnavailable:
             time.sleep(0.03)
             continue
         try:
-            if mux.identity[3] != child.pid:
+            if (mux.identity[3] != child.pid or
+                    executable_identity(os.stat(f"/proc/{child.pid}/exe")) != args["executable"]["inode"]):
                 raise OSError("mux peer is not the launched SSH child")
             return binding(mux)
         finally:
@@ -415,7 +480,7 @@ def cleanup(args, child, approval, private, alias_fd):
             pass
 
 
-ASKPASS = r"""#!/usr/bin/env python3
+ASKPASS = r"""#!/usr/bin/python3
 import os, sys, termios
 fd = os.open(os.environ["TAUBE_MUX_TTY"], os.O_RDWR | os.O_NOCTTY)
 confirm = os.environ.get("SSH_ASKPASS_PROMPT") == "confirm"
@@ -465,10 +530,15 @@ def launch(args, deadline):
                         if libc.prctl(1, signal.SIGTERM, 0, 0, 0) != 0 or os.getppid() != parent:
                             os._exit(126)
 
-                    child = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
-                                             stdout=subprocess.DEVNULL, stderr=log,
-                                             start_new_session=True, env=env,
-                                             preexec_fn=retain_supervisor)
+                    exe = os.open("/usr/bin/ssh", os.O_RDONLY)
+                    try:
+                        candidate_executable(args, exe)
+                        child = subprocess.Popen(
+                            argv, executable=f"/proc/self/fd/{exe}", pass_fds=(exe,),
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
+                            start_new_session=True, env=env, preexec_fn=retain_supervisor)
+                    finally:
+                        os.close(exe)
                     try:
                         wait_for_master({**args, "path": private}, child, deadline)
                         # OpenSSH owns only the private pathname. A draining
@@ -487,9 +557,10 @@ def launch(args, deadline):
                         detail = log.read(8192).decode(errors="replace").strip()
                         raise OSError(detail or str(error)) from error
             approval = {
-                "schemaVersion": 1, "launch": "detached-mux-v1",
+                "schemaVersion": 1, "launch": "detached-mux-v2",
                 "destination": args["destination"], "configIdentity": args["configIdentity"],
                 "generation": secrets.token_hex(24),
+                "executable": args["executable"]["inode"],
                 "owner": process_key(os.getpid(), process_fields(os.getpid())[19]), **identity,
             }
             publish(args["marker"], approval)
@@ -509,12 +580,30 @@ def launch(args, deadline):
                     os.close(alias_fd)
 
 
+def dump_config(args):
+    # Use the same image check as launch. exec keeps the query under the
+    # caller's output bound and deadline without spawning a second process.
+    fd = os.open("/usr/bin/ssh", os.O_RDONLY)
+    try:
+        candidate_executable(args, fd)
+        argv = args["argv"]
+        os.execve(fd, [argv[0], "-G", *argv[1:]], os.environ)
+    finally:
+        os.close(fd)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("launch", "relay", "stop"))
+    parser.add_argument("action", choices=("launch", "relay", "stop", "config"))
     parser.add_argument("request")
     parsed = parser.parse_args()
     args = json.loads(parsed.request)
+    if parsed.action == "config":
+        try:
+            dump_config(args)
+        except OSError as error:
+            print(str(error), file=sys.stderr)
+            return 1
     deadline = time.monotonic() + max(0, (args["deadline"] - time.time() * 1000) / 1000)
     # A private result fd keeps transport failures separate from remote stderr
     # and preserves every remote exit status without reserving one as a sentinel.
@@ -526,7 +615,9 @@ def main():
             signal.signal(signal.SIGINT, interrupted)
             launch(args, deadline)
         elif parsed.action == "stop":
-            return 0 if shutdown(args, deadline) else 1
+            result = "disconnected" if shutdown(args, deadline) else "not_connected"
+            os.write(3, (result + "\n").encode())
+            return 0
         else:
             def started():
                 os.write(3, b"started\n")
@@ -536,7 +627,7 @@ def main():
         return 1
     except OSError as error:
         print(str(error), file=sys.stderr)
-        return 1
+        return 2 if parsed.action == "stop" else 1
     return 0
 
 

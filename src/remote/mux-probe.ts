@@ -1,10 +1,31 @@
 // Sends bounded shell probes through the same admitted channel as session relays.
 import type { HostConfig } from "../dispatch-defaults.ts";
 import { errorMessage } from "../shared/errors.ts";
-import { type AdmissionRequest, muxQualification } from "./admission.ts";
-import { configIdentity, controlSocket } from "./control.ts";
+import {
+  type AdmissionRequest,
+  isManagedDestination,
+  muxQualification,
+  qualificationBuild,
+} from "./admission.ts";
+import { configIdentity, controlSocket, inspectConnection } from "./control.ts";
 import { openMux } from "./mux.ts";
 import { boundedText, type Probe, quote, SshProbeError } from "./ssh-probe.ts";
+
+// A managed target never falls back to an ordinary login after a missing or
+// failed observation. Observation selects the generation; the driver admits it.
+export async function currentSessionGeneration(config: HostConfig) {
+  if (!qualificationBuild() || !isManagedDestination(config.ssh)) return null;
+  if (!muxQualification())
+    throw new SshProbeError("admission_unsupported", "admission_unsupported");
+  const connection = await inspectConnection(config);
+  if (
+    connection.connectionErrorCode ||
+    connection.connection !== "open" ||
+    !connection.masterGeneration
+  )
+    throw new SshProbeError("connection_lost", "connection_lost");
+  return connection.masterGeneration;
+}
 
 export function admittedSocket(config: HostConfig, request: AdmissionRequest) {
   if (!muxQualification())
@@ -12,6 +33,7 @@ export function admittedSocket(config: HostConfig, request: AdmissionRequest) {
   const socket = controlSocket(config);
   if (
     !socket ||
+    !isManagedDestination(config.ssh) ||
     request.signal?.aborted ||
     config.ssh !== request.destination ||
     configIdentity(config) !== request.configIdentity

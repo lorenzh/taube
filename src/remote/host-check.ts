@@ -1,6 +1,11 @@
 // Validates a launch environment and publishes it only for the current check.
 import { type HostConfig, readConfig } from "../dispatch-defaults.ts";
-import { type AdmissionRequest, muxQualification } from "./admission.ts";
+import {
+  type AdmissionRequest,
+  isManagedDestination,
+  muxQualification,
+  qualificationBuild,
+} from "./admission.ts";
 import { configIdentity, inspectConnection } from "./control.ts";
 import { environmentCommand, readFrame } from "./environment-probe.ts";
 import { parseHostInfo } from "./host-info-reader.ts";
@@ -124,6 +129,7 @@ function validateReply(config: HostConfig, fields: string[]): Finding {
 type Options = {
   implicit?: boolean;
   requireMaster?: boolean;
+  readOnly?: boolean;
   generation?: string;
   signal?: AbortSignal;
   batchOnly?: boolean;
@@ -141,7 +147,7 @@ async function runProbe(
   try {
     const { frame, command } = environmentCommand(
       config,
-      !!opts.implicit || !!opts.requireMaster,
+      !!opts.implicit || !!opts.readOnly,
       await inspectionIdentity(),
       opts.tracking,
     );
@@ -178,6 +184,16 @@ export async function checkEnvironment(
   const deadline = Math.min(Date.now() + 5000, opts.deadline ?? Infinity);
   const inspect = opts.connection ?? inspectConnection;
   const connection: Connection = await inspect(config);
+  // Legacy connect can succeed while the automatic read-only adjunct is
+  // unavailable. No check was attempted, so retain the ordinary launch policy.
+  if (
+    opts.readOnly &&
+    opts.requireMaster &&
+    connection.masterGeneration &&
+    !opts.probe &&
+    !muxQualification()
+  )
+    return { connection, result: finding("admission_unsupported") };
   const generation = opts.generation ?? connection.masterGeneration;
   try {
     const prior = await launchState(host, config);
@@ -222,15 +238,28 @@ export async function checkEnvironment(
   }
 }
 
+function unsupportedRoute(opts: Options, generation: string | null) {
+  return (
+    (!!opts.batchOnly && generation !== null) ||
+    (!!opts.generation && !opts.probe && !muxQualification())
+  );
+}
+
 function checkRoute(
   route: Parameters<typeof productionProbe>[0],
   opts: Options,
   previous: string | null,
   connection: Connection,
 ) {
-  if (opts.batchOnly && route.generation)
-    return finding("admission_unsupported");
-  if (opts.generation && !opts.probe && !muxQualification())
+  if (
+    !route.generation &&
+    qualificationBuild() &&
+    isManagedDestination(route.config.ssh)
+  )
+    return finding(
+      muxQualification() ? "connection_lost" : "admission_unsupported",
+    );
+  if (unsupportedRoute(opts, route.generation))
     return finding("admission_unsupported");
   if (
     (opts.generation && opts.generation !== connection.masterGeneration) ||
@@ -251,7 +280,10 @@ export async function launchFor(
   admission?: AdmissionRequest,
 ) {
   const state = await launchState(host, config);
-  if (!state.seen) return null;
+  if (!state.seen) {
+    if (admission) await verifyHostConfig(host, config);
+    return null;
+  }
   if (state.plan) {
     await verifyLaunch(host, config, state.plan, {
       stored: state.generation,
@@ -283,10 +315,10 @@ export async function launchFor(
 export function inspectionGeneration(
   host: string,
   config: HostConfig,
-  generation: string | null,
   plan: LaunchPlan,
+  scope: { stored: string | null; requested?: string },
 ) {
-  return verifyLaunch(host, config, plan, { stored: generation });
+  return verifyLaunch(host, config, plan, scope);
 }
 
 async function verifyLaunch(
@@ -295,16 +327,14 @@ async function verifyLaunch(
   expected: LaunchPlan,
   scope: { stored: string | null; requested?: string; relay?: boolean },
 ) {
-  const current = (await readConfig()).hosts?.[host];
-  if (!current || configIdentity(current) !== configIdentity(config))
-    throw new SshProbeError("Host configuration changed", "check_superseded");
+  await verifyHostConfig(host, config);
   // The driver verifies an explicitly requested generation on the same
   // channel it admits. A separate SSH control call cannot establish that.
   const generation =
     scope.requested ?? (await observedGeneration(host, config));
   if (scope.stored && scope.stored !== generation)
     throw admissionError(host, true);
-  if (generation && (!muxQualification() || (scope.relay && !scope.requested)))
+  if (generation && !scope.requested && !legacyBatchRelay(config, scope))
     throw admissionError(host, false);
   const latest = await launchState(host, config);
   if (
@@ -313,6 +343,23 @@ async function verifyLaunch(
   )
     throw new SshProbeError("Host plan changed", "check_superseded");
   return generation;
+}
+
+function legacyBatchRelay(
+  config: HostConfig,
+  scope: { stored: string | null; relay?: boolean },
+) {
+  return (
+    !!scope.relay &&
+    scope.stored === null &&
+    !(qualificationBuild() && isManagedDestination(config.ssh))
+  );
+}
+
+async function verifyHostConfig(host: string, config: HostConfig) {
+  const current = (await readConfig()).hosts?.[host];
+  if (!current || configIdentity(current) !== configIdentity(config))
+    throw new SshProbeError("Host configuration changed", "check_superseded");
 }
 
 async function observedGeneration(host: string, config: HostConfig) {

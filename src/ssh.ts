@@ -6,7 +6,11 @@ import type { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { finished } from "node:stream/promises";
 import type { HostConfig } from "./dispatch-defaults.ts";
-import type { AdmissionRequest } from "./remote/admission.ts";
+import {
+  type AdmissionRequest,
+  isManagedDestination,
+  qualificationBuild,
+} from "./remote/admission.ts";
 import { checkedInspection } from "./remote/environment-probe.ts";
 import {
   checkEnvironment,
@@ -21,7 +25,10 @@ import {
   launchState,
 } from "./remote/launch-state.ts";
 import { openMux } from "./remote/mux.ts";
-import { admittedSocket } from "./remote/mux-probe.ts";
+import {
+  admittedSocket,
+  currentSessionGeneration,
+} from "./remote/mux-probe.ts";
 import { muxReceiverEntry } from "./remote/mux-receiver.ts";
 import { productionProbe } from "./remote/probe-route.ts";
 import {
@@ -116,15 +123,18 @@ export async function sshProbe(
   deadline = Date.now() + 3000,
 ) {
   const state = await launchState(host, config);
-  if (!state.seen && !tracking) return legacyProbe(config, tracking, deadline);
+  const selected = await currentSessionGeneration(config);
+  if (!state.seen && !tracking && !selected)
+    return legacyProbe(config, tracking, deadline);
   if (!state.plan)
-    return revalidatedProbe(host, config, deadline, { tracking });
-  const generation = await inspectionGeneration(
-    host,
-    config,
-    state.generation,
-    state.plan,
-  );
+    return revalidatedProbe(host, config, deadline, {
+      tracking,
+      generation: selected ?? undefined,
+    });
+  const generation = await inspectionGeneration(host, config, state.plan, {
+    stored: state.generation,
+    requested: selected ?? undefined,
+  });
   if (tracking && generation)
     throw new SshProbeError("admission_unsupported", "admission_unsupported");
   if (!state.readOnly)
@@ -257,8 +267,9 @@ async function relayExit(
 
 function usesPromptStdin(argv: string[]) {
   return (
-    argv[0] === "sessions" &&
-    ["send", "resume", "continue"].includes(argv[1]) &&
+    (argv[0] === "dispatch" ||
+      (argv[0] === "sessions" &&
+        ["send", "resume", "continue"].includes(argv[1]))) &&
     !argv.some((arg) => /^--prompt(?:=|$)/.test(arg))
   );
 }
@@ -288,7 +299,13 @@ async function startRelay(
         mediated: true,
       };
     }
-    const args = await sshArgs(config, command, false, !options.checked);
+    const managed = qualificationBuild() && isManagedDestination(config.ssh);
+    const args = await sshArgs(
+      config,
+      command,
+      false,
+      !options.checked || !managed,
+    );
     const child = spawn("ssh", args, {
       stdio: [input?.fd ?? "inherit", "pipe", "pipe"],
     });

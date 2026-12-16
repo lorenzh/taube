@@ -4,7 +4,11 @@ import { lstat, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { HostConfig } from "../dispatch-defaults.ts";
 import { withFileLock } from "../session-lease.ts";
-import { muxQualification, qualifiedSshLauncher } from "./admission.ts";
+import {
+  managedSshArgs,
+  muxQualification,
+  qualificationBuild,
+} from "./admission.ts";
 import {
   configIdentity,
   controlCommand,
@@ -44,24 +48,30 @@ export async function sshConnect(
   persist: string,
   consent: { addKey?: boolean; offer?: () => Promise<boolean> } = {},
 ) {
+  if (qualificationBuild() && !muxQualification())
+    throw new Error("admission_unsupported");
+  const managed = muxQualification() ? managedSshArgs(config.ssh) : null;
   const socket = controlSocket(config);
   if (!socket || !(await prepareControl(socket))) throw new Error(unsupported);
-  const qualified = muxQualification();
-  if (qualified && !qualifiedSshLauncher())
-    throw new Error("admission_unsupported");
-  const args = qualified
-    ? qualifiedMasterArgs(config)
-    : masterArgs(config, persist, socket.option);
-  const plan = await planKeyAgent(args, consent.addKey ?? false, consent.offer);
+  const argv = managed ?? [
+    "ssh",
+    ...masterArgs(config, persist, socket.option),
+  ];
+  const plan = await planKeyAgent(
+    { argv, managed: managed !== null },
+    consent.addKey ?? false,
+    consent.offer,
+  );
   const result = await withFileLock(`${markerPath(socket)}.lock`, async () => {
     if ((await inspectConnection(config)).connection === "open")
       return { status: "already_connected" as const, keyAgent: plan.result };
     const options = plan.add ? ["-o", "AddKeysToAgent=yes"] : [];
-    const start = qualified
-      ? (argv: string[]) => startQualifiedMaster(config, socket, persist, argv)
-      : (argv: string[]) => startLegacyMaster(config, socket, argv);
+    const start = managed
+      ? (options: string[]) =>
+          startQualifiedMaster(config, socket, persist, [argv[0], ...options])
+      : (options: string[]) => startLegacyMaster(config, socket, options);
     const trace = await startMaster(
-      [...options, ...args],
+      [...options, ...argv.slice(1)],
       socket.directory,
       plan.observe,
       start,
@@ -100,34 +110,7 @@ async function startQualifiedMaster(
   args: string[],
 ) {
   await stopMux(muxContext(config, socket, 3000), false);
-  return launchMux(muxContext(config, socket, 90_000), persist, [
-    "ssh",
-    ...args,
-  ]);
-}
-
-function qualifiedMasterArgs(config: HostConfig) {
-  return [
-    "-o",
-    "BatchMode=no",
-    "-o",
-    "ControlPersist=no",
-    "-o",
-    "ForkAfterAuthentication=no",
-    "-o",
-    "PermitLocalCommand=no",
-    "-o",
-    "ClearAllForwardings=yes",
-    "-o",
-    "ConnectTimeout=15",
-    "-o",
-    "ServerAliveInterval=30",
-    "-o",
-    "ServerAliveCountMax=3",
-    "-MN",
-    "--",
-    config.ssh,
-  ];
+  return launchMux(muxContext(config, socket, 90_000), persist, args);
 }
 
 function masterArgs(config: HostConfig, persist: string, control: string) {
@@ -196,6 +179,8 @@ function muxContext(
   };
 }
 export async function sshDisconnect(config: HostConfig, force = false) {
+  if (qualificationBuild() && !muxQualification())
+    throw new Error("admission_unsupported");
   const socket = controlSocket(config);
   if (!socket || !(await lstat(socket.directory).catch(() => undefined)))
     return false;
