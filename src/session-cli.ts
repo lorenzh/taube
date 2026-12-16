@@ -726,9 +726,15 @@ function checkWorkflowResume(
   expected: string,
   checked: boolean,
 ) {
-  if (checked && (source.id !== expected || isActive(source.status)))
+  if (!checked) return;
+  if (source.id !== expected)
     throw modeFailure(
-      `Workflow continuation ${expected} changed or became active. Retry only after verifying the original conversation and launcher.`,
+      `Workflow continuation ${expected} changed. Retry only after verifying the original conversation and launcher.`,
+    );
+  // The queued reply lacks the terminal delivery evidence a workflow requires.
+  if (isActive(source.status))
+    throw new Error(
+      `Workflow continuation ${expected} requires a finished source runner. Wait for that runner to finish before continuing.`,
     );
 }
 

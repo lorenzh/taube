@@ -8,7 +8,7 @@ import {
   installedTarget,
   workflowInstalledAdapter,
 } from "../installed-target.ts";
-import type { Fields } from "../workflow-format.ts";
+import type { Fields, Problem } from "../workflow-format.ts";
 
 export type Grants = { edits?: boolean; callerPermissions?: boolean };
 export type Mode = { edits: boolean; callerPermissions: boolean };
@@ -61,6 +61,15 @@ export function modeProblem(
 
 export function modeFailure(message: string) {
   return new DispatchError(message, { code: "mode_unavailable" });
+}
+
+export class WorkflowPreflightFailure extends DispatchError {
+  readonly problems: Problem[];
+
+  constructor(problems: [Problem, ...Problem[]]) {
+    super(problems[0].message, { code: "mode_unavailable" });
+    this.problems = problems;
+  }
 }
 
 export function supportsMode(binding: LauncherBinding, mode: Mode) {
