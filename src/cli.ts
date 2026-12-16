@@ -171,6 +171,7 @@ export const commandHelp: Record<string, HelpEntry> = {
     wording: { output: sessionOutputHelp },
     prose: [
       "sessions lists the current dispatcher's sessions and their recorded callers as JSON by default.",
+      "For an open remote connection that advertises generationBoundSessions, use --host NAME --connected-only --master-generation GENERATION.",
     ],
   },
   "sessions prune": {
