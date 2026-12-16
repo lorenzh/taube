@@ -1,5 +1,5 @@
 // Keeps the release decision and the exact evidenced mux runtime in source.
-export const productionAdmissionApproved: boolean = false;
+export const productionAdmissionApproved: boolean = true;
 
 export const qualifiedMuxRuntime = {
   platform: "linux",
