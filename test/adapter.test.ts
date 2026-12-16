@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveAdapter } from "../src/adapter.ts";
+import { inspectAdapter } from "../src/installed-target.ts";
 import { findTarget } from "../src/targets.ts";
 
 test("workspace launcher overrides preserve argv and reject invalid shapes", async () => {
@@ -63,7 +64,7 @@ test.skipIf(process.platform === "win32")(
       const npmBin = join(cwd, "node_modules", "npm", "bin");
       const npx = join(npmBin, "npx-cli.js");
       await mkdir(npmBin, { recursive: true });
-      await writeFile(npx, "");
+
       await writeFile(join(cwd, "npx.CMD"), "", { mode: 0o755 });
       process.env.PATH = cwd;
       process.env.PATHEXT = ".CMD";
@@ -80,12 +81,35 @@ test.skipIf(process.platform === "win32")(
           },
         },
       };
-      expect(
-        await resolveAdapter(
-          { id: entry.id, launcher: entry.id, manifest: entry },
-          cwd,
-        ),
-      ).toMatchObject({
+      const target = { id: entry.id, launcher: entry.id, manifest: entry };
+      expect(await inspectAdapter(target, cwd)).toMatchObject({
+        source: "unavailable",
+        launchError: expect.stringContaining("npx-cli.js"),
+      });
+      await expect(resolveAdapter(target, cwd)).rejects.toThrow("npx-cli.js");
+      await writeFile(npx, "");
+      for (const name of ["@google/gemini-cli", "missing-basename"]) {
+        const unknown = {
+          ...target,
+          manifest: {
+            ...entry,
+            version: "9.9.9",
+            distribution: { npx: { package: `${name}@9.9.9` } },
+          },
+        };
+        expect(await inspectAdapter(unknown, cwd)).toMatchObject({
+          source: "unavailable",
+          launchError: expect.stringContaining("exact npx executable"),
+        });
+        await expect(resolveAdapter(unknown, cwd)).rejects.toThrow(
+          "exact npx executable",
+        );
+      }
+      expect(await inspectAdapter(target, cwd)).toMatchObject({
+        source: "npx",
+        installedOnlyEligible: false,
+      });
+      expect(await resolveAdapter(target, cwd)).toMatchObject({
         source: "npx",
         command: process.execPath,
         args: [

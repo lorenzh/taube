@@ -161,10 +161,17 @@ test("bundled workflows execute review, verification and discussion with stubs",
         },
       }),
     );
-    const examples = resolve(
-      import.meta.dir,
-      "../plugins/taube/skills/taube-docs/references/examples",
+    const examples = join(
+      dir,
+      "package/plugins/taube/skills/taube-docs/references/examples",
     );
+    const revision = "380fcc5edc96836bf062717da662841746e63e64";
+    const pinnedReview = {
+      status: "approved",
+      findings: [],
+      citations: [`lorenzh/taube@${revision}:README.md:5`],
+      missingEvidence: [],
+    };
     const cases = [
       {
         file: "review-fix.json",
@@ -198,6 +205,31 @@ test("bundled workflows execute review, verification and discussion with stubs",
             verify: { ready: true, instruction: "" },
           },
         },
+      },
+      {
+        file: "pinned-review.json",
+        flags: [
+          "--input",
+          "repository=lorenzh/taube",
+          "--input",
+          `revision=${revision}`,
+          "--input",
+          "task=Check the README heading",
+          "--input",
+          `excerpts=lorenzh/taube@${revision}:README.md:5 # Taube`,
+        ],
+        replies: {
+          byStep: {
+            review: {
+              status: "missing-evidence",
+              findings: [],
+              citations: [],
+              missingEvidence: ["Original line number for the README heading"],
+            },
+          },
+          byPath: { "rounds#2.review": pinnedReview },
+        },
+        output: { count: 2, done: true, last: { review: pinnedReview } },
       },
       {
         file: "verify-sections.json",
