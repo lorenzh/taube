@@ -26,6 +26,7 @@ import {
 } from "../host-status.ts";
 import { place } from "../placement.ts";
 import { withFileLock } from "../session-lease.ts";
+import { isRecord } from "../shared/record.ts";
 import { sshProbe } from "../ssh.ts";
 
 export type RouteScope = {
@@ -52,13 +53,30 @@ function routePath({ dispatcher, requestId }: RouteScope) {
   return join(taubeHome(), "request-routes", `${name}.json`);
 }
 
+function validReplayRoute(value: unknown): value is ReplayRoute {
+  return (
+    isRecord(value) &&
+    typeof value.host === "string" &&
+    typeof value.requestedHost === "string" &&
+    typeof value.inputs === "string" &&
+    (value.binding === "classic" || validReceiverHomeId(value.binding)) &&
+    (value.generation === undefined || validReceiverHomeId(value.generation)) &&
+    isRecord(value.caller) &&
+    typeof value.caller.host === "string" &&
+    typeof value.caller.conversationId === "string"
+  );
+}
+
 export async function readReplayRoute(
   scope: RouteScope,
   classicCollection = false,
 ) {
-  const route = (await readPrivateJson(routePath(scope))) as
-    | ReplayRoute
-    | undefined;
+  const value = await readPrivateJson(routePath(scope)).catch(() => {
+    throw receiverHomeError();
+  });
+  if (value === undefined) return;
+  if (!validReplayRoute(value)) throw receiverHomeError();
+  const route = value;
   if (
     route &&
     !(classicCollection && route.binding === "classic") &&
@@ -97,15 +115,24 @@ export async function negotiateReplay(input: {
   if (expected === "classic") return { binding: expected, fenced: false };
   if (
     info.receiverHomeError ||
-    (info.features !== undefined && !Array.isArray(info.features)) ||
+    (info.features !== undefined &&
+      (!Array.isArray(info.features) ||
+        info.features.some(
+          (feature) => typeof feature !== "string" || !feature,
+        ))) ||
+    (info.canInitializeReplay !== undefined &&
+      typeof info.canInitializeReplay !== "boolean") ||
     (info.receiverHomeId !== undefined &&
       !validReceiverHomeId(info.receiverHomeId))
   )
     throw receiverHomeError();
   if (expected || info.features?.includes(replayCapability))
     return requireReplayIdentity(info, expected);
-  if (info.canInitializeReplay)
-    return requireReplayIdentity(await describe(host, config, [], env));
+  if (info.canInitializeReplay) {
+    const bootstrap = await describe(host, config, [], env);
+    if (bootstrap.replayState === "classic") throw requestConflict();
+    return requireReplayIdentity(bootstrap);
+  }
   if (required)
     throw new DispatchError("The receiver does not support request replay.", {
       code: "host_too_old",
@@ -137,7 +164,7 @@ export async function routedState(
 ) {
   const result =
     route.host === "local"
-      ? await hostInfo([], false, {
+      ? await hostInfo([], undefined, {
           ...scope,
           binding: route.binding,
           generation: route.generation,

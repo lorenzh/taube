@@ -614,6 +614,8 @@ A classified dispatch failure includes `failure.code`. Taube also keeps the huma
 | `mode_unavailable`, `mode_unconfirmed` | The requested mode was unavailable or the adapter did not confirm it. |
 | `queue_timeout`, `owner_lost`, `interrupt_timeout` | Queue admission timed out, the runner lost its record, or an interrupt required a forced stop. |
 
+Managed repository dispatch can report `git_missing`, `repo_url_invalid`, `repo_url_has_credentials`, `repo_transport_denied`, `repo_config_unsafe`, `repo_transfer_timeout`, `repo_prepare_failed` or `repo_generation_changed`. Repository failures carry a nullable structured `fix`.
+
 An ACP request failure can include its numeric `acpErrorCode`.
 
 Some adapters put provider errors in the answer and report a complete turn.
@@ -635,6 +637,14 @@ If Taube reports an empty instruction, send a non-empty brief on stdin. If the a
 > **Experimental** — Remote-host flags, JSON fields and configuration keys may change without a major version. For unattended use, authenticate with an SSH key loaded into an agent. For interactive authentication, run `taube hosts connect NAME` in a terminal.
 
 Configure SSH hosts under `hosts.NAME` in `config.json`, list them with `taube hosts` and dispatch with `--host NAME` or `--host auto`. For remote discovery and session commands, pass the named host with `--host NAME`. See the [remote-host guide](remote-hosts.md#remote-hosts) for setup and placement.
+
+### Managed repository dispatch
+
+`--repo URL --ref REF` prepares a full-history checkout in a cache owned by the selected receiver. Use a host credential helper for HTTP authentication or an SSH username with host-side keys and trusted host keys. The URL must be free of credentials and signed query parameters. Host inventory displays a redacted URL for each verified cache.
+
+Fetches and pushes allow 60 seconds of silence and 30 minutes total by default. Configure positive integer millisecond limits in the receiver's Taube home with `taube config set repositoryTransfer.idleTimeoutMs VALUE` and `taube config set repositoryTransfer.totalTimeoutMs VALUE`. Use `taube config unset` on either key to restore its default. Receiver settings also apply when dispatch comes from another machine.
+
+Each preparation fetches into a private ref and verifies fetched objects. If an older repository fails integrity checks, repair its objects before retrying. An unsafe Git config fails with `repo_config_unsafe`. If Taube cannot verify continuity after a cache move, remount or interrupted creation, it reports `repo_prepare_failed` and preserves the cache for inspection. Keep the receiver's private repository state with the cache.
 
 `taube hosts --json` keeps the diagnostic `error` and adds a stable `errorCode` and a nullable `fix` to each host. A fix contains an `argv` array and `runOn` set to `local` or `host`. The text listing prints the fix command when one is available. Remote dispatch preflight failures with `--output json` report `sessionId: null`, `status: "failed"` and an `errorCode`.
 

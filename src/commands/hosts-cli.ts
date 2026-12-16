@@ -8,6 +8,7 @@ import {
   hostDiagnostic,
   hostInfo,
   hostList,
+  replayBootstrap,
 } from "../host-status.ts";
 import { sshConnect, sshDisconnect } from "../ssh.ts";
 
@@ -121,27 +122,18 @@ export async function showHosts(command: string, args: string[]) {
 async function showHostInfo() {
   const release = process.env.TAUBE_REPLAY_RELEASE;
   if (release) return reportRouteRelease(release);
+  const lookup = authorizedLookup();
   console.log(
     JSON.stringify(
       await hostInfo(
         JSON.parse(process.env.TAUBE_TRACK_SESSIONS ?? "[]"),
-        authorizedBootstrap(),
-        authorizedLookup(),
+        lookup ? undefined : replayBootstrap(process.env),
+        lookup,
       ),
     ),
   );
   return 0;
 }
-function authorizedBootstrap() {
-  const raw = process.env.TAUBE_REPLAY_BOOTSTRAP;
-  if (!raw) return false;
-  const { flags, dispatcher } = JSON.parse(raw);
-  resolveCaller(process.env, flags);
-  if (typeof dispatcher !== "string" || !dispatcher.trim())
-    throw new Error("Missing authorized dispatcher.");
-  return true;
-}
-
 function authorizedLookup() {
   const raw = process.env.TAUBE_REPLAY_LOOKUP;
   if (!raw) return;

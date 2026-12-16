@@ -17,7 +17,7 @@ import {
   type HostConfig,
   readConfig,
 } from "./dispatch-defaults.ts";
-import { DispatchError } from "./dispatch-error.ts";
+import { DispatchError, requestConflict } from "./dispatch-error.ts";
 import {
   checkHostStatus,
   describe,
@@ -45,7 +45,7 @@ export type RemoteRequest = {
   singleResult?: boolean;
   resolved?: DispatchDefaults;
   reservation?: string;
-  repository?: { url: string; ref: string };
+  repository?: { url: string; ref: string; host?: string };
   replayBinding?: string;
   routeGeneration?: string;
 };
@@ -228,12 +228,13 @@ async function selectReplayHost(
         usesReceiverProject(p)
           ? undefined
           : d.adapter,
-      required: !!d.repo || name === "auto",
+      required: name === "auto",
       env: {
         ...callerEnv(),
         TAUBE_REPLAY_BOOTSTRAP: JSON.stringify({
           flags: callerFlags(p),
           dispatcher: scope.dispatcher,
+          requestId: scope.requestId,
         }),
       },
     });
@@ -247,6 +248,7 @@ async function selectReplayHost(
     const prior = await readReplayRoute(scope);
     const fresh = () => newReplayRoute({ name, d, scope, inputs, negotiate });
     if (!prior) return fresh();
+    if (prior.binding === "classic") throw requestConflict();
     const env = {
       ...callerEnv(),
       TAUBE_REPLAY_LOOKUP: JSON.stringify({
@@ -436,7 +438,7 @@ export async function remoteCommand(
     const req = {
       defaults,
       resolved: command === "dispatch" && p.positionals.length ? d : undefined,
-      repository: repo,
+      repository: repo && { ...repo, host },
       reservation: reservation?.id ?? attemptId,
       replayBinding: binding,
       routeGeneration: selected.routeGeneration,

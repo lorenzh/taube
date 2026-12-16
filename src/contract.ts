@@ -151,7 +151,16 @@ export type ToolSummary = {
   toolTitle?: string;
   toolName?: string;
 };
+type AcpCode = { acpErrorCode?: number };
 export type DispatchFailure =
+  | {
+      code:
+        | "git_missing"
+        | `repo_url_${"invalid" | "has_credentials"}`
+        | `repo_${"transport_denied" | "config_unsafe" | "transfer_timeout"}`
+        | `repo_${"prepare_failed" | "generation_changed"}`;
+      fix: { argv: string[]; runOn: "local" | "host" } | null;
+    }
   | { code: "prompt_empty" }
   | { code: "request_id_conflict" }
   | { code: "request_id_legacy" }
@@ -168,12 +177,7 @@ export type DispatchFailure =
   | { code: "model_unavailable"; model?: string; acpErrorCode?: number }
   | { code: "effort_unavailable"; effort?: string; acpErrorCode?: number }
   | { code: "adapter_launch_failed"; errno?: string }
-  | {
-      code: "adapter_exited";
-      exitCode?: number;
-      signal?: string;
-      acpErrorCode?: number;
-    }
+  | ({ code: "adapter_exited"; exitCode?: number; signal?: string } & AcpCode)
   | { code: "transport_closed" }
   | { code: "stop_reason"; stopReason?: string }
   | { code: "load_unsupported"; acpErrorCode?: number }

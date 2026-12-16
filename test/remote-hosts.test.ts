@@ -185,6 +185,16 @@ test("classic named dispatch remains collectible and discovery never initializes
   expect(await run(request, false, env)).toContain(
     "already exists for this dispatcher",
   );
+  await run(["hosts", "--json"], true, {
+    TAUBE_REPLAY_BOOTSTRAP: JSON.stringify({
+      flags: {},
+      dispatcher: "fixture",
+      requestId: "ambient",
+    }),
+  });
+  await expect(stat(join(home, "receiver-identity"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
   await call("hosts", "check", "a", "--json");
   await expect(
     stat(join(dir, "pi5", "receiver-identity")),
@@ -1861,3 +1871,480 @@ test("protocol 1 inventory retains legacy flags but automatic placement needs la
     ),
   ).toContain("No eligible host");
 });
+
+async function repositoryFixture() {
+  const path = join(dir, "repository-fixture");
+  await git(dir, "init", "-b", "main", path);
+  await git(
+    path,
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit",
+    "--allow-empty",
+    "--no-gpg-sign",
+    "-qm",
+    "Base",
+  );
+  return path;
+}
+
+const repositoryDispatch = (url: string, ...args: string[]) => [
+  "dispatch",
+  "fixture",
+  "--host",
+  "a",
+  "--repo",
+  url,
+  "--ref",
+  "main",
+  "--prompt",
+  "repository fixture",
+  "--output",
+  "json",
+  ...args,
+];
+
+test("repository URL rejection is typed before SSH and at receiver ingress; cached legacy URLs are rewritten", async () => {
+  const token = "TAUBE_SECRET_286_GUARD";
+  for (const [url, code] of [
+    ["-repository", "repo_url_invalid"],
+    ["bad\npath", "repo_url_invalid"],
+    [`https://${token}@example.invalid/repo`, "repo_url_has_credentials"],
+    [`ssh://git:${token}@example.invalid/repo`, "repo_url_has_credentials"],
+    [
+      `https://example.invalid/repo?X-Amz-Signature=${token}`,
+      "repo_url_has_credentials",
+    ],
+    [`git@fixture:/repo?signature=${token}`, "repo_url_has_credentials"],
+    [`ext::${token}`, "repo_transport_denied"],
+  ]) {
+    const [out, err, status] = await invoke(repositoryDispatch(url));
+    expect(status).toBe(1);
+    expect(JSON.parse(out).failure.code).toBe(code);
+    expect(out + err).not.toContain(token);
+  }
+  await expect(stat(join(dir, "calls"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  const receiverHome = join(dir, "pi5");
+  const [out, err, status] = await invoke(
+    ["dispatch", "fixture", "--output", "json", "--prompt", "receiver ingress"],
+    {
+      LOSOFT_TAUBE_HOME: receiverHome,
+      TAUBE_REMOTE_REQUEST: JSON.stringify({
+        defaults: {},
+        repository: {
+          url: `https://git:${token}@example.invalid/repo`,
+          ref: "main",
+        },
+      }),
+    },
+  );
+  expect(status).toBe(1);
+  expect(JSON.parse(out).failure.code).toBe("repo_url_has_credentials");
+  expect(out + err).not.toContain(token);
+  await expect(stat(join(receiverHome, "repositories"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+
+  await call("hosts", "--json");
+  const file = join(home, "host-status.json");
+  const prior = JSON.parse(await readFile(file, "utf8"));
+  prior.result.checkedAt = new Date().toISOString();
+  prior.result.hosts[1].status.repositories = [
+    `https://git:${token}@example.invalid/repo?sig=${token}`,
+  ];
+  await json(file, prior);
+  const calls = await readFile(join(dir, "calls"), "utf8");
+  const cached = await call("hosts", "--json");
+  expect(cached.hosts[1].status.repositories).toEqual([
+    "https://example.invalid/repo",
+  ]);
+  expect(await readFile(file, "utf8")).not.toContain(token);
+  expect(await readFile(join(dir, "calls"), "utf8")).toBe(calls);
+  await expect(
+    stat(join(receiverHome, "receiver-identity")),
+  ).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("repository inventory and failed checkout registration have no remote URL or worktree leaks", async () => {
+  const path = await repositoryFixture();
+  const url = `file://${path}`;
+  const result = await call(...repositoryDispatch(url));
+  const remoteHome = join(dir, "pi5");
+  const cache = join(
+    remoteHome,
+    "repositories",
+    (await readdir(join(remoteHome, "repositories")))[0],
+  );
+  expect(await git(cache, "remote")).toBe("");
+  expect((await call("hosts", "check", "a")).status.repositories).toEqual([
+    url,
+  ]);
+  const hosts = await call("hosts", "--json");
+  expect(hosts.hosts[1].status.repositories).toEqual([url]);
+  expect(await readFile(join(home, "host-status.json"), "utf8")).not.toContain(
+    '"destination"',
+  );
+  expect(JSON.stringify(result)).not.toContain('"destination"');
+  await receiver("pi5", {
+    agents: { fixture: { argv: [join(dir, "no-adapter")] } },
+  });
+  const [out, err, status] = await invoke(
+    repositoryDispatch(url, "--detach", "--request-id", "missing-adapter"),
+  );
+  expect(status, err + out).toBe(1);
+  expect(await readdir(join(cache, ".worktrees"))).toEqual([
+    result.worktree.path.split("/").at(-1),
+  ]);
+  expect(
+    await git(
+      cache,
+      "for-each-ref",
+      "--format=%(refname:short)",
+      "refs/heads/taube",
+    ),
+  ).toBe(result.worktree.branch);
+});
+
+test("repository timeouts come from receiver configuration and config mutations validate the keys", async () => {
+  const repo = await repositoryFixture();
+  const actualGit = Bun.which("git");
+  await writeFile(
+    join(dir, "git"),
+    `#!/bin/sh
+for arg do
+  if [ "$arg" = fetch ]; then sleep 0.4; fi
+done
+exec "${actualGit}" "$@"
+`,
+    { mode: 0o700 },
+  );
+  await localConfig(
+    { a: host("pi5") },
+    { repositoryTransfer: { idleTimeoutMs: 5, totalTimeoutMs: 5 } },
+  );
+  await receiver("pi5", {
+    repositoryTransfer: { idleTimeoutMs: 2000, totalTimeoutMs: 2000 },
+  });
+  expect((await call(...repositoryDispatch(repo))).status).toBe("completed");
+  await receiver("pi5", {
+    repositoryTransfer: { idleTimeoutMs: 90, totalTimeoutMs: 10000 },
+  });
+  const [out, err, code] = await invoke(repositoryDispatch(repo));
+  expect(code, out + err).toBe(1);
+  expect(JSON.parse(out).failure.code).toBe("repo_transfer_timeout");
+  expect(
+    (
+      await call(
+        "config",
+        "set",
+        "repositoryTransfer.idleTimeoutMs",
+        "100",
+        "--output",
+        "json",
+      )
+    ).value,
+  ).toBe(100);
+  expect(
+    (
+      await call(
+        "config",
+        "unset",
+        "repositoryTransfer.idleTimeoutMs",
+        "--output",
+        "json",
+      )
+    ).value,
+  ).toBe(null);
+  for (const [action, path, value] of [
+    ["set", "repositoryTransfer", '{"unknown":1}'],
+    ["set", "repositoryTransfer.idleTimeoutMs", "0"],
+    ["set", "repositoryTransfer.idleTimeoutMs", '"500"'],
+    ["set", "repositoryTransfer.totalTimeoutMs", "9007199254740992"],
+    ["add", "repositoryTransfer.totalTimeoutMs", "100"],
+    ["set", "repositoryTransfer", "[]"],
+  ]) {
+    const [invalid, diagnostic, exit] = await invoke([
+      "config",
+      action,
+      path,
+      value,
+      "--output",
+      "json",
+    ]);
+    expect(exit, invalid + diagnostic).toBe(1);
+    expect(JSON.parse(invalid).error.code).toBe("invalid_config");
+  }
+  await receiver("pi5", { repositoryTransfer: { idleTimeoutMs: -1 } });
+  expect(await run(repositoryDispatch(repo), false)).toContain(
+    "repositoryTransfer.idleTimeoutMs",
+  );
+});
+
+test.each(["allocation", "directory", "marker-temp", "marker", "commit"])(
+  "repository creation preserves the durable boundary after fsync fault at %s",
+  async (boundary) => {
+    const repo = await repositoryFixture();
+    const actualGit = Bun.which("git");
+    await writeFile(
+      join(dir, "git"),
+      `#!/bin/sh
+for arg do
+  if [ "$arg" = fetch ]; then touch "${dir}/transferred"; fi
+done
+exec "${actualGit}" "$@"
+`,
+      { mode: 0o700 },
+    );
+    const preload = join(dir, "repository-fsync-fault.cjs");
+    await writeFile(
+      preload,
+      `
+const fs = require("node:fs/promises");
+const syncFs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const home = process.env.LOSOFT_TAUBE_HOME;
+const id = crypto.createHash("sha256").update(process.env.REPO_FAULT_URL || "").digest("hex");
+const stateDir = path.join(home, "repository-state");
+const root = path.join(home, "repositories");
+const cache = path.join(root, id);
+const marker = path.join(cache, "taube-generation");
+const stateFile = path.join(stateDir, id + ".json");
+const open = fs.open;
+fs.open = async (file, ...args) => {
+  const handle = await open(file, ...args);
+  const sync = handle.sync.bind(handle);
+  handle.sync = async () => {
+    const stage = process.env.REPO_FAULT_STAGE;
+    const state = syncFs.existsSync(stateFile) && JSON.parse(syncFs.readFileSync(stateFile, "utf8"));
+    const fail =
+      (stage === "allocation" && file === stateDir && state?.pending?.cacheIdentity.directory === null) ||
+      (stage === "directory" && file === root && syncFs.existsSync(cache) && state?.pending?.cacheIdentity.directory === null) ||
+      (stage === "marker-temp" && typeof file === "string" && file.startsWith(marker + ".") && state?.pending) ||
+      (stage === "marker" && file === cache && syncFs.existsSync(marker) && state?.pending) ||
+      (stage === "commit" && file === stateDir && state?.committed);
+    if (fail) throw Object.assign(new Error("Fixture fsync failure"), { code: "EIO" });
+    return sync();
+  };
+  return handle;
+};
+require("node:module").syncBuiltinESMExports();
+`,
+    );
+    const args = repositoryDispatch(repo);
+    const [out, err, status] = await invoke(args, {
+      NODE_OPTIONS: `--require "${preload}"`,
+      REPO_FAULT_URL: repo,
+      REPO_FAULT_STAGE: boundary,
+    });
+    expect(status, err + out).toBe(1);
+    expect(JSON.parse(out).failure.code).toBe("repo_prepare_failed");
+    await expect(stat(join(dir, "transferred"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    const directory = join(dir, "pi5", "repository-state");
+    const file = (await readdir(directory)).find((name) =>
+      name.endsWith(".json"),
+    );
+    const raw = await readFile(join(directory, file ?? "missing"), "utf8");
+    const before = JSON.parse(raw);
+    if (boundary === "directory") {
+      const [again, diagnostic, exit] = await invoke(args);
+      expect(exit, diagnostic + again).toBe(1);
+      expect(JSON.parse(again).failure.code).toBe("repo_prepare_failed");
+      await expect(stat(join(dir, "transferred"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      expect(await readFile(join(directory, file ?? "missing"), "utf8")).toBe(
+        raw,
+      );
+    } else {
+      expect((await call(...args)).status).toBe("completed");
+      const after = JSON.parse(
+        await readFile(join(directory, file ?? "missing"), "utf8"),
+      );
+      expect(after.committed.continuityToken).toBe(
+        (before.committed ?? before.pending).continuityToken,
+      );
+      expect(after.lastAllocatedGeneration).toBe(1);
+    }
+  },
+);
+
+test("a classic request on an upgraded receiver blocks replay bootstrap and remains collectible", async () => {
+  const args = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--detach",
+    "--request-id",
+    "old-classic",
+    "--prompt",
+    "classic",
+  ];
+  const receipt = JSON.parse(
+    await run(args, true, { FAKE_REPLAY_PROBE: "classic" }),
+  );
+  const routes = join(home, "request-routes");
+  // A legacy dispatcher has no replay route file.
+  const [route] = (await readdir(routes)).filter((name) =>
+    name.endsWith(".json"),
+  );
+  await rm(join(routes, route));
+  const retry = JSON.parse((await invoke(args))[0]);
+  expect(retry.failure.code).toBe("request_id_conflict");
+  await expect(
+    stat(join(dir, "pi5", "receiver-identity")),
+  ).rejects.toMatchObject({ code: "ENOENT" });
+  const response = await call(
+    "sessions",
+    "wait",
+    "--host",
+    "a",
+    "--request-id",
+    "old-classic",
+    "--timeout-ms",
+    "10000",
+  );
+  expect(response.sessions).toMatchObject([
+    { id: receipt.sessionId, status: "completed" },
+  ]);
+});
+
+test("sessions stop cancels a running repository push and its descendants", async () => {
+  const repo = await repositoryFixture();
+  const actualGit = Bun.which("git");
+  await writeFile(
+    join(dir, "git"),
+    `#!/bin/sh
+for arg do
+  if [ "$arg" = push ]; then
+    (
+      for tick in $(seq 1 100); do
+        if [ -f "${dir}/push-release" ]; then touch "${dir}/escaped-push"; exit; fi
+        sleep 0.1
+      done
+    ) &
+    touch "${dir}/pushing"
+    wait
+  fi
+done
+exec "${actualGit}" "$@"
+`,
+    { mode: 0o700 },
+  );
+  const receipt = await call(
+    ...repositoryDispatch(repo, "--detach", "--request-id", "stop-push"),
+  );
+  for (let i = 0; i < 100; i++) {
+    if (await stat(join(dir, "pushing")).catch(() => undefined)) break;
+    await Bun.sleep(20);
+  }
+  expect((await stat(join(dir, "pushing"))).isFile()).toBe(true);
+  await run(["sessions", "stop", "--host", "a", receipt.sessionId]);
+  const stopped = await call(
+    "sessions",
+    "wait",
+    "--host",
+    "a",
+    receipt.sessionId,
+    "--all",
+    "--timeout-ms",
+    "10000",
+  );
+  expect(stopped.sessions).toMatchObject([{ status: "interrupted" }]);
+  await writeFile(join(dir, "push-release"), "");
+  await Bun.sleep(400);
+  await expect(stat(join(dir, "escaped-push"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  expect(await git(repo, "for-each-ref", "refs/heads/taube")).toBe("");
+});
+
+test.each(["registered", "marked"])(
+  "repository replay respects checkout ownership after a worker crash at %s",
+  async (boundary) => {
+    const repo = await repositoryFixture();
+    const preload = join(dir, "repository-crash.cjs");
+    await writeFile(
+      preload,
+      `
+const fs = require("node:fs/promises");
+const { basename, dirname, join } = require("node:path");
+const home = process.env.LOSOFT_TAUBE_HOME;
+const link = fs.link;
+fs.link = async (from, to) => {
+  await link(from, to);
+  const phase = process.env.REPO_CRASH_BOUNDARY;
+  if ((phase === "registered" && dirname(to) === join(home, "sessions")) ||
+      (phase === "marked" && basename(to) === "taube.json" && to.startsWith(join(home, "repositories") + "/"))) {
+    process.kill(process.pid, "SIGKILL");
+  }
+};
+require("node:module").syncBuiltinESMExports();
+`,
+    );
+    const args = repositoryDispatch(
+      repo,
+      "--detach",
+      "--request-id",
+      "repo-crash",
+    );
+    const [, , code] = await invoke(args, {
+      NODE_OPTIONS: `--require "${preload}"`,
+      REPO_CRASH_BOUNDARY: boundary,
+    });
+    expect(code).toBe(1);
+    const root = join(dir, "pi5", "repositories");
+    const [id] = await readdir(root);
+    const stateFile = join(dir, "pi5", "repository-state", `${id}.json`);
+    const raw = await readFile(stateFile, "utf8");
+    const state = JSON.parse(raw);
+    const [claim] = Object.values(state.claims) as {
+      phase: string;
+      owner: { sessionId: string };
+    }[];
+    expect(claim.phase).toBe("preparing");
+    const branch = `taube/run-${claim.owner.sessionId}`;
+    const common = join(root, id);
+    if (boundary === "marked") {
+      const [out, err, status] = await invoke(args);
+      expect(status, err + out).toBe(1);
+      expect(JSON.parse(out).failure.code).toBe("repo_prepare_failed");
+      expect(await readFile(stateFile, "utf8")).toBe(raw);
+      expect(
+        await git(
+          common,
+          "for-each-ref",
+          "--format=%(refname:short)",
+          "refs/heads/taube",
+        ),
+      ).toBe(branch);
+    } else {
+      const receipt = await call(...args);
+      expect(receipt.sessionId).toBe(claim.owner.sessionId);
+      expect(receipt.worktree.branch).toBe(branch);
+      const waited = await call(
+        "sessions",
+        "wait",
+        "--host",
+        "a",
+        receipt.sessionId,
+        "--all",
+        "--timeout-ms",
+        "10000",
+      );
+      expect(waited.sessions).toMatchObject([{ status: "completed" }]);
+      const after = JSON.parse(await readFile(stateFile, "utf8"));
+      expect(Object.keys(after.claims)).toEqual(Object.keys(state.claims));
+      expect(after.committed.continuityToken).toBe(
+        state.committed.continuityToken,
+      );
+    }
+  },
+);

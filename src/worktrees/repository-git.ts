@@ -1,0 +1,308 @@
+// Fences managed Git configuration and keeps transport arguments independent of remotes.
+import { lstat, mkdir, readdir, readFile, realpath } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { DispatchError } from "../dispatch-error.ts";
+import { taubeHome } from "../home.ts";
+import { type GitRun, repositoryProcess } from "./repository-process.ts";
+import { gitDestination, repositoryError } from "./repository-url.ts";
+
+export function repositoriesDirectory() {
+  return join(taubeHome(), "repositories");
+}
+
+export function managedPath(cwd: string) {
+  const child = relative(repositoriesDirectory(), resolve(cwd));
+  const [id] = child.split(sep);
+  return /^[a-f0-9]{64}$/.test(id)
+    ? join(repositoriesDirectory(), id)
+    : undefined;
+}
+
+export function missing(error: NodeJS.ErrnoException) {
+  if (error.code !== "ENOENT") throw error;
+  return undefined;
+}
+
+const unsafe = () =>
+  repositoryError(
+    "repo_config_unsafe",
+    "Managed repository Git configuration is unsafe or unsupported.",
+  );
+const inertOrigin = /^remote\.origin\.(?:url|pushurl|fetch|push|mirror)$/;
+const identityConfig = /^user\.(?:name|email|useconfigonly)$/;
+
+function allowedConfig(scope: string, key: string, value: string) {
+  if (scope === "local") {
+    if (["core.hookspath", "core.fsmonitor"].includes(key)) return true;
+    if (inertOrigin.test(key)) return true;
+    if (key === "core.repositoryformatversion") return /^[01]$/.test(value);
+    if (key === "core.bare") return value === "true";
+    if (key === "extensions.objectformat")
+      return ["sha1", "sha256"].includes(value);
+    return (
+      /^(?:core\.(?:filemode|logallrefupdates|ignorecase|precomposeunicode|symlinks)|fetch\.fsckobjects)$/.test(
+        key,
+      ) && /^(?:true|false)$/.test(value)
+    );
+  }
+  if (scope !== "global" && scope !== "system") return false;
+  return (
+    identityConfig.test(key) ||
+    /^credential\.(?:.+\.)?(?:helper|username|usehttppath|interactive)$/.test(
+      key,
+    ) ||
+    /^init\.(?:templatedir|defaultbranch)$/.test(key) ||
+    /^(?:core\.(?:hookspath|fsmonitor)|safe\.directory|http\.(?:sslca(?:info|path)|sslcert|sslkey))$/.test(
+      key,
+    )
+  );
+}
+
+async function regular(path: string) {
+  const info = await lstat(path).catch(missing);
+  if (info && !info.isFile()) throw unsafe();
+  return info;
+}
+
+async function checkBarePaths(common: string) {
+  await regular(join(common, "config"));
+  for (const name of [
+    "objects",
+    "refs",
+    "objects/info",
+    "objects/pack",
+    "info",
+    "refs/heads",
+    "refs/heads/taube",
+    "refs/taube",
+    "refs/taube/base",
+    "worktrees",
+    ".worktrees",
+  ]) {
+    const info = await lstat(join(common, name)).catch(missing);
+    if (info && !info.isDirectory()) throw unsafe();
+  }
+  for (const name of [
+    "shallow",
+    "info/grafts",
+    "objects/info/alternates",
+    "objects/info/http-alternates",
+    "config.worktree",
+  ]) {
+    if (await lstat(join(common, name)).catch(missing)) throw unsafe();
+  }
+  const packs = await readdir(join(common, "objects", "pack")).catch(missing);
+  if (packs?.some((name) => name.endsWith(".promisor"))) throw unsafe();
+  for (const name of ["HEAD", "packed-refs"]) await regular(join(common, name));
+}
+
+function inside(parent: string, child: string) {
+  const path = relative(parent, child);
+  return !!path && !isAbsolute(path) && !path.startsWith("..");
+}
+
+async function checkoutGitDir(common: string, cwd: string) {
+  if (common === cwd) return common;
+  const path = resolve(cwd);
+  if (
+    !inside(join(common, ".worktrees"), path) ||
+    (await realpath(path)) !== path
+  )
+    throw unsafe();
+  let checkout = path;
+  while (dirname(checkout) !== join(common, ".worktrees")) {
+    if (await lstat(join(checkout, ".git")).catch(missing)) throw unsafe();
+    checkout = dirname(checkout);
+  }
+  const pointer = join(checkout, ".git");
+  if (!(await regular(pointer))) throw unsafe();
+  const gitfile = /^gitdir: (.+)\n?$/.exec(await readFile(pointer, "utf8"));
+  const admin = gitfile && resolve(checkout, gitfile[1]);
+  if (
+    !admin ||
+    dirname(admin) !== join(common, "worktrees") ||
+    (await realpath(admin)) !== admin
+  )
+    throw unsafe();
+  await verifyAdmin(admin, pointer);
+  return admin;
+}
+
+async function verifyAdmin(admin: string, pointer: string) {
+  for (const file of ["HEAD", "index", "gitdir", "commondir"])
+    await regular(join(admin, file));
+  if (
+    (await readFile(join(admin, "commondir"), "utf8")).trimEnd() !== "../.." ||
+    (await readFile(join(admin, "gitdir"), "utf8")).trimEnd() !== pointer ||
+    (await lstat(join(admin, "config.worktree")).catch(missing))
+  )
+    throw unsafe();
+}
+
+function rewriteSetting(key: string) {
+  return /^url\.(.+)\.(insteadof|pushinsteadof)$/.exec(key);
+}
+
+function checkRewrites(
+  config: Awaited<ReturnType<typeof configEntries>>,
+  destination: string,
+  command: string,
+) {
+  for (const { key, value } of config) {
+    const rule = rewriteSetting(key);
+    if (
+      !rule ||
+      !destination.startsWith(value) ||
+      (rule[2] === "pushinsteadof" && command !== "push")
+    )
+      continue;
+    const rewritten = rule[1] + destination.slice(value.length);
+    gitDestination(rewritten);
+    if (rewritten !== destination) throw unsafe();
+  }
+}
+
+async function configEntries(cwd: string, gitDir: string) {
+  const config = await repositoryProcess({
+    cwd,
+    args: [
+      `--git-dir=${gitDir}`,
+      "config",
+      "--list",
+      "--show-scope",
+      "--null",
+      "--no-includes",
+    ],
+  }).catch((error: unknown) => {
+    if (
+      error instanceof DispatchError &&
+      error.failure.code === "repo_prepare_failed"
+    )
+      throw unsafe();
+    throw error;
+  });
+  const fields = config.split("\0");
+  const entries = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [key, ...value] = fields[i + 1].split("\n");
+    const scope = fields[i];
+    const setting = value.join("\n");
+    if (!rewriteSetting(key) && !allowedConfig(scope, key, setting))
+      throw unsafe();
+    entries.push({ scope, key, value: setting });
+  }
+  return entries;
+}
+
+export async function inspectRepositoryGit(common: string, cwd = common) {
+  await checkBarePaths(common);
+  const gitDir = await checkoutGitDir(common, cwd);
+  const config = await configEntries(cwd, gitDir);
+  return { config, gitDir };
+}
+
+export async function ensureRepositoryHooks() {
+  const path = join(taubeHome(), "repository-hooks");
+  await mkdir(path, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "EEXIST") throw error;
+  });
+  await hooksDirectory();
+}
+
+async function hooksDirectory() {
+  const path = join(taubeHome(), "repository-hooks");
+  const info = await lstat(path).catch(missing);
+  if (
+    !info?.isDirectory() ||
+    info.mode & 0o077 ||
+    (process.getuid && info.uid !== process.getuid()) ||
+    (await readdir(path)).length
+  )
+    throw unsafe();
+  return path;
+}
+
+export async function repositoryGit(
+  common: string,
+  cwd: string,
+  args: string[],
+  options: { signal?: AbortSignal; transfer?: GitRun["transfer"] } = {},
+) {
+  const command = args[0];
+  if (
+    (command === "fetch" || command === "push") &&
+    options.transfer !== command
+  )
+    throw unsafe();
+  const transfer = command === "bundle" ? "bundle" : options.transfer;
+  const { config, gitDir } = await inspectRepositoryGit(common, cwd);
+  if (command === "fetch" || command === "push") {
+    const destination = args.at(-2);
+    if (!destination || args.at(-3) !== "--") throw unsafe();
+    checkRewrites(config, destination, command);
+  }
+  const hooks = await hooksDirectory();
+  return repositoryProcess({
+    cwd,
+    ...options,
+    transfer,
+    args: [
+      `--git-dir=${gitDir}`,
+      ...(gitDir === common ? [] : [`--work-tree=${checkoutTop(cwd, common)}`]),
+      "-c",
+      `core.hooksPath=${hooks}`,
+      "-c",
+      "core.fsmonitor=false",
+      "-c",
+      "core.fsync=all",
+      "-c",
+      "fetch.fsckObjects=true",
+      "-c",
+      "http.followRedirects=false",
+      ...args,
+    ],
+  });
+}
+
+function checkoutTop(cwd: string, common: string) {
+  return join(
+    common,
+    ".worktrees",
+    relative(join(common, ".worktrees"), cwd).split(sep)[0],
+  );
+}
+
+export async function repositoryTransfer(
+  common: string,
+  options: {
+    kind: "fetch" | "push";
+    destination: string;
+    refspec: string;
+    signal?: AbortSignal;
+    dryRun?: boolean;
+  },
+) {
+  const { kind, destination, refspec, signal, dryRun } = options;
+  return repositoryGit(
+    common,
+    common,
+    [
+      kind,
+      "--progress",
+      ...(kind === "fetch"
+        ? [
+            "--no-write-fetch-head",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-auto-maintenance",
+            "--refmap=",
+          ]
+        : ["--no-follow-tags", "--recurse-submodules=no"]),
+      ...(dryRun ? ["--dry-run"] : []),
+      "--",
+      gitDestination(destination),
+      refspec,
+    ],
+    { signal, transfer: kind },
+  );
+}

@@ -97,6 +97,13 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `acp-process.ts` | Starts and stops the adapter process and keeps the tail of its stderr. |
 | `commands/release-route-cli.ts` | Request receiver evidence before releasing a caller-side route. |
 | `dispatch/route-release.ts` | Persist receiver-side fences for released route generations. |
+| `worktrees/repository-url.ts` | Validate managed destinations and redact public URLs. |
+| `worktrees/repository-git.ts` | Validate managed Git configuration and enforce explicit transfers. |
+| `worktrees/repository-process.ts` | Supervise managed Git processes and transfer deadlines. |
+| `worktrees/repository-marker.ts` | Read and durably publish cache generation markers. |
+| `worktrees/repository-record.ts` | Validate private repository generations and operation claims. |
+| `worktrees/repository-state.ts` | Persist cache generations and project verified inventory. |
+| `worktrees/repository-operation.ts` | Claim each fetch and manage its checkout, rollback and push. |
 | `worktrees/recover-checkout.ts` | Verify a winning checkout or create it from its recorded Git store after an interruption. |
 | `config/receiver-home.ts` | Durable receiver-home identity, bootstrap history and verification. |
 | `remote/replay-route.ts` | Caller-side replay routes and receiver negotiation. |

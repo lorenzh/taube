@@ -33,7 +33,7 @@ export type DirectOptions = DispatchProvenance & {
   replayBinding?: string;
   routeGeneration?: string;
   sshForwarded?: boolean;
-  repository?: { url: string; ref: string };
+  repository?: { url: string; ref: string; host?: string };
   // Populated only by a receiver that has verified the transferred commit.
   verifiedTransfer?: { oid: string; objectFormat: "sha1" | "sha256" };
   followUp?: { selector: string; source: FollowUpSource };

@@ -1,14 +1,18 @@
-import { readdir, readFile, statfs } from "node:fs/promises";
+import { readFile, statfs } from "node:fs/promises";
 import { availableParallelism, freemem, loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import manifest from "../package.json" with { type: "json" };
+import { resolveCaller } from "./caller.ts";
 import {
   receiverHomeId,
   replayCapability,
   routeFenceCapability,
   verifyReceiverHome,
 } from "./config/receiver-home.ts";
-import { registrationStatus } from "./dispatch/request-receipt.ts";
+import {
+  type RequestScope,
+  registrationStatus,
+} from "./dispatch/request-receipt.ts";
 import { type HostConfig, readConfig } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
 import { queuePoolKey } from "./session-queue.ts";
@@ -22,7 +26,8 @@ import {
   readHostAdapter,
 } from "./targets/availability.ts";
 import { sessionTargetAliases, surfaces } from "./targets.ts";
-import { optionalGit, repositoriesDirectory } from "./worktree.ts";
+import { repositoryInventory } from "./worktrees/repository-state.ts";
+import { publicRepositoryUrl } from "./worktrees/repository-url.ts";
 
 function slots(limit: number | null, used: number) {
   return {
@@ -32,27 +37,9 @@ function slots(limit: number | null, used: number) {
   };
 }
 async function repositories() {
-  const dir = repositoriesDirectory();
-  const names = await readdir(dir).catch((e) => {
-    if (e.code === "ENOENT") return [] as string[];
-    throw e;
-  });
-  const urls = await Promise.all(
-    names
-      .filter((n) => /^[a-f0-9]{64}$/.test(n))
-      .map(async (n) =>
-        (
-          await optionalGit(
-            join(dir, n),
-            1,
-            "config",
-            "--get",
-            "remote.origin.url",
-          )
-        )?.trimEnd(),
-      ),
+  return (await repositoryInventory()).flatMap(({ url }) =>
+    url === null ? [] : [url],
   );
-  return urls.filter((url): url is string => url !== undefined);
 }
 function spellings(
   t: { id: string; registryId?: string },
@@ -127,14 +114,33 @@ async function homeDisk() {
   }
 }
 
-async function replayInfo(provision: boolean): Promise<{
+export function replayBootstrap(
+  env: NodeJS.ProcessEnv,
+): RequestScope | undefined {
+  const raw = env.TAUBE_REPLAY_BOOTSTRAP;
+  if (!raw) return;
+  const { flags, dispatcher, requestId } = JSON.parse(raw);
+  if (
+    typeof dispatcher !== "string" ||
+    !dispatcher.trim() ||
+    typeof requestId !== "string" ||
+    !requestId.trim()
+  )
+    throw new Error("Missing authorized dispatch scope.");
+  return { caller: resolveCaller(env, flags), dispatcher, requestId };
+}
+
+async function replayInfo(bootstrap?: RequestScope): Promise<{
   features: string[];
   receiverHomeId?: string;
   receiverHomeError?: string;
   canInitializeReplay?: boolean;
+  replayState?: "classic";
 }> {
   try {
-    const id = await receiverHomeId(provision);
+    const state = bootstrap && (await registrationStatus(bootstrap));
+    if (state === "classic") return { features: [], replayState: "classic" };
+    const id = await receiverHomeId(state === "absent");
     return id
       ? {
           features: [replayCapability, routeFenceCapability],
@@ -162,7 +168,7 @@ async function lookupReplay(lookup?: ReplayLookup) {
 
 export async function hostInfo(
   tracking: string[] = [],
-  provision = false,
+  bootstrap?: RequestScope,
   lookup?: ReplayLookup,
 ) {
   const [config, { targets }, sessions, aliases, repos] = await Promise.all([
@@ -199,7 +205,7 @@ export async function hostInfo(
         .filter((s) => tracking.includes(s.id) && s.status !== "queued")
         .map((s) => s.id),
     }),
-    ...(await replayInfo(provision)),
+    ...(await replayInfo(bootstrap)),
     ...(await lookupReplay(lookup)),
     protocolVersion: 1,
     taubeVersion: manifest.version,
@@ -253,7 +259,12 @@ function readStatus(status: Info["status"]) {
       ? { ...adapter, ...adapterFinding(readAdapterFix(adapter.id, input.fix)) }
       : adapter;
   });
-  return { ...status, adapters };
+  const repositories = Array.isArray(status.repositories)
+    ? status.repositories
+        .filter((url) => typeof url === "string")
+        .map(publicRepositoryUrl)
+    : [];
+  return { ...status, adapters, repositories };
 }
 
 const installTaube: Fix = {
@@ -333,10 +344,18 @@ export async function describe(
   try {
     let info: Info;
     if (config) {
-      const raw = await sshProbe(config, tracking, probeEnv);
+      const raw = await sshProbe(config, tracking, {
+        TAUBE_REPLAY_BOOTSTRAP: "",
+        ...probeEnv,
+      });
       errorCode = "invalid_host_info";
       info = parseHostInfo(raw);
-    } else info = await hostInfo(tracking, !!probeEnv.TAUBE_REPLAY_BOOTSTRAP);
+    } else {
+      const bootstrap = probeEnv.TAUBE_REPLAY_BOOTSTRAP
+        ? replayBootstrap({ ...process.env, ...probeEnv })
+        : undefined;
+      info = await hostInfo(tracking, bootstrap);
+    }
     return {
       ...common,
       ...(tracking.length && {
@@ -369,26 +388,30 @@ export async function describe(
     };
   }
 }
+async function readCachedHosts(file: string, key: string) {
+  try {
+    const prior = JSON.parse(await readFile(file, "utf8"));
+    const { result }: { result: Result } = prior;
+    const previous = JSON.stringify(result);
+    for (const host of result.hosts)
+      if (host.status) host.status = readStatus(host.status);
+    const local = result.hosts.find((host) => host.name === "local")?.status;
+    if (local) local.repositories = await repositories();
+    if (previous !== JSON.stringify(result))
+      await publishJson(file, { key: prior.key, result });
+    if (prior.key === key && Date.now() - Date.parse(result.checkedAt) < 5000)
+      return result;
+  } catch {}
+}
+
 export async function hostList(
   config: Record<string, HostConfig>,
   cached: boolean,
 ) {
   const file = join(taubeHome(), "host-status.json");
   const key = JSON.stringify([2, config]);
-  if (cached) {
-    try {
-      const prior = JSON.parse(await readFile(file, "utf8"));
-      if (
-        prior.key === key &&
-        Date.now() - Date.parse(prior.result.checkedAt) < 5000
-      ) {
-        const { result }: { result: Result } = prior;
-        for (const host of result.hosts)
-          if (host.status) host.status = readStatus(host.status);
-        return result;
-      }
-    } catch {}
-  }
+  const prior = cached && (await readCachedHosts(file, key));
+  if (prior) return prior;
   const hosts = await Promise.all([
     describe("local"),
     ...Object.entries(config).map(([n, h]) => describe(n, h)),

@@ -1,6 +1,7 @@
 import { readdir, realpath } from "node:fs/promises";
-import { isAbsolute, relative, sep } from "node:path";
+import { basename, isAbsolute, relative, sep } from "node:path";
 import type { Worktree } from "./contract.ts";
+import { DispatchError } from "./dispatch-error.ts";
 import { holdsSlot } from "./session-queue.ts";
 import {
   adapterIsGone,
@@ -18,6 +19,10 @@ import {
   ownsWorktree,
   withWorktreeLock,
 } from "./worktree.ts";
+import { managedPath } from "./worktrees/repository-git.ts";
+import { verifyManagedCheckout } from "./worktrees/repository-operation.ts";
+import { withRepositoryLock } from "./worktrees/repository-state.ts";
+
 export async function usesPath(record: StoredSession, path: string) {
   let cwd = record.session.cwd;
   try {
@@ -46,7 +51,8 @@ type Reason =
   | "active"
   | "uncommitted"
   | "detached"
-  | "commits";
+  | "commits"
+  | "unverified";
 export type CleanupReport = {
   keptWorktrees?: {
     sessionId: string;
@@ -89,46 +95,75 @@ export async function pruneWorktree(
   blockers: () => Promise<StoredSession[]>,
 ) {
   const { path, branch, base } = tree;
-  return withWorktreeLock(path, async () => {
-    function keep(reason: Reason) {
-      report.keptWorktrees ??= [];
-      report.keptWorktrees.push({ sessionId, path, branch, reason });
-      return reason !== "missing";
-    }
-    const blocked = await blockedReason(tree, options, blockers);
-    if (blocked) return keep(blocked);
-    const root = mainRoot(tree),
-      ref = `refs/heads/${branch}`;
-    const head = (
-      await optionalGit(path, 1, "symbolic-ref", "-q", "HEAD")
-    )?.trim();
-    const tip = (
-      await optionalGit(root, 1, "rev-parse", "--verify", "--quiet", ref)
-    )?.trim();
-    const context = { tree, options, report, root, ref, head, tip };
-    if (options.explicit) await inspectExplicit(context);
-    else {
-      const reason = await uncleanReason(context);
-      if (reason) return keep(reason);
-      report.selectedWorktrees ??= [];
-      report.selectedWorktrees.push({ sessionId, path, branch, base });
-    }
-    if (!options.apply) return false;
-    await git(
-      root,
-      "worktree",
-      "remove",
-      ...(options.explicit ? ["--force"] : []),
-      path,
-    );
-    if (!tip) return false;
-    const retained = await removeBranch(context);
-    if (retained) {
-      report.keptBranches ??= [];
-      report.keptBranches.push({ sessionId, branch, reason: retained });
-    }
-    return false;
-  });
+  function keep(reason: Reason) {
+    report.keptWorktrees ??= [];
+    report.keptWorktrees.push({ sessionId, path, branch, reason });
+    return reason !== "missing";
+  }
+  const prune = (common?: string) =>
+    withWorktreeLock(path, async () => {
+      if (common) await verifyManagedCheckout(common, tree);
+      const blocked = await blockedReason(tree, options, blockers);
+      if (blocked) return keep(blocked);
+      const root = mainRoot(tree),
+        ref = `refs/heads/${branch}`;
+      const head = (
+        await optionalGit(path, 1, "symbolic-ref", "-q", "HEAD")
+      )?.trim();
+      const tip = (
+        await optionalGit(root, 1, "rev-parse", "--verify", "--quiet", ref)
+      )?.trim();
+      const context = { tree, options, report, root, ref, head, tip };
+      if (options.explicit) await inspectExplicit(context);
+      else {
+        const reason = await uncleanReason(context);
+        if (reason) return keep(reason);
+        report.selectedWorktrees ??= [];
+        report.selectedWorktrees.push({ sessionId, path, branch, base });
+      }
+      return applyWorktreePrune(context, sessionId);
+    });
+  const common = managedPath(path);
+  if (!common) return prune();
+  try {
+    return await withRepositoryLock(basename(common), () => prune(common));
+  } catch (error) {
+    if (
+      error instanceof DispatchError &&
+      [
+        "repo_prepare_failed",
+        "repo_config_unsafe",
+        "receiver_home_unverified",
+      ].includes(error.failure.code)
+    )
+      return keep("unverified");
+    throw error;
+  }
+}
+
+async function applyWorktreePrune(context: PruneContext, sessionId: string) {
+  const {
+    tree: { path, branch },
+    options,
+    report,
+    root,
+    tip,
+  } = context;
+  if (!options.apply) return false;
+  await git(
+    root,
+    "worktree",
+    "remove",
+    ...(options.explicit ? ["--force"] : []),
+    path,
+  );
+  if (!tip) return false;
+  const retained = await removeBranch(context);
+  if (retained) {
+    report.keptBranches ??= [];
+    report.keptBranches.push({ sessionId, branch, reason: retained });
+  }
+  return false;
 }
 
 async function blockedReason(
@@ -290,7 +325,14 @@ async function removeUnmovedBranch(
   const { base } = tree;
   if (tip !== base) return "moved";
   try {
-    await git(root, "update-ref", "-d", ref, base);
+    await git(
+      root,
+      "update-ref",
+      ...(managedPath(root) ? ["--no-deref"] : []),
+      "-d",
+      ref,
+      base,
+    );
   } catch (error) {
     if (
       (
@@ -302,7 +344,14 @@ async function removeUnmovedBranch(
   }
   if (!(await checkedOut())) return;
   try {
-    await git(root, "update-ref", ref, base, "");
+    await git(
+      root,
+      "update-ref",
+      ...(managedPath(root) ? ["--no-deref"] : []),
+      ref,
+      base,
+      "",
+    );
   } catch (error) {
     if (
       (await optionalGit(root, 1, "show-ref", "--verify", "--quiet", ref)) ===

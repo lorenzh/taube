@@ -1,6 +1,7 @@
 // Parses remote command arguments and identifies which arguments stay with the caller.
 import { parseArgs } from "node:util";
 import { rewriteWorktreeArgs } from "../worktree-args.ts";
+import { validateRepositoryUrl } from "../worktrees/repository-url.ts";
 
 const remoteFlags = ["host", "repo", "ref", "host-label", "host-wait-ms"];
 export function remoteArgs(argv: string[]) {
@@ -80,6 +81,7 @@ export function repository(parsed: Parsed) {
     throw new Error(
       "Use --repo URL and --ref REF together as the dispatch worktree.",
     );
+  validateRepositoryUrl(url);
   return { url, ref };
 }
 

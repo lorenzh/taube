@@ -1164,6 +1164,10 @@ async function verifyDispatchBinding(
 ) {
   const binding = remoteRequest?.replayBinding;
   try {
+    if (remoteRequest?.repository)
+      (await import("./worktrees/repository-url.ts")).validateRepositoryUrl(
+        remoteRequest.repository.url,
+      );
     if (binding && binding !== "classic")
       await (await import("./config/receiver-home.ts")).verifyReceiverHome(
         binding,
