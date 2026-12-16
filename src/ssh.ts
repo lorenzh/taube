@@ -31,7 +31,7 @@ async function controlSocket(config: HostConfig) {
   };
 }
 const markerPath = (socket: string) => `${socket}.connected`;
-type Master = { marker: string; binding: string; option: string };
+type Master = { marker: string; binding: string; path: string; option: string };
 export type SshHostConfig = HostConfig & { master?: Master | null };
 async function readBinding(marker: string) {
   try {
@@ -52,7 +52,7 @@ async function connectedMaster(config: HostConfig) {
   const path = /^[a-f0-9]{20}$/.test(name)
     ? join(dirname(socket.path), name)
     : socket.path;
-  return { marker, binding, option: socketOption(path) };
+  return { marker, binding, path, option: socketOption(path) };
 }
 export async function bindSshHost(config: HostConfig): Promise<SshHostConfig> {
   return { ...config, master: await connectedMaster(config) };
@@ -147,11 +147,11 @@ async function masterIsLive(
     Date.now() >= deadline
   )
     return false;
-  const result = await captureSsh(
-    ["-o", master.option, "-O", "check", "--", config.ssh],
-    deadline,
-  );
+  const result = await checkMaster(config, master.option, deadline);
   return result.code === 0;
+}
+function checkMaster(config: HostConfig, option: string, deadline: number) {
+  return captureSsh(["-o", option, "-O", "check", "--", config.ssh], deadline);
 }
 async function probeCommand(
   config: SshHostConfig,
@@ -321,8 +321,27 @@ async function connectMaster(
 ) {
   const marker = markerPath(socket.path);
   const existing = await connectedMaster(config);
-  if (existing && (await masterIsLive(config, existing, Date.now() + 3000)))
-    return "already_connected" as const;
+  if (existing) {
+    const result = await checkMaster(
+      config,
+      existing.option,
+      Date.now() + 3000,
+    );
+    if (result.code === 0) return "already_connected" as const;
+    // A timeout or another control error can leave the master alive.
+    if (
+      result.code !== 255 ||
+      !/^Control socket connect\([^\r\n]*\): (No such file or directory|Connection refused)\r?$/m.test(
+        result.stderr,
+      )
+    )
+      throw new Error(
+        `Could not verify the existing SSH master. ${result.stderr.trim()}`,
+      );
+    // Only explicit sockets are private to this binding. A batch probe can
+    // recreate the canonical socket at any time.
+    if (existing.path !== socket.path) await rm(existing.path, { force: true });
+  }
   const check = await runSsh(
     ["-o", socket.option, "-O", "check", "--", config.ssh],
     false,
@@ -382,7 +401,6 @@ async function disconnectMaster(
   force: boolean,
 ) {
   const existing = await connectedMaster(config);
-  await rm(markerPath(socket.path), { force: true });
   const r = await runSsh(
     [
       "-o",
@@ -394,5 +412,6 @@ async function disconnectMaster(
     ],
     false,
   );
+  if (r.code === 0 && existing) await rm(existing.marker, { force: true });
   return r.code === 0;
 }

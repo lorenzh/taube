@@ -157,6 +157,51 @@ test("hosts connect opens, reuses and closes an interactive master connection", 
     "Unknown host nope",
   );
 });
+test("a failed disconnect retains the explicit master for a later forced disconnect", async () => {
+  await call("hosts", "connect", "a", "--persist", "forever", "--json");
+  const failure = join(dir, "fail-disconnect-pi5");
+  await writeFile(failure, "");
+  const args = ["hosts", "disconnect", "a", "--json"];
+  expect((await call(...args)).status).toBe("not_connected");
+  expect((await call("hosts", "connect", "a", "--json")).status).toBe(
+    "already_connected",
+  );
+  await rm(failure);
+  expect((await call(...args, "--force")).status).toBe("disconnected");
+  const calls = (await readFile(join(dir, "calls"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as string[]);
+  const checks = calls.filter(
+    (entry) =>
+      entry.includes("-N") ||
+      (entry.includes("-O") &&
+        ["stop", "exit"].some((op) => entry.includes(op))),
+  );
+  expect(checks).toHaveLength(3);
+  const socketOptions = checks.map((entry) =>
+    entry.find((arg) => arg.startsWith("ControlPath=")),
+  );
+  expect(new Set(socketOptions).size).toBe(1);
+});
+
+test("reconnecting replaces a dead explicit binding and removes its stale socket", async () => {
+  const args = ["hosts", "connect", "a", "--json"];
+  await call(...args);
+  const socketDir = join(home, "ssh");
+  const markerName = (await readdir(socketDir)).find((name) =>
+    name.endsWith(".connected"),
+  );
+  if (!markerName) throw new Error("Missing connected marker");
+  const marker = join(socketDir, markerName);
+  const dead = JSON.parse(await readFile(marker, "utf8"));
+  await writeFile(join(socketDir, dead), "");
+  await rm(join(dir, "master-pi5"));
+  expect((await call(...args)).status).toBe("connected");
+  expect(JSON.parse(await readFile(marker, "utf8"))).not.toBe(dead);
+  expect(await readdir(socketDir)).not.toContain(dead);
+});
+
 test("shared SSH channel refusal stops relays and dispatch after one SSH request", async () => {
   await call("hosts", "connect", "a", "--json");
   const marker = join(dir, "refuse-channel-pi5");
