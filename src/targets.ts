@@ -1,16 +1,10 @@
 import { realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
-import {
-  type Adapter,
-  executableOnPath,
-  parseArgv,
-  readAgentConfig,
-  resolveAdapter,
-} from "./adapter.ts";
+import { executableOnPath, parseArgv, readAgentConfig } from "./adapter.ts";
 import { readAuth } from "./auth-state.ts";
 import { taubeHome } from "./home.ts";
 import type { Registration } from "./install.ts";
-import { npmBins } from "./npm-bins.ts";
+import { cachedNpmBins } from "./npm-bins.ts";
 import {
   detectPathAdapters,
   detectRequiredCommand,
@@ -18,7 +12,7 @@ import {
   type PathAdapter,
   registryBinNames,
 } from "./path-adapter.ts";
-import { distribution, newerVersion, pinnedPackage } from "./registry.ts";
+import { newerVersion, platformKey } from "./registry.ts";
 import {
   canonical,
   type RegistryEntry,
@@ -30,6 +24,7 @@ import {
   targetTaubeFields,
 } from "./registry-overlay.ts";
 import { isRecord } from "./shared/record.ts";
+import { availability } from "./targets/availability.ts";
 
 export type Target = {
   id: string;
@@ -126,10 +121,7 @@ async function pathDetections(
     !entry["x-taube"]?.argv && !index.errors.has(entry.id);
   const eligible = (entry: RegistryEntry) =>
     detectable(entry) && (!entry["x-taube"]?.retired || entry.id === only);
-  const bins = await npmBins(
-    [...manifests.values()].filter(eligible),
-    forListing,
-  );
+  const bins = await cachedNpmBins();
   let lookup: Awaited<ReturnType<typeof indexPathExecutables>> | undefined;
   const candidates = new Map<string, PathAdapter[]>();
   async function detect(id: string) {
@@ -249,7 +241,7 @@ export async function unknownTarget(
   id: string,
   index: Pick<RegistryIndex, "agents">,
 ) {
-  const bins = await npmBins(index.agents.values(), false);
+  const bins = await cachedNpmBins();
   const candidates = [...index.agents.values()].filter((entry) => {
     if (
       entry.name.toLowerCase() === id ||
@@ -309,7 +301,7 @@ export async function findTarget(
     if (required) throw new Error(`Invalid target ID: ${JSON.stringify(id)}.`);
     return;
   }
-  const index = await registryIndex({ forDispatch: !forListing });
+  const index = await registryIndex();
   const local = await localTarget(id, index);
   if (local) return local;
   const registryId = resolvedRegistryId(id, index);
@@ -334,37 +326,6 @@ export async function findTarget(
   if (required) throw await unknownTarget(id, index);
 }
 
-function availability(
-  target: Target,
-  source: Adapter["source"] | "unavailable",
-) {
-  if (source === "npx" || source === "uvx") return source;
-  if (source !== "unavailable") return "installed";
-  const { manifest } = target;
-  if (manifest && !target.argv && !target.configError) {
-    return distributionAvailability(manifest);
-  }
-  return "install-required";
-}
-
-function distributionAvailability(manifest: RegistryEntry) {
-  let platformSupported = false;
-  for (const kind of ["npx", "uvx", "binary"] as const) {
-    try {
-      if (kind === "binary") distribution(manifest, kind);
-      else pinnedPackage(manifest, kind);
-      platformSupported = true;
-      const runner =
-        kind === "npx" && process.platform !== "win32" ? "npm" : kind;
-      if (kind !== "binary" && executableOnPath(runner, true)) return kind;
-    } catch {
-      // This distribution is absent or unusable on the host.
-    }
-  }
-  if (!platformSupported) return "unsupported-platform";
-  return "install-required";
-}
-
 function localSurfaceRecords(index: RegistryIndex, records: Registration[]) {
   const local = new Map<string, Registration>(
     [...index.agents.keys()]
@@ -381,14 +342,14 @@ function localSurfaceRecords(index: RegistryIndex, records: Registration[]) {
   return local;
 }
 
-async function selectSurfaces(selected: Map<string, Target>, cached: boolean) {
+async function selectSurfaces(selected: Map<string, Target>) {
   const { registrations } = await import("./install.ts");
   const [index, records, configured] = await Promise.all([
-    registryIndex({ forDispatch: cached }),
+    registryIndex(),
     registrations(),
     configuredTargets(),
   ]);
-  const detect = await pathDetections(index, records, !cached);
+  const detect = await pathDetections(index, records, true);
   const local = localSurfaceRecords(index, records);
   for (const record of local.values()) {
     const target = registryTarget(index, record, undefined, detect(record.id));
@@ -413,11 +374,9 @@ async function selectSurfaces(selected: Map<string, Target>, cached: boolean) {
 
 export async function surfaces({
   full = false,
-  cached = false,
   probe,
 }: {
   full?: boolean;
-  cached?: boolean;
   probe?: {
     cwd?: string;
     signal: AbortSignal;
@@ -429,31 +388,27 @@ export async function surfaces({
   let registryWarning: string | undefined;
   const selected = new Map<string, Target>();
   if (probe?.target) selected.set(probe.target.id, probe.target);
-  else registryWarning = await selectSurfaces(selected, cached);
+  else registryWarning = await selectSurfaces(selected);
   const { lastCheck } = await import("./adapter-update.ts");
-  const { installedAdapter } = await import("./installed-target.ts");
+  const { inspectAdapter } = await import("./installed-target.ts");
   const entries = await Promise.all(
     [...selected.values()].map(async (target) => {
       const { id, launcher, manifest, registryId } = target;
       const profile =
         targetTaubeFields(target)?.profiles?.[0] ?? registryId ?? id;
       const auth = await readAuth(id, registryId);
-      const { source, worktreeCommand, installedVersion, ...models } =
-        await surfaceAdapter(target);
-      const onPath = launcherOnPath(target, worktreeCommand);
+      const {
+        source,
+        worktreeCommand,
+        registryCommand,
+        installedVersion,
+        ...details
+      } = await surfaceAdapter(target);
+      const selectedCommand = worktreeCommand ?? registryCommand;
+      const onPath = launcherOnPath(target, selectedCommand);
       const { registryVersion } = target;
       const receiptVersion = target.installation?.version;
-      const status = availability(target, source);
-      const installedOnlyEligible = await installedAdapter(target, cwd).then(
-        () => true,
-        () => false,
-      );
-      const distributions = manifest?.distribution;
-      const binaryInstall =
-        status === "install-required" &&
-        distributions?.binary !== undefined &&
-        !distributions.npx &&
-        !distributions.uvx;
+      const status = availability(source);
       return {
         id,
         profile,
@@ -461,23 +416,15 @@ export async function surfaces({
         registryId,
         ...(full && manifest && { registry: manifest }),
         launcher: {
-          command: worktreeCommand ?? launcher,
+          command: selectedCommand ?? launcher,
           onPath,
           source,
           ...(source === "path" && {
             verified: target.detected?.verified ?? false,
           }),
         },
-        availability: status,
-        installedOnlyEligible,
-        ...(target.detectedFrom && {
-          detectedFrom: {
-            ...target.detectedFrom,
-            ...(binaryInstall && {
-              installHint: `taube install ${registryId} binary`,
-            }),
-          },
-        }),
+        ...status,
+        ...prerequisite(target, status.available),
         ...(registryId && (await lastCheck(registryId))),
         ...(registryVersion && { registryVersion }),
         ...(installedVersion && { installedVersion }),
@@ -489,34 +436,47 @@ export async function surfaces({
         ...(target.overlayError && { overlayError: target.overlayError }),
         ...(target.configError && { configError: target.configError }),
         ...auth,
-        ...models,
+        ...details,
       };
     }),
   );
   return { targets: entries, ...(registryWarning && { registryWarning }) };
   async function surfaceAdapter(target: Target) {
     return discovery
-      ? await discovery.discoverModels(target, cwd, probe?.signal)
-      : await resolveAdapter(target, cwd, { materialize: false }).then(
-          ({ source, command, installedVersion }) => ({
-            source,
-            worktreeCommand:
-              source === "worktree-override" ? command : undefined,
-            installedVersion,
-          }),
-          () => ({
-            source: "unavailable" as const,
-            worktreeCommand: undefined,
-            installedVersion: undefined,
-          }),
-        );
+      ? discovery.discoverModels(target, cwd, probe?.signal)
+      : inspectAdapter(target, cwd);
   }
 }
 
-function launcherOnPath(target: Target, worktreeCommand: string | undefined) {
-  return worktreeCommand !== undefined
-    ? basename(worktreeCommand) === worktreeCommand &&
-        Boolean(executableOnPath(worktreeCommand, true))
+function prerequisite(
+  { manifest, detectedFrom, registryId }: Target,
+  available: boolean,
+) {
+  if (!detectedFrom) return {};
+  const binaryInstall = !available && binaryOnly(manifest);
+  return {
+    detectedFrom: {
+      ...detectedFrom,
+      ...(binaryInstall && {
+        installHint: `taube install ${registryId} binary`,
+      }),
+    },
+  };
+}
+
+function binaryOnly(manifest?: RegistryEntry) {
+  const dist = manifest?.distribution;
+  return (
+    isRecord(dist?.binary) &&
+    Object.hasOwn(dist.binary, platformKey()) &&
+    !dist.npx &&
+    !dist.uvx
+  );
+}
+
+function launcherOnPath(target: Target, command: string | undefined) {
+  return command !== undefined
+    ? basename(command) === command && Boolean(executableOnPath(command, true))
     : (target.detected?.onPath ??
         Boolean(
           !target.blockedPath &&

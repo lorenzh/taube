@@ -1190,7 +1190,11 @@ test.skipIf(process.platform !== "linux")(
       "--prompt",
       "caller permission",
     ]);
-    const [name] = await readdir(join(home, "sessions"));
+    const records = (await readdir(join(home, "sessions"))).filter((name) =>
+      /^request-[\da-f]{64}\.json$/.test(name),
+    );
+    expect(records).toHaveLength(1);
+    const [name] = records;
     const record = Bun.file(join(home, "sessions", name));
     const { owner, session } = await record.json();
     expect(session.id).toBe(sessionId);

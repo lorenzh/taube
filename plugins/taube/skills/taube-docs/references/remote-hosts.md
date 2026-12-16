@@ -11,6 +11,10 @@ For a key with a passphrase, a password-only host or a new host key, run `taube 
 
 Run `taube hosts --json` for local and configured hosts. Each entry reports reachability, host protocol compatibility, cached adapter authentication, load per core, free memory and disk, repositories, and global and per-target capacity. Probes run in parallel with a three-second deadline. Results are cached for five seconds. A null slot limit means unlimited. Use `targetPools[TARGET]` to find the corresponding entry in `targetSlots`. On the receiver, `taube host-info --json` returns the protocol version and status. A missing auth observation gives `authenticated: null`.
 
+The receiver reports whether it can launch each ACP adapter in its inspection directory. `available` is true for `installed`, `npx` and `uvx`, and false for `install-required`. The compact adapter entry gives `availability`, `launcherSource` and `installedOnlyEligible`. See [Surface discovery](discovery-notes.md) for the corresponding launcher sources. Receiver inspection is read-only. The caller caches the host list separately.
+
+Older protocol 1 receivers can send only `id`, `available` and `authenticated`. Taube preserves those values for display. Missing or inconsistent launcher details prevent automatic selection, even with a legacy login flag of true. A legacy false can mean the check never ran. You can still select a compatible host by name.
+
 ```sh
 taube dispatch codex --host auto --host-label linux --host-wait-ms 5000 \
   --repo git@example.org:team/project.git --ref main --prompt-file task.md --detach

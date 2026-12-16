@@ -192,7 +192,7 @@ export async function dispatchGroup(
   const snapshot =
     options.worktree === undefined
       ? undefined
-      : await worktreeSnapshot(cwd, options.worktreeBase);
+      : await worktreeSnapshot(cwd, options.worktreeBase, options.sshForwarded);
   const workers: Awaited<ReturnType<typeof registerDetached>>[] = [];
   try {
     await registerGroup(claim, async (errors) => {
