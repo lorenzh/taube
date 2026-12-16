@@ -50,6 +50,26 @@ export const callerOptions = {
 
 export type CallerFlags = Partial<Record<keyof typeof callerOptions, string[]>>;
 
+export function relayCallerEnv(source: NodeJS.ProcessEnv) {
+  const env: Record<string, string> = {};
+  for (const k of [
+    "TAUBE_INHERITED_CALLER_SIGNALS",
+    "TAUBE_DISPATCHER",
+    "CODEX_THREAD_ID",
+    "CODEX_TOOL_CALL_ID",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "GROK_SESSION_ID",
+    "GROK_HOOK_EVENT",
+    "GROK_EVENT",
+  ]) {
+    const v = source[k];
+    if (v) env[k] = v;
+  }
+  return env;
+}
+
 export function adapterCallerBaseline(env: NodeJS.ProcessEnv) {
   return JSON.stringify(signals(env));
 }

@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { relayCallerEnv } from "./caller.ts";
 import { fixCommand, fixHint, hostDiagnostic } from "./commands/hosts-cli.ts";
 import type { DispatchDefaults } from "./contract.ts";
 import {
@@ -20,6 +21,7 @@ import { configIdentity } from "./remote/control.ts";
 import { launchState } from "./remote/launch-state.ts";
 import { currentSessionGeneration } from "./remote/mux-probe.ts";
 import { remoteResults } from "./remote-results.ts";
+import { errorMessage } from "./shared/errors.ts";
 import { relay } from "./ssh.ts";
 import { defaultsTarget } from "./targets.ts";
 import { rewriteWorktreeArgs } from "./worktree-args.ts";
@@ -128,25 +130,6 @@ function repository(parsed: Parsed) {
     );
   return { url, ref };
 }
-function callerEnv() {
-  const env: Record<string, string> = {};
-  for (const k of [
-    "TAUBE_INHERITED_CALLER_SIGNALS",
-    "TAUBE_DISPATCHER",
-    "CODEX_THREAD_ID",
-    "CODEX_TOOL_CALL_ID",
-    "CLAUDE_CODE_SESSION_ID",
-    "CLAUDECODE",
-    "CLAUDE_CODE_CHILD_SESSION",
-    "GROK_SESSION_ID",
-    "GROK_HOOK_EVENT",
-    "GROK_EVENT",
-  ]) {
-    const v = process.env[k];
-    if (v) env[k] = v;
-  }
-  return env;
-}
 function format(cmd: string, p: Parsed, d: DispatchDefaults) {
   if (cmd === "surfaces") return "raw";
   if (cmd === "dispatch")
@@ -249,9 +232,7 @@ async function reportRemotePreflight(
   const { printPreflightFailure } = await import("./session-cli.ts");
   printPreflightFailure(
     error,
-    error instanceof RemotePreflightError
-      ? error.errorCode
-      : "remote_preflight_failed",
+    error instanceof RemotePreflightError ? error.errorCode : undefined,
   );
 }
 
@@ -261,22 +242,44 @@ function usesReceiverProject(p: Parsed) {
   );
 }
 
+function dispatchArguments<T>(read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    throw new RemotePreflightError(errorMessage(error), "invalid_arguments");
+  }
+}
+
+async function remoteConfig() {
+  try {
+    return await readConfig();
+  } catch (error) {
+    throw new RemotePreflightError(errorMessage(error), "invalid_config");
+  }
+}
+
 async function destination(command: string, p: Parsed, name: string) {
   let output = p.get("output");
   try {
-    const { hosts = {}, defaults = {} } = await readConfig();
+    const { hosts = {}, defaults = {} } = await remoteConfig();
     const id = command === "dispatch" ? p.positionals[0] : undefined;
     const target = id ? await defaultsTarget(id) : undefined;
     const d = effectiveDefaults(defaults, target, {
-      permissionMode: parsePermissionMode(p.values.get("permission-mode")),
-      allow: parseAllowances(p.values.get("allow"), p.values.has("no-allow")),
+      permissionMode: dispatchArguments(() =>
+        parsePermissionMode(p.values.get("permission-mode")),
+      ),
+      allow: dispatchArguments(() =>
+        parseAllowances(p.values.get("allow"), p.values.has("no-allow")),
+      ),
       model: p.get("model"),
       effort: p.get("effort"),
       mode: p.get("mode"),
       output: p.get("output") as "text" | "json" | undefined,
     });
     output = d.values.output;
-    const { placement, repo } = remoteOptions(command, p, name, d);
+    const { placement, repo } = dispatchArguments(() =>
+      remoteOptions(command, p, name, d),
+    );
     if (name !== "auto" && name !== "local" && command === "dispatch") {
       // Host inventory describes its probe cwd. A project may supply its own
       // adapter after the receiver opens the requested directory or session.
@@ -295,10 +298,10 @@ async function destination(command: string, p: Parsed, name: string) {
 }
 async function prepareForward(command: string, p: Parsed, d: DispatchDefaults) {
   try {
-    return {
+    return dispatchArguments(() => ({
       ...forwarded(command, p),
       results: remoteResults(command, p.positionals, p.values),
-    };
+    }));
   } catch (error) {
     await reportRemotePreflight(command, d.values.output, error);
     throw error;
@@ -318,7 +321,7 @@ async function forwardRemote(
   const { args, file, results } = await prepareForward(command, p, d);
   if (results) args.push(...results.flags);
   const env = {
-    ...callerEnv(),
+    ...relayCallerEnv(process.env),
     TAUBE_REMOTE_REQUEST: JSON.stringify({
       ...req,
       singleResult: command === "sessions" && p.values.has("result-file"),
@@ -474,7 +477,12 @@ export async function remoteCommand(
       deadline: admissionDeadline(p, startedAt),
     });
   if (name === "local" && !p.get("repo") && !p.get("ref")) {
-    placementArgs(p, name);
+    try {
+      dispatchArguments(() => placementArgs(p, name));
+    } catch (error) {
+      await reportRemotePreflight(command, p.get("output"), error);
+      throw error;
+    }
     return local([command, ...p.args]);
   }
   const { repo, hosts, defaults, reservation, host, d } = await destination(

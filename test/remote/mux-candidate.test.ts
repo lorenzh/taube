@@ -10,10 +10,30 @@ import {
   muxSsh,
 } from "../../src/remote/admission.ts";
 import { configIdentity } from "../../src/remote/control.ts";
+import {
+  acceptsQualifiedPython,
+  matchesQualifiedPlatform,
+  qualifiedMuxRuntime,
+} from "../../src/remote/qualification-policy.ts";
 import { fixtureMuxTransport } from "../fixtures/mux-transport.ts";
 import { useCliTestTimeout } from "../fixtures/timeouts.ts";
 
 useCliTestTimeout();
+
+test("the release policy matches the evidenced runtime exactly", () => {
+  expect(matchesQualifiedPlatform(qualifiedMuxRuntime)).toBe(true);
+  for (const change of [
+    { platform: "darwin" },
+    { arch: "arm64" },
+    { kernel: "6.8.0-138-generic" },
+    { node: "24.23.1" },
+  ])
+    expect(
+      matchesQualifiedPlatform({ ...qualifiedMuxRuntime, ...change }),
+    ).toBe(false);
+  expect(acceptsQualifiedPython("3.11.2")).toBe(true);
+  expect(acceptsQualifiedPython("3.11.3")).toBe(false);
+});
 
 test("candidate image requires the exact Debian build, ELF and the pinned digest", () => {
   function check(prefix: string, version: string) {

@@ -2,6 +2,13 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
+import { release } from "node:os";
+import {
+  acceptsQualifiedPython,
+  matchesQualifiedPlatform,
+  productionAdmissionApproved,
+  qualifiedMuxRuntime,
+} from "./qualification-policy.ts";
 
 declare const TAUBE_MUX_QUALIFICATION: boolean;
 declare const TAUBE_MUX_SSH_SHA256: string;
@@ -40,16 +47,25 @@ function readCandidate(sha256: string) {
 
 function detectCandidateRuntime() {
   if (
-    process.platform !== "linux" ||
     process.versions.bun !== undefined ||
     process.versions.electron !== undefined ||
-    process.versions.node.split(".")[0] !== "24" ||
-    typeof TAUBE_MUX_SSH_SHA256 === "undefined" ||
-    !/^[a-f0-9]{64}$/.test(TAUBE_MUX_SSH_SHA256)
+    !matchesQualifiedPlatform({
+      platform: process.platform,
+      arch: process.arch,
+      kernel: release(),
+      node: process.versions.node,
+    })
+  )
+    return;
+  const sha256 = qualifiedMuxRuntime.sshSha256;
+  if (
+    qualificationBuild() &&
+    (typeof TAUBE_MUX_SSH_SHA256 === "undefined" ||
+      TAUBE_MUX_SSH_SHA256 !== sha256)
   )
     return;
   try {
-    const ssh = readCandidate(TAUBE_MUX_SSH_SHA256);
+    const ssh = readCandidate(sha256);
     if (!ssh) return;
     const python = spawnSync(
       muxPython,
@@ -57,11 +73,12 @@ function detectCandidateRuntime() {
         "-I",
         "-B",
         "-c",
-        "import ctypes, fcntl, hashlib, os, select, socket; assert os.O_PATH and select.POLLRDHUP and socket.SO_PEERCRED",
+        "import ctypes, fcntl, hashlib, os, select, socket, sys; assert os.O_PATH and select.POLLRDHUP and socket.SO_PEERCRED; os.close(os.pidfd_open(os.getpid())); print('.'.join(map(str, sys.version_info[:3])))",
       ],
-      { timeout: 500, killSignal: "SIGKILL" },
+      { encoding: "utf8", timeout: 500, killSignal: "SIGKILL" },
     );
-    if (python.status === 0) return ssh;
+    if (python.status === 0 && acceptsQualifiedPython(python.stdout.trim()))
+      return ssh;
   } catch {
     // Unsupported binaries or unavailable runtime facilities fail closed.
   }
@@ -69,7 +86,7 @@ function detectCandidateRuntime() {
 
 let runtime: ReturnType<typeof detectCandidateRuntime> | null;
 export function muxExecutable() {
-  if (!qualificationBuild()) return;
+  if (!productionAdmissionApproved && !qualificationBuild()) return;
   if (runtime === undefined) runtime = detectCandidateRuntime() ?? null;
   return runtime ?? undefined;
 }
@@ -90,6 +107,15 @@ export function isManagedDestination(destination: string) {
     (uri.pathname === "" || uri.pathname === "/") &&
     !uri.search &&
     !uri.hash
+  );
+}
+
+// A qualification artifact must fail closed even when its runtime is
+// unqualified. A normal release uses the managed path only when supported.
+export function usesManagedAdmission(destination: string) {
+  return (
+    isManagedDestination(destination) &&
+    (qualificationBuild() || muxQualification())
   );
 }
 
@@ -138,7 +164,10 @@ export function admissionFailure(host: string, supported: boolean) {
   return supported
     ? {
         errorCode: "connection_lost",
-        fix: { argv: ["taube", "hosts", "connect", host], runOn: "local" },
+        fix: {
+          argv: ["taube", "hosts", "connect", host],
+          runOn: "local" as const,
+        },
       }
     : { errorCode: "admission_unsupported", fix: null };
 }

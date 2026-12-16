@@ -84,6 +84,11 @@ export type ProbeErrorCode =
   | "mux_request_refused"
   | "ssh_operation_uncertain";
 
+export type HostErrorCode =
+  | ProbeErrorCode
+  | "max_sessions_mismatch"
+  | "preflight_failed";
+
 export class SshProbeError extends Error {
   readonly errorCode: ProbeErrorCode;
   constructor(message: string, errorCode: ProbeErrorCode) {
@@ -158,22 +163,8 @@ function hostKeyError(stderr: string) {
     return "host_key_verification_failed";
 }
 
-export async function connectionErrorCode(
-  config: HostConfig,
-  stderr: string,
-  deadline: number,
-  isolated = false,
-): Promise<ProbeErrorCode> {
+export function connectionErrorCode(stderr: string): ProbeErrorCode {
   const keyError = hostKeyError(stderr);
-  // Batch mode can omit the reason for a failed host-key check. Strict
-  // checking supplies it without accepting a key during diagnosis.
-  if (keyError === "host_key_verification_failed" && Date.now() < deadline) {
-    const strict = await probeCommand(config, ":", deadline, {
-      strict: true,
-      isolated,
-    });
-    if (strict.code === 255) return hostKeyError(strict.stderr) ?? keyError;
-  }
   if (keyError) return keyError;
   if (/Permission denied \(|Too many authentication failures/i.test(stderr))
     return "auth_required";
@@ -196,12 +187,7 @@ export async function probeEnvironment(
       "invalid_host_info",
     );
   if (reply.code === 255) {
-    const code = await connectionErrorCode(
-      config,
-      reply.stderr,
-      deadline,
-      true,
-    );
+    const code = connectionErrorCode(reply.stderr);
     throw new SshProbeError(code, code);
   }
   return reply;
