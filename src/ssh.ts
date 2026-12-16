@@ -128,13 +128,20 @@ function tag(value: unknown, host: string, turn: boolean): unknown {
   return obj;
 }
 type Receive = (value: unknown) => Promise<unknown>;
+type RelayFormat =
+  | "raw"
+  | "json"
+  | "lines"
+  | { sink: (stdout: Readable) => Promise<void> };
+
 async function relayOutput(
   stdout: Readable,
-  format: "raw" | "json" | "lines",
+  format: RelayFormat,
   host: string,
   argv: string[],
   receive?: Receive,
 ) {
+  if (typeof format === "object") return await format.sink(stdout);
   if (format === "raw") {
     stdout.pipe(process.stdout, { end: false });
     return;
@@ -160,15 +167,23 @@ export async function relay(
   host: string,
   argv: string[],
   env: Record<string, string>,
-  format: "raw" | "json" | "lines",
-  file?: string,
+  format: RelayFormat,
+  file?: string | Buffer,
   receive?: Receive,
 ) {
   const args = await sshArgs(config, argv, env);
-  const input = file === undefined ? undefined : await open(file);
+  const input = typeof file === "string" ? await open(file) : undefined;
   const child = spawn("ssh", args, {
-    stdio: [input?.fd ?? "inherit", "pipe", "pipe"],
+    stdio: [
+      Buffer.isBuffer(file) ? "pipe" : (input?.fd ?? "inherit"),
+      "pipe",
+      "pipe",
+    ],
   });
+  if (Buffer.isBuffer(file)) {
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(file);
+  }
   const done = new Promise<number | null>((resolve, reject) =>
     child.once("error", reject).once("close", resolve),
   );

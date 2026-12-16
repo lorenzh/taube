@@ -79,6 +79,10 @@ export const flagHelp = {
     "  --discard-queued  With --interrupt, discard the messages already queued.",
   "interrupt-timeout-ms":
     "  --interrupt-timeout-ms MS  Wait MS (default 10000) for the cancelled turn to end before a forced stop.",
+  "require-caller-tool":
+    "  --require-caller-tool NAME  Require ask_caller, progress or brief before the first prompt (repeatable).",
+  "question-deadline":
+    "  --question-deadline DURATION  Apply the recommendation after this time if nobody answers (for example 30s).",
   "queue-timeout-ms":
     "  --queue-timeout-ms MS  Limit the time a queued session waits for a slot.",
   "timeout-ms":
@@ -127,6 +131,18 @@ export const dispatchOptionRows: OptionRow[] = [
     option: "`--prompt-file FILE`",
     default: "Read stdin to EOF",
     doc: "Read the entire UTF-8 file as the instruction. Relative paths start in the calling shell’s directory, including when you set `--cwd`. Choose one input flag.",
+  },
+  {
+    flags: ["require-caller-tool"],
+    option: "`--require-caller-tool NAME`",
+    default: "Unset",
+    doc: "Fail before prompting if the adapter did not register the requested caller tool. Repeat to require multiple tools.",
+  },
+  {
+    flags: ["question-deadline"],
+    option: "`--question-deadline DURATION`",
+    default: "Wait for the caller",
+    doc: "Apply the recommendation after the question has been pending for this duration, for example `30s`.",
   },
   {
     flags: ["allow"],

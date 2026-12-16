@@ -1,4 +1,5 @@
 import { isAbsolute, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   executableOnPath,
   readAgentConfig,
@@ -84,10 +85,45 @@ export async function recheckInstalledLauncher(
   checkedLauncher(target, cwd, launcher);
 }
 
+// A recorded launcher or override cannot create this identity. The caller must
+// already hold the ID selected by the installed resolver.
+export async function currentInstalledRegistryIdentity(
+  id: string | undefined,
+  launcher: SessionLauncher,
+) {
+  if (!id || (launcher.registryId !== undefined && launcher.registryId !== id))
+    return;
+  const { registrationForListing } = await import("./install.ts");
+  const receipt = await registrationForListing(id);
+  const installation = receipt?.installation;
+  if (!installation || receipt.configError) return;
+  const expected = {
+    source: installation.managed ? "managed" : "registry-install",
+    command: installation.command,
+    args: installation.args,
+    version: installation.version,
+    defaults: installation.env,
+    binDirectory: installation.binDirectory,
+  };
+  const { source, command, args, version, defaults, binDirectory } = launcher;
+  if (
+    isDeepStrictEqual(expected, {
+      source,
+      command,
+      args,
+      version,
+      defaults,
+      binDirectory,
+    })
+  )
+    return id;
+}
+
 export async function installedAdapter(
   target: Target,
   cwd: string,
   recorded?: SessionLauncher,
+  sourceRegistryId?: string,
 ) {
   try {
     const adapter = await resolveAdapter(target, cwd, {
@@ -95,7 +131,21 @@ export async function installedAdapter(
       recorded,
     });
     const launcher = checkedLauncher(target, cwd, adapter.launcher);
-    return { ...adapter, command: launcher.command, launcher };
+    const authority =
+      target.installation &&
+      (!recorded || sourceRegistryId === target.registryId)
+        ? target.registryId
+        : undefined;
+    const installedRegistryId = await currentInstalledRegistryIdentity(
+      authority,
+      launcher,
+    );
+    return {
+      ...adapter,
+      command: launcher.command,
+      launcher,
+      installedRegistryId,
+    };
   } catch (error) {
     if (error instanceof DispatchError) throw error;
     throw unavailable(

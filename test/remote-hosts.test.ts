@@ -22,13 +22,14 @@ const adapter = ["node", join(root, "dist/taube-test-acp.js")];
 let dir: string, home: string;
 const json = (path: string, data: unknown) =>
   writeFile(path, JSON.stringify(data));
-async function run(args: string[], ok = true) {
+async function run(args: string[], ok = true, callerTools = false) {
   const p = Bun.spawn([...command, ...args], {
     cwd: dir,
     env: {
       ...process.env,
       ...detectedCallerEnv,
       TAUBE_DISPATCHER: "fixture",
+      TAUBE_TEST_CALLER_TOOLS: callerTools ? "1" : undefined,
       LOSOFT_TAUBE_HOME: home,
       FAKE_ROOT: dir,
       GIT_CONFIG_GLOBAL: "/dev/null",
@@ -603,4 +604,210 @@ test("remote text dispatch streams the answer and reports local write failures",
   const log = await readFile(join(dir, "calls"), "utf8");
   expect(log).not.toContain("--result-file");
   expect(log).not.toContain("--result-dir");
+});
+
+test("automatic placement skips a receiver holding its only slot for a caller question", async () => {
+  const ask = join(dir, "ask.json");
+  const other = join(dir, "other.json");
+  await json(ask, {
+    steps: [
+      {
+        prompt: "ask",
+        text: "waiting",
+        toolCalls: [
+          {
+            name: "ask_caller",
+            contains: "pending",
+            arguments: {
+              context: "Checking placement",
+              finding: "The receiver has one slot",
+              question: "Proceed?",
+              kind: "text",
+              recommendation: { text: "yes", why: "Continue the fixture" },
+            },
+          },
+        ],
+      },
+      {
+        prompt: "Caller answer for question ",
+        promptPrefix: true,
+        text: "answer accepted",
+      },
+    ],
+  });
+  await json(other, {
+    steps: [{ prompt: "ordinary", text: "other receiver" }],
+  });
+  for (const [ssh, scenario] of [
+    ["pi5", ask],
+    ["vm", other],
+  ]) {
+    await receiver(ssh, {
+      maxSessions: 1,
+      maxSessionsPerTarget: { fixture: 1 },
+      agents: { fixture: { argv: [...adapter, "--scenario", scenario] } },
+    });
+    await json(join(dir, ssh, "auth", "fixture.json"), {
+      authenticated: true,
+      checkedAt: new Date().toISOString(),
+    });
+  }
+  await localConfig({ a: host("pi5"), b: host("vm") });
+  const held = JSON.parse(
+    await run(
+      [
+        "dispatch",
+        "fixture",
+        "--host",
+        "a",
+        "--detach",
+        "--prompt",
+        "ask",
+        "--require-tool",
+        "ask_caller",
+      ],
+      true,
+      true,
+    ),
+  );
+  const pending = await call(
+    "sessions",
+    "wait",
+    held.sessionId,
+    "--host",
+    "a",
+    "--until-question",
+    "--timeout-ms",
+    "5000",
+  );
+  expect(pending.sessions[0].questionPending).toBe(true);
+  const placed = await call(
+    "dispatch",
+    "fixture",
+    "--host",
+    "auto",
+    "--host-label",
+    "build",
+    "--prompt",
+    "ordinary",
+    "--output",
+    "json",
+  );
+  expect(placed.host).toBe("b");
+  await call(
+    "sessions",
+    "answer",
+    held.sessionId,
+    "--host",
+    "a",
+    "--question-id",
+    pending.sessions[0].questionId,
+    "--text",
+    "yes",
+  );
+  const settled = await call(
+    "sessions",
+    "wait",
+    held.sessionId,
+    "--host",
+    "a",
+    "--include-final-response",
+  );
+  expect(settled.sessions[0].finalResponse).toBe("answer accepted");
+});
+
+test("remote wait rejects question and result-file flags before SSH or destination writes", async () => {
+  const dst = join(dir, "results");
+  const output = await run(
+    [
+      "sessions",
+      "wait",
+      "3aaad00d-0000-4000-8000-000000000000",
+      "--until-question",
+      "--include-attachments",
+      "--result-dir",
+      dst,
+      "--host",
+      "a",
+    ],
+    false,
+  );
+  expect(output).toContain("--until-question cannot be combined");
+  expect(await Bun.file(join(dir, "calls")).exists()).toBe(false);
+  await expect(stat(dst)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("watch replay gives the same session and sequence separate host identities across reconnects", async () => {
+  await receiver("vm");
+  await localConfig({ a: host("pi5"), b: host("vm") });
+  const sessionId = "3aaad00d-0000-4000-8000-000000000000";
+  const questionId = "a8beac39-f719-48fd-b6ec-9f7d8c218132";
+  const at = new Date().toISOString();
+  for (const ssh of ["pi5", "vm"]) {
+    const home = join(dir, ssh);
+    await mkdir(join(home, "sessions"), { recursive: true });
+    await mkdir(join(home, "turns"), { recursive: true });
+    await json(join(home, "sessions", `${sessionId}.json`), {
+      session: {
+        id: sessionId,
+        status: "completed",
+        dispatcher: "fixture",
+        eventWatermark: 3,
+        target: "fixture",
+        cwd: home,
+        startedAt: at,
+        finishedAt: at,
+      },
+    });
+    const journal = [
+      { type: "question_asked", questionId, at, number: 0, seq: 1 },
+      {
+        type: "future_caller_detail",
+        detail: "private-future",
+        at,
+        number: 0,
+        seq: 2,
+      },
+      {
+        type: "question_closed",
+        questionId,
+        reason: "cancelled",
+        at,
+        number: 0,
+        seq: 3,
+      },
+    ];
+    await writeFile(
+      join(home, "turns", `${sessionId}.ndjson`),
+      `${journal.map((entry) => JSON.stringify(entry)).join("\n")}\n`,
+    );
+  }
+  const collected = [];
+  for (const hostAlias of ["a", "b", "a"]) {
+    const output = await run([
+      "sessions",
+      "watch",
+      "--id",
+      sessionId,
+      "--host",
+      hostAlias,
+    ]);
+    expect(output).not.toContain("private-future");
+    const events = output
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .filter((entry) => Number.isSafeInteger(entry.seq));
+    expect(events).toMatchObject([
+      { type: "question_asked", host: hostAlias, sessionId, seq: 1 },
+      { type: "question_closed", host: hostAlias, sessionId, seq: 3 },
+    ]);
+    collected.push(
+      ...events.map(({ host, sessionId, seq }) =>
+        [host, sessionId, seq].join("/"),
+      ),
+    );
+  }
+  expect(collected).toHaveLength(6);
+  expect(new Set(collected).size).toBe(4);
 });

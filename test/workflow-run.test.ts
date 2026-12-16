@@ -263,6 +263,7 @@ function startCli(
         CODEX_THREAD_ID: caller ?? undefined,
         TAUBE_DISPATCHER: "codex:fixture-caller",
         TAUBE_WORKFLOW_DEPTH: depth,
+        TAUBE_TEST_CALLER_TOOLS: "1",
         HOME: cwd,
         LOSOFT_TAUBE_HOME: cwd,
         TAUBE_OFFLINE: "1",
@@ -2073,12 +2074,16 @@ async function clientResult(
   ]);
   return { code, err, doc: out ? JSON.parse(out) : undefined };
 }
-async function detachedPeer(steps: object, timeout = 30) {
+async function detachedPeer(
+  steps: object,
+  timeout = 30,
+  schemaRetries?: number,
+) {
   await installPeer();
   await writeFile(join(cwd, "capture.cjs"), "");
   const source = JSON.stringify({
     version: 1,
-    limits: { runTimeout: timeout },
+    limits: { runTimeout: timeout, schemaRetries },
     steps,
   });
   const { code, result } = await cli(
@@ -2123,6 +2128,281 @@ function answerArgs(
     option,
   ];
 }
+
+async function restartAfterDispatch(runId: string) {
+  const folder = join(cwd, "workflows", runId);
+  const eventFile = join(folder, "events.jsonl");
+  const manifestFile = join(folder, "run.json");
+  const events = (await readFile(eventFile, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const index = events.findIndex((event) => event.type === "dispatch_finished");
+  const attempt = events[index];
+  const end = events.at(-1);
+  if (!attempt || end?.type !== "run_finished")
+    throw new Error("Missing workflow evidence.");
+  const terminal = {
+    ...end,
+    seq: attempt.seq + 1,
+    data: { ...end.data, status: "failed" },
+  };
+  const manifest = JSON.parse(await readFile(manifestFile, "utf8"));
+  delete manifest.result;
+  const preserved = [
+    ...events.slice(0, index),
+    {
+      ...attempt,
+      data: { ...attempt.data, reply: "stale cached reply" },
+    },
+    terminal,
+  ];
+  await writeFile(
+    eventFile,
+    `${preserved.map((event) => JSON.stringify(event)).join("\n")}\n`,
+  );
+  await writeFile(
+    manifestFile,
+    JSON.stringify({
+      ...manifest,
+      status: "failed",
+      lastSeq: terminal.seq,
+    }),
+  );
+  return continueCli(runId);
+}
+
+async function verifyRestartedQuestion(runId: string, missingReply: boolean) {
+  const restarted = await restartAfterDispatch(runId);
+  expect(restarted.code).toBe(missingReply ? 1 : 0);
+  if (missingReply)
+    expect(JSON.stringify(restarted)).toContain("correlated_reply_missing");
+  else {
+    expect(restarted.result.output).toEqual({ ask: "fixture text" });
+    expect(restarted.result.totals.dispatches).toBe(1);
+  }
+}
+
+async function preparedCorrelatedFinalGate(missingReply: boolean) {
+  const hook = resolve(import.meta.dir, "fixtures/correlated-final-gate.cjs");
+  await writeFile(
+    join(cwd, "capture.cjs"),
+    missingReply ? "" : `require(${JSON.stringify(hook)});`,
+  );
+  if (missingReply) await writeFile(join(cwd, "omit-correlated-reply"), "");
+  return async (runId: string, child: ReturnType<typeof startCli>) => {
+    if (!missingReply) await checkCorrelatedFinalGate(runId, child);
+  };
+}
+
+async function checkCorrelatedFinalGate(
+  runId: string,
+  child: ReturnType<typeof startCli>,
+) {
+  const barrier = join(cwd, "correlated-final-reached");
+  for (
+    let attempt = 0;
+    attempt < 400 && !(await Bun.file(barrier).exists());
+    attempt++
+  )
+    await Bun.sleep(20);
+  expect(await Bun.file(barrier).exists()).toBe(true);
+  expect(child.exitCode).toBeNull();
+  const events = await readFile(
+    join(cwd, "workflows", runId, "events.jsonl"),
+    "utf8",
+  );
+  expect(events).not.toContain('"type":"run_finished"');
+  expect(events).not.toContain('"type":"step_finished"');
+  await writeFile(join(cwd, "correlated-final-release"), "");
+}
+
+test.each([false, true])(
+  "workflow caller sees and answers a step question (missing reply %s)",
+  async (missingReply) => {
+    await installPeer();
+    const checkGate = await preparedCorrelatedFinalGate(missingReply);
+    await writeFile(
+      join(cwd, "caller-question.json"),
+      JSON.stringify({
+        context: "Checking the step output",
+        finding: "workflow-peer.ts has two replies",
+        question: "Which reply should I use?",
+        kind: "text",
+        recommendation: {
+          text: "fixture text",
+          why: "Matches the workflow contract",
+        },
+      }),
+    );
+    const child = startCli(
+      ["-"],
+      JSON.stringify({
+        version: 1,
+        steps: { ask: { agent: "claude", prompt: "request caller decision" } },
+      }),
+    );
+    const result = readResult(child);
+    try {
+      let runId: string | undefined;
+      const directory = join(cwd, "workflows");
+      for (let attempt = 0; attempt < 160 && !runId; attempt++) {
+        const entries = await readdir(directory).catch(() => []);
+        const id = entries.find((entry) => entry.startsWith("wf-"));
+        if (id && (await Bun.file(join(directory, id, "run.json")).exists()))
+          runId = id;
+        else await Bun.sleep(25);
+      }
+      expect(runId).toBeDefined();
+      if (!runId) throw new Error("Missing workflow run.");
+      const pending = await clientResult(
+        workflowClient(["workflow", "questions", runId, "--wait"]),
+      );
+      expect(pending.code, pending.err).toBe(0);
+      const [entry] = pending.doc.questions;
+      expect(entry.step).toBe("ask");
+      expect(entry.question.question).toBe("Which reply should I use?");
+      const answer = await clientResult(
+        workflowClient([
+          "sessions",
+          "answer",
+          entry.sessionId,
+          "--question-id",
+          entry.question.id,
+          "--text",
+          "fixture text",
+        ]),
+      );
+      expect(answer.code, answer.err).toBe(0);
+      await checkGate(runId, child);
+      const outcome = await result;
+      expect(outcome.code).toBe(missingReply ? 1 : 0);
+      const wait = await clientResult(
+        workflowClient(["workflow", "wait", runId]),
+      );
+      expect(wait.doc.status).toBe(missingReply ? "failed" : "completed");
+      const watch = await localCommand(
+        "workflow",
+        "watch",
+        "--id",
+        runId,
+        "--once",
+        "--all",
+      );
+      const replay = JSON.stringify(watch);
+      if (missingReply) expect(replay).toContain("correlated_reply_missing");
+      else {
+        expect(outcome.result.output).toEqual({ ask: "fixture text" });
+        expect(wait.doc.output).toEqual(outcome.result.output);
+        expect(replay).not.toContain("fixture text");
+      }
+      expect(replay).not.toContain("provisional reply");
+      expect(
+        watch.find((line) => line.event?.type === "question_pending")?.event
+          .data,
+      ).toEqual({
+        sessionId: entry.sessionId,
+        questionId: entry.question.id,
+      });
+      await verifyRestartedQuestion(runId, missingReply);
+    } finally {
+      if (child.exitCode === null) child.kill();
+      await result.catch(() => {});
+    }
+  },
+  20_000,
+);
+
+test("concurrent workflow questions settle independently before schema failure", async () => {
+  await writeFile(
+    join(cwd, "caller-question.json"),
+    JSON.stringify({
+      context: "Exercise the output contract",
+      finding: "The fixture replies with plain text",
+      question: "Proceed?",
+      kind: "text",
+      recommendation: { text: "proceed", why: "Verify schema rejection" },
+    }),
+  );
+  const id = await detachedPeer(
+    {
+      fan: {
+        ...askingStep,
+        prompt: "request caller decision",
+        spread: '["one","two"]',
+        worktree: "shared",
+        maxItems: 2,
+        minOk: 0,
+        schema: { type: "object" },
+      },
+    },
+    30,
+    0,
+  );
+  const questionArgs = ["workflow", "questions", id];
+  const readPending = async () => {
+    const result = await clientResult(workflowClient(questionArgs));
+    expect(result.code, result.err).toBe(0);
+    return result.doc.questions as {
+      step: string;
+      sessionId: string;
+      question: { id: string };
+    }[];
+  };
+  let pending = await readPending();
+  for (let attempt = 0; pending.length !== 2 && attempt < 20; attempt++) {
+    await Bun.sleep(50);
+    pending = await readPending();
+  }
+  expect(pending.map(({ step }) => step).sort()).toEqual(["fan[0]", "fan[1]"]);
+  const answers = await Promise.all(
+    pending.map(({ sessionId, question }) =>
+      clientResult(
+        workflowClient([
+          "sessions",
+          "answer",
+          sessionId,
+          "--question-id",
+          question.id,
+          "--text",
+          "proceed",
+        ]),
+      ),
+    ),
+  );
+  for (const answer of answers) expect(answer.code, answer.err).toBe(0);
+  const wait = await clientResult(workflowClient(["workflow", "wait", id]));
+  expect(wait.code, wait.err).toBe(0);
+  const watch = await localCommand(
+    "workflow",
+    "watch",
+    "--id",
+    id,
+    "--once",
+    "--all",
+  );
+  const joined = watch.find(
+    (line) => line.event?.type === "spread_joined",
+  )?.event;
+  expect(joined?.data).toEqual({ ok: 0, errors: 2 });
+  const journal = await readFile(
+    join(cwd, "workflows", id, "events.jsonl"),
+    "utf8",
+  );
+  expect(
+    journal
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .find((entry) => entry.type === "spread_joined")
+      ?.data.errors.filter((entry: unknown) =>
+        JSON.stringify(entry).includes(
+          "No JSON object or array found in the reply",
+        ),
+      ),
+  ).toHaveLength(2);
+  expect(await readPending()).toEqual([]);
+}, 35_000);
 
 test("detached owner survives parent exit and authorizes live requests across steps", async () => {
   const id = await detachedPeer({

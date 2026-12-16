@@ -242,7 +242,18 @@ export class WorkflowReplay {
     }
     const evidence = await attemptEvidence(start, end, source, queued);
     const pending = pendingAttempt(turn);
-    const reply = completedReply(end) ?? evidence?.reply;
+    if (
+      evidence &&
+      "correlationFailure" in evidence &&
+      evidence.correlationFailure
+    )
+      throw Error(
+        `${evidence.correlationFailure}: workflow attempt ${String(turn.requestId)} has no verified correlated reply.`,
+      );
+    const reply =
+      evidence && "correlated" in evidence
+        ? evidence.reply
+        : (completedReply(end) ?? evidence?.reply);
     const sourceConv = this.originalConversation(start, sessions);
     if (reply !== undefined)
       return this.completed(path, pending, attempt, reply, source, sessions);

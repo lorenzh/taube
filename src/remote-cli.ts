@@ -17,6 +17,7 @@ import { rewriteWorktreeArgs } from "./worktree-args.ts";
 export type RemoteRequest = {
   defaults: Defaults;
   relayResult?: boolean;
+  remoteAnswers?: true;
   singleResult?: boolean;
   resolved?: DispatchDefaults;
   reservation?: string;
@@ -126,6 +127,12 @@ export async function showHosts(command: string, args: string[]) {
   else printHosts(result.hosts);
   return 0;
 }
+function callerFileOption(name: string, command: string | undefined) {
+  if (["result-file", "result-dir", "prompt-file"].includes(name)) return true;
+  if (command === "answer") return name === "attach";
+  return command === "attachment" && (name === "output" || name === "out");
+}
+
 function options(argv: string[]) {
   const strings = [
     ...remoteFlags,
@@ -158,16 +165,34 @@ function options(argv: string[]) {
     "interrupt-timeout-ms",
     "older-than",
     "remove-worktree",
+    "question-deadline",
+    "question-id",
+    "require-caller-tool",
+    "require-tool",
+    "choose",
+    "text",
+    "other",
+    "comment",
+    "attach",
   ];
   const { tokens, positionals } = parseArgs({
     args: rewriteWorktreeArgs(argv),
     allowPositionals: true,
     strict: false,
     tokens: true,
-    options: Object.fromEntries(
-      strings.map((n) => [n, { type: "string", multiple: true }]),
-    ),
+    options: {
+      ...Object.fromEntries(
+        strings.map((n) => [n, { type: "string", multiple: true }]),
+      ),
+      out: { type: "string", multiple: true, short: "o" },
+      "until-question": { type: "boolean" },
+      "include-attachments": { type: "boolean" },
+      "include-result": { type: "boolean" },
+      "include-response": { type: "boolean" },
+      "include-final-response": { type: "boolean" },
+    },
   });
+  const subcommand = positionals[0];
   const values = new Map<string, string[]>(),
     remove = new Set<number>();
   const localOnly = new Set<number>();
@@ -175,13 +200,11 @@ function options(argv: string[]) {
     if (t.kind !== "option") continue;
     values.set(t.name, [...(values.get(t.name) ?? []), t.value ?? ""]);
     const transportOption = remoteFlags.includes(t.name);
-    const callerFile = ["result-file", "result-dir", "prompt-file"].includes(
-      t.name,
-    );
+    const callerFile = callerFileOption(t.name, subcommand);
     if (!transportOption && !callerFile) continue;
     const indexes = transportOption ? remove : localOnly;
     indexes.add(t.index);
-    if (!t.inlineValue) indexes.add(t.index + 1);
+    if (!t.inlineValue && t.value !== undefined) indexes.add(t.index + 1);
   }
   const stripped = argv.filter((_, i) => !remove.has(i));
   const forwarded = argv.filter((_, i) => !remove.has(i) && !localOnly.has(i));
@@ -319,6 +342,58 @@ async function destination(command: string, p: Parsed, name: string) {
   const host = reservation?.host ?? name;
   return { repo, hosts, defaults, reservation, host, d };
 }
+async function remoteAttachmentRelay(command: string, p: Parsed) {
+  if (command !== "sessions") return;
+  if (p.positionals[0] === "answer" && p.values.has("attach")) {
+    const { attachmentFiles } = await import("./commands/session-questions.ts");
+    const files = await attachmentFiles(p.values.get("attach") ?? []);
+    const { encodeAttachments } = await import(
+      "./sessions/attachment-frames.ts"
+    );
+    return {
+      flags: ["--relay-binary-attachments"],
+      input: encodeAttachments(files),
+    };
+  }
+}
+type AttachmentRelay = {
+  config: HostConfig;
+  host: string;
+  args: string[];
+  env: Record<string, string>;
+};
+
+async function downloadRemoteAttachment(
+  { config, host, args, env }: AttachmentRelay,
+  p: Parsed,
+) {
+  const directory = p.get("out") ?? p.get("output");
+  if (!directory) throw new Error("Supply -o DIR.");
+  let metadata: unknown;
+  const status = await relay(
+    config,
+    host,
+    [...args, "--relay-attachment-info"],
+    env,
+    "json",
+    undefined,
+    async (value) => {
+      metadata = value;
+    },
+  );
+  if (status !== 0) return status;
+  const { receiveDownload } = await import("./remote/attachment-download.ts");
+  const result = await receiveDownload({
+    directory,
+    id: p.positionals[2],
+    metadata,
+    transfer: (sink) =>
+      relay(config, host, [...args, "--relay-attachment-bytes"], env, { sink }),
+  });
+  if (result.path) console.log(JSON.stringify({ path: result.path }));
+  return result.code;
+}
+
 async function forwardRemote(
   command: string,
   p: Parsed,
@@ -329,8 +404,26 @@ async function forwardRemote(
 ) {
   if (!Object.hasOwn(hosts, host)) throw new Error(`Unknown host ${host}.`);
   const { args, file } = forwarded(command, p);
+  if (
+    command === "sessions" &&
+    p.positionals[0] === "wait" &&
+    p.values.has("until-question") &&
+    [
+      "exact-turn",
+      "result-file",
+      "result-dir",
+      "include-result",
+      "include-response",
+      "include-final-response",
+    ].some((flag) => p.values.has(flag))
+  )
+    throw new Error(
+      "--until-question cannot be combined with exact turn or result options.",
+    );
   const results = remoteResults(command, p.positionals, p.values);
   if (results) args.push(...results.flags);
+  const attachment = await remoteAttachmentRelay(command, p);
+  if (attachment) args.push(...attachment.flags);
   const env = {
     ...callerEnv(),
     TAUBE_REMOTE_REQUEST: JSON.stringify({
@@ -339,13 +432,18 @@ async function forwardRemote(
       relayResult: results && command === "dispatch",
     }),
   };
+  if (command === "sessions" && p.positionals[0] === "attachment")
+    return downloadRemoteAttachment(
+      { config: hosts[host], host, args, env },
+      p,
+    );
   const code = await relay(
     hosts[host],
     host,
     args,
     env,
-    results?.format ?? format(command, p, d),
-    file,
+    attachment ? "json" : (results?.format ?? format(command, p, d)),
+    attachment?.input ?? file,
     results?.receive,
   );
   return results ? results.exitCode(code) : code;
@@ -369,8 +467,9 @@ export async function remoteCommand(
   );
   let code = 1;
   try {
-    const req = {
+    const req: RemoteRequest = {
       defaults,
+      remoteAnswers: true,
       resolved: command === "dispatch" && p.positionals.length ? d : undefined,
       repository: repo,
       reservation: reservation?.id,

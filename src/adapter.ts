@@ -118,6 +118,7 @@ export type Adapter = {
   args: string[];
   env: NodeJS.ProcessEnv;
   installedVersion?: string;
+  installedRegistryId?: string;
   verified?: boolean;
 };
 
