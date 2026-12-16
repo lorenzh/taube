@@ -14,8 +14,10 @@ import {
   controlCommand,
   controlSocket,
   inspectConnection,
+  legacyBinding,
   liveIdentity,
   markerPath,
+  newLegacySocket,
   prepareControl,
   publishApproval,
 } from "./control.ts";
@@ -26,6 +28,7 @@ import {
   readEvidence,
 } from "./key-agent.ts";
 import { launchMux, stopMux } from "./mux.ts";
+import { SshProbeError } from "./ssh-errors.ts";
 
 async function runMaster(args: string[]) {
   const child = spawn("ssh", args, { stdio: "inherit" });
@@ -49,13 +52,14 @@ export async function sshConnect(
   consent: { addKey?: boolean; offer?: () => Promise<boolean> } = {},
 ) {
   if (qualificationBuild() && !muxQualification())
-    throw new Error("admission_unsupported");
+    throw new SshProbeError("admission_unsupported", "admission_unsupported");
   const managed = muxQualification() ? managedSshArgs(config.ssh) : null;
   const socket = controlSocket(config);
   if (!socket || !(await prepareControl(socket))) throw new Error(unsupported);
+  const next = newLegacySocket(socket);
   const argv = managed ?? [
     "ssh",
-    ...masterArgs(config, persist, socket.option),
+    ...masterArgs(config, persist, next.socket.option),
   ];
   const plan = await planKeyAgent(
     { argv, managed: managed !== null },
@@ -69,7 +73,7 @@ export async function sshConnect(
     const start = managed
       ? (options: string[]) =>
           startQualifiedMaster(config, socket, persist, [argv[0], ...options])
-      : (options: string[]) => startLegacyMaster(config, socket, options);
+      : (options: string[]) => startLegacyMaster(config, socket, next, options);
     const trace = await startMaster(
       [...options, ...argv.slice(1)],
       socket.directory,
@@ -88,18 +92,19 @@ export async function sshConnect(
 async function startLegacyMaster(
   config: HostConfig,
   socket: NonNullable<ReturnType<typeof controlSocket>>,
+  next: ReturnType<typeof newLegacySocket>,
   args: string[],
 ) {
-  await rm(markerPath(socket), { force: true });
-  if (await liveIdentity(socket, config)) {
-    const stopped = await controlCommand(socket, config.ssh, "stop");
+  const previous = (await legacyBinding(socket))?.socket ?? socket;
+  if (await liveIdentity(previous, config)) {
+    const stopped = await controlCommand(previous, config.ssh, "stop");
     if (stopped.code !== 0)
       throw new Error("Could not stop the previous SSH master");
   }
   // A dead master can leave its pathname behind after an abrupt exit.
-  await rm(socket.path, { force: true });
+  await rm(previous.path, { force: true });
   const pid = await runMaster(args);
-  await publishApproval(socket, config);
+  await publishApproval(socket, next.socket, config, next.name);
   return pid;
 }
 
@@ -180,7 +185,7 @@ function muxContext(
 }
 export async function sshDisconnect(config: HostConfig, force = false) {
   if (qualificationBuild() && !muxQualification())
-    throw new Error("admission_unsupported");
+    throw new SshProbeError("admission_unsupported", "admission_unsupported");
   const socket = controlSocket(config);
   if (!socket || !(await lstat(socket.directory).catch(() => undefined)))
     return false;
@@ -188,12 +193,13 @@ export async function sshDisconnect(config: HostConfig, force = false) {
     (await withFileLock(`${markerPath(socket)}.lock`, async () => {
       if (muxQualification())
         return stopMux(muxContext(config, socket, 3000), force);
-      await rm(markerPath(socket), { force: true });
+      const binding = await legacyBinding(socket);
       const r = await controlCommand(
-        socket,
+        binding?.socket ?? socket,
         config.ssh,
         force ? "exit" : "stop",
       );
+      if (r.code === 0 && binding) await rm(binding.marker, { force: true });
       return r.code === 0;
     })) ?? false
   );

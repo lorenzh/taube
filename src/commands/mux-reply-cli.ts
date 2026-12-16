@@ -8,9 +8,10 @@ import {
 } from "../remote/admission.ts";
 import { configIdentity } from "../remote/control.ts";
 import { parseMuxReply } from "../remote/mux-reply.ts";
+import { SshProbeError } from "../remote/ssh-errors.ts";
 import { uuidPattern } from "../session-channel.ts";
 import { isRecord } from "../shared/record.ts";
-import { relay } from "../ssh.ts";
+import { prepareRelay } from "../ssh.ts";
 
 function reportFailure(
   errorCode: string,
@@ -76,6 +77,17 @@ function uncertain(): never {
   );
 }
 
+function reportRelayFailure(error: unknown, host: string) {
+  if (error instanceof SshProbeError) {
+    if (error.errorCode === "connection_lost") reportUnavailable(host, true);
+    if (error.errorCode === "ssh_channel_refused")
+      reportFailure(error.errorCode, false, error.message);
+  }
+  if (error instanceof Error && error.message === "mux_request_refused")
+    reportFailure(error.message, false, error.message);
+  return uncertain();
+}
+
 export async function sendMuxReply(
   argv: string[],
   request: Pick<AdmissionRequest, "host" | "generation" | "deadline">,
@@ -109,31 +121,23 @@ export async function sendMuxReply(
   let receipt: unknown;
   let code: number;
   try {
-    code = await relay(
-      config,
+    const run = await prepareRelay(config, {
       host,
-      command,
-      {},
-      "json",
-      undefined,
-      async (value) => {
+      argv: command,
+      env: {},
+      format: "json",
+      receive: async (value) => {
         receipt = value;
       },
-      {
+      admission: {
         ...request,
         destination: config.ssh,
         configIdentity: configIdentity(config),
       },
-    );
+    });
+    code = await run();
   } catch (error) {
-    if (error instanceof Error && error.message === "connection_lost")
-      reportUnavailable(host, true);
-    if (
-      error instanceof Error &&
-      /^(?:ssh_channel_refused:|mux_request_refused$)/.test(error.message)
-    )
-      reportFailure(error.message.split(":")[0], false, error.message);
-    return uncertain();
+    return reportRelayFailure(error, host);
   }
   if (!validReply(receipt, { ...reply, host }, code)) return uncertain();
   console.log(JSON.stringify(receipt));

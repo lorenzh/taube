@@ -21,10 +21,12 @@ if action == "config":
     sys.exit(0)
 
 path, marker = Path(args["path"]), Path(args["marker"])
+live = root / ("master-" + args["destination"].replace("/", "_"))
 if action == "stop":
     existed = marker.exists()
     path.unlink(missing_ok=True)
     marker.unlink(missing_ok=True)
+    live.unlink(missing_ok=True)
     os.write(3, b"disconnected\n" if existed else b"not_connected\n")
     sys.exit(0)
 
@@ -55,6 +57,7 @@ if "-E" in argv:
         (root / "agent-state").write_text("match")
 
 os.mknod(path, stat.S_IFSOCK | 0o600)
+live.touch()
 info = path.stat()
 boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 start = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]

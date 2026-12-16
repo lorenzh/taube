@@ -134,7 +134,12 @@ function admittedReply(command: string) {
   const frame = /taube-[a-f0-9]{36}/.exec(command)?.[0];
   const info = JSON.stringify({
     protocolVersion: 1,
-    status: { slots: {}, targetSlots: {}, targetPools: {}, adapters: [] },
+    status: {
+      slots: { limit: null, used: 0, free: null },
+      targetSlots: {},
+      targetPools: {},
+      adapters: [],
+    },
   });
   return {
     ...reply,
@@ -167,6 +172,7 @@ test("a check revalidates the configuration and master generation before publica
   let observed = first;
   const deadline = Date.now() + 2200;
   const rotated = await checkEnvironment("test", config, {
+    requireMaster: true,
     connection: async () => observed,
     deadline,
     probe: probeRouter(async (request, command) => {
@@ -180,6 +186,7 @@ test("a check revalidates the configuration and master generation before publica
   expect((await launchState("test", config)).plan).toBeNull();
 
   const changed = await checkEnvironment("test", config, {
+    requireMaster: true,
     connection: async () => observed,
     probe: probeRouter(async (_, command) => {
       await writeFile(
@@ -195,6 +202,7 @@ test("a check revalidates the configuration and master generation before publica
 
 test("an admitted plan has no batch relay authority after master loss", async () => {
   const { result } = await checkEnvironment("test", config, {
+    requireMaster: true,
     connection: async () => ({
       connection: "open",
       connectionErrorCode: null,

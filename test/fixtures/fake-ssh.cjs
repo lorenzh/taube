@@ -108,47 +108,63 @@ function dumpConfig() {
   if (process.env.FAKE_SSH_JUMP) console.log("proxyjump fixture-jump");
 }
 
-function master(options, flags, destination, log) {
-  const path = controlPath(options);
-  const marker = join(process.env.FAKE_ROOT, `master-${destination}`);
-  if (!path) process.exit(2);
-  if (flags.includes("-O check")) {
-    if (!fs.existsSync(path)) {
-      fs.writeSync(
-        2,
-        `Control socket connect(${path}): No such file or directory\n`,
-      );
-      process.exit(255);
-    }
-    const response = process.env.FAKE_MUX_RESPONSE;
-    if (response === "failed") {
-      fs.writeSync(2, "mux check failed\n");
-      process.exit(255);
-    }
-    if (process.env.FAKE_REPLACE_ON_CHECK) {
-      fs.renameSync(path, `${path}.previous`);
-      return bind(path, () => {
-        fs.writeSync(
-          2,
-          `Master running (pid=${process.env.FAKE_MASTER_PID})\n`,
-        );
-        process.exit(0);
-      });
-    }
+function checkMaster(path, marker) {
+  if (!fs.existsSync(path) || !fs.existsSync(marker)) {
     fs.writeSync(
       2,
-      `${response ?? `Master running (pid=${process.env.FAKE_MASTER_PID})`}\n`,
+      `Control socket connect(${path}): No such file or directory\n`,
     );
-    process.exit(0);
+    process.exit(255);
   }
+  const response = process.env.FAKE_MUX_RESPONSE;
+  if (response === "failed") {
+    fs.writeSync(2, "mux check failed\n");
+    process.exit(255);
+  }
+  if (process.env.FAKE_REPLACE_ON_CHECK) {
+    fs.renameSync(path, `${path}.previous`);
+    return bind(path, () => {
+      fs.writeSync(2, `Master running (pid=${process.env.FAKE_MASTER_PID})\n`);
+      process.exit(0);
+    });
+  }
+  fs.writeSync(
+    2,
+    `${response ?? `Master running (pid=${process.env.FAKE_MASTER_PID})`}\n`,
+  );
+  process.exit(0);
+}
+
+function master(options, flags, destination, log) {
+  const path = controlPath(options);
+  const marker = join(
+    process.env.FAKE_ROOT,
+    `master-${destination.replaceAll("/", "_")}`,
+  );
+  if (!path) process.exit(2);
+  if (flags.includes("-O check")) return checkMaster(path, marker);
   if (flags.includes("-O exit") || flags.includes("-O stop")) {
-    if (!fs.existsSync(path)) process.exit(255);
+    if (
+      !fs.existsSync(path) ||
+      !fs.existsSync(marker) ||
+      fs.existsSync(
+        join(process.env.FAKE_ROOT, `fail-disconnect-${destination}`),
+      )
+    )
+      process.exit(255);
     fs.rmSync(path);
     fs.rmSync(marker, { force: true });
     process.exit(0);
   }
   event("fresh", destination);
   event("auth", destination);
+  if (process.env.FAKE_AGENT_AUTH === "agent-only") {
+    const state = join(process.env.FAKE_ROOT, "agent-state");
+    if (!fs.existsSync(state) || fs.readFileSync(state, "utf8") !== "match") {
+      console.error("Permission denied (publickey).");
+      process.exit(255);
+    }
+  }
   if (destination === "denied") {
     console.error("Permission denied (password).");
     process.exit(255);
@@ -238,6 +254,20 @@ function partialInventory(command, legacy) {
   );
   return;
 }
+function refuseChannel(options, destination, command) {
+  const refusal = join(process.env.FAKE_ROOT, `refuse-channel-${destination}`);
+  if (
+    fs.existsSync(refusal) &&
+    (fs.readFileSync(refusal, "utf8") !== "dispatch" ||
+      command.includes("'dispatch'"))
+  ) {
+    console.error(
+      "mux_client_request_session: session request failed: Session open refused by peer",
+    );
+    // Match OpenSSH falling through to a fresh connection unless guarded.
+    if (options.includes("ProxyCommand=false")) process.exit(255);
+  }
+}
 function main() {
   const args = process.argv.slice(2);
   fs.appendFileSync(
@@ -255,7 +285,9 @@ function main() {
   if (args.length !== 2) process.exit(2);
   const [destination, command] = args;
   const path = controlPath(options);
+  if (path && fs.existsSync(path)) refuseChannel(options, destination, command);
   if (!path || !fs.existsSync(path)) {
+    if (options.includes("ProxyCommand=false")) process.exit(255);
     event("fresh", destination);
     event("auth", destination);
     if (
@@ -288,6 +320,10 @@ function runRemote(destination, command) {
   }
   if (destination === "old") {
     console.log(JSON.stringify({ protocolVersion: 2, taubeVersion: "older" }));
+    return;
+  }
+  if (destination === "malformed") {
+    console.log(JSON.stringify({ protocolVersion: 1, status: { slots: {} } }));
     return;
   }
   const projectProbe =

@@ -7,7 +7,8 @@ import {
 } from "./admission.ts";
 import { configIdentity } from "./control.ts";
 import { admittedProbe } from "./mux-probe.ts";
-import { type Probe, probeEnvironment, SshProbeError } from "./ssh-probe.ts";
+import { SshProbeError } from "./ssh-errors.ts";
+import { type Probe, probeEnvironment } from "./ssh-probe.ts";
 
 // A successful reply must come from the requested master's admitted channel.
 export type AdmitProbe = (

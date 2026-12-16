@@ -306,7 +306,7 @@ print("[]")
         `#!/bin/sh
 case "$1" in
   --version) echo 0.7.9 ;;
-  host-info) echo '{"protocolVersion":1,"status":{"slots":{},"targetSlots":{},"targetPools":{},"adapters":[]}}' ;;
+  host-info) echo '{"protocolVersion":1,"status":{"slots":{"limit":null,"used":0,"free":null},"targetSlots":{},"targetPools":{},"adapters":[]}}' ;;
   *) exit 99 ;;
 esac
 `,
