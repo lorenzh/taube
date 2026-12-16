@@ -40,7 +40,11 @@ async function disconnectHost(args: string[]) {
 async function hostCheck(
   host: string,
   config: HostConfig,
-  options: { requireMaster?: boolean; generation?: string } = {},
+  options: {
+    requireMaster?: boolean;
+    generation?: string;
+    readOnly?: boolean;
+  } = {},
 ) {
   const { connection, result } = await checkEnvironment(host, config, options);
   return {
@@ -121,7 +125,7 @@ async function connectHost(args: string[]) {
   );
   const check = values["no-check"]
     ? null
-    : await hostCheck(name, config, { requireMaster: true });
+    : await hostCheck(name, config, { requireMaster: true, readOnly: true });
   const until =
     persist === "forever" ? "it closes" : `it has been idle for ${persist}`;
   say(

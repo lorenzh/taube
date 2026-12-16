@@ -8,8 +8,10 @@ import { finished } from "node:stream/promises";
 import type { HostConfig } from "./dispatch-defaults.ts";
 import {
   type AdmissionRequest,
+  isManagedDestination,
+  managedSshArgs,
   muxQualification,
-  qualifiedSshLauncher,
+  qualificationBuild,
 } from "./remote/admission.ts";
 import {
   configIdentity,
@@ -35,7 +37,10 @@ import {
   launchState,
 } from "./remote/launch-state.ts";
 import { launchMux, openMux, stopMux } from "./remote/mux.ts";
-import { admittedSocket } from "./remote/mux-probe.ts";
+import {
+  admittedSocket,
+  currentSessionGeneration,
+} from "./remote/mux-probe.ts";
 import { muxReceiverEntry } from "./remote/mux-receiver.ts";
 import { productionProbe } from "./remote/probe-route.ts";
 import {
@@ -131,15 +136,18 @@ export async function sshProbe(
   deadline = Date.now() + 3000,
 ) {
   const state = await launchState(host, config);
-  if (!state.seen && !tracking) return legacyProbe(config, tracking, deadline);
+  const selected = await currentSessionGeneration(config);
+  if (!state.seen && !tracking && !selected)
+    return legacyProbe(config, tracking, deadline);
   if (!state.plan)
-    return revalidatedProbe(host, config, deadline, { tracking });
-  const generation = await inspectionGeneration(
-    host,
-    config,
-    state.generation,
-    state.plan,
-  );
+    return revalidatedProbe(host, config, deadline, {
+      tracking,
+      generation: selected ?? undefined,
+    });
+  const generation = await inspectionGeneration(host, config, state.plan, {
+    stored: state.generation,
+    requested: selected ?? undefined,
+  });
   if (tracking && generation)
     throw new SshProbeError("admission_unsupported", "admission_unsupported");
   if (!state.readOnly)
@@ -272,8 +280,9 @@ async function relayExit(
 
 function usesPromptStdin(argv: string[]) {
   return (
-    argv[0] === "sessions" &&
-    ["send", "resume", "continue"].includes(argv[1]) &&
+    (argv[0] === "dispatch" ||
+      (argv[0] === "sessions" &&
+        ["send", "resume", "continue"].includes(argv[1]))) &&
     !argv.some((arg) => /^--prompt(?:=|$)/.test(arg))
   );
 }
@@ -303,7 +312,13 @@ async function startRelay(
         mediated: true,
       };
     }
-    const args = await sshArgs(config, command, false, !options.checked);
+    const managed = qualificationBuild() && isManagedDestination(config.ssh);
+    const args = await sshArgs(
+      config,
+      command,
+      false,
+      !options.checked || !managed,
+    );
     const child = spawn("ssh", args, {
       stdio: [input?.fd ?? "inherit", "pipe", "pipe"],
     });
@@ -399,36 +414,17 @@ const unsupported =
  * `persist` is an OpenSSH time or "yes" for no idle limit.
  */
 export async function sshConnect(config: HostConfig, persist: string) {
+  if (qualificationBuild() && !muxQualification())
+    throw new Error("admission_unsupported");
+  const managed = muxQualification() ? managedSshArgs(config.ssh) : null;
   const socket = controlSocket(config);
   if (!socket || !(await prepareControl(socket))) throw new Error(unsupported);
   const status = await withFileLock(`${markerPath(socket)}.lock`, async () => {
     if ((await inspectConnection(config)).connection === "open")
       return "already_connected" as const;
-    if (muxQualification()) {
-      if (!qualifiedSshLauncher()) throw new Error("admission_unsupported");
+    if (managed) {
       await stopMux(muxContext(config, socket, 3000), false);
-      await launchMux(muxContext(config, socket, 90_000), persist, [
-        "ssh",
-        "-o",
-        "BatchMode=no",
-        "-o",
-        "ControlPersist=no",
-        "-o",
-        "ForkAfterAuthentication=no",
-        "-o",
-        "PermitLocalCommand=no",
-        "-o",
-        "ClearAllForwardings=yes",
-        "-o",
-        "ConnectTimeout=15",
-        "-o",
-        "ServerAliveInterval=30",
-        "-o",
-        "ServerAliveCountMax=3",
-        "-MN",
-        "--",
-        config.ssh,
-      ]);
+      await launchMux(muxContext(config, socket, 90_000), persist, managed);
       return "connected" as const;
     }
     await rm(markerPath(socket), { force: true });
@@ -493,6 +489,8 @@ function muxContext(
   };
 }
 export async function sshDisconnect(config: HostConfig, force = false) {
+  if (qualificationBuild() && !muxQualification())
+    throw new Error("admission_unsupported");
   const socket = controlSocket(config);
   if (!socket || !(await lstat(socket.directory).catch(() => undefined)))
     return false;
