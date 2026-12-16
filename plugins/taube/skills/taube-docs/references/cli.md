@@ -636,6 +636,23 @@ If Taube reports an empty instruction, send a non-empty brief on stdin. If the a
 
 Configure SSH hosts under `hosts.NAME` in `config.json`, list them with `taube hosts` and dispatch with `--host NAME` or `--host auto`. For remote discovery and session commands, pass the named host with `--host NAME`. See the [remote-host guide](remote-hosts.md#remote-hosts) for setup and placement.
 
+`taube hosts --json` keeps the diagnostic `error` and adds a stable `errorCode` and a nullable `fix` to each host. A fix contains an `argv` array and `runOn` set to `local` or `host`. The text listing prints the fix command when one is available. Remote dispatch preflight failures with `--output json` report `sessionId: null`, `status: "failed"` and an `errorCode`.
+
+| Code | Meaning and action |
+|---|---|
+| `auth_required`, `host_key_unknown` | Run `taube hosts connect NAME` locally in a terminal. |
+| `host_key_changed` | Verify the fingerprint independently before accepting a new host key. |
+| `host_key_verification_failed` | SSH rejected the host key without a confirmed cause. |
+| `taube_missing` | The default Taube launcher is missing. Run the provided versioned npm install command on the host. |
+| `remote_command_failed` | Check the configured launcher in `hosts.NAME.command`. |
+| `taube_failed` | The default launcher failed. Check the SSH diagnostic for startup errors. |
+| `invalid_host_info` | The reply is invalid. Check for output such as a shell startup banner. |
+| `incompatible_protocol` | Run the provided npm command to install the local Taube version on the host. |
+| `max_sessions_mismatch` | The configured and reported global session limits disagree. |
+| `timeout`, `unreachable` | The SSH probe expired or could not reach the host. |
+
+`adapter_missing` is reported on the affected entry in `status.adapters` when the receiver reports that its launcher is unavailable. The fix gives the receiver's install command when it has a known distribution. Older receivers may report only boolean availability, which is displayed as received. Other adapters on the same host can still run, and the receiver checks for project-local launchers in the requested worktree or directory.
+
 [Installation](installation.md) · [Getting started](getting-started.md) · [Concepts](concepts.md) · [Troubleshooting](troubleshooting.md)
 
 ## Workflows

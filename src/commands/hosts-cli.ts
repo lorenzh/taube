@@ -2,7 +2,13 @@
 import { parseArgs } from "node:util";
 import { resolveCaller } from "../caller.ts";
 import { readConfig } from "../dispatch-defaults.ts";
-import { describe, hostInfo, hostList } from "../host-status.ts";
+import {
+  describe,
+  fixHint,
+  hostDiagnostic,
+  hostInfo,
+  hostList,
+} from "../host-status.ts";
 import { sshConnect, sshDisconnect } from "../ssh.ts";
 
 const say = (json: boolean | undefined, value: object, line: string) =>
@@ -69,21 +75,21 @@ async function connectHost(args: string[]) {
   );
   return 0;
 }
-const hostHint: Record<
-  string,
-  (h: { name: string; ssh?: string | null }) => string
-> = {
-  auth_required: (h) => `auth_required (run: taube hosts connect ${h.name})`,
-  host_key_unknown: (h) =>
-    `host_key_unknown (run: taube hosts connect ${h.name} to confirm the host key)`,
-};
 function printHosts(hosts: Awaited<ReturnType<typeof hostList>>["hosts"]) {
   for (const h of hosts) {
-    const hint = h.error ? hostHint[h.error] : undefined;
-    const state = hint ? hint(h) : (h.error ?? JSON.stringify(h.status));
-    console.log(
-      `${h.name} ${h.description ?? ""} ${h.labels.join(",")} ${state}`,
+    const state = hostDiagnostic(h).replace(
+      /^unreachable: /,
+      h.errorCode === "unreachable" ? "$&" : `${h.errorCode}: `,
     );
+    console.log(
+      `${h.name} ${h.description ?? ""} ${h.labels.join(",")} ${state}${h.fix ? fixHint(h.fix, h.name) : ""}`,
+    );
+    for (const adapter of h.status?.adapters ?? []) {
+      if (adapter.errorCode === "adapter_missing" && adapter.fix)
+        console.log(
+          `  ${adapter.id}: ${adapter.errorCode}${fixHint(adapter.fix, h.name)}`,
+        );
+    }
   }
 }
 export async function showHosts(command: string, args: string[]) {

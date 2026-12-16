@@ -29,24 +29,24 @@ async function controlSocket(config: HostConfig) {
 async function controlPath(config: HostConfig) {
   return (await controlSocket(config))?.option;
 }
-async function sshArgs(
-  config: HostConfig,
-  argv: string[],
-  env: Record<string, string>,
-) {
+async function sshArgs(config: HostConfig, command: string, strict = false) {
   const options = ["BatchMode=yes", "ConnectTimeout=3"];
+  if (strict) options.push("StrictHostKeyChecking=yes");
   const control = await controlPath(config);
   if (!control) options.push("ControlMaster=no", "ControlPath=none");
   else options.push("ControlMaster=auto", control, "ControlPersist=60");
+  return [...options.flatMap((o) => ["-o", o]), "--", config.ssh, command];
+}
+function remoteCommand(
+  config: HostConfig,
+  argv: string[],
+  env: Record<string, string> = {},
+) {
   const vars = Object.entries(env).map(([k, v]) => `${k}=${quote(v)}`);
   return [
-    ...options.flatMap((o) => ["-o", o]),
-    "--",
-    config.ssh,
-    [...vars, ...[...(config.command ?? ["taube"]), ...argv].map(quote)].join(
-      " ",
-    ),
-  ];
+    ...vars,
+    ...[...(config.command ?? ["taube"]), ...argv].map(quote),
+  ].join(" ");
 }
 function sshError(code: number | null, stderr: string) {
   if (code === 255 && /Permission denied \(/.test(stderr))
@@ -55,18 +55,39 @@ function sshError(code: number | null, stderr: string) {
     return "host_key_unknown";
   return `unreachable: ${stderr.trim() || `ssh exited ${code}`}`;
 }
+type ProbeErrorCode =
+  | "auth_required"
+  | "host_key_unknown"
+  | "host_key_changed"
+  | "host_key_verification_failed"
+  | "timeout"
+  | "unreachable"
+  | "taube_missing"
+  | "remote_command_failed"
+  | "taube_failed";
+
+export class SshProbeError extends Error {
+  readonly errorCode: ProbeErrorCode;
+  constructor(message: string, errorCode: ProbeErrorCode) {
+    super(message);
+    this.errorCode = errorCode;
+  }
+}
+
 async function probeCommand(
   config: HostConfig,
-  argv: string[],
-  env: Record<string, string>,
+  command: string,
   deadline: number,
+  strict = false,
 ) {
-  const child = spawn("ssh", await sshArgs(config, argv, env), {
+  const child = spawn("ssh", await sshArgs(config, command, strict), {
     stdio: ["ignore", "pipe", "pipe"],
     detached: process.platform !== "win32",
   });
+  let timedOut = false;
   const timer = setTimeout(
     () => {
+      timedOut = true;
       if (child.pid && process.platform !== "win32") {
         try {
           process.kill(-child.pid, "SIGKILL");
@@ -83,39 +104,100 @@ async function probeCommand(
         child.once("error", reject).once("close", resolve),
       ),
     ]);
-    return { code, stderr, stdout };
+    return { code, stderr, stdout, timedOut };
   } finally {
     clearTimeout(timer);
   }
 }
+type Probe = Awaited<ReturnType<typeof probeCommand>>;
+
+function hostKeyError(stderr: string) {
+  if (/REMOTE HOST IDENTIFICATION HAS CHANGED/.test(stderr))
+    return "host_key_changed";
+  if (
+    /No .* host key is known for .* and you have requested strict checking/.test(
+      stderr,
+    )
+  )
+    return "host_key_unknown";
+  if (/Host key verification failed/.test(stderr))
+    return "host_key_verification_failed";
+}
+
+async function connectionErrorCode(
+  config: HostConfig,
+  stderr: string,
+  deadline: number,
+): Promise<ProbeErrorCode> {
+  const keyError = hostKeyError(stderr);
+  // Batch mode can omit the reason for a failed host-key check. Strict
+  // checking supplies it without accepting a key during diagnosis.
+  if (keyError === "host_key_verification_failed" && Date.now() < deadline) {
+    const strict = await probeCommand(config, ":", deadline, true);
+    if (strict.code === 255) return hostKeyError(strict.stderr) ?? keyError;
+  }
+  if (keyError) return keyError;
+  if (/Permission denied \(|Too many authentication failures/i.test(stderr))
+    return "auth_required";
+  if (/(?:connection|operation) timed out/i.test(stderr)) return "timeout";
+  return "unreachable";
+}
+
+async function probeErrorCode(
+  config: HostConfig,
+  r: Probe,
+  deadline: number,
+): Promise<ProbeErrorCode> {
+  if (r.timedOut) return "timeout";
+  if (r.code === 255) return connectionErrorCode(config, r.stderr, deadline);
+  if (config.command) return "remote_command_failed";
+  const notFound =
+    /taube: (?:command )?not found|(?:command not found|unknown command): taube/i;
+  if (r.code === 127 && notFound.test(r.stderr) && Date.now() < deadline) {
+    // Exit 127 can also come from inside a launcher. Check the same PATH.
+    const missing = "taube launcher absent";
+    const lookup = await probeCommand(
+      config,
+      `command -v 'taube' >/dev/null 2>&1 || printf '%s\\n' '${missing}'`,
+      deadline,
+    );
+    if (lookup.code === 0 && lookup.stdout.trim() === missing)
+      return "taube_missing";
+  }
+  return "taube_failed";
+}
+
 export async function sshProbe(
   config: HostConfig,
   tracking: string[],
   env: Record<string, string> = {},
 ) {
   const deadline = Date.now() + 3000;
-  const r = await probeCommand(
-    config,
-    ["host-info", "--json"],
-    {
-      ...env,
-      ...(tracking.length && {
-        TAUBE_TRACK_SESSIONS: JSON.stringify(tracking),
-      }),
-    },
-    deadline,
-  );
+  const command = remoteCommand(config, ["host-info", "--json"], {
+    ...env,
+    ...(tracking.length && {
+      TAUBE_TRACK_SESSIONS: JSON.stringify(tracking),
+    }),
+  });
+  const r = await probeCommand(config, command, deadline);
   if (r.code === 0) return r.stdout;
   // Releases before host protocol 1 reject host-info at command lookup.
   if (r.code === 1 && /taube: Expected .*See taube --help/.test(r.stderr)) {
-    const version = await probeCommand(config, ["--version"], {}, deadline);
+    const version = await probeCommand(
+      config,
+      remoteCommand(config, ["--version"]),
+      deadline,
+    );
     if (version.code === 0)
       return JSON.stringify({
         protocolVersion: 0,
         taubeVersion: version.stdout.trim(),
       });
   }
-  throw new Error(sshError(r.code, r.stderr || "probe timeout"));
+  throw new SshProbeError(
+    sshError(r.code, r.stderr || "probe timeout"),
+    await probeErrorCode(config, r, deadline),
+  );
 }
 function tag(value: unknown, host: string, turn: boolean): unknown {
   if (!value || typeof value !== "object") return value;
@@ -173,7 +255,7 @@ export async function relay(
   file?: string,
   receive?: Receive,
 ) {
-  const args = await sshArgs(config, argv, env);
+  const args = await sshArgs(config, remoteCommand(config, argv, env));
   const input = file === undefined ? undefined : await open(file);
   const child = spawn("ssh", args, {
     stdio: [input?.fd ?? "inherit", "pipe", "pipe"],

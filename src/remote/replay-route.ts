@@ -18,8 +18,13 @@ import { releaseReceiverRoute } from "../dispatch/route-release.ts";
 import type { HostConfig } from "../dispatch-defaults.ts";
 import { DispatchError, requestConflict } from "../dispatch-error.ts";
 import { taubeHome } from "../home.ts";
-import { describe, hostInfo } from "../host-status.ts";
-import { mismatch, place } from "../placement.ts";
+import {
+  checkHostStatus,
+  describe,
+  type HostTarget,
+  hostInfo,
+} from "../host-status.ts";
+import { place } from "../placement.ts";
 import { withFileLock } from "../session-lease.ts";
 import { sshProbe } from "../ssh.ts";
 
@@ -84,15 +89,11 @@ export async function negotiateReplay(input: {
   required: boolean;
   env: Record<string, string>;
   expected?: string;
+  target?: HostTarget;
 }) {
   const { host, config, required, env, expected } = input;
   const info = await describe(host, config);
-  if (!info.reachable) throw new Error(info.error ?? "Receiver unavailable.");
-  if (!info.compatible) throw new Error("incompatible host protocol");
-  if (!info.status?.slots || !Array.isArray(info.status.adapters))
-    throw receiverHomeError();
-  if (mismatch(info, config))
-    throw new Error(`maxSessions mismatch for ${host}`);
+  checkHostStatus(info, input.target);
   if (expected === "classic") return { binding: expected, fenced: false };
   if (
     info.receiverHomeError ||
@@ -136,7 +137,11 @@ export async function routedState(
 ) {
   const result =
     route.host === "local"
-      ? await hostInfo([], false, { ...scope, binding: route.binding })
+      ? await hostInfo([], false, {
+          ...scope,
+          binding: route.binding,
+          generation: route.generation,
+        })
       : await describe(route.host, config, [], env);
   if (!result.replayState || result.replayState === "unverified")
     throw receiverHomeError();

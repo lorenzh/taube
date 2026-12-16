@@ -22,7 +22,7 @@ const adapter = ["node", join(root, "dist/taube-test-acp.js")];
 let dir: string, home: string;
 const json = (path: string, data: unknown) =>
   writeFile(path, JSON.stringify(data));
-async function run(args: string[], ok = true, env: NodeJS.ProcessEnv = {}) {
+async function invoke(args: string[], env: NodeJS.ProcessEnv = {}) {
   const p = Bun.spawn([...command, ...args], {
     cwd: dir,
     env: {
@@ -40,11 +40,14 @@ async function run(args: string[], ok = true, env: NodeJS.ProcessEnv = {}) {
     stdout: "pipe",
     stderr: "pipe",
   });
-  const [out, err, code] = await Promise.all([
+  return Promise.all([
     new Response(p.stdout).text(),
     new Response(p.stderr).text(),
     p.exited,
   ]);
+}
+async function run(args: string[], ok = true, env: NodeJS.ProcessEnv = {}) {
+  const [out, err, code] = await invoke(args, env);
   expect(code, err + out).toBe(ok ? 0 : 1);
   return ok ? out : err + out;
 }
@@ -1014,11 +1017,15 @@ test("parallel probes, protocol, authentication, cache, deadlines and private co
   expect(hosts[2]).toMatchObject({
     reachable: false,
     error: "auth_required",
+    errorCode: "auth_required",
+    fix: { argv: ["taube", "hosts", "connect", "denied"], runOn: "local" },
     status: null,
   });
   expect(hosts[3].error).toContain("connection refused");
+  expect(hosts[3].errorCode).toBe("unreachable");
   expect(hosts[4].compatible).toBe(false);
   expect(hosts[5].error).toContain("timeout");
+  expect(hosts[5].errorCode).toBe("timeout");
   expect(await run(["hosts"])).toContain("run: taube hosts connect denied");
   const calls = (await readFile(join(dir, "calls"), "utf8"))
     .trim()
@@ -1065,6 +1072,212 @@ test("parallel probes, protocol, authentication, cache, deadlines and private co
     "ControlMaster=no",
   );
 });
+
+async function dispatchFailure(
+  host: string,
+  target = "fixture",
+  ...extra: string[]
+) {
+  const [out, err, code] = await invoke([
+    "dispatch",
+    target,
+    "--host",
+    host,
+    "--output",
+    "json",
+    "--prompt",
+    "x",
+    ...extra,
+  ]);
+  expect(code, `${host}: ${err}`).toBe(1);
+  expect(err).toContain("taube:");
+  expect(out.trim().split("\n"), host).toHaveLength(1);
+  const failure = JSON.parse(out);
+  expect(failure).toMatchObject({ sessionId: null, status: "failed" });
+  return failure;
+}
+
+test("host probes classify launcher, protocol and SSH failures", async () => {
+  const launcher = async (name: string, script?: string, mode = 0o755) => {
+    const path = join(dir, `launcher-${name}`);
+    await mkdir(path);
+    if (script)
+      await writeFile(join(path, "taube"), `#!/bin/sh\n${script}\n`, { mode });
+    return { ssh: `launcher-${name}` };
+  };
+  await localConfig({
+    missing: await launcher("missing"),
+    wrapper: {
+      ...(await launcher("wrapper", "exit 127")),
+      command: ["./taube"],
+    },
+    internal: await launcher(
+      "internal",
+      "echo 'taube: command not found' >&2; exit 127",
+    ),
+    nonexec: await launcher("nonexec", "exit 0", 0o644),
+    startup: await launcher("startup", "echo 'Node.js is too old' >&2; exit 1"),
+    legacy: await launcher(
+      "legacy",
+      `
+      if [ "$1" = "--version" ]; then echo 0.1.0; exit 0; fi
+      echo 'taube: Expected command. See taube --help' >&2; exit 1
+    `,
+    ),
+    banner: await launcher(
+      "banner",
+      `echo welcome; echo '{"protocolVersion":1}'`,
+    ),
+    unknown: host("unknown"),
+    changed: host("changed"),
+    unverified: host("unverified"),
+    slow: host("slow"),
+  });
+  const expected = {
+    missing: "taube_missing",
+    wrapper: "remote_command_failed",
+    internal: "taube_failed",
+    nonexec: "taube_failed",
+    startup: "taube_failed",
+    legacy: "incompatible_protocol",
+    banner: "invalid_host_info",
+    unknown: "host_key_unknown",
+    changed: "host_key_changed",
+    unverified: "host_key_verification_failed",
+    slow: "timeout",
+  };
+  const { hosts } = await call("hosts", "--json");
+  const byName = Object.fromEntries(
+    hosts.map((h: { name: string }) => [h.name, h]),
+  );
+  for (const [name, code] of Object.entries(expected)) {
+    expect(byName[name].errorCode, `${name}: ${byName[name].error}`).toBe(code);
+    if (!["missing", "legacy", "unknown"].includes(name))
+      expect(byName[name].fix).toBeNull();
+  }
+  const install = {
+    argv: [
+      "npm",
+      "i",
+      "-g",
+      "--prefix",
+      "~/.local",
+      expect.stringMatching(/^@losoft\/taube@\d/),
+    ],
+    runOn: "host",
+  };
+  expect(byName.missing.fix).toEqual(install);
+  expect(byName.legacy).toMatchObject({
+    taubeVersion: "0.1.0",
+    error: null,
+    fix: install,
+  });
+  expect(byName.unknown).toMatchObject({
+    error: "host_key_unknown",
+    fix: { argv: ["taube", "hosts", "connect", "unknown"], runOn: "local" },
+  });
+  expect(byName.changed.error).toBe("host_key_unknown");
+  const output = await run(["hosts"]);
+  expect(output).toContain("npm i -g --prefix ~/.local @losoft/taube@");
+  expect(output).toContain("verify the host fingerprint independently");
+  expect(output).toContain("hosts.wrapper.command");
+  await Promise.all(
+    Object.entries(expected).map(async ([name, code]) => {
+      expect((await dispatchFailure(name)).errorCode).toBe(code);
+    }),
+  );
+});
+
+test("an unavailable adapter has a host-side fix and leaves other targets usable", async () => {
+  await localConfig({
+    partial: host("partial"),
+    legacy: host("partial-legacy"),
+  });
+  const { hosts } = await call("hosts", "--json");
+  expect(hosts[1]).toMatchObject({
+    errorCode: null,
+    fix: null,
+    status: {
+      adapters: [
+        {
+          id: "codex",
+          available: true,
+          availability: "installed",
+          launcherSource: "path",
+          installedOnlyEligible: true,
+        },
+        {
+          id: "claude",
+          available: false,
+          availability: "install-required",
+          launcherSource: "unavailable",
+          installedOnlyEligible: false,
+          errorCode: "adapter_missing",
+          fix: { argv: ["taube", "install", "claude", "npx"], runOn: "host" },
+        },
+        {
+          id: "pi-acp",
+          available: false,
+          errorCode: "adapter_missing",
+          fix: null,
+        },
+      ],
+    },
+  });
+  expect(hosts[1].status.adapters[0].errorCode).toBeUndefined();
+  expect(hosts[2]).toMatchObject({ errorCode: null, fix: null });
+  expect(hosts[2].status.adapters).toEqual([
+    { id: "codex", available: true, authenticated: true },
+    { id: "claude", available: false, authenticated: null },
+  ]);
+  expect((await call("hosts", "--json")).hosts).toEqual(hosts);
+  expect(
+    await call(
+      "dispatch",
+      "claude",
+      "--host",
+      "legacy",
+      "--output",
+      "json",
+      "--prompt",
+      "x",
+    ),
+  ).toMatchObject({
+    host: "legacy",
+    status: "completed",
+  });
+  expect((await dispatchFailure("partial", "claude")).errorCode).toBe(
+    "adapter_missing",
+  );
+  expect(
+    (
+      await dispatchFailure(
+        "partial",
+        "claude",
+        "--detach",
+        "--request-id",
+        "named-missing-adapter",
+      )
+    ).errorCode,
+  ).toBe("adapter_missing");
+  expect(await run(["hosts"])).toContain("taube install claude npx");
+  expect(
+    await call(
+      "dispatch",
+      "codex",
+      "--host",
+      "partial",
+      "--output",
+      "json",
+      "--prompt",
+      "x",
+    ),
+  ).toMatchObject({
+    host: "partial",
+    status: "completed",
+  });
+});
+
 const dispatch = (...args: string[]) =>
   call(
     "dispatch",
@@ -1117,6 +1330,13 @@ test("SSH relays answers, authoritative sessions, turn events and invoking defau
     (await call("sessions", "list", "--host", "b", "--all")).sessions[0],
   ).toMatchObject({ id, host: "b" });
   await localConfig({ a: { ...host("pi5"), maxSessions: 1 } });
+  const { hosts } = await call("hosts", "--json");
+  expect(hosts[1]).toMatchObject({
+    error: null,
+    errorCode: "max_sessions_mismatch",
+    fix: null,
+  });
+  expect((await dispatchFailure("a")).errorCode).toBe("max_sessions_mismatch");
   expect(await run(["dispatch", "fixture", "--host", "a"], false)).toContain(
     "maxSessions mismatch",
   );
@@ -1410,6 +1630,7 @@ test(
 );
 
 test("receiver selects latest and the advertised mode in its worktree", async () => {
+  await receiver("project-only");
   await git(dir, "init", "-b", "main", "project");
   const project = join(dir, "project");
   await json(join(project, ".acpxrc.json"), {
@@ -1437,7 +1658,7 @@ test("receiver selects latest and the advertised mode in its worktree", async ()
   );
   await git(dir, "clone", "--bare", "project", "fixture.git");
   await localConfig(
-    { a: host("pi5") },
+    { a: host("project-only") },
     {
       defaults: {
         targets: { claude: { model: "latest", mode: "act", output: "json" } },

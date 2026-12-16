@@ -53,7 +53,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `workflow-expression.ts`, `workflow-template.ts` | Compile JSONata and collect lexical reads from expressions and prompt placeholders. |
 | `workflow-evaluator.ts`, `workflow-worker.ts`, `workflow-value.ts` | Serialize evaluations per run, enforce worker deadlines and check JSON result boundaries. |
 | `config-cli.ts` | The `config` command. |
-| `remote-cli.ts` | The `hosts` and `host-info` commands and every command that carries `--host`, `--repo` or `--ref`. |
+| `remote-cli.ts` | Routes and forwards commands that carry `--host`, `--repo` or `--ref`. |
 | `worktree-args.ts` | Rewrites a bare `--worktree` flag so that `parseArgs` accepts it. |
 | `prompt.ts` | Reads the prompt from `--prompt`, `--prompt-file` or stdin. |
 | `home.ts` | Resolves the Taube home and builds the environment for child processes. |
@@ -101,6 +101,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `config/receiver-home.ts` | Durable receiver-home identity, bootstrap history and verification. |
 | `remote/replay-route.ts` | Caller-side replay routes and receiver negotiation. |
 | `commands/hosts-cli.ts` | Host inspection and SSH connection commands. |
+| `commands/remote-options.ts` | Remote argument parsing and caller-only arguments. |
 | `sessions/wait-timeout.ts` | Timeout validation shared by session waits. |
 | `dispatch/request-receipt.ts` | Fingerprint explicit detached requests and look up their registration receipts in the dispatcher scope. |
 | `detach.ts` | Detached dispatch: forks the runner, exchanges the registration over IPC and prints the receipt. Also group dispatch with several targets. |

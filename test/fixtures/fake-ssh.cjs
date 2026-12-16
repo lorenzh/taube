@@ -60,6 +60,67 @@ function childResult(child, probeFixture, dropReceipt) {
   if (dropReceipt && child.status === 0 && child.stdout.length) return 255;
   return child.status ?? 1;
 }
+function partialInventory(command, legacy) {
+  if (
+    command.includes("'dispatch' 'codex'") ||
+    (legacy && command.includes("'dispatch' 'claude'"))
+  ) {
+    console.log(
+      JSON.stringify({ sessionId: "fixture-session", status: "completed" }),
+    );
+    return;
+  }
+  console.log(
+    JSON.stringify({
+      protocolVersion: 1,
+      taubeVersion: "fixture",
+      status: {
+        slots: { limit: null },
+        targetSlots: {},
+        targetPools: {},
+        adapters: [
+          {
+            id: "codex",
+            available: true,
+            authenticated: true,
+            ...(!legacy && {
+              availability: "installed",
+              launcherSource: "path",
+              installedOnlyEligible: true,
+            }),
+          },
+          {
+            id: "claude",
+            available: false,
+            authenticated: null,
+            ...(!legacy && {
+              availability: "install-required",
+              launcherSource: "unavailable",
+              installedOnlyEligible: false,
+              fix: {
+                argv: ["taube", "install", "claude", "npx"],
+                runOn: "host",
+              },
+            }),
+          },
+          ...(!legacy
+            ? [
+                {
+                  id: "pi-acp",
+                  available: false,
+                  authenticated: null,
+                  availability: "install-required",
+                  launcherSource: "unavailable",
+                  installedOnlyEligible: false,
+                },
+              ]
+            : []),
+        ],
+      },
+    }),
+  );
+  return;
+}
 function main() {
   const args = process.argv.slice(2);
   fs.appendFileSync(
@@ -74,6 +135,12 @@ function main() {
   const errors = {
     denied: "Permission denied (password).",
     down: "ssh: connection refused",
+    unverified: "Host key verification failed.",
+    unknown: options.includes("StrictHostKeyChecking=yes")
+      ? "No ED25519 host key is known for unknown and you have requested strict checking.\nHost key verification failed."
+      : "Host key verification failed.",
+    changed:
+      "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.",
   };
   if (errors[destination]) {
     console.error(errors[destination]);
@@ -87,13 +154,26 @@ function main() {
     console.log(JSON.stringify({ protocolVersion: 2, taubeVersion: "older" }));
     return;
   }
+  const projectProbe =
+    destination === "project-only" && command.includes("'host-info'");
+  if (
+    destination === "partial" ||
+    destination === "partial-legacy" ||
+    projectProbe
+  ) {
+    return partialInventory(command, destination === "partial-legacy");
+  }
+  forward(destination, command);
+}
+function forward(destination, command) {
+  const cwd = join(process.env.FAKE_ROOT, destination);
   const dropReceipt = dispatchFault(command);
   const probeFixture =
     command.includes("'host-info'") &&
     (process.env.FAKE_REPLAY_PROBE ||
       (process.env.FAKE_SATURATE === destination ? "saturated" : undefined));
-  const child = spawnSync("sh", ["-c", command], {
-    cwd: join(process.env.FAKE_ROOT, destination),
+  const child = spawnSync("/bin/sh", ["-c", command], {
+    cwd,
     stdio:
       dropReceipt || probeFixture ? ["inherit", "pipe", "inherit"] : "inherit",
     env: {
@@ -102,6 +182,7 @@ function main() {
         process.env.FAKE_ROOT,
         process.env.FAKE_EFFECTIVE_HOME ?? destination,
       ),
+      ...(destination.startsWith("launcher-") && { PATH: cwd }),
     },
   });
   process.exit(childResult(child, probeFixture, dropReceipt));
