@@ -2,6 +2,13 @@ import { mkdir, readdir, readFile, statfs } from "node:fs/promises";
 import { availableParallelism, freemem, loadavg } from "node:os";
 import { join } from "node:path";
 import manifest from "../package.json" with { type: "json" };
+import {
+  receiverHomeId,
+  replayCapability,
+  routeFenceCapability,
+  verifyReceiverHome,
+} from "./config/receiver-home.ts";
+import { registrationStatus } from "./dispatch/request-receipt.ts";
 import { type HostConfig, readConfig } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
 import { queuePoolKey } from "./session-queue.ts";
@@ -80,7 +87,44 @@ function poolStatus(
   }
   return { targetPools, targetSlots };
 }
-export async function hostInfo(tracking: string[] = []) {
+async function replayInfo(provision: boolean): Promise<{
+  features: string[];
+  receiverHomeId?: string;
+  receiverHomeError?: string;
+  canInitializeReplay?: boolean;
+}> {
+  try {
+    const id = await receiverHomeId(provision);
+    return id
+      ? {
+          features: [replayCapability, routeFenceCapability],
+          receiverHomeId: id,
+        }
+      : { features: [], canInitializeReplay: true };
+  } catch {
+    return { features: [], receiverHomeError: "receiver_home_unverified" };
+  }
+}
+
+type ReplayLookup = Parameters<typeof registrationStatus>[0] & {
+  binding: string;
+};
+
+async function lookupReplay(lookup?: ReplayLookup) {
+  if (!lookup) return {};
+  try {
+    await verifyReceiverHome(lookup.binding);
+    return { replayState: await registrationStatus(lookup) };
+  } catch {
+    return { replayState: "unverified" as const };
+  }
+}
+
+export async function hostInfo(
+  tracking: string[] = [],
+  provision = false,
+  lookup?: ReplayLookup,
+) {
   const [config, { targets }, sessions, aliases, repos] = await Promise.all([
     readConfig(),
     surfaces({ cached: true }),
@@ -110,6 +154,8 @@ export async function hostInfo(tracking: string[] = []) {
         .filter((s) => tracking.includes(s.id) && s.status !== "queued")
         .map((s) => s.id),
     }),
+    ...(await replayInfo(provision)),
+    ...(await lookupReplay(lookup)),
     protocolVersion: 1,
     taubeVersion: manifest.version,
     status: {
@@ -131,6 +177,7 @@ export async function describe(
   name: string,
   config?: HostConfig,
   tracking: string[] = [],
+  probeEnv: Record<string, string> = {},
 ) {
   const common = {
     name,
@@ -140,14 +187,19 @@ export async function describe(
   };
   try {
     const info: Info = config
-      ? JSON.parse(await sshProbe(config, tracking))
-      : await hostInfo(tracking);
+      ? JSON.parse(await sshProbe(config, tracking, probeEnv))
+      : await hostInfo(tracking, !!probeEnv.TAUBE_REPLAY_BOOTSTRAP);
     return {
       ...common,
       ...(tracking.length && {
         registered: info.registered ?? [],
         missing: info.missing ?? [],
       }),
+      features: info.features,
+      receiverHomeId: info.receiverHomeId,
+      receiverHomeError: info.receiverHomeError,
+      canInitializeReplay: info.canInitializeReplay,
+      replayState: info.replayState,
       reachable: true,
       compatible: info.protocolVersion === 1,
       taubeVersion: info.taubeVersion ?? null,
@@ -158,6 +210,11 @@ export async function describe(
     return {
       ...common,
       reachable: false,
+      features: undefined,
+      replayState: undefined,
+      receiverHomeError: undefined,
+      receiverHomeId: undefined,
+      canInitializeReplay: undefined,
       compatible: null,
       taubeVersion: null,
       error: (e as Error).message,

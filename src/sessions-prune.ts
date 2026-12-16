@@ -14,6 +14,10 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import {
+  retireRequest,
+  withRequestRecordLock,
+} from "./dispatch/request-receipt.ts";
 import { taubeHome } from "./home.ts";
 import { permissionDescriptorName } from "./permission-channel.ts";
 import { uuidPattern } from "./session-channel.ts";
@@ -521,24 +525,40 @@ async function deleteSession(
     !finishedStatuses.includes(current.session.status)
   )
     return false;
-  inStore(join(taubeHome(), "worktree-changes"), () => removeJournal(id));
-  inStore(turns, () => removeJournal(id));
-  inStore(leasesPath, () => {
-    try {
-      unlinkSync(id);
-    } catch (error) {
-      if (!missing(error)) throw error;
-    }
-  });
-  inDirectory(directory, () => unlinkSync(name));
-  return true;
+  const remove = async () => {
+    inStore(join(taubeHome(), "worktree-changes"), () => removeJournal(id));
+    inStore(turns, () => removeJournal(id));
+    inStore(join(taubeHome(), "starts"), () => removeStart(id));
+    inStore(leasesPath, () => {
+      try {
+        unlinkSync(id);
+      } catch (error) {
+        if (!missing(error)) throw error;
+      }
+    });
+    inDirectory(directory, () => unlinkSync(name));
+    return true;
+  };
+  return name.startsWith("request-")
+    ? retireRequest(name, id, !!current.replayBound, remove)
+    : remove();
+}
+
+function removeStart(id: string) {
+  try {
+    unlinkSync(`${id}.json`);
+  } catch (error) {
+    if (!missing(error)) throw error;
+  }
 }
 
 async function deleteCandidate(run: PruneRun, id: string, name: string) {
   try {
-    const deleted = await withSessionLock(id, () =>
-      deleteSession(run, id, name),
-    );
+    const remove = () =>
+      withSessionLock(id, () => deleteSession(run, id, name));
+    const deleted = name.startsWith("request-")
+      ? await withRequestRecordLock(name, remove)
+      : await remove();
     if (deleted) {
       inStore(run.leasesPath, () => unlinkSync(`${id}.lock`));
       run.result.deletedCount++;

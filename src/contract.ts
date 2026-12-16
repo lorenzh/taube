@@ -153,6 +153,11 @@ export type ToolSummary = {
 };
 export type DispatchFailure =
   | { code: "prompt_empty" }
+  | { code: "request_id_conflict" }
+  | { code: "request_id_legacy" }
+  | { code: "request_start_uncertain" }
+  | { code: "receiver_home_unverified" }
+  | { code: "host_too_old" }
   | { code: "target_unknown" }
   | { code: "target_not_installed" }
   | { code: "caller_required" }

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { rm, stat } from "node:fs/promises";
 import { constants } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   type AnyMessage,
@@ -34,11 +35,17 @@ import {
   journalSubject,
   permissionAction,
 } from "./caller-permissions.ts";
+import {
+  durableJson,
+  receiverHomeId,
+  verifyReceiverHome,
+} from "./config/receiver-home.ts";
 import type {
   DispatchFailure,
   PermissionEvent,
   ResultFileOutcome,
   Selection,
+  SessionRecord,
   Worktree,
 } from "./contract.ts";
 import {
@@ -47,7 +54,26 @@ import {
   sessionConfiguration,
   verifySelection,
 } from "./direct-session.ts";
-import { DispatchError } from "./dispatch-error.ts";
+import {
+  authorizeRequestStart,
+  finishInterruptedRetirement,
+  type RegistrationReceipt,
+  type RequestRegistration,
+  readRequestRegistration,
+  registrationReceipt,
+  removeUnclaimedReservation,
+  replayableRequest,
+  requestRegistration,
+  saveRequestRegistration,
+  startUncertain,
+  unclaimedReservation,
+  withRequestRegistration,
+} from "./dispatch/request-receipt.ts";
+import {
+  assertRouteOpen,
+  proveUnclaimedOwner,
+} from "./dispatch/route-release.ts";
+import { DispatchError, requestConflict } from "./dispatch-error.ts";
 import { EarlyBuffer } from "./early-buffer.ts";
 import {
   FinalResponseCapture,
@@ -55,6 +81,7 @@ import {
   messageKey,
 } from "./final-response.ts";
 import { registerMember } from "./groups.ts";
+import { taubeHome } from "./home.ts";
 import { registration, withAdapterStateLock } from "./install.ts";
 import {
   InterruptControl,
@@ -78,20 +105,27 @@ import {
   type FollowUp,
   type InterruptRequest,
   openSessionChannel,
+  removeSessionEndpoint,
 } from "./session-channel.ts";
 import {
   enterQueue,
-  type QueuePosition,
   QueueTimeout,
+  removeUnstartedTickets,
   sessionLimits,
 } from "./session-queue.ts";
-import { initialSelection, startSession } from "./sessions.ts";
+import {
+  currentOwner,
+  initialSelection,
+  isActive,
+  ownerIsDead,
+  ownerState,
+  startSession,
+} from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
 import { exitCodes } from "./shared/exit-codes.ts";
 import type { Target } from "./targets.ts";
 import { readLatestTurnText } from "./turn-history.ts";
 import { openTurnJournal } from "./turn-journal.ts";
-
 import {
   createWorktree,
   freshWorktree,
@@ -104,6 +138,10 @@ import {
   withCwdAdmission,
   withWorktreeLock,
 } from "./worktree.ts";
+import {
+  checkoutStore,
+  recoverCheckout,
+} from "./worktrees/recover-checkout.ts";
 
 type SessionHandle = Awaited<ReturnType<typeof startSession>>;
 type TurnJournal = Awaited<ReturnType<typeof openTurnJournal>>;
@@ -214,11 +252,7 @@ async function rememberAuth(target: Target, authenticated: boolean) {
   }
 }
 
-type OnRegistered = (
-  sessionId: string,
-  worktree?: Worktree,
-  queue?: QueuePosition,
-) => Promise<void>;
+type OnRegistered = (receipt: RegistrationReceipt) => Promise<void>;
 type Queue = Awaited<ReturnType<typeof enterQueue>>;
 type Limits = Awaited<ReturnType<typeof sessionLimits>>;
 type WorktreePlan = Awaited<ReturnType<typeof planWorktree>>;
@@ -245,6 +279,7 @@ type Dispatch = {
   queue?: Queue;
   admitted: boolean;
   registered: boolean;
+  requestRegistration?: RequestRegistration;
 };
 
 // Where and how the dispatch registers its session.
@@ -253,6 +288,7 @@ type Placement = {
   cwd: string;
   originalCwd: string;
   plan?: WorktreePlan;
+  remotePlan?: WorktreePlan;
   tree?: Worktree;
   limits: Limits;
 };
@@ -347,15 +383,16 @@ async function lockResume(run: Dispatch, { cwd, tree }: Placement) {
 async function dispatchAdapter(
   { target, options, controller }: Dispatch,
   { originalCwd }: Placement,
+  recorded = options.resume?.launcher,
 ) {
   if (options.installedOnly) {
     const { installedAdapter, installedTarget } = await import(
       "./installed-target.ts"
     );
-    const current = options.resume?.launcher
+    const current = recorded
       ? target
       : await installedTarget(target.typedId ?? target.id, originalCwd);
-    return installedAdapter(current, originalCwd, options.resume?.launcher);
+    return installedAdapter(current, originalCwd, recorded);
   }
   const current =
     target.registryId && !options.resume
@@ -366,7 +403,7 @@ async function dispatchAdapter(
     originalCwd,
     {
       signal: controller.signal,
-      recorded: options.resume?.launcher,
+      recorded,
       // Registry dispatch already owns the adapter state lock here.
       lock: target.registryId ? (_id, operation) => operation() : undefined,
     },
@@ -385,33 +422,55 @@ function recordedLauncher(
   return adapter.launcher;
 }
 
-function publishSession(
-  { target, options, controller, ownerLost, selection }: Dispatch,
+async function publishSession(
+  run: Dispatch,
   { id, cwd, tree, limits }: Placement,
-  adapter: Adapter,
+  adapter?: Adapter,
+  reclaim?: SessionRecord,
 ) {
-  return startSession(target.id, cwd, options.dispatcher ?? null, id, {
-    workflow: options.workflow,
-    group: options.group,
-    queued: !!limits,
-    worktree: tree,
-    launcher: recordedLauncher(options, adapter, target),
-    targetId: target.registryId,
-    requestId: options.requestId,
-    requestIdScope: options.requestIdScope,
-    resumedFromSessionId: options.resume?.sourceId,
-    permissionMode: options.permissionMode,
-    allowances: options.allowances,
-    dispatchDefaults: options.dispatchDefaults,
-    interruptNote: options.interruptNote,
-    requestedMode: options.mode,
-    acceptEdits: options.acceptEdits,
+  const {
+    target,
+    options,
+    controller,
+    ownerLost,
     selection,
-    caller: options.caller,
-    dispatcherCwd: options.dispatcherCwd,
-    dispatcherProject: options.dispatcherProject,
-    onFenced: () => controller.abort(ownerLost),
-  });
+    requestRegistration,
+  } = run;
+  const handle = await startSession(
+    target.id,
+    cwd,
+    options.dispatcher ?? null,
+    id,
+    {
+      workflow: options.workflow,
+      group: options.group,
+      queued: !!limits,
+      worktree: tree,
+      launcher: adapter && recordedLauncher(options, adapter, target),
+      requestRegistration,
+      reclaim,
+      targetId: target.registryId,
+      requestId: options.requestId,
+      requestIdScope: options.requestIdScope,
+      resumedFromSessionId: options.resume?.sourceId,
+      permissionMode: options.permissionMode,
+      allowances: options.allowances,
+      dispatchDefaults: options.dispatchDefaults,
+      interruptNote: options.interruptNote,
+      requestedMode: options.mode,
+      acceptEdits: options.acceptEdits,
+      selection,
+      caller: options.caller,
+      dispatcherCwd: options.dispatcherCwd,
+      dispatcherProject: options.dispatcherProject,
+      onFenced: () => controller.abort(ownerLost),
+    },
+  );
+  if (requestRegistration) {
+    run.record = handle;
+    await saveRequestRegistration(options, requestRegistration);
+  }
+  return handle;
 }
 
 function resolveEditMode({ target, options }: Dispatch, adapter: Adapter) {
@@ -425,6 +484,35 @@ function resolveEditMode({ target, options }: Dispatch, adapter: Adapter) {
     options.dispatchDefaults.values.mode = options.mode ?? null;
     options.dispatchDefaults.sources.mode = "cli";
   }
+}
+
+async function markCheckoutStarted(
+  options: DirectOptions,
+  registration?: RequestRegistration,
+) {
+  if (!registration) return;
+  registration.checkoutStarted = true;
+  await saveRequestRegistration(options, registration);
+}
+
+async function prepareRemote(
+  run: Dispatch,
+  placement: Placement,
+  plan: WorktreePlan,
+) {
+  const handle = await publishSession(run, placement);
+  run.record = handle;
+  await markCheckoutStarted(run.options, run.requestRegistration);
+  await createWorktree(plan.tree, plan.common);
+  const adapter = await dispatchAdapter(run, placement);
+  run.controller.signal.throwIfAborted();
+  resolveEditMode(run, adapter);
+  await handle.configureLauncher(
+    recordedLauncher(run.options, adapter, run.target),
+    run.options.mode,
+    run.options.dispatchDefaults,
+  );
+  return { adapter, handle };
 }
 
 async function prepare(run: Dispatch, placement: Placement) {
@@ -460,7 +548,10 @@ async function prepare(run: Dispatch, placement: Placement) {
       : await publish();
   run.record = handle;
   const { plan } = placement;
-  if (plan) await createWorktree(plan.tree, plan.common);
+  if (plan) {
+    await markCheckoutStarted(options, run.requestRegistration);
+    await createWorktree(plan.tree, plan.common);
+  }
   return { adapter, handle };
 }
 
@@ -493,7 +584,10 @@ async function registerInCheckout(run: Dispatch, placement: Placement) {
   }
 }
 async function register(run: Dispatch, placement: Placement) {
-  const prepared = () => registerInCheckout(run, placement);
+  const prepared = () =>
+    placement.remotePlan
+      ? prepareRemote(run, placement, placement.remotePlan)
+      : registerInCheckout(run, placement);
   return run.target.registryId
     ? await withAdapterStateLock(
         run.target.registryId,
@@ -524,13 +618,13 @@ async function waitInQueue(
   controller.signal.throwIfAborted();
 }
 
-async function admit(
+async function initializeTurn(
   run: Dispatch,
   id: string,
   handle: SessionHandle,
   limits: Limits,
 ) {
-  const { options, onRegistered, controller } = run;
+  const { options } = run;
   if (limits)
     run.queue = await enterQueue(
       id,
@@ -542,13 +636,6 @@ async function admit(
   run.journal = journal;
   await journal.delivery(false);
   run.journalReady.resolve(journal);
-  if (onRegistered) {
-    controller.signal.throwIfAborted();
-    await onRegistered(id, handle.worktree, run.queue?.position);
-    run.registered = true;
-  }
-  if (run.queue) await waitInQueue(run, id, run.queue, handle);
-  run.admitted = true;
   return journal;
 }
 
@@ -575,21 +662,242 @@ async function registerDispatch(
           options.worktreeBase,
           options.worktreeSnapshot,
         );
+  if (plan && run.requestRegistration) {
+    run.requestRegistration.checkoutIdentity = await checkoutStore(plan.common);
+    await saveRequestRegistration(options, run.requestRegistration);
+  }
   const tree =
     plan?.tree ??
     (options.resume?.worktree && freshWorktree(options.resume.worktree));
   const cwd = plan ? plan.cwd : originalCwd;
-  if (options.repository && plan) await createWorktree(plan.tree, plan.common);
+  const deferredCheckout = options.repository && run.requestRegistration;
+  if (options.repository && plan && !deferredCheckout)
+    await createWorktree(plan.tree, plan.common);
   const placement = {
     id,
     cwd,
     originalCwd: options.repository ? cwd : originalCwd,
     plan: options.repository ? undefined : plan,
+    remotePlan: deferredCheckout ? plan : undefined,
     tree,
     limits,
   };
   const { adapter, handle } = await register(run, placement);
   return { adapter, handle, cwd: placement.cwd };
+}
+
+async function recoverUnstarted(
+  run: Dispatch,
+  session: SessionRecord,
+  registration: RequestRegistration,
+  originalCwd: string,
+  receipt?: RegistrationReceipt,
+) {
+  const { id, cwd, worktree: tree } = session;
+  const { options, target, controller } = run;
+  const limits = await sessionLimits(target, options.queueTimeoutMs);
+  const placement = {
+    id,
+    cwd,
+    tree,
+    limits,
+    originalCwd: options.repository ? cwd : originalCwd,
+  };
+  await lockResume(run, placement);
+  if (tree && !options.resume?.worktree) {
+    const canBegin =
+      registration.phase === "reserved" && !registration.checkoutStarted;
+    const begin = canBegin
+      ? () => markCheckoutStarted(options, registration)
+      : undefined;
+    if (
+      !(await recoverCheckout(tree, registration.checkoutIdentity, begin).catch(
+        () => false,
+      ))
+    )
+      throw startUncertain();
+  }
+  const adapter = await dispatchAdapter(
+    run,
+    placement,
+    session.launcher ?? run.options.resume?.launcher,
+  );
+  controller.signal.throwIfAborted();
+  resolveEditMode(run, adapter);
+
+  // The request lock and the verified dead owner fence the original worker.
+  await removeUnstartedTickets(id);
+  await removeSessionEndpoint(id);
+  await rm(join(taubeHome(), "turns", `${id}.ndjson`), { force: true });
+  await openFollowUps(run, id);
+  run.requestRegistration = { ...registration, owner: process.pid };
+  const handle = await publishSession(run, placement, adapter, session);
+  if (!session.launcher)
+    await handle.configureLauncher(
+      recordedLauncher(options, adapter, target),
+      options.mode,
+      options.dispatchDefaults,
+    );
+  const journal = await initializeTurn(run, id, handle, limits);
+  const recoveredReceipt =
+    receipt ??
+    registrationReceipt(target, options, {
+      sessionId: id,
+      worktree: tree,
+      queue: run.queue?.position,
+    });
+  run.requestRegistration = {
+    ...run.requestRegistration,
+    receipt: recoveredReceipt,
+    phase: "registered",
+  };
+  await saveRequestRegistration(options, run.requestRegistration);
+  return { run: { adapter, handle, cwd, journal }, receipt: recoveredReceipt };
+}
+
+async function bindNewRequest(
+  options: DirectOptions,
+  proposed: RequestRegistration,
+) {
+  if (
+    !options.resume?.worktree &&
+    options.cwd &&
+    !(await stat(options.cwd)).isDirectory()
+  )
+    throw new Error("--cwd must be a directory.");
+  if (options.replayBinding) await verifyReceiverHome(options.replayBinding);
+  return {
+    ...proposed,
+    routeGeneration: options.routeGeneration,
+    receiverHomeId: options.replayBinding ?? (await receiverHomeId(true)),
+  };
+}
+
+async function recoverReservation(
+  pending: RequestRegistration,
+  proposed: RequestRegistration,
+) {
+  if (pending.fingerprint !== proposed.fingerprint) throw requestConflict();
+  await removeSessionEndpoint(await proveUnclaimedOwner(pending));
+  return pending;
+}
+
+async function openNewRegistration<T>(
+  run: Dispatch,
+  proposed: RequestRegistration,
+  open: () => Promise<T>,
+) {
+  run.requestRegistration = await bindNewRequest(run.options, proposed);
+  try {
+    return await open();
+  } catch (error) {
+    const id = run.requestRegistration.sessionId;
+    if (id && !run.record) await removeUnclaimedReservation(run.options, id);
+    throw error;
+  }
+}
+
+async function replayOrRecover(
+  run: Dispatch,
+  existing: NonNullable<Awaited<ReturnType<typeof readRequestRegistration>>>,
+  originalCwd: string,
+  proposed: RequestRegistration,
+) {
+  const { requestRegistration: registration, session, record } = existing;
+  if (registration.fingerprint !== proposed.fingerprint)
+    throw requestConflict();
+  if (registration.phase === "started" && registration.receipt) {
+    if (
+      (isActive(session.status) || session.failure?.code === "owner_lost") &&
+      (session.adapterProcess === null ||
+        session.adapterProcess === "starting") &&
+      (await ownerIsDead(record.owner))
+    )
+      throw startUncertain();
+    return { receipt: registration.receipt };
+  }
+  const state = await ownerState(record.owner);
+  if (state === "alive" && registration.receipt)
+    return { receipt: registration.receipt };
+  if (
+    state !== "dead" ||
+    !isActive(session.status) ||
+    registration.phase === "started"
+  )
+    throw startUncertain();
+  return recoverUnstarted(
+    run,
+    session,
+    registration,
+    originalCwd,
+    registration.receipt,
+  );
+}
+
+async function openDispatch(
+  run: Dispatch,
+  instruction: string,
+  originalCwd: string,
+) {
+  const { target, options, controller } = run;
+  const open = async () => {
+    const limits = await sessionLimits(target, options.queueTimeoutMs);
+    const id =
+      run.requestRegistration?.sessionId ?? options.memberId ?? randomUUID();
+    if (run.requestRegistration) {
+      Object.assign(run.requestRegistration, {
+        sessionId: id,
+        owner: process.pid,
+        provisionalOwner: await currentOwner(),
+        caller: options.caller,
+        phase: "reserved",
+      });
+      await saveRequestRegistration(options, run.requestRegistration);
+    }
+    await openFollowUps(run, id);
+    controller.signal.throwIfAborted();
+    const { adapter, handle, cwd } = await registerDispatch(
+      run,
+      id,
+      originalCwd,
+      limits,
+    );
+    const journal = await initializeTurn(run, id, handle, limits);
+    const receipt = registrationReceipt(target, options, {
+      sessionId: id,
+      worktree: handle.worktree,
+      queue: run.queue?.position,
+    });
+    if (run.requestRegistration) {
+      Object.assign(run.requestRegistration, { receipt, phase: "registered" });
+      await saveRequestRegistration(options, run.requestRegistration);
+    }
+    return { run: { adapter, handle, cwd, journal }, receipt };
+  };
+  if (!run.onRegistered || !replayableRequest(options)) return open();
+
+  const proposed = requestRegistration(target, options, instruction);
+  type Opening =
+    | Awaited<ReturnType<typeof open>>
+    | { receipt: RegistrationReceipt; run?: undefined };
+  const opening = await withRequestRegistration<Opening>(options, async () => {
+    await assertRouteOpen(
+      options,
+      options.replayBinding,
+      options.routeGeneration,
+    );
+    await finishInterruptedRetirement(options);
+    const pending = await unclaimedReservation(options);
+    if (pending) {
+      run.requestRegistration = await recoverReservation(pending, proposed);
+      return open();
+    }
+    const existing = await readRequestRegistration(options);
+    if (!existing) return openNewRegistration(run, proposed, open);
+    return replayOrRecover(run, existing, originalCwd, proposed);
+  });
+  if (!opening) throw new Error("Could not lock the dispatch request ID.");
+  return opening;
 }
 
 async function dispatch(run: Dispatch): Promise<Outcome> {
@@ -609,18 +917,28 @@ async function dispatch(run: Dispatch): Promise<Outcome> {
         `taube: update ${target.registryId}: ${(error as Error).message}`,
       ),
     );
-  const limits = await sessionLimits(target, options.queueTimeoutMs);
-  const id = options.memberId ?? randomUUID();
-  await openFollowUps(run, id);
+  const opening = await openDispatch(run, instruction, originalCwd);
+  if (onRegistered) {
+    controller.signal.throwIfAborted();
+    await onRegistered(opening.receipt);
+    run.registered = true;
+  }
+  if (!opening.run) return { status: "completed", exitCode: 0, error: null };
+  const { adapter, handle, cwd, journal } = opening.run;
+  const id = handle.id;
+  if (onRegistered) {
+    if (run.requestRegistration)
+      await authorizeRequestStart(options, run.requestRegistration);
+    else
+      await durableJson(
+        join(taubeHome(), "starts", `${id}.json`),
+        { owner: process.pid },
+        true,
+      );
+  }
   controller.signal.throwIfAborted();
-  const { adapter, handle, cwd } = await registerDispatch(
-    run,
-    id,
-    originalCwd,
-    limits,
-  );
-  run.record = handle;
-  const journal = await admit(run, id, handle, limits);
+  if (run.queue) await waitInQueue(run, id, run.queue, handle);
+  run.admitted = true;
   if (run.permissions)
     run.permissionChannel = await openPermissionChannel(
       id,
@@ -813,8 +1131,11 @@ async function finish(run: Dispatch, result: Outcome) {
   outcome = await finishRecord(run, outcome, models, file);
   // The final write can itself discover that a reader closed the record.
   if (run.controller.signal.reason === run.ownerLost) outcome = run.ownerLost;
-  if (run.onRegistered && !run.registered)
-    throw new Error(outcome.error ?? "Dispatch registration failed.");
+  if (run.onRegistered && !run.registered) {
+    const message = outcome.error ?? "Dispatch registration failed.";
+    if (outcome.failure) throw new DispatchError(message, outcome.failure);
+    throw new Error(message);
+  }
   if (outcome.error) reportError(run, outcome);
   if (file.resultFileError && (run.onRegistered || outcome.exitCode === 0))
     outcome = { ...outcome, exitCode: exitCodes.failure };
@@ -879,7 +1200,7 @@ export async function runDirectAcp(
     closing = closeChannels(run);
   }
   try {
-    outcome = await finish(run, outcome);
+    if (!run.registered || run.record) outcome = await finish(run, outcome);
   } finally {
     run.interrupts.release();
     await closing;

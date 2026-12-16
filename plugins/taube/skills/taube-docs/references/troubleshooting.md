@@ -76,7 +76,11 @@ A permission answer can fail too.
 
 | Message | Cause | Remedy |
 | --- | --- | --- |
-| `Request ID NAME already exists for this dispatcher.` | A request ID stays reserved while its session record exists, including after the job finishes. | Choose a new name, use a fresh dispatcher ID for the batch, or prune the old record. |
+| `request_id_conflict` | This request ID already names a different dispatch in the selected scope. | Repeat the original dispatch for its receipt, or use a fresh request ID for different work. |
+| `Request ID NAME already exists for this dispatcher.` | A classic registration still reserves the name. | Collect the original run with `sessions wait --request-id NAME`. |
+| `host_too_old` | The requested operation requires receipt replay and the receiver lacks it. | Use a receiver that advertises `request-replay-v1`. |
+| `receiver_home_unverified` | Taube could not verify the receiver identity or the binding for this request. | Reconcile the original receiver home before retrying. See [Remote hosts](remote-hosts.md). |
+| `request_start_uncertain` | Taube could not prove that the original attempt can safely start. | Inspect the original request with `sessions wait --request-id NAME`. |
 | `Group NAME already exists for this dispatcher.` | Group names are unique per dispatcher. A failed registration keeps the name reserved. | Choose another group name. |
 | `Worktree path or branch already exists: NAME.` | `.worktrees/NAME` or the branch `taube/NAME` is in use. | Pass another name with `--worktree NAME`, or [remove the old worktree](cli.md#remove-a-dispatch-worktree). |
 

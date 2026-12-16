@@ -1,7 +1,9 @@
 import type { SessionRecord } from "./contract.ts";
+import { requestSession } from "./dispatch/request-receipt.ts";
 import { loadGroup, selectMembers } from "./groups.ts";
 import { noResultFile, resultPaths, writeResultFile } from "./result-file.ts";
 import { watchSessions } from "./session-watch.ts";
+import { parseWaitTimeout } from "./sessions/wait-timeout.ts";
 import {
   findSessionByRequestId,
   isTerminal,
@@ -46,19 +48,6 @@ type WaitResult<T = WaitSession> = {
   pendingSessionIds?: string[];
   pendingRequestIds?: string[];
 };
-
-function parseWaitTimeout(timeout?: string) {
-  const timeoutMs = timeout === undefined ? undefined : Number(timeout);
-  if (
-    timeoutMs !== undefined &&
-    (!/^\d+$/.test(timeout ?? "") || timeoutMs < 1 || timeoutMs > 2_147_483_647)
-  )
-    throw new Error(
-      "--timeout-ms must be a positive integer up to 2147483647.",
-    );
-
-  return timeoutMs;
-}
 
 function checkSelectors({
   ids,
@@ -120,6 +109,12 @@ async function selectSnapshot(
       findSessionByRequestId(requestSessions, name, dispatcher)?.id;
     if (id) {
       if (!exact) registered.set(name, id);
+      const source = byId.get(id);
+      if (source)
+        await requestSession({
+          dispatcher: source.dispatcher,
+          requestId: name,
+        });
       select(id);
       continue;
     }
@@ -145,7 +140,6 @@ async function onMissingRequest(
     );
 }
 
-// Returns the wait result once the selection is done, or what it still waits for.
 function settle(
   { selected, unregistered }: SnapshotSelection,
   { any, dispatcher }: WaitOptions,

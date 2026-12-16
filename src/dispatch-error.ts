@@ -7,3 +7,10 @@ export class DispatchError extends Error {
     this.failure = failure;
   }
 }
+
+export function requestConflict() {
+  return new DispatchError(
+    "Request ID already exists for this dispatcher and cannot be replayed.",
+    { code: "request_id_conflict" },
+  );
+}
