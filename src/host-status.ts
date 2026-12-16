@@ -6,11 +6,12 @@ import { type HostConfig, readConfig } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
 import { generationBoundSessions } from "./remote/admission.ts";
 import { inspectConnection } from "./remote/control.ts";
+import { channelRefusalFix, SshProbeError } from "./remote/ssh-errors.ts";
 import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
 import { isRecord } from "./shared/record.ts";
-import { type HostErrorCode, SshProbeError, sshProbe } from "./ssh.ts";
+import { type HostErrorCode, type SshHostConfig, sshProbe } from "./ssh.ts";
 import {
   compactAdapter,
   type HostAdapter,
@@ -256,6 +257,19 @@ function describeInfo(info: Info, config?: HostConfig) {
   };
 }
 
+function slotCount(value: unknown): boolean {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function validSlots(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    (value.limit === null || slotCount(value.limit)) &&
+    (value.free === null || slotCount(value.free)) &&
+    slotCount(value.used)
+  );
+}
+
 function parseHostInfo(raw: string): Info {
   const info: unknown = JSON.parse(raw);
   if (
@@ -268,9 +282,13 @@ function parseHostInfo(raw: string): Info {
     const status = info.status;
     if (
       !isRecord(status) ||
-      !isRecord(status.slots) ||
+      !validSlots(status.slots) ||
       !isRecord(status.targetSlots) ||
+      !Object.values(status.targetSlots).every(validSlots) ||
       !isRecord(status.targetPools) ||
+      !Object.values(status.targetPools).every(
+        (pool) => typeof pool === "string",
+      ) ||
       !Array.isArray(status.adapters) ||
       !status.adapters.every(
         (adapter) => isRecord(adapter) && typeof adapter.id === "string",
@@ -281,7 +299,11 @@ function parseHostInfo(raw: string): Info {
   return info as Info;
 }
 
-function failureFix(name: string, code: HostErrorCode): Fix | null {
+function failureFix(
+  name: string,
+  code: HostErrorCode,
+): Fix | typeof channelRefusalFix | null {
+  if (code === "ssh_channel_refused") return channelRefusalFix;
   if (code === "auth_required" || code === "host_key_unknown")
     return { argv: ["taube", "hosts", "connect", name], runOn: "local" };
   return null;
@@ -314,7 +336,7 @@ function hostIdentity(name: string, config?: HostConfig) {
 
 export async function describe(
   name: string,
-  config?: HostConfig,
+  config?: SshHostConfig,
   tracking?: string[],
 ) {
   const common = hostIdentity(name, config);

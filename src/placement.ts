@@ -116,7 +116,16 @@ async function select(req: Request, adapter: string, path: string) {
       b.free - a.free || b.memory - a.memory || a.name.localeCompare(b.name),
   );
   const best = choices[0];
-  if (!best) return;
+  if (!best) {
+    const diagnostics = hosts.flatMap((host) =>
+      host.errorCode
+        ? [
+            `${host.name}: ${host.errorCode}${host.fix && "message" in host.fix ? `. ${host.fix.message}` : ""}`,
+          ]
+        : [],
+    );
+    return { diagnostics };
+  }
   const reservation = {
     id: randomUUID(),
     host: best.name,
@@ -125,16 +134,17 @@ async function select(req: Request, adapter: string, path: string) {
     detached: false,
   };
   await publishJson(path, [...held, reservation]);
-  return reservation;
+  return { reservation };
 }
 export async function place(req: Request) {
   const path = join(taubeHome(), "placement.json");
   const adapter = (await defaultsTarget(req.target)).id;
   const deadline = Date.now() + req.wait;
   for (;;) {
-    const r = await withFileLock(`${path}.lock`, () =>
+    const selection = await withFileLock(`${path}.lock`, () =>
       select(req, adapter, path),
     );
+    const r = selection?.reservation;
     if (r)
       return {
         ...r,
@@ -154,8 +164,14 @@ export async function place(req: Request) {
           });
         },
       };
-    if (Date.now() >= deadline) break;
+    if (Date.now() >= deadline) {
+      throw new Error(
+        [
+          "No eligible host has free global and target slots.",
+          ...(selection?.diagnostics ?? []),
+        ].join(" "),
+      );
+    }
     await delay(Math.min(200, deadline - Date.now()));
   }
-  throw new Error("No eligible host has free global and target slots.");
 }

@@ -90,7 +90,7 @@ test("the CLI reference marks remote commands and options and shares the guide n
     `# Remote hosts\n\n${remoteNotice}`,
   );
   for (const entry of [
-    "taube hosts [--json]",
+    "taube hosts [--passive] [--connected] [--json]",
     "taube hosts connect NAME",
     "taube hosts disconnect NAME",
     "taube host-info [--json]",

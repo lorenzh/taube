@@ -95,7 +95,7 @@ With this flag, Taube skips adapter downloads, repairs, and background update ch
 | `--mode ID` | Configured target mode, otherwise the adapter default | Request an advertised session mode. Choose one mode flag. |
 | `--result-file PATH` | Unset | Save the latest turn’s answer to PATH. See [Wait and collect results](parallel-jobs.md#wait-and-collect-results). |
 | `--worktree [NAME]` | Off | Run the new conversation in its own Git worktree. See [Dispatch in a git worktree](#dispatch-in-a-git-worktree). |
-| `--host NAME\|auto` | Local | [**Experimental**](remote-hosts.md#remote-hosts). Run on a configured SSH host, or let Taube pick one with `auto`. |
+| `--host NAME\|auto` | Local | [**Experimental**](remote-hosts.md#remote-hosts). Run on a configured SSH host. Use `auto` with a positional target to let Taube pick a host. |
 | `--host-label LABEL`, `--host-wait-ms MS` | No label, `0` | [**Experimental**](remote-hosts.md#remote-hosts). With `--host auto`, require a host label (repeatable) or wait for a free slot. |
 | `--repo URL --ref REF` | Unset | [**Experimental**](remote-hosts.md#remote-hosts). Fetch a committed ref into a fresh worktree on the receiving host. Use it in place of `--cwd` and `--worktree`. |
 | `--caller-harness NAME --caller-session-id ID` | Automatic detection | Supply the calling harness and its conversation ID together after `caller_required` or `caller_ambiguous`. Also available on `sessions resume` and `sessions continue`. |
@@ -640,8 +640,7 @@ Configure SSH hosts under `hosts.NAME` in `config.json`, list them with `taube h
 
 JSON inventory includes `schemaVersion: 1`, `checkedAt` and the local CLI's `capabilities.generationBoundSessions`. Each row includes `connection`, `connectionErrorCode`, `masterGeneration` and `probeStatus`. An unobserved passive row has `probeStatus: "not_probed"` and null status and error fields. A passive remote observation requires generation-bound evidence. Check the capability before using `taube sessions list --host NAME --connected-only --master-generation GENERATION`. On a qualified runtime, use the generation from the approved, open connection. Unsupported runtimes return `admission_unsupported` with a null JSON fix. An expired or replaced connection returns `connection_lost`.
 
-
-`taube hosts --json` keeps the diagnostic `error` and adds a stable `errorCode` and a nullable `fix` to each host. A fix contains an `argv` array and `runOn` set to `local` or `host`. The text listing prints the fix command when one is available. Remote dispatch preflight failures with `--output json` report `sessionId: null`, `status: "failed"` and an `errorCode`.
+`taube hosts --json` keeps the diagnostic `error` and adds a stable `errorCode` and a nullable `fix` to each host. A command fix contains an `argv` array and `runOn` set to `local` or `host`. The text listing prints the fix command when one is available. Remote dispatch preflight failures with `--output json` report `sessionId: null`, `status: "failed"` and an `errorCode`.
 
 | Code | Meaning and action |
 |---|---|
@@ -659,6 +658,8 @@ JSON inventory includes `schemaVersion: 1`, `checkedAt` and the local CLI's `cap
 Remote dispatch also uses `unknown_host` for an unconfigured name, `invalid_config` for a configuration read failure, `invalid_arguments` for rejected dispatch options, and `preflight_failed` for other preflight failures. Generation-bound session operations report `connection_lost` when their approved connection is unavailable, or `admission_unsupported` when the runtime cannot bind the operation.
 
 `adapter_missing` is reported on the affected entry in `status.adapters` when the receiver reports that its launcher is unavailable. The fix gives the receiver's install command when it has a known distribution. Older receivers may report only boolean availability, which is displayed as received. Other adapters on the same host can still run, and the receiver checks for project-local launchers in the requested worktree or directory.
+
+On a master opened with `taube hosts connect`, a refused session channel reports `ssh_channel_refused`. A lost or replaced binding reports `connection_lost`. The operation ends on that transport failure. For `ssh_channel_refused`, host discovery and dispatch preflight JSON include a `fix` with a guidance `message` and `command: null`. For `connection_lost`, the fix is null.
 
 [Installation](installation.md) · [Getting started](getting-started.md) · [Concepts](concepts.md) · [Troubleshooting](troubleshooting.md)
 
