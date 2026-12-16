@@ -1,40 +1,34 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { chmod, mkdir, open, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, open, rm } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import type { HostConfig } from "./dispatch-defaults.ts";
-import { taubeHome } from "./home.ts";
+import {
+  controlCommand,
+  controlSocket,
+  inspectConnection,
+  liveIdentity,
+  markerPath,
+  prepareControl,
+  publishApproval,
+} from "./remote/control.ts";
+import { withFileLock } from "./session-lease.ts";
 
 const quote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
-// The control socket path for a destination, or undefined when the path
-// is too long for a Unix socket.
-async function controlSocket(config: HostConfig) {
-  const directory = join(taubeHome(), "ssh");
-  const path = join(
-    directory,
-    createHash("sha256").update(config.ssh).digest("hex").slice(0, 20),
-  );
-  if (Buffer.byteLength(path) + 17 > (process.platform === "linux" ? 107 : 103))
-    return undefined;
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  await chmod(directory, 0o700);
-  return {
-    path,
-    option: `ControlPath="${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("%", "%%")}"`,
-  };
-}
-async function controlPath(config: HostConfig) {
-  return (await controlSocket(config))?.option;
-}
 async function sshArgs(config: HostConfig, command: string, strict = false) {
   const options = ["BatchMode=yes", "ConnectTimeout=3"];
   if (strict) options.push("StrictHostKeyChecking=yes");
-  const control = await controlPath(config);
-  if (!control) options.push("ControlMaster=no", "ControlPath=none");
-  else options.push("ControlMaster=auto", control, "ControlPersist=60");
+  const explicit = controlSocket(config);
+  const transient = controlSocket(config, true);
+  const existing =
+    explicit && (await lstat(explicit.path).catch(() => undefined));
+  // Batch fallback must never create a master at the explicit socket path.
+  if (existing?.isSocket() && explicit)
+    options.push("ControlMaster=no", "ControlPersist=no", explicit.option);
+  else if (transient && (await prepareControl(transient)))
+    options.push("ControlMaster=auto", transient.option, "ControlPersist=60");
+  else options.push("ControlMaster=no", "ControlPath=none");
   return [...options.flatMap((o) => ["-o", o]), "--", config.ssh, command];
 }
 function remoteCommand(
@@ -167,12 +161,12 @@ async function probeErrorCode(
   return "taube_failed";
 }
 
-export async function sshProbe(config: HostConfig, tracking: string[]) {
+export async function sshProbe(config: HostConfig, tracking?: string[]) {
   const deadline = Date.now() + 3000;
   const command = remoteCommand(
     config,
     ["host-info", "--json"],
-    tracking.length ? { TAUBE_TRACK_SESSIONS: JSON.stringify(tracking) } : {},
+    tracking ? { TAUBE_TRACK_SESSIONS: JSON.stringify(tracking) } : {},
   );
   const r = await probeCommand(config, command, deadline);
   if (r.code === 0) return r.stdout;
@@ -292,16 +286,8 @@ async function runSsh(args: string[], interactive: boolean) {
   );
   return { code, stderr: await stderr };
 }
-// Marks a master that `taube hosts connect` opened, as opposed to the
-// short-lived master a batch probe leaves behind.
-const markerPath = (socket: string) => `${socket}.connected`;
-const exists = (path: string) =>
-  stat(path).then(
-    () => true,
-    () => false,
-  );
-const tooLong =
-  "The Taube home path is too long for an SSH control socket; set LOSOFT_TAUBE_HOME to a shorter path.";
+const unsupported =
+  "multiplexing_unsupported: set LOSOFT_TAUBE_HOME to a short path on a filesystem that supports Unix sockets.";
 /**
  * Opens a persistent SSH master connection on the control socket that every
  * later batch-mode call reuses. OpenSSH runs without BatchMode here, so it
@@ -309,20 +295,30 @@ const tooLong =
  * `persist` is an OpenSSH time or "yes" for no idle limit.
  */
 export async function sshConnect(config: HostConfig, persist: string) {
-  const socket = await controlSocket(config);
-  if (!socket) throw new Error(tooLong);
-  const marker = markerPath(socket.path);
-  const check = await runSsh(
-    ["-o", socket.option, "-O", "check", "--", config.ssh],
-    false,
-  );
-  if (check.code === 0) {
-    if (await exists(marker)) return "already_connected" as const;
-    // A probe master with a 60-second idle limit holds the socket. Stop it
-    // from accepting new sessions; its running sessions finish.
-    await runSsh(["-o", socket.option, "-O", "stop", "--", config.ssh], false);
-  }
-  await rm(marker, { force: true });
+  const socket = controlSocket(config);
+  if (!socket || !(await prepareControl(socket))) throw new Error(unsupported);
+  const status = await withFileLock(`${markerPath(socket)}.lock`, async () => {
+    if ((await inspectConnection(config)).connection === "open")
+      return "already_connected" as const;
+    await rm(markerPath(socket), { force: true });
+    if (await liveIdentity(socket, config)) {
+      const stopped = await controlCommand(socket, config.ssh, "stop");
+      if (stopped.code !== 0)
+        throw new Error("Could not stop the previous SSH master");
+    }
+    // A dead master can leave its pathname behind after an abrupt exit.
+    await rm(socket.path, { force: true });
+    await startMaster(config, persist, socket);
+    return "connected" as const;
+  });
+  if (!status) throw new Error("Could not lock SSH connection state");
+  return status;
+}
+async function startMaster(
+  config: HostConfig,
+  persist: string,
+  socket: NonNullable<ReturnType<typeof controlSocket>>,
+) {
   const r = await runSsh(
     [
       "-o",
@@ -347,20 +343,25 @@ export async function sshConnect(config: HostConfig, persist: string) {
     true,
   );
   if (r.code !== 0) throw new Error(`ssh exited ${r.code}`);
-  await writeFile(marker, `${new Date().toISOString()}\n`, { mode: 0o600 });
-  return "connected" as const;
+  await publishApproval(socket, config);
 }
 /**
  * Closes the master connection. Without `force`, running sessions finish
  * and the master exits after them; with `force`, they end at once.
  */
 export async function sshDisconnect(config: HostConfig, force = false) {
-  const socket = await controlSocket(config);
-  if (!socket) return false;
-  await rm(markerPath(socket.path), { force: true });
-  const r = await runSsh(
-    ["-o", socket.option, "-O", force ? "exit" : "stop", "--", config.ssh],
-    false,
+  const socket = controlSocket(config);
+  if (!socket || !(await lstat(socket.directory).catch(() => undefined)))
+    return false;
+  return (
+    (await withFileLock(`${markerPath(socket)}.lock`, async () => {
+      await rm(markerPath(socket), { force: true });
+      const r = await controlCommand(
+        socket,
+        config.ssh,
+        force ? "exit" : "stop",
+      );
+      return r.code === 0;
+    })) ?? false
   );
-  return r.code === 0;
 }

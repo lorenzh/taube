@@ -2,28 +2,94 @@
 const fs = require("node:fs");
 const { join } = require("node:path");
 const { spawnSync } = require("node:child_process");
-// Master connection control: a marker file stands for the socket.
+const { createServer } = require("node:net");
+
+function controlPath(options) {
+  const option = options.find((value) => value.startsWith('ControlPath="'));
+  return option
+    ?.slice(13, -1)
+    .replaceAll("%%", "%")
+    .replace(/\\(["\\])/g, "$1");
+}
+
+function event(kind, destination) {
+  fs.appendFileSync(
+    join(process.env.FAKE_ROOT, "events"),
+    `${kind} ${destination}\n`,
+  );
+}
+
+// Keep only a socket inode. The fixture never needs a listening service.
+function bind(path, next) {
+  if (process.platform === "linux") {
+    const result = spawnSync(
+      "python3",
+      [
+        "-c",
+        "import os, stat, sys\ntry: os.mknod(sys.argv[1], stat.S_IFSOCK | 0o600)\nexcept FileExistsError: pass",
+        path,
+      ],
+      { stdio: "inherit" },
+    );
+    if (result.status !== 0) process.exit(2);
+    return next();
+  }
+  const server = createServer();
+  server.unref();
+  server.listen(path, next);
+}
+
 function master(options, flags, destination) {
+  const path = controlPath(options);
   const marker = join(process.env.FAKE_ROOT, `master-${destination}`);
-  if (flags.includes("-O check")) process.exit(fs.existsSync(marker) ? 0 : 255);
-  if (flags.includes("-O exit") || flags.includes("-O stop")) {
-    if (!fs.existsSync(marker)) process.exit(255);
-    fs.rmSync(marker);
+  if (!path) process.exit(2);
+  if (flags.includes("-O check")) {
+    if (!fs.existsSync(path)) {
+      console.error(
+        `Control socket connect(${path}): No such file or directory`,
+      );
+      process.exit(255);
+    }
+    const response = process.env.FAKE_MUX_RESPONSE;
+    if (response === "failed") {
+      console.error("mux check failed");
+      process.exit(255);
+    }
+    if (process.env.FAKE_REPLACE_ON_CHECK) {
+      fs.renameSync(path, `${path}.previous`);
+      return bind(path, () => {
+        console.error(`Master running (pid=${process.env.FAKE_MASTER_PID})`);
+        process.exit(0);
+      });
+    }
+    console.error(
+      response ?? `Master running (pid=${process.env.FAKE_MASTER_PID})`,
+    );
     process.exit(0);
   }
-  if (options.includes("BatchMode=yes")) process.exit(2);
+  if (flags.includes("-O exit") || flags.includes("-O stop")) {
+    if (!fs.existsSync(path)) process.exit(255);
+    fs.rmSync(path);
+    fs.rmSync(marker, { force: true });
+    process.exit(0);
+  }
+  event("fresh", destination);
+  event("auth", destination);
   if (destination === "denied") {
     console.error("Permission denied (password).");
     process.exit(255);
   }
-  fs.writeFileSync(marker, options.join("\n"));
-  process.exit(0);
+  bind(path, () => {
+    fs.writeFileSync(marker, options.join("\n"));
+    process.exit(0);
+  });
 }
 function parse(args) {
   const options = [];
   const flags = [];
   for (;;) {
-    if (args[0] === "-o") options.push(args.splice(0, 2)[1]);
+    if (args[0] === "-F") args.splice(0, 2);
+    else if (args[0] === "-o") options.push(args.splice(0, 2)[1]);
     else if (args[0] === "-O") flags.push(`-O ${args.splice(0, 2)[1]}`);
     else if (args[0] === "-N" || args[0] === "-f") flags.push(args.shift());
     else return { options, flags };
@@ -44,7 +110,11 @@ function partialInventory(command, legacy) {
       protocolVersion: 1,
       taubeVersion: "fixture",
       status: {
-        slots: { limit: null },
+        slots: { limit: null, used: 0, free: null },
+        runningSessions: ["private"],
+        poolSessions: { codex: ["private"] },
+        placementAuth: { private: true },
+        operationConfirmation: { private: true },
         targetSlots: {},
         targetPools: {},
         adapters: [
@@ -98,9 +168,24 @@ function main() {
   );
   const { options, flags } = parse(args);
   if (args.shift() !== "--") process.exit(2);
-  if (flags.length) master(options, flags, args[0]);
+  if (flags.length) return master(options, flags, args[0]);
   if (args.length !== 2) process.exit(2);
   const [destination, command] = args;
+  const path = controlPath(options);
+  if (!path || !fs.existsSync(path)) {
+    event("fresh", destination);
+    event("auth", destination);
+    if (
+      path &&
+      options.includes("ControlMaster=auto") &&
+      !process.env.FAKE_NO_TRANSIENT
+    )
+      return bind(path, () => runRemote(options, destination, command));
+  }
+  runRemote(options, destination, command);
+}
+function runRemote(options, destination, command) {
+  event("command", destination);
   const errors = {
     denied: "Permission denied (password).",
     down: "ssh: connection refused",

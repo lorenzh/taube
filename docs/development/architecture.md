@@ -53,7 +53,8 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `workflow-expression.ts`, `workflow-template.ts` | Compile JSONata and collect lexical reads from expressions and prompt placeholders. |
 | `workflow-evaluator.ts`, `workflow-worker.ts`, `workflow-value.ts` | Serialize evaluations per run, enforce worker deadlines and check JSON result boundaries. |
 | `config-cli.ts` | The `config` command. |
-| `remote-cli.ts` | The `hosts` and `host-info` commands and every command that carries `--host`, `--repo` or `--ref`. |
+| `remote-cli.ts` | Routes remote operations using `--host`, `--repo` or `--ref`. |
+| `commands/hosts-cli.ts` | Renders active and passive host inventory and handles `host-info`, connect and disconnect. |
 | `worktree-args.ts` | Rewrites a bare `--worktree` flag so that `parseArgs` accepts it. |
 | `prompt.ts` | Reads the prompt from `--prompt`, `--prompt-file` or stdin. |
 | `home.ts` | Resolves the Taube home and builds the environment for child processes. |
@@ -147,6 +148,8 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 
 | File | Owns |
 | --- | --- |
+| `remote/admission.ts` | Generation token, admission request and classified failure contract. |
+| `remote/control.ts` | Read-only SSH control inspection and explicit approval records. |
 | `ssh.ts` | Builds the `ssh` command line, relays a remote command and manages the control connections of `hosts connect`. |
 | `host-status.ts` | The status of a host: slots, adapters, repositories and disk. `host-info` and the internal read-only entry `_inspect-host-v1` print it for the local machine; `describe` reads it from a remote host. |
 | `placement.ts` | `--host auto`: chooses a host and holds a reservation for it. |

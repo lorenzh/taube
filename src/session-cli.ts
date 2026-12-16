@@ -1962,6 +1962,15 @@ const sessionsCommands = new Map<string, SessionsCommand>([
   ["wait", waitSessions],
 ]);
 
+export function isSessionOperation(command: string | undefined) {
+  return (
+    command === undefined ||
+    command === "list" ||
+    command === "watch" ||
+    sessionsCommands.has(command)
+  );
+}
+
 export async function showSessions(
   args: string[],
   help: string,

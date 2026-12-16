@@ -79,7 +79,7 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   hosts: {
     usage: [
-      "  taube hosts [--json] (Experimental)",
+      "  taube hosts [--passive] [--connected] [--json] (Experimental)",
       "  taube hosts connect NAME [--persist DURATION|forever] [--json] (Experimental)",
       "  taube hosts disconnect NAME [--force] [--json] (Experimental)",
     ],
@@ -1191,7 +1191,7 @@ const commands = new Map<string, Command>([
   ...(["hosts", "host-info"] as const).map((name): [string, Command] => [
     name,
     async (cmd, first, args) =>
-      (await import("./remote-cli.ts")).showHosts(
+      (await import("./commands/hosts-cli.ts")).showHosts(
         cmd,
         first === undefined ? [] : [first, ...args],
       ),
@@ -1216,9 +1216,22 @@ const commands = new Map<string, Command>([
 async function main([command, targetId, ...args]: string[]): Promise<number> {
   if (
     command &&
+    command !== "sessions" &&
+    [targetId, ...args].some(
+      (arg) =>
+        arg && /^--(?:connected-only|master-generation)(?:=|$)/.test(arg),
+    )
+  )
+    throw new Error("Generation-bound options require a sessions command");
+  if (
+    command &&
     ["dispatch", "surfaces", "sessions"].includes(command) &&
     [targetId, ...args].some(
-      (a) => a && /^--(?:host(?:-wait-ms|-label)?|repo|ref)(?:=|$)/.test(a),
+      (a) =>
+        a &&
+        /^--(?:host(?:-wait-ms|-label)?|repo|ref|connected-only|master-generation)(?:=|$)/.test(
+          a,
+        ),
     )
   ) {
     return (await import("./remote-cli.ts")).remoteCommand(

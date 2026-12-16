@@ -1,9 +1,11 @@
-import { readdir, readFile, statfs } from "node:fs/promises";
+import { mkdir, readdir, readFile, statfs } from "node:fs/promises";
 import { availableParallelism, freemem, loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import manifest from "../package.json" with { type: "json" };
 import { type HostConfig, readConfig } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
+import { generationBoundSessions } from "./remote/admission.ts";
+import { inspectConnection } from "./remote/control.ts";
 import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
@@ -120,7 +122,7 @@ async function homeDisk() {
   }
 }
 
-export async function hostInfo(tracking: string[] = []) {
+export async function hostInfo(tracking?: string[]) {
   const [config, { targets }, sessions, aliases, repos] = await Promise.all([
     readConfig(),
     surfaces({ full: true }),
@@ -149,7 +151,7 @@ export async function hostInfo(tracking: string[] = []) {
         };
   });
   return {
-    ...(tracking.length && {
+    ...(tracking && {
       missing: tracking.filter((id) => !sessions.some((s) => s.id === id)),
       registered: sessions
         .filter((s) => tracking.includes(s.id) && s.status !== "queued")
@@ -200,6 +202,11 @@ function readAdapterFix(id: string, value: unknown): Fix | null {
   return { argv: ["taube", "install", id, method], runOn: "host" };
 }
 
+function publicSlots(value: Info["status"]["slots"]) {
+  const { limit, free, used } = value;
+  return { limit, free, used };
+}
+
 function readStatus(status: Info["status"]) {
   const adapters = status.adapters.map((input): AdapterProjection => {
     const adapter = readHostAdapter(input);
@@ -207,7 +214,34 @@ function readStatus(status: Info["status"]) {
       ? { ...adapter, ...adapterFinding(readAdapterFix(adapter.id, input.fix)) }
       : adapter;
   });
-  return { ...status, adapters };
+  const {
+    running,
+    queued,
+    slots,
+    targetSlots,
+    targetPools,
+    loadPerCore,
+    freeMemoryBytes,
+    freeDiskBytes,
+    repositories,
+  } = status;
+  return {
+    running,
+    queued,
+    slots: publicSlots(slots),
+    targetSlots: Object.fromEntries(
+      Object.entries(targetSlots).map(([name, value]) => [
+        name,
+        publicSlots(value),
+      ]),
+    ),
+    targetPools,
+    loadPerCore,
+    freeMemoryBytes,
+    freeDiskBytes,
+    adapters,
+    repositories,
+  };
 }
 
 const installTaube: Fix = {
@@ -244,7 +278,11 @@ function describeInfo(info: Info, config?: HostConfig) {
 
 function parseHostInfo(raw: string): Info {
   const info: unknown = JSON.parse(raw);
-  if (!isRecord(info) || typeof info.protocolVersion !== "number")
+  if (
+    !isRecord(info) ||
+    typeof info.protocolVersion !== "number" ||
+    (info.taubeVersion != null && typeof info.taubeVersion !== "string")
+  )
     throw new Error("Invalid host info");
   if (info.protocolVersion === 1) {
     const status = info.status;
@@ -269,17 +307,21 @@ function failureFix(name: string, code: string): Fix | null {
   return code === "taube_missing" ? installTaube : null;
 }
 
-export async function describe(
-  name: string,
-  config?: HostConfig,
-  tracking: string[] = [],
-) {
-  const common = {
+function hostIdentity(name: string, config?: HostConfig) {
+  return {
     name,
     ssh: config?.ssh ?? null,
     labels: config?.labels ?? [],
     description: config?.description ?? null,
   };
+}
+
+export async function describe(
+  name: string,
+  config?: HostConfig,
+  tracking?: string[],
+) {
+  const common = hostIdentity(name, config);
   let errorCode: "unreachable" | "taube_failed" | "invalid_host_info" = config
     ? "unreachable"
     : "taube_failed";
@@ -292,7 +334,7 @@ export async function describe(
     } else info = await hostInfo(tracking);
     return {
       ...common,
-      ...(tracking.length && {
+      ...(tracking && {
         registered: info.registered ?? [],
         missing: info.missing ?? [],
       }),
@@ -312,40 +354,117 @@ export async function describe(
     };
   }
 }
+type Observation = Awaited<ReturnType<typeof describe>>;
+type Connection = Awaited<ReturnType<typeof inspectConnection>>;
+type CacheRow = {
+  observation: Observation;
+  generationAtProbe: string | null;
+  observedAt: number;
+};
+type InventoryMode = "active" | "passive" | "connected";
+
+async function readInventoryCache(
+  file: string,
+  key: string,
+): Promise<CacheRow[]> {
+  try {
+    const prior = JSON.parse(await readFile(file, "utf8"));
+    if (prior.key === key && Array.isArray(prior.rows))
+      return prior.rows.filter((row: CacheRow) => {
+        const age = Date.now() - row?.observedAt;
+        return (
+          age >= 0 && age < 5000 && typeof row.observation?.name === "string"
+        );
+      });
+  } catch {}
+  return [];
+}
+
+function unobserved(name: string, config?: HostConfig) {
+  return {
+    ...hostIdentity(name, config),
+    reachable: null,
+    compatible: null,
+    taubeVersion: null,
+    status: null,
+    error: null,
+    errorCode: null,
+    fix: null,
+  };
+}
+
+async function inventoryRow(
+  entry: [string, HostConfig?],
+  mode: InventoryMode,
+  prior: CacheRow | undefined,
+) {
+  const [name, config] = entry;
+  const connection = await inspectConnection(config);
+  if (mode === "connected" && connection.connection !== "open") return;
+  // An ordinary SSH invocation can fall back to a fresh transport. Its
+  // result cannot serve as passive evidence for an approved generation.
+  const reusable =
+    mode === "active"
+      ? prior?.generationAtProbe === connection.masterGeneration
+      : !config;
+  const cached = reusable ? prior : undefined;
+  const observation =
+    cached?.observation ??
+    (mode === "active" ? await describe(name, config) : undefined);
+  const current: Connection =
+    mode === "active" && config && !cached && connection.masterGeneration
+      ? await inspectConnection(config)
+      : connection;
+  let probeStatus = "not_probed";
+  if (observation) probeStatus = observation.reachable ? "probed" : "failed";
+  return {
+    host: {
+      ...(observation ?? unobserved(name, config)),
+      ...current,
+      probeStatus,
+    },
+    cache:
+      cached ??
+      (observation && {
+        observation,
+        generationAtProbe: connection.masterGeneration,
+        observedAt: Date.now(),
+      }),
+    refreshed: !cached,
+  };
+}
+
 export async function hostList(
   config: Record<string, HostConfig>,
-  cached: boolean,
+  mode: InventoryMode,
 ) {
   const file = join(taubeHome(), "host-status.json");
-  const key = JSON.stringify([2, config]);
-  if (cached) {
-    try {
-      const prior = JSON.parse(await readFile(file, "utf8"));
-      if (
-        prior.key === key &&
-        Date.now() - Date.parse(prior.result.checkedAt) < 5000
-      ) {
-        const { result }: { result: Result } = prior;
-        for (const host of result.hosts)
-          if (host.status) host.status = readStatus(host.status);
-        return result;
-      }
-    } catch {}
+  const key = JSON.stringify([3, config]);
+  const prior = await readInventoryCache(file, key);
+  const entries: [string, HostConfig?][] = [
+    ["local"],
+    ...Object.entries(config),
+  ];
+  const rows = (
+    await Promise.all(
+      entries.map((entry) =>
+        inventoryRow(
+          entry,
+          mode,
+          prior.find((row) => row.observation.name === entry[0]),
+        ),
+      ),
+    )
+  ).filter((row) => row !== undefined);
+  const checkedAt = new Date().toISOString();
+  if (mode === "active" && rows.some((row) => row.refreshed)) {
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+    await publishJson(file, { key, rows: rows.map((row) => row.cache) });
   }
-  const hosts = await Promise.all([
-    describe("local"),
-    ...Object.entries(config).map(([n, h]) => describe(n, h)),
-  ]);
-  const result = {
+  return {
     schemaVersion: 1,
-    checkedAt: new Date().toISOString(),
-    hosts,
+    checkedAt,
+    capabilities: { generationBoundSessions },
+    hosts: rows.map((row) => row.host),
   };
-  if (cached) await publishJson(file, { key, result });
-  return result;
 }
-type Result = {
-  schemaVersion: number;
-  checkedAt: string;
-  hosts: Awaited<ReturnType<typeof describe>>[];
-};
