@@ -91,7 +91,7 @@ Record `none → open → none` for lab, with a generation only on the open rows
 
 ## Qualify the integrated production path
 
-Use the isolated x86_64 Linux `6.8.0-137-generic` VM with OpenSSH 9.2p1 Debian-2+deb12u10, Node `v24.23.0` and system Python `3.11.2`. Keep the loopback sshd running. Use a disposable login account with an unused default SSH key path and known-hosts file. The driver invokes the distro executable directly and isolates its effective configuration with `-F /dev/null`. Use an explicit destination URI and the account's default key files. Build a local qualification artifact from the verified native binary. The standard build enables the capability on the qualified tuple and reports it as false elsewhere. See the [qualification matrix](ssh-admission-qualification.md).
+Use the isolated x86_64 Linux `6.8.0-137-generic` VM with OpenSSH 9.2p1 Debian-2+deb12u10, Node `v24.23.0` and system Python `3.11.2`. Keep the loopback sshd running. Use a disposable login account with an unused default SSH key path and known-hosts file. The driver invokes the distro executable directly and isolates its effective configuration with `-F /dev/null`. Use an explicit destination URI and the account's default key files. Run the standard build on the qualified platform. The CLI enables generation-bound operations when the runtime and SSH executable match the [qualification matrix](ssh-admission-qualification.md).
 
 ```bash
 node --version
@@ -104,9 +104,6 @@ sha=$(sha256sum /usr/bin/ssh | cut -d' ' -f1)
 printf 'OpenSSH executable SHA-256 %s\n' "$sha"
 test "$sha" = 04f2ff5f506a3f332e7adeb1478a4c551ae74acdd328e6fb5c2495664d4064e6 || exit 1
 bun run build
-bun build src/cli.ts --define TAUBE_MUX_QUALIFICATION=true \
-  --define "TAUBE_MUX_SSH_SHA256=\"$sha\"" \
-  --target=node --packages=external --outdir=dist/qualification
 install -d -m 700 "$HOME/.ssh"
 test ! -e "$HOME/.ssh/id_ed25519" && test ! -e "$HOME/.ssh/known_hosts" || exit 1
 install -m 600 "$lab/client" "$HOME/.ssh/id_ed25519"
@@ -125,7 +122,7 @@ EOF_RECEIVER
 printf '%s\n' "$TAUBE_RECEIVER_CLI" > "$lab/receiver-cli"
 chmod 700 "$lab/receiver"
 printf '{"hosts":{"lab":{"ssh":"%s","command":["%s/receiver"]}}}\n' "$dest" "$lab" > "$lab/q/config.json"
-cli="$PWD/dist/qualification/cli.js"
+cli="$PWD/dist/cli.js"
 auth() { sudo awk '/Accepted publickey/{n++} END{print n+0}' "$lab/sshd.log"; }
 generation() {
   node "$cli" hosts --connected --json |
@@ -357,18 +354,14 @@ mkdir "$lab/installed"
 tar -xzf "$tarball" -C "$lab/installed"
 installed="$lab/installed/package"
 ln -s "$PWD/node_modules" "$lab/installed/node_modules"
-sha=$(sha256sum /usr/bin/ssh | cut -d' ' -f1)
-bun build src/cli.ts --define TAUBE_MUX_QUALIFICATION=true \
-  --define "TAUBE_MUX_SSH_SHA256=\"$sha\"" \
-  --target=node --packages=external --outdir="$installed/dist/qualification"
 node_bin=$(command -v node)
 python3 -B test/remote/installed-matrix.py \
-  --cli "$installed/dist/qualification/cli.js" \
+  --cli "$installed/dist/cli.js" \
   --receiver-cli "$installed/dist/cli.js" \
   --node "$node_bin" --port "$port" --sshd-log "$lab/sshd.log" |
   tee "$lab/matrix.log"
 ```
 
-This installs package contents offline from the tarball and supplies the checkout's existing dependencies. The normal packaged Node CLI is the receiver. The caller uses the extra qualification entry inside that installation. For the normal-package run on the qualified runtime, skip the qualification build and pass `--cli "$installed/dist/cli.js"`. Keep the tarball digest, `matrix.log`, `matrix/commands.jsonl` and the sshd log. Stop the foreground sshd with Ctrl-C when finished and discard the VM or disposable account.
+This installs package contents offline from the tarball and supplies the checkout's existing dependencies. The caller and receiver both use the packaged Node CLI. Keep the tarball digest, `matrix.log`, `matrix/commands.jsonl` and the sshd log. Stop the foreground sshd with Ctrl-C when finished and discard the VM or disposable account.
 
 Real OpenSSH carries the admitted CLI operations. The ACP adapter is deterministic and local. The fixture ages one generated terminal session for prune and holds the admission guard to check caller cancellation. During a live watch it requests a graceful disconnect and explicitly reconnects. A request using the withdrawn generation fails on either side of the reconnect. The receiver journal identifies the watch on the old connection and the list on the new one. The fixture also withholds a genuine receiver receipt before terminating its own master, then checks the uncertain outcome and absence of an automatic retry. Each journal entry includes the SSH source port.
