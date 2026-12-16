@@ -174,12 +174,8 @@ function body({ type, data: d }: WorkflowEvent, c: Context) {
       return payload(type, { worktree: c.worktree });
   }
 }
-export function publicEvent(
-  e: WorkflowEvent,
-  c: Context,
-): WorkflowPublicEvent | undefined {
-  const result = body(e, c);
-  if (!result) return;
+export function publicEvent(e: WorkflowEvent, c: Context): WorkflowPublicEvent {
+  const result = body(e, c) ?? payload("opaque", { sourceType: e.type });
   const { v, runId, epoch, seq, at, path } = e;
   return { v, runId, epoch, seq, at, path, ...result };
 }
