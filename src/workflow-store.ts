@@ -1,13 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
-import { type CallerFlags, resolveCaller } from "./caller.ts";
+import {
+  type CallerFlags,
+  currentDispatcher,
+  resolveCaller,
+} from "./caller.ts";
 import { DispatchError } from "./dispatch-error.ts";
 import { openSessionChannel } from "./session-channel.ts";
-import { currentDispatcher } from "./session-cli.ts";
 import { currentOwner, ownerState, publishJson } from "./sessions.ts";
 import { isRecord } from "./shared/record.ts";
-import { type Fields, fields } from "./workflow-format.ts";
+import { WorkflowPreflightFailure } from "./workflow/modes.ts";
+import { type Fields, fields, type Problem } from "./workflow-format.ts";
 import {
   checkedHistory,
   createRun,
@@ -19,6 +23,7 @@ import {
   type Totals,
   type WorkflowEvent,
   type WorkflowJournal,
+  type WriterRecordKind,
   withRunWriter,
 } from "./workflow-journal.ts";
 import { WorkflowLimit } from "./workflow-lifecycle.ts";
@@ -59,7 +64,7 @@ async function execute(
     () => console.error(`${runId} running ${Date.now() - start} ms`),
     30000,
   );
-  const event = (type: string, path: string | null, data: Fields) => {
+  const event = (type: WriterRecordKind, path: string | null, data: Fields) => {
     journal.append(type, path, data);
     if (type === "step_started" || type === "step_finished")
       console.error(`${runId} ${type} ${path}`);
@@ -143,6 +148,7 @@ export async function commitOutcome(
     error: null | string | ReturnType<WorkflowLimit["toJSON"]>;
     status: string;
     failure?: { code: string };
+    problems?: Problem[];
     totals: Totals;
   },
 ) {
@@ -159,6 +165,7 @@ export async function commitOutcome(
       error,
       totals,
       failure: outcome.failure,
+      problems: outcome.problems,
     });
   } catch (cause) {
     // A sync error can occur after a complete line has reached the journal.
@@ -308,7 +315,7 @@ async function continueChecked(
       totals: journal.manifest.totals,
       steps: projection(history).steps,
       journal: journal.dir,
-      problems: [],
+      problems: error instanceof WorkflowPreflightFailure ? error.problems : [],
     };
   }
   await openNextEpoch(journal, history);

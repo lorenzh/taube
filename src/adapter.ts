@@ -14,7 +14,7 @@ import type { Registration, withAdapterStateLock } from "./install.ts";
 import { cachedNpmBins } from "./npm-bins.ts";
 import { packageBin } from "./path-adapter.ts";
 import {
-  binaryMember,
+  binaryDistribution,
   distribution,
   type Manifest,
   pinnedPackage,
@@ -125,6 +125,7 @@ export type Adapter = {
   args: string[];
   env: NodeJS.ProcessEnv;
   installedVersion?: string;
+  installedRegistryId?: string;
   verified?: boolean;
   registryCommand?: string;
 };
@@ -312,6 +313,8 @@ function validateInstallation(installId: string, installed: SessionLauncher) {
     );
 }
 
+export class BinaryInstallRequired extends Error {}
+
 async function registryRoute(target: Target): Promise<Runner | PendingNpm> {
   const { manifest } = target;
   const installId = target.registryId ?? target.id;
@@ -330,9 +333,11 @@ async function registryRoute(target: Target): Promise<Runner | PendingNpm> {
       errors.push(errorMessage(error));
     }
   }
+  let binaryInstall = false;
   if (manifest?.distribution.binary) {
     try {
-      binaryMember(distribution(manifest, "binary").value.cmd);
+      binaryDistribution(manifest);
+      binaryInstall = true;
       errors.push(
         `No matching PATH installation for ${target.id}. Run taube install ${installId} binary or configure literal argv.`,
       );
@@ -340,10 +345,11 @@ async function registryRoute(target: Target): Promise<Runner | PendingNpm> {
       errors.push(errorMessage(error));
     }
   }
-  throw new Error(
+  const message =
     errors.join(" ") ||
-      `No matching PATH installation for ${target.id}. Configure literal argv or run taube install ${installId} <npx|binary>.`,
-  );
+    `No matching PATH installation for ${target.id}. Configure literal argv or run taube install ${installId} <npx|binary>.`;
+  if (binaryInstall) throw new BinaryInstallRequired(message);
+  throw new Error(message);
 }
 
 type Selection = { localOnly?: boolean; recorded?: SessionLauncher };

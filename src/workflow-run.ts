@@ -5,9 +5,9 @@ import { isRecord } from "./shared/record.ts";
 import {
   childGrants,
   launcherFingerprint,
-  modeFailure,
   promptMode,
   type WorkflowModes,
+  WorkflowPreflightFailure,
 } from "./workflow/modes.ts";
 import type { PreparedConversation } from "./workflow/preparation.ts";
 import { resolveTargets } from "./workflow/targets.ts";
@@ -20,6 +20,7 @@ import {
 import { EmptyResult, WorkflowEvaluator } from "./workflow-evaluator.ts";
 import { lines } from "./workflow-expression.ts";
 import { type Fields, fields } from "./workflow-format.ts";
+import type { WriterRecordKind } from "./workflow-journal.ts";
 import { workflowEntries } from "./workflow-json.ts";
 import { RunLifecycle, WorkflowLimit } from "./workflow-lifecycle.ts";
 import type { Conversation, WorkflowReplay } from "./workflow-replay.ts";
@@ -74,7 +75,7 @@ type Options = {
   stub?: Fields | WorkflowStubs;
   dispatch?: (turn: WorkflowTurn) => ReturnType<typeof dispatchTurn>;
   runId?: string;
-  event?: (type: string, path: string | null, data: Fields) => void;
+  event?: (type: WriterRecordKind, path: string | null, data: Fields) => void;
   onReady?: (stop: () => void) => void;
 };
 type PendingMessage = { prompt?: string; recovery?: boolean };
@@ -165,7 +166,7 @@ class Run {
         this.options.modes ??
         (await prepareWorkflowModes(this.program, this.options));
   }
-  event(type: string, path: string | null, data: Fields) {
+  event(type: WriterRecordKind, path: string | null, data: Fields) {
     try {
       this.options.event?.(type, path, data);
     } catch (e) {
@@ -583,17 +584,14 @@ class Run {
     for (let correction = first; ; correction++) {
       const prior = conv;
       const override = prompt;
-      const select = ({ resumed }: PreparedConversation) =>
-        this.selectPrompt(s, scope, {
-          resumed,
+      const { turn, result } = await this.attempt(
+        s,
+        await this.message(s, scope, {
           override,
           schemaText,
           prior,
           correction,
-        });
-      const { turn, result } = await this.attempt(
-        s,
-        select,
+        }),
         path,
         correction,
         conv,
@@ -627,6 +625,25 @@ class Run {
         prompt = `Correct your final JSON value. ${message(error)}`;
       }
     }
+  }
+  // Without a follow-up template the message cannot depend on the confirmed
+  // conversation, so render it before the dispatch takes its admission.
+  private async message(
+    s: Fields,
+    scope: Scope,
+    choice: {
+      override?: string;
+      schemaText?: string;
+      prior?: Conversation;
+      correction: number;
+    },
+  ) {
+    const render = (resumed: boolean) =>
+      this.selectPrompt(s, scope, { ...choice, resumed });
+    return {
+      render,
+      eager: s.followUpPrompt === undefined ? await render(false) : undefined,
+    };
   }
   private async selectPrompt(
     s: Fields,
@@ -670,6 +687,7 @@ class Run {
     correction: number,
     conv: Conversation | undefined,
     pending: PendingMessage,
+    eager: string | undefined,
   ) {
     if (correction && !retry)
       this.event("schema_retry", path, {
@@ -694,6 +712,8 @@ class Run {
       retry,
       correction,
       preparedDelivery: true,
+      // A focused message is chosen later, so its size is not known yet.
+      promptBytes: eager === undefined ? null : Buffer.byteLength(eager),
       pendingPrompt: pending.prompt,
       recovery: pending.recovery,
       promptDelivered: null,
@@ -701,7 +721,7 @@ class Run {
   }
   async attempt(
     s: Fields,
-    select: (prepared: PreparedConversation) => Promise<string>,
+    message: { eager?: string; render: (resumed: boolean) => Promise<string> },
     path: string,
     correction: number,
     conv: Conversation | undefined,
@@ -714,23 +734,38 @@ class Run {
       this.event("request_reserved", path, { requestId: turn.requestId });
       if (this.options.trees) await this.options.trees.place(path, turn);
       this.admit(path, retry, correction);
-      this.recordAttempt(path, s, turn, retry, correction, conv, pending);
+      this.recordAttempt(
+        path,
+        s,
+        turn,
+        retry,
+        correction,
+        conv,
+        pending,
+        message.eager,
+      );
       this.lifecycle.check(path);
       let completed = false;
+      const announce = (prompt: string) => {
+        this.event("prompt_selected", path, {
+          requestId: turn.requestId,
+          prompt,
+        });
+        return prompt;
+      };
       try {
         const result = await this.dispatch(
           turn,
           s,
           path,
-          async (prepared, signal) => {
-            const prompt = await select(prepared);
+          async ({ resumed }, signal) => {
+            const prompt = await message.render(resumed);
             signal.throwIfAborted();
-            this.event("prompt_selected", path, {
-              requestId: turn.requestId,
-              prompt,
-            });
-            return prompt;
+            return announce(prompt);
           },
+          message.eager === undefined
+            ? undefined
+            : () => announce(String(message.eager)),
         );
         completed = true;
         return { turn, result };
@@ -758,6 +793,9 @@ class Run {
       prepared: PreparedConversation,
       signal: AbortSignal,
     ) => Promise<string>,
+    // A message that cannot depend on the conversation is already rendered, so
+    // the admitted dispatch starts without another await before it.
+    immediate?: () => string,
   ) {
     const timeout = new AbortController();
     const ms =
@@ -781,20 +819,28 @@ class Run {
       });
     };
     try {
-      const pending = (requestId: string) =>
-        this.event("permission_pending", path, { requestId });
+      const pending = (requestId: string, sessionId?: string) => {
+        if (sessionId)
+          this.event("question_pending", path, {
+            questionId: requestId,
+            sessionId,
+          });
+        else this.event("permission_pending", path, { requestId });
+      };
       const result = this.options.dispatch
         ? await this.options.dispatch({
             ...turn,
-            prompt: await select(
-              {
-                requestId: turn.requestId,
-                sessionId: turn.sessionId ?? turn.requestId,
-                native: turn.checkedMode?.native ?? turn.requestId,
-                resumed: turn.sessionId !== undefined,
-              },
-              signal,
-            ),
+            prompt:
+              immediate?.() ??
+              (await select(
+                {
+                  requestId: turn.requestId,
+                  sessionId: turn.sessionId ?? turn.requestId,
+                  native: turn.checkedMode?.native ?? turn.requestId,
+                  resumed: turn.sessionId !== undefined,
+                },
+                signal,
+              )),
           })
         : await dispatchTurn(
             turn,
@@ -872,8 +918,8 @@ export async function prepareWorkflowModes(program: Program, options: Options) {
     cwd: options.cwd,
     grants: options,
   });
-  const [problem] = result.problems;
-  if (problem) throw modeFailure(problem.message);
+  const [problem, ...remaining] = result.problems;
+  if (problem) throw new WorkflowPreflightFailure([problem, ...remaining]);
   await options.replay?.verifyLauncherModes(modes, fields(program.raw.steps));
   return modes;
 }
@@ -928,14 +974,20 @@ export async function runWorkflow(program: Program, options: Options) {
     status: run.lifecycle.interrupted ? "interrupted" : "failed",
     output: null,
     error: cause instanceof WorkflowLimit ? cause.toJSON() : message(cause),
-    failure: workflowFailure(cause),
+    ...workflowFailure(cause),
   };
 }
 
-function workflowFailure(cause: unknown): { code: string } | undefined {
-  if (cause instanceof DispatchError) return cause.failure;
+function workflowFailure(cause: unknown): {
+  failure?: { code: string };
+  problems?: Program["result"]["problems"];
+} {
+  if (cause instanceof WorkflowPreflightFailure)
+    return { failure: cause.failure, problems: cause.problems };
+  if (cause instanceof DispatchError) return { failure: cause.failure };
   if (cause instanceof TerminalFailure && typeof cause.code === "string")
-    return { code: cause.code };
+    return { failure: { code: cause.code } };
   if (cause instanceof Error && cause.cause)
     return workflowFailure(cause.cause);
+  return {};
 }

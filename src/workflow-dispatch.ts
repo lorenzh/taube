@@ -1,6 +1,9 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { text } from "node:stream/consumers";
 import { taubeChildEnv } from "./home.ts";
+import { listSessions } from "./sessions.ts";
+import { isRecord } from "./shared/record.ts";
+import { readAttemptTurn } from "./turn-history.ts";
 import type { CheckedMode } from "./workflow/modes.ts";
 import {
   type PreparedConversation,
@@ -89,7 +92,7 @@ export async function dispatchTurn(
   lifecycle: RunLifecycle,
   signal: AbortSignal,
   evidence: ((data: Record<string, unknown>) => void) | undefined,
-  pending: (requestId: string) => void,
+  pending: (requestId: string, sessionId?: string) => void,
   select: (
     prepared: PreparedConversation,
     signal: AbortSignal,
@@ -123,18 +126,17 @@ export async function dispatchTurn(
       selectionError = error;
       child.stdin.end();
     });
-    if (
-      turn.callerPermissions &&
-      typeof message === "object" &&
-      message &&
-      "permissionPending" in message &&
-      typeof message.permissionPending === "string"
-    ) {
-      try {
+    if (!isRecord(message)) return;
+    try {
+      if (typeof message.permissionPending === "string")
         pending(message.permissionPending);
-      } catch (error) {
-        lifecycle.stop(error instanceof Error ? error : Error(String(error)));
-      }
+      if (
+        typeof message.questionPending === "string" &&
+        typeof message.sessionId === "string"
+      )
+        pending(message.questionPending, message.sessionId);
+    } catch (error) {
+      lifecycle.stop(error instanceof Error ? error : Error(String(error)));
     }
   });
   const closed = new Promise<number | null>((resolve, reject) => {
@@ -163,12 +165,24 @@ export async function dispatchTurn(
     ]);
     const receipt = receiptEvidence(code, out);
     verifyPreparedReceipt(receipt, prepared, evidence);
-    evidence?.(receipt);
+    if (receipt.status !== "completed") evidence?.(receipt);
     signal.throwIfAborted();
     if (selectionError !== undefined) throw selectionError;
-    const result = terminalReply(code, out, err);
+    const reply = await checkedDispatchReply(turn, code, out, err).catch(
+      (error) => {
+        if (error instanceof TerminalFailure && receipt.status === "completed")
+          evidence?.({
+            ...receipt,
+            status: "failed",
+            reply: undefined,
+            failure: { code: error.code },
+          });
+        throw error;
+      },
+    );
+    evidence?.({ ...receipt, reply: reply.reply });
     completed = true;
-    return result;
+    return reply;
   } finally {
     await closed.catch(() => {});
     signal.removeEventListener("abort", interrupt);
@@ -201,6 +215,50 @@ function verifyPreparedReceipt(
     });
     throw Error(problem);
   }
+}
+
+async function checkedDispatchReply(
+  turn: WorkflowAttempt,
+  code: number | null,
+  out: string,
+  err: string,
+) {
+  const hasCallerHistory = out.trim() && JSON.parse(out).eventWatermark > 0;
+  const result = terminalReply(code, out, err, !!hasCallerHistory);
+  const selected = hasCallerHistory
+    ? await verifyCorrelatedReply(turn, result)
+    : result;
+  if (typeof selected.reply !== "string")
+    throw Error("Dispatch returned no reply.");
+  return selected;
+}
+
+async function verifyCorrelatedReply(
+  turn: WorkflowAttempt,
+  result: ReturnType<typeof terminalReply>,
+) {
+  const session = (await listSessions()).find((s) => s.id === result.sessionId);
+  if (
+    !session?.eventWatermark ||
+    session.dispatcher !== turn.runId ||
+    session.requestId !== turn.requestId ||
+    session.acpSessionId !== result.native
+  )
+    throw new TerminalFailure(
+      "Workflow session identity changed.",
+      "correlated_delivery_unresolved",
+      true,
+    );
+  const evidence = await readAttemptTurn(session, turn.requestId);
+  if ("correlationFailure" in evidence && evidence.correlationFailure)
+    throw new TerminalFailure(
+      `${evidence.correlationFailure}: workflow attempt ${turn.requestId} has no verified correlated reply.`,
+      evidence.correlationFailure,
+      true,
+    );
+  return "correlated" in evidence && evidence.reply !== undefined
+    ? { ...result, reply: evidence.reply }
+    : result;
 }
 
 const transient = new Set([
@@ -240,7 +298,12 @@ export class TerminalFailure extends Error {
     );
   }
 }
-export function terminalReply(code: number | null, out: string, err: string) {
+export function terminalReply(
+  code: number | null,
+  out: string,
+  err: string,
+  allowMissingReply = false,
+) {
   if (!out.trim())
     throw Error(err.trim() || "Child dispatch returned no result.");
   const receipt = JSON.parse(out);
@@ -268,7 +331,8 @@ export function terminalReply(code: number | null, out: string, err: string) {
   )
     throw Error("Dispatch returned no conversation identity.");
   const reply = receipt.finalResponse ?? receipt.text;
-  if (typeof reply !== "string") throw Error("Dispatch returned no reply.");
+  if (!allowMissingReply && typeof reply !== "string")
+    throw Error("Dispatch returned no reply.");
   return {
     sessionId: receipt.sessionId as string,
     native: receipt.acpSessionId as string,

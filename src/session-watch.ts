@@ -9,8 +9,11 @@ import {
   isTerminal,
   listSessions,
   matchesStatus,
+  publicSession,
+  type SessionWithQuestions,
   sessionsDirectory,
 } from "./sessions.ts";
+import { readCallerEvents } from "./turn-history.ts";
 
 type ChangeSample = {
   seq: number;
@@ -98,15 +101,25 @@ async function* sampledEvents(
       };
       if (sample.status === session.status) sampled.add(session.id);
       if (matchesStatus(event, status))
-        yield { type: "status", session: event };
+        yield { type: "status", session: publicSession(event) };
     }
   }
+}
+
+function registeredTools(session: SessionRecord) {
+  const tools = session.callerTools;
+  return JSON.stringify([tools?.ask_caller, tools?.progress, tools?.brief]);
 }
 
 function sameDetails(before: SessionRecord, session: SessionRecord) {
   return (
     before.acpSessionId === session.acpSessionId &&
     before.permissionPending === session.permissionPending &&
+    before.questionPending === session.questionPending &&
+    JSON.stringify(before.progress) === JSON.stringify(session.progress) &&
+    registeredTools(before) === registeredTools(session) &&
+    before.questionId === session.questionId &&
+    before.eventWatermark === session.eventWatermark &&
     before.contextWindow?.used === session.contextWindow?.used &&
     before.contextWindow?.size === session.contextWindow?.size &&
     before.selection?.confirmedAt === session.selection?.confirmedAt &&
@@ -115,6 +128,8 @@ function sameDetails(before: SessionRecord, session: SessionRecord) {
     before.selection?.confirmed?.effort ===
       session.selection?.confirmed?.effort &&
     before.reportedModel === session.reportedModel &&
+    before.origin?.hostname === session.origin?.hostname &&
+    before.worktree?.dirtyAtStart === session.worktree?.dirtyAtStart &&
     before.interrupted?.length === session.interrupted?.length
   );
 }
@@ -137,6 +152,66 @@ function reportsStatus(
   return !(once || sameDetails(before, session));
 }
 
+function callerEvents(
+  session: SessionWithQuestions,
+  before: SessionWithQuestions | undefined,
+): SessionEvent[] {
+  const events: SessionEvent[] = [];
+  const sessionId = session.id;
+  for (const { question, answer } of session.questions ?? []) {
+    const previous = before?.questions?.find(
+      (entry) => entry.question.id === question.id,
+    );
+    if (!previous)
+      events.push({
+        type: "question_asked",
+        sessionId,
+        at: question.at,
+        questionId: question.id,
+      });
+    if (answer && !previous?.answer)
+      events.push({
+        type: "question_answered",
+        sessionId,
+        at: answer.at,
+        questionId: answer.questionId,
+        delivery: answer.delivery,
+        autoApplied: answer.autoApplied,
+      });
+  }
+  if (session.progress && session.progress.at !== before?.progress?.at)
+    events.push({ ...session.progress, type: "progress", sessionId });
+  return events.sort((left, right) =>
+    "at" in left && "at" in right ? left.at.localeCompare(right.at) : 0,
+  );
+}
+
+async function callerEventsAfter(
+  session: SessionWithQuestions,
+  before?: SessionWithQuestions,
+) {
+  if (session.eventWatermark === undefined)
+    return callerEvents(session, before);
+  const after = before?.eventWatermark ?? 0;
+  if (after >= session.eventWatermark) return [];
+  return (await readCallerEvents(session.id, session.eventWatermark))
+    .filter((event) => (event.seq ?? 0) > after)
+    .map((event) => ({ ...event, sessionId: session.id }));
+}
+
+async function* roundCallerEvents(
+  sessions: SessionWithQuestions[],
+  baseline: Map<string, SessionWithQuestions> | undefined,
+  options: RoundOptions,
+) {
+  if (options.once) return;
+  for (const session of sessions) {
+    if (!matchesStatus(session, options.status)) continue;
+    if (!baseline && session.eventWatermark === undefined) continue;
+    yield* await callerEventsAfter(session, baseline?.get(session.id));
+  }
+}
+
 async function* roundEvents(
   sessions: SessionRecord[],
   baseline: Map<string, SessionRecord> | undefined,
@@ -146,21 +221,24 @@ async function* roundEvents(
 ): AsyncGenerator<SessionEvent, void> {
   const removed = dropRemoved(baseline, current, offsets);
   const sampled = new Set<string>();
-  if (baseline)
+  if (baseline) {
+    yield* roundCallerEvents(sessions, baseline, options);
     yield* sampledEvents(sessions, baseline, offsets, sampled, options.status);
+  }
   if (!options.once && (!baseline || removed)) {
     yield {
       type: "snapshot",
-      sessions: sessions.filter((session) =>
-        matchesStatus(session, options.status),
-      ),
+      sessions: sessions
+        .filter((session) => matchesStatus(session, options.status))
+        .map(publicSession),
     };
+    if (!baseline) yield* roundCallerEvents(sessions, baseline, options);
     return;
   }
   for (const session of sessions) {
     if (options.signal?.aborted) return;
     if (!sampled.has(session.id) && reportsStatus(session, baseline, options))
-      yield { type: "status", session };
+      yield { type: "status", session: publicSession(session) };
   }
 }
 

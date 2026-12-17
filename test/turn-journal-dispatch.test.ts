@@ -12,6 +12,7 @@ import {
   turnHistory,
 } from "../src/turn-history.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
+import { unavailableCallerTools } from "./fixtures/caller-tools.ts";
 import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
@@ -107,6 +108,16 @@ async function snapshot() {
   }))
     return history;
   throw new Error("Missing session history");
+}
+// The record becomes readable before the run publishes tool availability, so a
+// snapshot taken right after the first output can still precede that write.
+async function snapshotWithCallerTools() {
+  const deadline = Date.now() + 6000;
+  for (;;) {
+    const history = await snapshot();
+    if (history.callerTools || Date.now() >= deadline) return history;
+    await Bun.sleep(20);
+  }
 }
 async function waitForText(text: string) {
   const deadline = Date.now() + 6000;
@@ -248,6 +259,23 @@ test(
       { response: "progress\n\n  α🌿1\n\n\ntrailing commentary" },
       { messageId, response: "progress\n\n  α🌿2\n" },
     ]);
+  },
+  scaled(12000),
+);
+
+test(
+  "a chunk arriving with the prompt reply in one read still joins its turn",
+  async () => {
+    const [code, out, err] = await dispatch("burst", "json", barrierPeer);
+    expect(code, err).toBe(0);
+    const envelope = JSON.parse(out);
+    expect(envelope.text).toBe("burst 🌊\n");
+    expect(envelope.timing.firstOutputAt).toEqual(expect.any(String));
+    const [session] = await listSessions();
+    expect((await snapshot()).turns).toMatchObject([
+      { number: 1, response: "burst 🌊\n" },
+    ]);
+    expect(await journalText(session.id)).toContain("burst");
   },
   scaled(12000),
 );
@@ -441,9 +469,12 @@ test(
     ]);
     const id = await waitForText("");
     const messageId = await sendTracked(id, "early follow-up");
-    expect(await snapshot()).toEqual({
+    expect(await snapshotWithCallerTools()).toEqual({
       sessionId: id,
       available: true,
+      // The run publishes availability before it opens the ACP session, so a
+      // queued follow-up already sees it.
+      callerTools: unavailableCallerTools("unverified_profile"),
       turns: [],
       messages: [
         {
@@ -463,6 +494,7 @@ test(
     expect(await snapshot()).toEqual({
       sessionId: id,
       available: true,
+      callerTools: unavailableCallerTools("unverified_profile"),
       turns: [],
       runEvents: [
         expect.objectContaining({

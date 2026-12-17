@@ -2,6 +2,7 @@ import { constants, unwatchFile, watchFile } from "node:fs";
 import { type FileHandle, open } from "node:fs/promises";
 import { join } from "node:path";
 import type {
+  CallerEvent,
   DiscardReason,
   InterruptedBy,
   MessageStatus,
@@ -15,12 +16,15 @@ import type {
 } from "./contract.ts";
 import { taubeHome } from "./home.ts";
 import { uuidPattern } from "./session-channel.ts";
+import { correlatedReply } from "./sessions/correlated-reply.ts";
 import {
   isActive,
   isTerminal,
+  persistOrphan,
   readCurrentSession,
   sessionRecordPath,
 } from "./sessions.ts";
+import { isRecord } from "./shared/record.ts";
 
 function invalidRecord(): never {
   // JSON.parse diagnostics can quote the private prompt or response.
@@ -45,6 +49,45 @@ function projectEvent(event: TurnEvent, finishedAt: string | null): TurnEvent {
 }
 
 type JournalEntry = Record<string, unknown>;
+
+function publicCallerEntry(entry: JournalEntry): JournalEntry {
+  const { type, number, at, question, answer, seq, originatingTurn } = entry;
+  if (type === "question_asked")
+    return {
+      type,
+      number,
+      at,
+      seq,
+      originatingTurn,
+      questionId:
+        entry.questionId ?? (isRecord(question) ? question.id : undefined),
+      kind: isRecord(question) ? question.kind : entry.kind,
+    };
+  if (type === "question_answered") {
+    const source = isRecord(answer) ? answer : entry;
+    return {
+      type,
+      number,
+      at,
+      seq,
+      originatingTurn,
+      questionId: source.questionId,
+      delivery: source.delivery,
+      autoApplied: source.autoApplied,
+    };
+  }
+  if (type === "question_closed")
+    return {
+      type,
+      number,
+      at,
+      seq,
+      originatingTurn,
+      questionId: entry.questionId,
+      reason: entry.reason,
+    };
+  return entry;
+}
 
 function validCaller(caller: unknown) {
   if (caller === undefined) return true;
@@ -82,12 +125,18 @@ class TurnJournal {
   deltas?: TurnChange[];
   private readonly turns: Turn[] = [];
   private runEvents: TurnEvent[] = [];
+  readonly callerEvents: CallerEvent[] = [];
+  private callerSequence = 0;
+  private contiguousCallerSequence = 0;
+  private brokenCallerSequence = false;
+  private questionIndices = new Map<string, number>();
   private indices = new Map<string, number>();
   private continuingText = false;
   private messageInfo = new Map<
     string,
     {
       prompt?: string;
+      answersQuestionId?: string;
       queuedAt?: string;
       reason?: DiscardReason;
       promptDelivered?: boolean | null;
@@ -113,21 +162,77 @@ class TurnJournal {
     this.view = view;
   }
 
-  private apply(line: Buffer) {
+  private apply(line: Buffer, through?: number) {
     let entry: JournalEntry | null;
     try {
       entry = JSON.parse(this.decoder.decode(line));
     } catch {
       invalidRecord();
     }
-    if (entry?.type === "queued") return this.applyQueued(entry);
+    if (!entry || typeof entry.type !== "string") invalidRecord();
+    // A queued answer commits its lifecycle and queue admission in one entry.
+    const seq = isRecord(entry.answerEvent) ? entry.answerEvent.seq : entry.seq;
+    if (
+      through !== undefined &&
+      typeof seq === "number" &&
+      (seq > through || seq !== this.callerSequence + 1)
+    )
+      return "defer";
+    if (entry.type === "queued") return this.applyQueued(entry);
     if (entry?.type === "delivery") return this.applyDelivery(entry);
     if (entry?.type === "sending") return this.applySending(entry);
     if (entry?.type === "discarded") return this.applyDiscarded(entry);
     if (entry?.type === "start") return this.applyStart(entry);
-    if (!entry || typeof entry.type !== "string") invalidRecord();
-    if (!turnEntryTypes.includes(entry.type)) return false;
+    if (
+      entry.type === "question_asked" ||
+      entry.type === "question_answered" ||
+      entry.type === "question_closed" ||
+      entry.type === "progress"
+    )
+      return this.applyCallerEntry(publicCallerEntry(entry));
+    if (!turnEntryTypes.includes(entry.type)) {
+      this.observeCallerSequence(entry.seq);
+      return false;
+    }
     return this.applyTurnEntry(entry);
+  }
+
+  private observeCallerSequence(seq: unknown) {
+    if (seq === undefined) return;
+    if (seq !== this.callerSequence + 1) this.brokenCallerSequence = true;
+    if (!this.brokenCallerSequence && typeof seq === "number")
+      this.contiguousCallerSequence = seq;
+    if (typeof seq === "number") this.callerSequence = seq;
+  }
+
+  private applyCallerEntry(entry: JournalEntry) {
+    if (this.view !== "history") return false;
+    const { number, ...fields } = entry;
+    const event = fields as CallerEvent;
+    if (typeof event.at !== "string") invalidRecord();
+    this.observeCallerSequence(event.seq);
+    if (event.type === "progress" || event.seq === undefined) {
+      if (event.seq !== undefined) this.callerEvents.push(event);
+      return this.applyEvent(entry, number === 0 ? undefined : this.lastTurn);
+    }
+    if (typeof event.questionId !== "string") invalidRecord();
+    const position = this.questionIndices.get(event.questionId);
+    const previous =
+      position === undefined ? undefined : this.runEvents[position];
+    if (previous?.type === "question_asked" && event.type !== "question_asked")
+      event.kind = previous.kind;
+    if (
+      event.kind !== "text" &&
+      event.kind !== "single" &&
+      event.kind !== "multi"
+    )
+      delete event.kind;
+    this.callerEvents.push(event);
+    const index = position ?? this.runEvents.length;
+    this.questionIndices.set(event.questionId, index);
+    this.runEvents[index] = event;
+    this.deltas?.push({ type: "event", turn: null, index, event });
+    return true;
   }
 
   private applyTurnEntry(entry: JournalEntry) {
@@ -198,11 +303,59 @@ class TurnJournal {
     const exact = number ? this.exactTurn(session, number) : undefined;
     if (exact && exact.turn.messageId !== messageId)
       throw Error("Turn identity mismatch.");
-    return {
+    const evidence = {
       delivery,
       ambiguous: delivery == null && (this.openingRecorded || !!message),
       reply: exact?.result?.text,
     };
+    if (
+      !number ||
+      (!this.callerSequence &&
+        !this.callerEvents.length &&
+        !session.eventWatermark)
+    )
+      return evidence;
+    return { ...evidence, ...this.correlatedEvidence(session, number) };
+  }
+
+  private correlatedEvidence(session: SessionRecord, number: number) {
+    const linked = [...this.messages.keys()].map((id) =>
+      this.message(id, session),
+    );
+    const events = this.callerEvents.filter(
+      ({ seq }) => (seq ?? 0) <= (session.eventWatermark ?? 0),
+    );
+    if (
+      this.brokenCallerSequence ||
+      this.callerSequence !== (session.eventWatermark ?? 0)
+    )
+      return {
+        reply: undefined,
+        correlationFailure: "correlated_delivery_unresolved" as const,
+      };
+    const selected = correlatedReply(number, events, linked);
+    if (selected.kind === "failed")
+      return {
+        reply: undefined,
+        correlationFailure: selected.code,
+      };
+    if (selected.kind === "answer") {
+      const reply = this.exactTurn(session, selected.turn)?.result?.text;
+      return {
+        reply,
+        correlated: true as const,
+        correlationFailure:
+          reply === undefined ? "correlated_reply_missing" : undefined,
+      };
+    }
+    return {};
+  }
+
+  committedCallerEvents(through: number) {
+    const end = Math.min(through, this.contiguousCallerSequence);
+    return this.callerEvents.filter(
+      (event) => event.seq !== undefined && event.seq <= end,
+    );
   }
 
   get openingPromptDelivered() {
@@ -217,19 +370,29 @@ class TurnJournal {
       this.messages.has(messageId)
     )
       invalidRecord();
-    const { prompt, queuedAt } = entry;
+    const { prompt, queuedAt, answersQuestionId } = entry;
+    if (
+      answersQuestionId !== undefined &&
+      typeof answersQuestionId !== "string"
+    )
+      invalidRecord();
     if (
       (prompt !== undefined && typeof prompt !== "string") ||
       (queuedAt !== undefined && typeof queuedAt !== "string")
     )
       invalidRecord();
     this.messageInfo.set(messageId, {
-      prompt,
+      prompt: answersQuestionId ? "Caller answer" : prompt,
       queuedAt,
+      answersQuestionId,
       promptDelivered: entry.promptDelivered === false ? false : null,
     });
     this.messages.set(messageId, null);
     this.emitMessage(messageId);
+    if (isRecord(entry.answerEvent))
+      this.applyCallerEntry(
+        publicCallerEntry({ ...entry.answerEvent, number: 0 }),
+      );
     return true;
   }
 
@@ -276,7 +439,12 @@ class TurnJournal {
       typeof entry.prompt !== "string"
     )
       invalidRecord();
-    const { messageId } = entry;
+    const { messageId, answersQuestionId } = entry;
+    if (
+      answersQuestionId !== undefined &&
+      typeof answersQuestionId !== "string"
+    )
+      invalidRecord();
     if (messageId !== undefined) this.startMessage(messageId, entry.number);
     this.messageKey = undefined;
     this.indices.clear();
@@ -291,11 +459,12 @@ class TurnJournal {
       omittedEvents: 0,
       number: entry.number,
       ...(messageId === undefined ? {} : { messageId }),
+      answersQuestionId,
       startedAt: entry.startedAt,
       finishedAt: null,
       status: "running",
       stopReason: null,
-      prompt: entry.prompt,
+      prompt: answersQuestionId ? "Caller answer" : entry.prompt,
       response: "",
     };
     if (this.view === "history") this.turns.push(this.lastTurn);
@@ -305,8 +474,9 @@ class TurnJournal {
         promptDelivered,
         number: entry.number,
         startedAt: entry.startedAt,
-        prompt: entry.prompt,
+        prompt: answersQuestionId ? "Caller answer" : entry.prompt,
         messageId,
+        answersQuestionId,
         status: "running",
       },
     });
@@ -643,7 +813,7 @@ class TurnJournal {
     return this.lastTurn?.finalResponse ?? null;
   }
 
-  private consume(bytes: Buffer) {
+  private consume(bytes: Buffer, through?: number) {
     let start = 0;
     let changed = false;
     for (
@@ -655,15 +825,17 @@ class TurnJournal {
       const line = this.partial.length
         ? Buffer.concat([...this.partial, fragment])
         : fragment;
+      const applied = this.apply(line, through);
+      if (applied === "defer") return { changed, consumed: start };
       this.partial = [];
-      if (this.apply(line)) changed = true;
+      if (applied) changed = true;
       start = end + 1;
     }
     if (start < bytes.length) this.partial.push(bytes.subarray(start));
-    return changed;
+    return { changed, consumed: bytes.length };
   }
 
-  async drain(path: string) {
+  async drain(path: string, through?: number) {
     let file: FileHandle;
     try {
       file = await open(
@@ -684,30 +856,38 @@ class TurnJournal {
         stat.size < this.offset
       )
         throw new Error("The selected turn journal was replaced or truncated.");
-      let changed = !this.available;
+      const firstRead = !this.available;
       this.available = true;
       this.inode = stat.ino;
-      while (this.offset < stat.size) {
-        const buffer = Buffer.allocUnsafe(
-          Math.min(64 * 1024, stat.size - this.offset),
-        );
-        const { bytesRead } = await file.read(
-          buffer,
-          0,
-          buffer.length,
-          this.offset,
-        );
-        if (!bytesRead)
-          throw new Error(
-            "The selected turn journal was truncated while reading.",
-          );
-        this.offset += bytesRead;
-        if (this.consume(buffer.subarray(0, bytesRead))) changed = true;
-      }
-      return changed;
+      const changed = await this.readPrefix(file, stat.size, through);
+      return firstRead || changed;
     } finally {
       await file.close();
     }
+  }
+
+  private async readPrefix(file: FileHandle, size: number, through?: number) {
+    let changed = false;
+    while (this.offset < size) {
+      const buffer = Buffer.allocUnsafe(
+        Math.min(64 * 1024, size - this.offset),
+      );
+      const { bytesRead } = await file.read(
+        buffer,
+        0,
+        buffer.length,
+        this.offset,
+      );
+      if (!bytesRead)
+        throw new Error(
+          "The selected turn journal was truncated while reading.",
+        );
+      const batch = this.consume(buffer.subarray(0, bytesRead), through);
+      this.offset += batch.consumed;
+      changed ||= batch.changed;
+      if (batch.consumed < bytesRead) break;
+    }
+    return changed;
   }
 
   snapshot(session: SessionRecord): TurnsSnapshot {
@@ -730,6 +910,11 @@ class TurnJournal {
     );
     return {
       sessionId: session.id,
+      questionPending: session.questionPending,
+      questionId: session.questionId,
+      eventWatermark: session.eventWatermark,
+      progress: session.progress,
+      callerTools: session.callerTools,
       ...(session.permissionPending
         ? { permissionPending: true as const }
         : {}),
@@ -752,6 +937,12 @@ function journalPath(id: string) {
   return join(taubeHome(), "turns", `${id}.ndjson`);
 }
 
+export async function readCallerEvents(sessionId: string, through: number) {
+  const journal = new TurnJournal();
+  await journal.drain(journalPath(sessionId));
+  return journal.committedCallerEvents(through);
+}
+
 export async function readAttemptDelivery(id: string, request: string) {
   const journal = new TurnJournal("finalResponse");
   await journal.drain(journalPath(id));
@@ -763,9 +954,10 @@ export async function readAttemptTurn(
   request: string,
   messageId?: string,
 ) {
+  const current = await recoverHistory(session);
   const journal = new TurnJournal();
   await journal.drain(journalPath(session.id));
-  return journal.attemptTurn(session, request, messageId);
+  return journal.attemptTurn(current, request, messageId);
 }
 
 export async function readOpeningDelivery(id: string) {
@@ -825,6 +1017,14 @@ type HistoryOptions = {
   matchesCaller?: (session: SessionRecord) => boolean;
 };
 
+async function recoverHistory(session: SessionRecord) {
+  if (!isTerminal(session.status) || session.eventWatermark === undefined)
+    return session;
+  return (
+    (await persistOrphan(sessionRecordPath(session), session.id)) ?? session
+  );
+}
+
 async function* observeHistory(
   selected: SessionRecord,
   options: HistoryOptions,
@@ -834,8 +1034,9 @@ async function* observeHistory(
   const { signal } = options;
   if (signal.aborted) return;
   if (!options.watch || isTerminal(selected.status)) {
-    await journal.drain(path);
-    yield { journal, session: selected };
+    const session = await recoverHistory(selected);
+    await journal.drain(path, session.eventWatermark ?? 0);
+    yield { journal, session };
     return;
   }
 
@@ -867,7 +1068,7 @@ async function* watchHistory(
       options.matchesCaller?.(current) === false
     )
       throw new Error("The selected session record changed identity.");
-    return current;
+    return recoverHistory(current);
   }
   // watchFile subscribes to this exact path even before its parent exists.
   watchFile(path, { interval: 100 }, wake);
@@ -887,18 +1088,13 @@ async function* watchHistory(
       resume = undefined;
       if (signal.aborted) return;
       pending = false;
-      const permissionPending = session.permissionPending;
+      const details = callerState(session);
       session = await refresh(session);
       // The writer flushes the journal before publishing terminal metadata.
-      const changed = await journal.drain(path);
+      const changed = await journal.drain(path, session.eventWatermark ?? 0);
       if (signal.aborted) return;
       const terminal = isTerminal(session.status);
-      if (
-        first ||
-        changed ||
-        terminal ||
-        permissionPending !== session.permissionPending
-      ) {
+      if (first || changed || terminal || details !== callerState(session)) {
         yield { journal, session };
       }
       if (terminal) return;
@@ -930,16 +1126,19 @@ export async function* turnHistory(
   }
 }
 
-function sessionChanged(
-  available: boolean | undefined,
-  pending: boolean | undefined,
-  current: boolean,
-  session: SessionRecord,
-) {
-  return (
-    available !== undefined &&
-    (available !== current || pending !== session.permissionPending)
-  );
+function callerState(session: SessionRecord) {
+  return JSON.stringify([
+    session.permissionPending,
+    session.questionPending,
+    session.questionId,
+    session.eventWatermark,
+    session.progress,
+    session.callerTools,
+  ]);
+}
+
+function sessionChanged(previous: string | undefined, current: string) {
+  return previous !== undefined && previous !== current;
 }
 
 export async function* turnDeltas(
@@ -947,8 +1146,7 @@ export async function* turnDeltas(
   options: WatchOptions,
 ): AsyncGenerator<TurnDelta, void> {
   let seq = 0;
-  let available: boolean | undefined;
-  let pending: boolean | undefined;
+  let previousState: string | undefined;
   for await (const { journal, session } of observeHistory(selected, options)) {
     const terminal = isTerminal(session.status);
     if (!journal.deltas) {
@@ -957,22 +1155,24 @@ export async function* turnDeltas(
       if (terminal) journal.projectTerminal(session);
       for (const delta of journal.deltas) yield { ...delta, seq: seq++ };
     }
-    if (
-      terminal ||
-      sessionChanged(available, pending, journal.available, session)
-    ) {
+    const state = `${journal.available}:${callerState(session)}`;
+    if (terminal || sessionChanged(previousState, state)) {
       yield {
         type: "session",
         seq: seq++,
         status: session.status,
         available: journal.available,
+        questionPending: session.questionPending,
+        questionId: session.questionId,
+        eventWatermark: session.eventWatermark,
+        progress: session.progress,
+        callerTools: session.callerTools,
         ...(session.permissionPending
           ? { permissionPending: true as const }
           : {}),
       };
     }
-    available = journal.available;
-    pending = session.permissionPending;
+    previousState = state;
     journal.deltas = [];
   }
 }

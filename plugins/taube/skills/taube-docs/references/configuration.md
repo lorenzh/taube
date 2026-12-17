@@ -51,6 +51,9 @@ Set positive integers in the Taube home's `config.json`:
 {"maxSessions":8,"maxSessionsPerTarget":{"claude":4},"queueTimeoutMs":600000}
 ```
 
+`maxPendingQuestions` is a nonnegative per-home integer. It defaults to eight. Set it to zero to disable question admission. An open question keeps its session's existing global and target execution slots, so a single-slot target can be occupied by one unanswered question.
+
+
 Omit a limit for unlimited capacity. Per-target limits match the typed ID, target ID or registry ID. Dispatch, resume and continue accept `--queue-timeout-ms MS` to override the configured timeout. Without a timeout a queued session waits indefinitely. A timeout sets failure code `queue_timeout` and exit code 1.
 
 Each limited dispatch registers a queued session. Detached registration returns `status: "registered"` and `queue: {"position":1,"pool":"local"}`. Position is a one-based snapshot. Taube starts sessions in ticket order among targets with available capacity. Foreground dispatch prints a notice to stderr if it has to wait. `startedAt` records registration, `queuedAt` records entry into the queue and `runStartedAt` records admission. `timing.slotWaitMs` measures the wait for capacity.

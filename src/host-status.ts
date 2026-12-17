@@ -1,12 +1,17 @@
-import { readdir, readFile, statfs } from "node:fs/promises";
+import { mkdir, readdir, readFile, statfs } from "node:fs/promises";
 import { availableParallelism, freemem, loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import manifest from "../package.json" with { type: "json" };
 import { type HostConfig, readConfig } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
+import { generationBoundSessions } from "./remote/admission.ts";
+import { inspectConnection } from "./remote/control.ts";
+import { channelRefusalFix, SshProbeError } from "./remote/ssh-errors.ts";
 import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
-import { sshProbe } from "./ssh.ts";
+import { errorMessage } from "./shared/errors.ts";
+import { isRecord } from "./shared/record.ts";
+import { type HostErrorCode, type SshHostConfig, sshProbe } from "./ssh.ts";
 import {
   compactAdapter,
   type HostAdapter,
@@ -85,6 +90,15 @@ function poolStatus(
   }
   return { targetPools, targetSlots };
 }
+type Fix = { argv: string[]; runOn: "host" | "local" };
+const installMethods = ["npx", "binary"];
+
+function adapterFix(id: string, method?: string): Fix | null {
+  return method && installMethods.includes(method)
+    ? { argv: ["taube", "install", id, method], runOn: "host" }
+    : null;
+}
+
 // A cold home may have several missing ancestors on a different volume from cwd.
 async function homeDisk() {
   let directory = taubeHome();
@@ -103,7 +117,7 @@ async function homeDisk() {
   }
 }
 
-export async function hostInfo(tracking: string[] = []) {
+export async function hostInfo(tracking?: string[]) {
   const [config, { targets }, sessions, aliases, repos] = await Promise.all([
     readConfig(),
     surfaces(),
@@ -120,9 +134,17 @@ export async function hostInfo(tracking: string[] = []) {
     limits,
     running,
   );
-  const adapters = targets.map(compactAdapter);
+  const adapters = targets.map((target) => {
+    const adapter = compactAdapter(target);
+    return adapter.launcherSource === "unavailable"
+      ? {
+          ...adapter,
+          ...adapterFinding(adapterFix(adapter.id, target.installMethod)),
+        }
+      : adapter;
+  });
   return {
-    ...(tracking.length && {
+    ...(tracking && {
       missing: tracking.filter((id) => !sessions.some((s) => s.id === id)),
       registered: sessions
         .filter((s) => tracking.includes(s.id) && s.status !== "queued")
@@ -145,85 +167,311 @@ export async function hostInfo(tracking: string[] = []) {
   };
 }
 type Inspection = Awaited<ReturnType<typeof hostInfo>>;
+type AdapterProjection = HostAdapter &
+  Partial<ReturnType<typeof adapterFinding>>;
 export type Info = Omit<Inspection, "status"> & {
-  status: Omit<Inspection["status"], "adapters"> & { adapters: HostAdapter[] };
+  status: Omit<Inspection["status"], "adapters"> & {
+    adapters: AdapterProjection[];
+  };
 };
 
-function readStatus(status: Info["status"]) {
-  return { ...status, adapters: status.adapters.map(readHostAdapter) };
+function adapterFinding(fix: Fix | null) {
+  return { errorCode: "adapter_missing" as const, fix };
 }
-export async function describe(
+
+function readAdapterFix(id: string, value: unknown): Fix | null {
+  if (!isRecord(value) || value.runOn !== "host" || !Array.isArray(value.argv))
+    return null;
+  const [taube, install, target, method] = value.argv;
+  if (
+    value.argv.length !== 4 ||
+    taube !== "taube" ||
+    install !== "install" ||
+    target !== id ||
+    typeof method !== "string" ||
+    !installMethods.includes(method)
+  )
+    return null;
+  return { argv: ["taube", "install", id, method], runOn: "host" };
+}
+
+function publicSlots(value: Info["status"]["slots"]) {
+  const { limit, free, used } = value;
+  return { limit, free, used };
+}
+
+function readStatus(status: Info["status"]) {
+  const adapters = status.adapters.map((input): AdapterProjection => {
+    const adapter = readHostAdapter(input);
+    return adapter.launcherSource === "unavailable"
+      ? { ...adapter, ...adapterFinding(readAdapterFix(adapter.id, input.fix)) }
+      : adapter;
+  });
+  const {
+    running,
+    queued,
+    slots,
+    targetSlots,
+    targetPools,
+    loadPerCore,
+    freeMemoryBytes,
+    freeDiskBytes,
+    repositories,
+  } = status;
+  return {
+    running,
+    queued,
+    slots: publicSlots(slots),
+    targetSlots: Object.fromEntries(
+      Object.entries(targetSlots).map(([name, value]) => [
+        name,
+        publicSlots(value),
+      ]),
+    ),
+    targetPools,
+    loadPerCore,
+    freeMemoryBytes,
+    freeDiskBytes,
+    adapters,
+    repositories,
+  };
+}
+
+function describeInfo(info: Info, config?: HostConfig) {
+  const compatible = info.protocolVersion === 1;
+  const status = compatible ? readStatus(info.status) : null;
+  const limit = status?.slots.limit;
+  const mismatch =
+    config?.maxSessions != null &&
+    limit != null &&
+    limit !== config.maxSessions;
+  const capacityError = mismatch ? ("max_sessions_mismatch" as const) : null;
+  return {
+    reachable: true,
+    compatible,
+    taubeVersion: info.taubeVersion ?? null,
+    error: null,
+    errorCode: compatible ? capacityError : ("incompatible_protocol" as const),
+    fix: null,
+    status,
+  };
+}
+
+function slotCount(value: unknown): boolean {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function validSlots(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    (value.limit === null || slotCount(value.limit)) &&
+    (value.free === null || slotCount(value.free)) &&
+    slotCount(value.used)
+  );
+}
+
+function parseHostInfo(raw: string): Info {
+  const info: unknown = JSON.parse(raw);
+  if (
+    !isRecord(info) ||
+    typeof info.protocolVersion !== "number" ||
+    (info.taubeVersion != null && typeof info.taubeVersion !== "string")
+  )
+    throw new Error("Invalid host info");
+  if (info.protocolVersion === 1) {
+    const status = info.status;
+    if (
+      !isRecord(status) ||
+      !validSlots(status.slots) ||
+      !isRecord(status.targetSlots) ||
+      !Object.values(status.targetSlots).every(validSlots) ||
+      !isRecord(status.targetPools) ||
+      !Object.values(status.targetPools).every(
+        (pool) => typeof pool === "string",
+      ) ||
+      !Array.isArray(status.adapters) ||
+      !status.adapters.every(
+        (adapter) => isRecord(adapter) && typeof adapter.id === "string",
+      )
+    )
+      throw new Error("Invalid host info status");
+  }
+  return info as Info;
+}
+
+function failureFix(
   name: string,
-  config?: HostConfig,
-  tracking: string[] = [],
+  code: HostErrorCode,
+): Fix | typeof channelRefusalFix | null {
+  if (code === "ssh_channel_refused") return channelRefusalFix;
+  if (code === "auth_required" || code === "host_key_unknown")
+    return { argv: ["taube", "hosts", "connect", name], runOn: "local" };
+  return null;
+}
+
+export function hostFailure(
+  name: string,
+  errorCode: HostErrorCode,
+  error: string,
 ) {
-  const common = {
+  return {
+    reachable: false,
+    compatible: null,
+    taubeVersion: null,
+    error,
+    errorCode,
+    fix: failureFix(name, errorCode),
+    status: null,
+  };
+}
+
+function hostIdentity(name: string, config?: HostConfig) {
+  return {
     name,
     ssh: config?.ssh ?? null,
     labels: config?.labels ?? [],
     description: config?.description ?? null,
   };
+}
+
+export async function describe(
+  name: string,
+  config?: SshHostConfig,
+  tracking?: string[],
+) {
+  const common = hostIdentity(name, config);
+  let errorCode: HostErrorCode = config ? "unreachable" : "preflight_failed";
   try {
-    const info: Info = config
-      ? JSON.parse(await sshProbe(config, tracking))
-      : await hostInfo(tracking);
+    let info: Info;
+    if (config) {
+      const raw = await sshProbe(config, tracking);
+      errorCode = "invalid_host_info";
+      info = parseHostInfo(raw);
+    } else info = await hostInfo(tracking);
     return {
       ...common,
-      ...(tracking.length && {
+      ...(tracking && {
         registered: info.registered ?? [],
         missing: info.missing ?? [],
       }),
-      reachable: true,
-      compatible: info.protocolVersion === 1,
-      taubeVersion: info.taubeVersion ?? null,
-      error: null,
-      status: info.protocolVersion === 1 ? readStatus(info.status) : null,
+      ...describeInfo(info, config),
     };
   } catch (e) {
-    return {
-      ...common,
-      reachable: false,
-      compatible: null,
-      taubeVersion: null,
-      error: (e as Error).message,
-      status: null,
-    };
+    const code = e instanceof SshProbeError ? e.errorCode : errorCode;
+    return { ...common, ...hostFailure(name, code, errorMessage(e)) };
   }
 }
+type Observation = Awaited<ReturnType<typeof describe>>;
+type Connection = Awaited<ReturnType<typeof inspectConnection>>;
+type CacheRow = {
+  observation: Observation;
+  generationAtProbe: string | null;
+  observedAt: number;
+};
+type InventoryMode = "active" | "passive" | "connected";
+
+async function readInventoryCache(
+  file: string,
+  key: string,
+): Promise<CacheRow[]> {
+  try {
+    const prior = JSON.parse(await readFile(file, "utf8"));
+    if (prior.key === key && Array.isArray(prior.rows))
+      return prior.rows.filter((row: CacheRow) => {
+        const age = Date.now() - row?.observedAt;
+        return (
+          age >= 0 && age < 5000 && typeof row.observation?.name === "string"
+        );
+      });
+  } catch {}
+  return [];
+}
+
+function unobserved(name: string, config?: HostConfig) {
+  return {
+    ...hostIdentity(name, config),
+    reachable: null,
+    compatible: null,
+    taubeVersion: null,
+    status: null,
+    error: null,
+    errorCode: null,
+    fix: null,
+  };
+}
+
+async function inventoryRow(
+  entry: [string, HostConfig?],
+  mode: InventoryMode,
+  prior: CacheRow | undefined,
+) {
+  const [name, config] = entry;
+  const connection = await inspectConnection(config);
+  if (mode === "connected" && connection.connection !== "open") return;
+  // An ordinary SSH invocation can fall back to a fresh transport. Its
+  // result cannot serve as passive evidence for an approved generation.
+  const reusable =
+    mode === "active"
+      ? prior?.generationAtProbe === connection.masterGeneration
+      : !config;
+  const cached = reusable ? prior : undefined;
+  const observation =
+    cached?.observation ??
+    (mode === "active" ? await describe(name, config) : undefined);
+  const current: Connection =
+    mode === "active" && config && !cached && connection.masterGeneration
+      ? await inspectConnection(config)
+      : connection;
+  let probeStatus = "not_probed";
+  if (observation) probeStatus = observation.reachable ? "probed" : "failed";
+  return {
+    host: {
+      ...(observation ?? unobserved(name, config)),
+      ...current,
+      probeStatus,
+    },
+    cache:
+      cached ??
+      (observation && {
+        observation,
+        generationAtProbe: connection.masterGeneration,
+        observedAt: Date.now(),
+      }),
+    refreshed: !cached,
+  };
+}
+
 export async function hostList(
   config: Record<string, HostConfig>,
-  cached: boolean,
+  mode: InventoryMode,
 ) {
   const file = join(taubeHome(), "host-status.json");
-  const key = JSON.stringify(config);
-  if (cached) {
-    try {
-      const prior = JSON.parse(await readFile(file, "utf8"));
-      if (
-        prior.key === key &&
-        Date.now() - Date.parse(prior.result.checkedAt) < 5000
-      ) {
-        const { result }: { result: Result } = prior;
-        for (const host of result.hosts)
-          if (host.status) host.status = readStatus(host.status);
-        return result;
-      }
-    } catch {}
+  const key = JSON.stringify([4, config]);
+  const prior = await readInventoryCache(file, key);
+  const entries: [string, HostConfig?][] = [
+    ["local"],
+    ...Object.entries(config),
+  ];
+  const rows = (
+    await Promise.all(
+      entries.map((entry) =>
+        inventoryRow(
+          entry,
+          mode,
+          prior.find((row) => row.observation.name === entry[0]),
+        ),
+      ),
+    )
+  ).filter((row) => row !== undefined);
+  const checkedAt = new Date().toISOString();
+  if (mode === "active" && rows.some((row) => row.refreshed)) {
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+    await publishJson(file, { key, rows: rows.map((row) => row.cache) });
   }
-  const hosts = await Promise.all([
-    describe("local"),
-    ...Object.entries(config).map(([n, h]) => describe(n, h)),
-  ]);
-  const result = {
+  return {
     schemaVersion: 1,
-    checkedAt: new Date().toISOString(),
-    hosts,
+    checkedAt,
+    capabilities: { generationBoundSessions: generationBoundSessions() },
+    hosts: rows.map((row) => row.host),
   };
-  if (cached) await publishJson(file, { key, result });
-  return result;
 }
-type Result = {
-  schemaVersion: number;
-  checkedAt: string;
-  hosts: Awaited<ReturnType<typeof describe>>[];
-};
