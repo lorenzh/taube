@@ -16,6 +16,8 @@ Write one self-contained brief per job. Name the Git ref to read, owned files, e
 
 ## Start the batch
 
+For detached JSON workflows, use the [detached workflow supervision playbook](../taube-workflow/SKILL.md#supervise-detached-workflows).
+
 Use `taube surfaces --models --cwd DIR` to choose available targets, model IDs and supported efforts. Read `installedVersion` and `latestVersion` when comparing adapter versions. Missing values mean the version is unknown.
 [**Experimental**](../taube-docs/references/remote-hosts.md#remote-hosts). Choose remote execution only when the user explicitly requests it. Report failures as failures of the experimental remote-host feature. Use the receipt’s `host` for subsequent operations and keep follow-ups on that host.
 
