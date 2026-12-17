@@ -275,9 +275,9 @@ test("hosts connect opens, reuses and closes an interactive master connection", 
   await call("hosts", "disconnect", "a", "--json");
   // A batch probe creates a separate transient master.
   await call("hosts", "--json");
-  expect((await call("hosts", "connect", "a", "--json")).status).toBe(
-    "connected",
-  );
+  expect(
+    (await call("hosts", "connect", "a", "--no-check", "--json")).status,
+  ).toBe("connected");
   expect((await log()).at(-2)).toContain("-f");
   expect(await master()).toContain("ControlPersist=8h");
   for (const bad of ["soon", "0", "0s"])

@@ -1337,13 +1337,14 @@ async function main([command, targetId, ...args]: string[]): Promise<number> {
   if (
     command &&
     !["sessions", "dispatch"].includes(command) &&
+    !(command === "hosts" && targetId === "check") &&
     [targetId, ...args].some(
       (arg) =>
         arg && /^--(?:connected-only|master-generation)(?:=|$)/.test(arg),
     )
   )
     throw new Error(
-      "Generation-bound options require sessions or dispatch --session",
+      "Generation-bound options require sessions, dispatch --session, or hosts check",
     );
   if (
     command &&

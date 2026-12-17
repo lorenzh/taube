@@ -58,6 +58,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `config-cli.ts` | The `config` command. |
 | `remote-cli.ts` | Routes remote operations and handles caller-side dispatch preflight. |
 | `commands/remote-options.ts` | Parses and separates transport, caller-file and forwarded command arguments. |
+| `commands/remote-admission.ts` | Reads the generation-bound options of a remote command and reports admission refusals. |
 | `commands/hosts-cli.ts` | Renders active and passive host inventory and diagnostics, and handles `host-info`, connect and disconnect. |
 | `worktree-args.ts` | Rewrites a bare `--worktree` flag so that `parseArgs` accepts it. |
 | `prompt.ts` | Reads the prompt from `--prompt`, `--prompt-file` or stdin. |
