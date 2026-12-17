@@ -635,6 +635,18 @@ test("the empty-scope aggregate stays out of watch and group output", async () =
     sessions: [],
     outOfScope: { sessions: 1, remote: 1 },
   });
+  // `--mine` selects the detected dispatcher, so it reports the aggregate too.
+  const mine = await result(
+    await startCli(["sessions", "list", "--mine"], "owner"),
+  );
+  expect(mine.status).toBe(0);
+  expect(JSON.parse(mine.out)).toEqual({
+    sessions: [],
+    outOfScope: { sessions: 1, remote: 1 },
+  });
+  expect(mine.err.trim()).toBe(
+    "1 sessions of other callers; taube sessions list --all shows them.",
+  );
   const watching = await startCli(
     [...watch, "--dispatcher", "absent"],
     "owner",
