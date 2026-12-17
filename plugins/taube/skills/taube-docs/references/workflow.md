@@ -180,3 +180,7 @@ Put inspection constraints in the prompt before Taube appends the schema instruc
 2. Stub both rounds with the same inputs and grants. For example, give `rounds#1.review` a result of `{"status":"missing-evidence","findings":[],"citations":[],"missingEvidence":["Original line numbers for README.md"]}` and `rounds#2.review` an approved result with a citation. Check that the run completes two rounds and returns the second result in the loop's final values. A stub performs zero dispatches. A receipt and a successful stub establish no adapter permission behavior.
 3. Run a small real Claude checkout review. Verify a repository, revision, path and line citation against the pinned source, confirm a continued round and a successful terminal workflow result, and exercise a case with missing evidence. Use a controlled adapter response to test schema correction separately from model compliance. Confirm deny, no edits and no allowances on every turn, and separately confirm the terminal permission failure.
 4. Report implementation and review outcomes independently. If review stops before a verdict, record the implementation commit and its check evidence, report the missing verdict and the failure or missing evidence, and keep the required review outstanding.
+
+## Supervise detached workflows
+
+Use the **Supervise detached workflows** section of the installed `taube-workflow` skill for the concurrent completion and permission waiters. It covers caller-scoped responses, terminal cleanup and outcomes that still require a decision.
