@@ -238,8 +238,8 @@ class Validator {
     this.expression(`${p}.repeat.until`, repeat.until, inner);
     return { max, steps, until: lines(repeat.until) };
   }
-  prompt(p: string, s: Fields, scope: Scope) {
-    const text = lines(s.prompt);
+  prompt(p: string, template: unknown, scope: Scope) {
+    const text = lines(template);
     if (!text?.trim())
       return this.problem(p, "prompt", "Supply non-empty prompt text.");
     try {
@@ -264,13 +264,11 @@ class Validator {
           "continue",
           "Use self-continuation only inside a loop.",
         );
-      if (
-        (typeof s.agent === "string" && s.agent.trim()) ||
-        typeof fields(s.agent).$setting === "string"
-      )
-        return;
-      this.problem(`${p}.agent`, "agent", "Supply a target ID.");
-    } else return this.continued(s, p, follows);
+      const agent =
+        typeof s.agent === "string" ? s.agent.trim() : fields(s.agent).$setting;
+      if (typeof agent !== "string" || !agent)
+        this.problem(`${p}.agent`, "agent", "Supply a target ID.");
+    } else this.continued(s, p, follows);
   }
   continued(s: Fields, p: string, follows: unknown) {
     for (const k of ["agent", "model", "effort"])
@@ -338,7 +336,14 @@ class Validator {
       ? { ...scope, names: new Set([...scope.names, "item", "index"]) }
       : scope;
     this.expression(`${p}.spread`, s.spread, scope);
-    this.prompt(`${p}.prompt`, s, inner);
+    this.prompt(`${p}.prompt`, s.prompt, inner);
+    if (s.followUpPrompt !== undefined) {
+      const field = `${p}.followUpPrompt`;
+      const repeats = !scope.depth || factor > 1;
+      if (s.continue === undefined || (s.continue === id && !repeats))
+        this.problem(field, "continue", "Name a reachable continuation.");
+      this.prompt(field, s.followUpPrompt, inner);
+    }
     this.agentOptions(s, p);
     this.conversation(id, s, p, scope);
     const readOnly = this.forceReadOnly || s.readOnly === true;

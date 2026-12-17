@@ -88,6 +88,11 @@ function dispatchResult(d: Fields) {
     reply: describe(d.reply),
   };
 }
+// A step that renders its message only after dispatch records the size as null.
+function promptSize(d: Fields) {
+  if (typeof d.prompt === "string") return Buffer.byteLength(d.prompt);
+  return typeof d.promptBytes === "number" ? d.promptBytes : null;
+}
 function body({ type, data: d }: WorkflowEvent, c: Context) {
   switch (type) {
     case "run_started":
@@ -111,8 +116,7 @@ function body({ type, data: d }: WorkflowEvent, c: Context) {
         requestId: text(d.requestId),
         target: text(d.target),
         readOnly: d.readOnly === true,
-        promptBytes:
-          typeof d.prompt === "string" ? Buffer.byteLength(d.prompt) : null,
+        promptBytes: promptSize(d),
         schema:
           d.schemaType === "object" || d.schemaType === "array"
             ? { type: d.schemaType }

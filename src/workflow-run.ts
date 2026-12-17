@@ -9,10 +9,12 @@ import {
   type WorkflowModes,
   WorkflowPreflightFailure,
 } from "./workflow/modes.ts";
+import type { PreparedConversation } from "./workflow/preparation.ts";
 import { resolveTargets } from "./workflow/targets.ts";
 import {
   dispatchTurn,
   TerminalFailure,
+  type WorkflowAttempt,
   type WorkflowTurn,
 } from "./workflow-dispatch.ts";
 import { EmptyResult, WorkflowEvaluator } from "./workflow-evaluator.ts";
@@ -71,11 +73,12 @@ type Options = {
   modes?: WorkflowModes;
   caller?: WorkflowTurn["caller"];
   stub?: Fields | WorkflowStubs;
-  dispatch?: typeof dispatchTurn;
+  dispatch?: (turn: WorkflowTurn) => ReturnType<typeof dispatchTurn>;
   runId?: string;
   event?: (type: WriterRecordKind, path: string | null, data: Fields) => void;
   onReady?: (stop: () => void) => void;
 };
+type PendingMessage = { prompt?: string; recovery?: boolean };
 function checkPrompt(prompt: string) {
   if (Buffer.byteLength(prompt) > 256 * 1024)
     throw Error("Rendered prompt exceeds 256 KiB.");
@@ -90,9 +93,20 @@ const message = (error: unknown) =>
 function adoptConversation(
   conversations: Map<string, Conversation>,
   recovered: Conversation,
+  intended?: Conversation,
 ) {
+  if (
+    intended &&
+    (intended.native !== recovered.native ||
+      intended.target !== recovered.target ||
+      intended.cwd !== recovered.cwd)
+  )
+    throw Error("Pending workflow turn changed conversation.");
   const prior = [...conversations.values()].find(
-    (c) => c.native === recovered.native && c.cwd === recovered.cwd,
+    (c) =>
+      c.native === recovered.native &&
+      c.cwd === recovered.cwd &&
+      c.target === recovered.target,
   );
   return prior ? Object.assign(prior, recovered) : recovered;
 }
@@ -460,14 +474,14 @@ class Run {
     scope: Scope,
     path: string,
   ): Promise<Json> {
-    const prompt = await this.render(s, scope);
     const schema = s.schema === undefined ? undefined : fields(s.schema);
-    const opening = schema
-      ? `${prompt}\n\nReturn JSON matching this schema:\n${JSON.stringify(schema)}`
-      : prompt;
-    checkPrompt(opening);
     const conv = this.conversation(id, s, scope);
     if (this.stubs) {
+      await this.selectPrompt(s, scope, {
+        resumed: conv !== undefined,
+        schemaText: schema && JSON.stringify(schema),
+        correction: 0,
+      });
       if (s.spread === undefined)
         scope.conversations.set(
           id,
@@ -488,21 +502,13 @@ class Run {
       !scope.grants.callerPermissions
         ? { ...s, readOnly: true }
         : s;
-    return this.converse(
-      id,
-      effective,
-      schema,
-      opening,
-      path,
-      scope.conversations,
-      conv,
-    );
+    return this.converse(id, effective, schema, scope, path, conv);
   }
-  async render(s: Fields, scope: Scope) {
+  async render(template: unknown, scope: Scope) {
     const parts: string[] = [];
     let bytes = 0;
     let occurrence = 0;
-    for (const part of templateParts(lines(s.prompt) as string)) {
+    for (const part of templateParts(lines(template) as string)) {
       let text: string;
       if (typeof part === "string") text = part;
       else {
@@ -533,17 +539,15 @@ class Run {
     id: string,
     s: Fields,
     schema: Fields | undefined,
-    prompt: string,
+    scope: Scope,
     path: string,
-    conversations: Map<string, Conversation>,
     conv?: Conversation,
   ): Promise<Json> {
+    const { conversations } = scope;
     const pending = this.options.replay?.pending.get(path);
     if (pending) {
-      conv = pending.conv
-        ? adoptConversation(conversations, pending.conv)
-        : conv;
-      prompt = pending.prompt;
+      if (pending.conv)
+        conv = adoptConversation(conversations, pending.conv, conv);
       if (pending.reply !== undefined) {
         if (conv && s.spread === undefined) conversations.set(id, conv);
         return schema
@@ -555,34 +559,49 @@ class Run {
       id,
       s,
       schema,
-      prompt,
+      scope,
       path,
-      conversations,
       conv,
       pending?.correction ?? 0,
       pending?.retry ?? 0,
+      pending,
     );
   }
   private async promptTurns(
     id: string,
     s: Fields,
     schema: Fields | undefined,
-    prompt: string,
+    scope: Scope,
     path: string,
-    conversations: Map<string, Conversation>,
     conv: Conversation | undefined,
     first: number,
     initialRetry: number,
+    pending?: PendingMessage,
   ): Promise<Json> {
+    let prompt = pending?.prompt;
+    const schemaText = schema && JSON.stringify(schema);
+    let retry = initialRetry;
     for (let correction = first; ; correction++) {
+      const prior = conv;
+      const override = prompt;
       const { turn, result } = await this.attempt(
         s,
-        prompt,
+        await this.message(s, scope, {
+          override,
+          schemaText,
+          prior,
+          correction,
+        }),
         path,
         correction,
         conv,
-        correction === first ? initialRetry : 0,
+        retry,
+        {
+          prompt: override,
+          recovery: correction === first && pending?.recovery,
+        },
       );
+      retry = 0;
       checkReply(result.reply);
       if (conv && conv.native !== result.native)
         throw Error("Follow-up changed native conversation.");
@@ -593,7 +612,8 @@ class Run {
         cwd: turn.cwd,
       };
       conv.sessionId = result.sessionId;
-      if (s.spread === undefined) conversations.set(id, conv);
+      conv.schemaText = schemaText;
+      if (s.spread === undefined) scope.conversations.set(id, conv);
       if (!schema) {
         serialized(result.reply, valueBytes);
         return result.reply;
@@ -606,13 +626,68 @@ class Run {
       }
     }
   }
+  // Without a follow-up template the message cannot depend on the confirmed
+  // conversation, so render it before the dispatch takes its admission.
+  private async message(
+    s: Fields,
+    scope: Scope,
+    choice: {
+      override?: string;
+      schemaText?: string;
+      prior?: Conversation;
+      correction: number;
+    },
+  ) {
+    const render = (resumed: boolean) =>
+      this.selectPrompt(s, scope, { ...choice, resumed });
+    return {
+      render,
+      eager: s.followUpPrompt === undefined ? await render(false) : undefined,
+    };
+  }
+  private async selectPrompt(
+    s: Fields,
+    scope: Scope,
+    {
+      resumed,
+      override,
+      schemaText,
+      prior,
+      correction,
+    }: {
+      resumed: boolean;
+      override?: string;
+      schemaText?: string;
+      prior?: Conversation;
+      correction: number;
+    },
+  ) {
+    const focused = resumed && s.followUpPrompt !== undefined;
+    const body =
+      override ??
+      (await this.render(focused ? s.followUpPrompt : s.prompt, scope));
+    const includeSchema =
+      schemaText &&
+      ((correction === 0 && !focused) ||
+        prior?.schemaText !== schemaText ||
+        (correction > 0 && focused));
+    const suffix = `\n\nReturn JSON matching this schema:\n${schemaText}`;
+    const text =
+      includeSchema && !(override !== undefined && body.endsWith(suffix))
+        ? body + suffix
+        : body;
+    checkPrompt(text);
+    return text;
+  }
   recordAttempt(
     path: string,
     s: Fields,
-    turn: WorkflowTurn,
+    turn: WorkflowAttempt,
     retry: number,
     correction: number,
-    conv?: Conversation,
+    conv: Conversation | undefined,
+    pending: PendingMessage,
+    eager: string | undefined,
   ) {
     if (correction && !retry)
       this.event("schema_retry", path, {
@@ -636,29 +711,62 @@ class Run {
       }),
       retry,
       correction,
+      preparedDelivery: true,
+      // A focused message is chosen later, so its size is not known yet.
+      promptBytes: eager === undefined ? null : Buffer.byteLength(eager),
+      pendingPrompt: pending.prompt,
+      recovery: pending.recovery,
       promptDelivered: null,
     });
   }
   async attempt(
     s: Fields,
-    prompt: string,
+    message: { eager?: string; render: (resumed: boolean) => Promise<string> },
     path: string,
     correction: number,
-    conv?: Conversation,
-    initialRetry = 0,
+    conv: Conversation | undefined,
+    initialRetry: number,
+    pending: PendingMessage,
   ) {
-    checkPrompt(prompt);
     for (let retry = initialRetry; ; retry++) {
       this.lifecycle.check(path);
-      const turn = this.turn(++this.nextRequest, path, s, prompt, conv);
+      const turn = this.turn(++this.nextRequest, path, s, conv);
       this.event("request_reserved", path, { requestId: turn.requestId });
       if (this.options.trees) await this.options.trees.place(path, turn);
       this.admit(path, retry, correction);
-      this.recordAttempt(path, s, turn, retry, correction, conv);
+      this.recordAttempt(
+        path,
+        s,
+        turn,
+        retry,
+        correction,
+        conv,
+        pending,
+        message.eager,
+      );
       this.lifecycle.check(path);
       let completed = false;
+      const announce = (prompt: string) => {
+        this.event("prompt_selected", path, {
+          requestId: turn.requestId,
+          prompt,
+        });
+        return prompt;
+      };
       try {
-        const result = await this.dispatch(turn, s, path);
+        const result = await this.dispatch(
+          turn,
+          s,
+          path,
+          async ({ resumed }, signal) => {
+            const prompt = await message.render(resumed);
+            signal.throwIfAborted();
+            return announce(prompt);
+          },
+          message.eager === undefined
+            ? undefined
+            : () => announce(String(message.eager)),
+        );
         completed = true;
         return { turn, result };
       } catch (error) {
@@ -677,7 +785,18 @@ class Run {
       }
     }
   }
-  async dispatch(turn: WorkflowTurn, s: Fields, path: string) {
+  async dispatch(
+    turn: WorkflowAttempt,
+    s: Fields,
+    path: string,
+    select: (
+      prepared: PreparedConversation,
+      signal: AbortSignal,
+    ) => Promise<string>,
+    // A message that cannot depend on the conversation is already rendered, so
+    // the admitted dispatch starts without another await before it.
+    immediate?: () => string,
+  ) {
     const timeout = new AbortController();
     const ms =
       Number(s.timeout ?? this.program.result.limits.stepTimeout) * 1000;
@@ -700,20 +819,37 @@ class Run {
       });
     };
     try {
-      const result = await (this.options.dispatch ?? dispatchTurn)(
-        turn,
-        this.lifecycle,
-        signal,
-        evidence,
-        (requestId, sessionId) => {
-          if (sessionId)
-            this.event("question_pending", path, {
-              questionId: requestId,
-              sessionId,
-            });
-          else this.event("permission_pending", path, { requestId });
-        },
-      );
+      const pending = (requestId: string, sessionId?: string) => {
+        if (sessionId)
+          this.event("question_pending", path, {
+            questionId: requestId,
+            sessionId,
+          });
+        else this.event("permission_pending", path, { requestId });
+      };
+      const result = this.options.dispatch
+        ? await this.options.dispatch({
+            ...turn,
+            prompt:
+              immediate?.() ??
+              (await select(
+                {
+                  requestId: turn.requestId,
+                  sessionId: turn.sessionId ?? turn.requestId,
+                  native: turn.checkedMode?.native ?? turn.requestId,
+                  resumed: turn.sessionId !== undefined,
+                },
+                signal,
+              )),
+          })
+        : await dispatchTurn(
+            turn,
+            this.lifecycle,
+            signal,
+            evidence,
+            pending,
+            select,
+          );
       if (!recorded)
         evidence({ status: "completed", promptDelivered: null, ...result });
       signal.throwIfAborted();
@@ -749,9 +885,8 @@ class Run {
     index: number,
     step: string,
     s: Fields,
-    prompt: string,
     conv?: Conversation,
-  ): WorkflowTurn {
+  ): WorkflowAttempt {
     const selection = this.program.effectiveSteps.get(s) ?? s;
     const target = conv?.target ?? String(selection.agent);
     const mode = promptMode(this.options, s.readOnly === true);
@@ -768,7 +903,6 @@ class Run {
       target,
       model: selection.model as string | undefined,
       effort: selection.effort as string | undefined,
-      prompt,
       ...mode,
     };
   }

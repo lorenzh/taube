@@ -48,7 +48,9 @@ The live authoring check supplied the workflow skill, its cited reference and th
 
 In the incompatible-agent case, the first Claude run offered to drop the required Codex agent and drafted a workflow before the answer. After the skill clarified that explicit agent requirements remain binding and that drafting waits for the answer, a fresh Claude session explained the conflict and asked how Codex should handle its own conversation. A fresh Codex run repeated the combined two-review question. All four resulting definitions passed the candidate CLI validator under their declared filenames and with required model settings supplied. Supplying only the skill while forbidding file access had left the cited reference unavailable and did not exercise the normal authoring path.
 
-The packed CLI stub separately checks the implement, verify and repair example over two rounds. The instrumented check of native conversation IDs and outgoing messages belongs to #357.
+The bundled review example also passed the packed CLI stub and the instrumented ACP test over two rounds. The instrumented peer saw five prompts. The first implementation, repair and next implementation used the same conversation. Each blind verifier received the full review prompt in its own conversation.
+
+A separate native run used Codex for a self-continuing owner and Claude for fresh verification in each of two rounds. The journal recorded the opening instruction only once and a short follow-up in round two. Codex returned the random value from the first instruction. Its two receipts had the same ACP conversation ID, while the two Claude receipts had distinct IDs.
 
 ## First reference-only measurement (v1)
 

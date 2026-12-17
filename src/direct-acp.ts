@@ -116,6 +116,7 @@ import {
   sameLauncher,
   supportsMode,
 } from "./workflow/modes.ts";
+import { acknowledgePreparation } from "./workflow/preparation.ts";
 
 import {
   createWorktree,
@@ -290,6 +291,7 @@ type WorktreePlan = Awaited<ReturnType<typeof planWorktree>>;
 type Dispatch = {
   target: Target;
   options: DirectOptions;
+  preparePrompt: boolean;
   onRegistered?: OnRegistered;
   controller: AbortController;
   requestedStop: Error;
@@ -787,13 +789,15 @@ async function registerDispatch(
 async function dispatch(run: Dispatch): Promise<Outcome> {
   const { target, options, onRegistered, controller } = run;
   const originalCwd = resolve(options.cwd ?? ".");
-  const instruction = await readPrompt(
-    options,
-    controller.signal,
-    options.resume && options.resume.sourceStatus !== "completed"
-      ? "Check the previous attempt for partial work and verify what is already complete. Continue the original task from the current state without repeating completed actions."
-      : undefined,
-  );
+  const instruction = run.preparePrompt
+    ? undefined
+    : await readPrompt(
+        options,
+        controller.signal,
+        options.resume && options.resume.sourceStatus !== "completed"
+          ? "Check the previous attempt for partial work and verify what is already complete. Continue the original task from the current state without repeating completed actions."
+          : undefined,
+      );
   controller.signal.throwIfAborted();
   if (target.registryId && !onRegistered)
     await showUpdateHint(target.registryId).catch((error) =>
@@ -1033,14 +1037,12 @@ export async function runDirectAcp(
 ): Promise<number> {
   const step = process.env.TAUBE_WORKFLOW_STEP;
   delete process.env.TAUBE_WORKFLOW_STEP;
-  if (
-    step &&
-    options.dispatcher &&
+  const preparePrompt =
+    !!(step && options.dispatcher && options.requestId) &&
     process.env.TAUBE_WORKFLOW_ATTEMPT_OWNER ===
-      `${options.dispatcher}/${options.requestId}`
-  ) {
+      `${options.dispatcher}/${options.requestId}`;
+  if (preparePrompt && step && options.dispatcher)
     options.workflow = { runId: options.dispatcher, step };
-  }
   const controller = new AbortController();
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   const onSignal = (signal: NodeJS.Signals) => controller.abort(signal);
@@ -1048,6 +1050,7 @@ export async function runDirectAcp(
   const run: Dispatch = {
     target,
     options,
+    preparePrompt,
     onRegistered,
     controller,
     requestedStop: new Error("Interrupted by session stop request."),
@@ -1454,10 +1457,37 @@ function canAnswerQuestion(
   );
 }
 
+// A workflow step reads its prompt after preparation and never qualifies for
+// caller tools, so its brief and question context stay empty.
+const briefOf = (instruction?: string) => instruction ?? "";
+
+// A workflow child confirms its live conversation and effective permissions
+// before the run writes the chosen message to its standard input.
+async function preparedPrompt({
+  requestId,
+  sessionId,
+  native,
+  resumed,
+  verifyMode,
+  signal,
+}: {
+  requestId: string | undefined;
+  sessionId: string;
+  native: string;
+  resumed: boolean;
+  verifyMode: () => void;
+  signal: AbortSignal;
+}) {
+  if (!requestId) throw Error("Missing workflow request identity.");
+  verifyMode();
+  await acknowledgePreparation({ requestId, sessionId, native, resumed });
+  return await readPrompt({}, signal);
+}
+
 async function runAdapter(
   target: Target,
   adapter: Adapter,
-  instruction: string,
+  instruction: string | undefined,
   cwd: string,
   record: SessionHandle,
   signal: AbortSignal,
@@ -1467,6 +1497,7 @@ async function runAdapter(
   {
     installedOnly,
     workflow,
+    requestId,
     model: requestedModel,
     acceptEdits,
     mode,
@@ -1478,6 +1509,7 @@ async function runAdapter(
     DirectOptions,
     | "installedOnly"
     | "workflow"
+    | "requestId"
     | "acceptEdits"
     | "model"
     | "mode"
@@ -1498,10 +1530,11 @@ async function runAdapter(
   const { promise: failed, reject: fail } = Promise.withResolvers<never>();
   void failed.catch(() => {});
   const capacity = (await readConfig()).maxPendingQuestions ?? 8;
+  const briefText = briefOf(instruction);
   const caller = new CallerTools({
     record,
     journal,
-    instruction,
+    instruction: briefText,
     cwd,
     signal,
     deadlineMs: dispatchState.options.questionDeadlineMs,
@@ -2105,6 +2138,10 @@ async function runAdapter(
   }
   let confirmDelivery: (() => Promise<void>) | undefined;
   let deliveryPublication: Promise<void> | undefined;
+  function verifyPromptConfiguration() {
+    if (acceptEdits !== undefined) configuration?.verifyMode(mode);
+    if (instruction === undefined && !hasSentPrompt) verifyOpeningSelection();
+  }
   // Open the capture when the SDK sends the prompt. A fast adapter can
   // respond before the pipe reports a successful write.
   async function sendPrompt(
@@ -2118,9 +2155,9 @@ async function runAdapter(
     await publishDelivery(null, prompt.messageId);
     if (stopped())
       throw new Error("Dispatch stopped before issuing the prompt.");
-    // Mode updates can arrive while the delivery barrier is syncing.
+    // Configuration updates can arrive while the delivery barrier is syncing.
     try {
-      if (acceptEdits !== undefined) configuration?.verifyMode(mode);
+      verifyPromptConfiguration();
     } catch (error) {
       await publishDelivery(false, prompt.messageId);
       throw error;
@@ -2594,27 +2631,48 @@ async function runAdapter(
     if (actionable) return selectedFollowUp(actionable);
     return { end: true, stopReason: stopped() ? undefined : stopReason };
   }
+  async function openingPrompt(id: string) {
+    if (instruction !== undefined) return instruction;
+    if (stopped()) return;
+    const text = await preparedPrompt({
+      requestId,
+      sessionId: record.id,
+      native: id,
+      resumed: resume !== undefined,
+      verifyMode: verifyPromptConfiguration,
+      signal,
+    });
+    if (!stopped()) return text;
+  }
+  function verifyOpeningSelection() {
+    verifySelection(
+      record.selection,
+      resume !== undefined,
+      workflow && target.id,
+    );
+  }
+  async function confirmSelection(restoringSelection: boolean) {
+    record.restoringSelection = restoringSelection;
+    // Workflow selections must be confirmed even on the opening turn.
+    verifyOpeningSelection();
+    record.restoringSelection = false;
+    if (restoringSelection) {
+      // Later selections of this run are confirmed ones, so the prompt
+      // waits until the stored record no longer marks a pending restore.
+      saving = record.restored(resume?.sourceSelection);
+      await saving;
+    }
+  }
   async function promptTurns(
     id: string,
     config: Configuration,
     restoringSelection: boolean,
   ) {
     try {
-      record.restoringSelection = restoringSelection;
-      // Workflow selections must be confirmed even on the opening turn.
-      verifySelection(
-        record.selection,
-        resume !== undefined,
-        workflow && target.id,
-      );
-      record.restoringSelection = false;
-      if (restoringSelection) {
-        // Later selections of this run are confirmed ones, so the prompt
-        // waits until the stored record no longer marks a pending restore.
-        saving = record.restored(resume?.sourceSelection);
-        await saving;
-      }
-      let text = instruction;
+      await confirmSelection(restoringSelection);
+      const opening = await openingPrompt(id);
+      if (opening === undefined) return;
+      let text = opening;
       let messageId: string | undefined;
       let followUp: { handoff?: Reservation; answersQuestionId?: string } = {};
       interrupts.handler = startInterrupt;
@@ -2654,7 +2712,7 @@ async function runAdapter(
       workflow: !!workflow,
       mcpCapabilities: capabilities.mcpCapabilities,
     };
-    const selected = qualifiedCallerTools(callerProfile, instruction);
+    const selected = qualifiedCallerTools(callerProfile, briefText);
     if (selected.includes("ask_caller") && capacity > 0 && permissions)
       await openQuestionEndpoint(dispatchState, record.id);
     const blockingMs = canAnswerQuestion(dispatchState, capacity)
@@ -2664,7 +2722,7 @@ async function runAdapter(
     return advertiseCallerTools(
       selected,
       true,
-      qualifiedBriefReason(callerProfile, instruction),
+      qualifiedBriefReason(callerProfile, briefText),
     );
   }
   const run = async () => {
@@ -2703,6 +2761,7 @@ async function runAdapter(
         callerProbeReport({ registrationRejected: code });
         mcp.unsupported("registration_failed");
       },
+      instruction === undefined,
     );
     if (finished) return;
     const id = session.sessionId;
@@ -2720,7 +2779,7 @@ async function runAdapter(
     )
       await record.initializeCallerState();
     if (record.callerTools?.brief.state === "available")
-      await saveBrief(record.id, instruction);
+      await saveBrief(record.id, briefText);
     return promptTurns(id, config, restoringSelection);
   };
   async function closeAdapter(
