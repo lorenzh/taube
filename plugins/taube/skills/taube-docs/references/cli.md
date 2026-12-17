@@ -37,7 +37,8 @@ This page is the reference for commands, flags, output and exit status. New to T
 | `taube config get [KEY]`, `set KEY VALUE`, `unset KEY`, `add KEY VALUE`, `remove KEY VALUE` | Reads or changes `config.json` in the Taube home. See [Configure dispatch defaults](configuration.md#configure-dispatch-defaults). |
 | `taube config list [--effective [--target ID]]` | Prints the file, or the values and sources a dispatch to that target would use. |
 | `taube hosts [--passive] [--connected] [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Lists the local host and configured SSH hosts with reachability, load and free slots. |
-| `taube hosts connect NAME [--persist DURATION\|forever]`, `taube hosts disconnect NAME [--force]` | [**Experimental**](remote-hosts.md#remote-hosts). Open or close a reusable SSH connection to a configured host. Connect can ask in the terminal for a key passphrase, password or host key. |
+| `taube hosts check NAME [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Discover and verify the host launch environment. |
+| `taube hosts connect NAME [--persist DURATION\|forever] [--no-check]`, `taube hosts disconnect NAME [--force]` | [**Experimental**](remote-hosts.md#remote-hosts). Open or close a reusable SSH connection to a configured host. Connect can ask in the terminal for a key passphrase, password or host key. |
 | `taube host-info [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Prints this machine's host protocol version and status. Taube runs it on a remote host over SSH. |
 | `npx @losoft/taube auth check <target>` | Checks a target’s login status over ACP and saves the result. |
 | `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
@@ -690,6 +691,12 @@ Configure SSH hosts under `hosts.NAME` in `config.json`, list them with `taube h
 
 JSON inventory includes `schemaVersion: 1`, `checkedAt` and the local CLI's `capabilities.generationBoundSessions`. Each row includes `connection`, `connectionErrorCode`, `masterGeneration` and `probeStatus`. An unobserved passive row has `probeStatus: "not_probed"` and null status and error fields. A passive remote observation requires generation-bound evidence. Check the capability before using `taube sessions list --host NAME --connected-only --master-generation GENERATION`. On a qualified runtime, use the generation from the approved, open connection. Unsupported runtimes return `admission_unsupported` with a null JSON fix. An expired or replaced connection returns `connection_lost`.
 
+Use `taube hosts check NAME [--json]` to find and verify a remote Taube launcher. Taube tries the configured command first, including an explicit `["taube"]`, then the managed install for the local version, then the login PATH. It excludes incidental npx cache launchers. The verified PATH is passed to the launcher, Node and adapters. Node managers that load only in interactive shells are invisible to this check. Set PATH in the login profile or configure `hosts.NAME.command`. The JSON result reports `host`, `connection`, `connectionErrorCode`, `masterGeneration`, `taube` with `status`, `command`, `version`, `protocolVersion` and `source`, as well as `node`, `platform`, `errorCode` and `fix`. The `source` is `configured`, `versioned` or `login-path`.
+
+`taube hosts connect` runs the check after opening or reusing the connection and includes the result under `check` in JSON. A failed check leaves the SSH connection open and keeps the transport status. Use `--no-check` to skip discovery entirely and return `check: null`. A failed recheck invalidates the previous launch environment. Run `taube hosts check NAME` to repair it after fixing the reported problem.
+
+Explicit checks can verify older compatible launchers. Automatic environment recovery and placement require the shipped read-only receiver entry, identified against the local bundle before invoking it. With an opaque wrapper or an unrecognized receiver build, run an explicit check to repair the launch environment for ordinary remote commands.
+
 `taube hosts --json` keeps the diagnostic `error` and adds a stable `errorCode` and a nullable `fix` to each host. A command fix contains an `argv` array and `runOn` set to `local` or `host`. The text listing prints the fix command when one is available. Remote dispatch preflight failures with `--output json` report `sessionId: null`, `status: "failed"` and an `errorCode`.
 
 | Code | Meaning and action |
@@ -703,6 +710,10 @@ JSON inventory includes `schemaVersion: 1`, `checkedAt` and the local CLI's `cap
 | `invalid_host_info` | The reply is invalid. Check for output such as a shell startup banner. |
 | `incompatible_protocol` | Use a compatible Taube receiver. |
 | `max_sessions_mismatch` | The configured and reported global session limits disagree. |
+| `node_missing`, `node_too_old` | The login PATH has no usable Node. Put a supported Node on the login PATH. |
+| `unsupported_remote_platform` | The host operating system is not supported for a host check. |
+| `inspection_unsupported` | Read-only inspection could not be established. Run `taube hosts check NAME`. |
+| `check_superseded`, `check_in_progress`, `launch_state_failed` | Another check changed, holds or could not publish the launch state. Run `taube hosts check NAME` again. |
 | `timeout`, `unreachable` | The SSH probe expired or could not reach the host. |
 
 Remote dispatch also uses `unknown_host` for an unconfigured name, `invalid_config` for a configuration read failure, `invalid_arguments` for rejected dispatch options, and `preflight_failed` for other preflight failures. Generation-bound session operations report `connection_lost` when their approved connection is unavailable, or `admission_unsupported` when the runtime cannot bind the operation.

@@ -1,4 +1,5 @@
 import { hostname } from "node:os";
+import { relayCallerEnv } from "./caller.ts";
 import { hostDiagnostic } from "./commands/hosts-cli.ts";
 import {
   type RemoteOptions as Parsed,

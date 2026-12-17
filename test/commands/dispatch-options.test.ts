@@ -108,6 +108,7 @@ test("the CLI reference marks remote commands and options and shares the guide n
   );
   for (const entry of [
     "taube hosts [--passive] [--connected] [--json]",
+    "taube hosts check NAME",
     "taube hosts connect NAME",
     "taube hosts disconnect NAME",
     "taube host-info [--json]",

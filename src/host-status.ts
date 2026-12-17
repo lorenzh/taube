@@ -6,6 +6,8 @@ import { type HostConfig, readConfig } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
 import { generationBoundSessions } from "./remote/admission.ts";
 import { inspectConnection } from "./remote/control.ts";
+import { parseHostInfo } from "./remote/host-info-reader.ts";
+import { launchState } from "./remote/launch-state.ts";
 import { channelRefusalFix, SshProbeError } from "./remote/ssh-errors.ts";
 import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
@@ -257,49 +259,7 @@ function describeInfo(info: Info, config?: HostConfig) {
   };
 }
 
-function slotCount(value: unknown): boolean {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function validSlots(value: unknown): boolean {
-  return (
-    isRecord(value) &&
-    (value.limit === null || slotCount(value.limit)) &&
-    (value.free === null || slotCount(value.free)) &&
-    slotCount(value.used)
-  );
-}
-
-function parseHostInfo(raw: string): Info {
-  const info: unknown = JSON.parse(raw);
-  if (
-    !isRecord(info) ||
-    typeof info.protocolVersion !== "number" ||
-    (info.taubeVersion != null && typeof info.taubeVersion !== "string")
-  )
-    throw new Error("Invalid host info");
-  if (info.protocolVersion === 1) {
-    const status = info.status;
-    if (
-      !isRecord(status) ||
-      !validSlots(status.slots) ||
-      !isRecord(status.targetSlots) ||
-      !Object.values(status.targetSlots).every(validSlots) ||
-      !isRecord(status.targetPools) ||
-      !Object.values(status.targetPools).every(
-        (pool) => typeof pool === "string",
-      ) ||
-      !Array.isArray(status.adapters) ||
-      !status.adapters.every(
-        (adapter) => isRecord(adapter) && typeof adapter.id === "string",
-      )
-    )
-      throw new Error("Invalid host info status");
-  }
-  return info as Info;
-}
-
-function failureFix(
+export function failureFix(
   name: string,
   code: HostErrorCode,
 ): Fix | typeof channelRefusalFix | null {
@@ -338,13 +298,14 @@ export async function describe(
   name: string,
   config?: SshHostConfig,
   tracking?: string[],
+  deadline?: number,
 ) {
   const common = hostIdentity(name, config);
   let errorCode: HostErrorCode = config ? "unreachable" : "preflight_failed";
   try {
     let info: Info;
     if (config) {
-      const raw = await sshProbe(config, tracking);
+      const raw = await sshProbe(config, name, tracking, deadline);
       errorCode = "invalid_host_info";
       info = parseHostInfo(raw);
     } else info = await hostInfo(tracking);
@@ -400,6 +361,11 @@ function unobserved(name: string, config?: HostConfig) {
   };
 }
 
+const observationStatus = (observation?: Observation) => {
+  if (!observation) return "not_probed";
+  return observation.reachable ? "probed" : "failed";
+};
+
 async function inventoryRow(
   entry: [string, HostConfig?],
   mode: InventoryMode,
@@ -409,10 +375,13 @@ async function inventoryRow(
   const connection = await inspectConnection(config);
   if (mode === "connected" && connection.connection !== "open") return;
   // An ordinary SSH invocation can fall back to a fresh transport. Its
-  // result cannot serve as passive evidence for an approved generation.
+  // result cannot serve as passive evidence for an approved generation. A
+  // checked plan can change between two views, so it never serves a cache.
+  const planned =
+    mode === "active" && config && (await launchState(name, config)).seen;
   const reusable =
     mode === "active"
-      ? prior?.generationAtProbe === connection.masterGeneration
+      ? !planned && prior?.generationAtProbe === connection.masterGeneration
       : !config;
   const cached = reusable ? prior : undefined;
   const observation =
@@ -422,8 +391,7 @@ async function inventoryRow(
     mode === "active" && config && !cached && connection.masterGeneration
       ? await inspectConnection(config)
       : connection;
-  let probeStatus = "not_probed";
-  if (observation) probeStatus = observation.reachable ? "probed" : "failed";
+  const probeStatus = observationStatus(observation);
   return {
     host: {
       ...(observation ?? unobserved(name, config)),
@@ -432,11 +400,12 @@ async function inventoryRow(
     },
     cache:
       cached ??
-      (observation && {
-        observation,
-        generationAtProbe: connection.masterGeneration,
-        observedAt: Date.now(),
-      }),
+      (!planned &&
+        observation && {
+          observation,
+          generationAtProbe: connection.masterGeneration,
+          observedAt: Date.now(),
+        }),
     refreshed: !cached,
   };
 }
@@ -466,7 +435,10 @@ export async function hostList(
   const checkedAt = new Date().toISOString();
   if (mode === "active" && rows.some((row) => row.refreshed)) {
     await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-    await publishJson(file, { key, rows: rows.map((row) => row.cache) });
+    await publishJson(file, {
+      key,
+      rows: rows.flatMap((row) => row.cache || []),
+    });
   }
   return {
     schemaVersion: 1,

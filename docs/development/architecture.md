@@ -188,6 +188,14 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `remote/tty.ts` | Resolves the terminal for interactive connect prompts. |
 | `remote/control.ts` | Read-only SSH control inspection and explicit approval records. |
 | `ssh.ts` | Prepares SSH transports and runs remote probes and relays. |
+| `remote/environment-probe.ts` | Frames POSIX login environment discovery and candidate verification. |
+| `remote/host-check.ts` | Validates, publishes and revalidates remote launch environments. |
+| `remote/host-info-reader.ts` | Reads compatible receiver protocol replies. |
+| `remote/inspection.ts` | Establishes the shipped receiver's read-only inspection identity. |
+| `remote/launch-state.ts` | Stores private launch plans and orders check publication. |
+| `remote/mux-probe.ts` | Runs bounded shell probes and EOF cancellation on the admitted mux channel. |
+| `remote/probe-route.ts` | Routes probes through batch SSH or proven master admission. |
+| `remote/ssh-probe.ts` | Runs bounded SSH subprocesses for remote probes. |
 | `host-status.ts` | The status of a host: slots, adapters, repositories and disk. `host-info` and the internal read-only entry `_inspect-host-v1` print it for the local machine; `describe` reads it from a remote host. |
 | `placement.ts` | `--host auto`: chooses a host and holds a reservation for it. |
 | `remote-results.ts` | Receives the result that a remote run relays and writes the local result file. |
@@ -278,6 +286,7 @@ The session record, the journal and the worktree of a remote run live in the Tau
 | `auth/` | Cached authentication checks per target. | `auth-state.ts` |
 | `registry-v1.json`, `registry.json`, `cache/npm-bins.json` | The cached registry index, the user overlay and the cached npm bin maps. | `registry.ts`, `registry-overlay.ts`, `npm-bins.ts` |
 | `ssh/` | Control sockets of remote hosts. | `ssh.ts` |
+| `hosts/` | `NAME.json`, the private launch plan of a checked host with its `NAME.json.scope` binding and lock. | `remote/launch-state.ts` |
 | `placement.json`, `host-status.json` | Reservations of `--host auto` and cached host status. | `placement.ts`, `host-status.ts` |
 
 A worktree of a local dispatch is not in the home. `worktree.ts` creates it under `.worktrees/` in the repository root.
