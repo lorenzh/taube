@@ -399,6 +399,7 @@ A run is `running`, then `completed`, `failed` or `interrupted`.
 - The engine writes the journal with status `running` and its process owner before the first step. If it cannot create the journal, it fails at once.
 - On SIGINT, SIGTERM or SIGHUP the engine interrupts every child dispatch, waits for them, marks the run `interrupted`, prints the result and exits 130.
 - Status projects a verified dead engine as interrupted. Stop uses the verified control channel for a live engine or cleans up matching active children for a dead engine. Unknown ownership blocks stop. Non-Linux dead-owner detection is unverified.
+- `stop --epoch N` binds the request to the epoch the caller observed. Taube checks the condition before it reaches a control channel or a child session, and again under the writer lock, so a continuation between the observation and the cleanup of a dead engine's children refuses too. A stale condition returns `{stopping: false, stale: true, epoch}` with the epoch the run reached; it is distinct from the accepted `{stopping: true}` and from the terminal `{stopping: false}`. Calls without the condition keep their behavior.
 
 ### Journal
 
@@ -446,7 +447,7 @@ Every command is a subcommand of `taube workflow`. The names follow `taube sessi
 | `taube workflow run (FILE \| NAME \| -) [--input NAME=VALUE ...] [--cwd DIR] [--accept-edits] [--worktree]` | Run a workflow. With `--worktree` in its own git worktree, see [Working directories](#working-directories). | 1 |
 | `taube workflow run ... --stub [FILE]` | Run without dispatches. | 1 |
 | `taube workflow status [RUN] [--values]` | Show one run from its journal, or list runs. | 1 |
-| `taube workflow stop RUN` | Stop a run and its dispatches. | 1 |
+| `taube workflow stop RUN [--epoch N]` | Stop a run and its dispatches. With `--epoch N` only while the run is still in the observed epoch. | 1 |
 | `taube workflow journal RUN [--tail N]` | Print the events of a run, oldest first, as one JSON document. | 1 |
 | `taube workflow continue RUN` | Recover a failed or interrupted run, including a verified dead engine. | 2 |
 | `taube workflow run ... --detach`, `taube workflow wait RUN` | Run in the background and collect the result. | 2 |
