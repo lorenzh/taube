@@ -1,9 +1,13 @@
 // Host inspection and connection commands keep discovery separate from dispatch.
 import { parseArgs } from "node:util";
 import { resolveCaller } from "../caller.ts";
+import {
+  receiverHomeError,
+  validReceiverHomeId,
+} from "../config/receiver-home.ts";
 import { readConfig } from "../dispatch-defaults.ts";
-import { describe, hostInfo, hostList } from "../host-status.ts";
-import { channelRefusalFix, sshConnect, sshDisconnect } from "../ssh.ts";
+import { describe, hostHint, hostInfo, hostList } from "../host-status.ts";
+import { sshConnect, sshDisconnect } from "../ssh.ts";
 
 const say = (json: boolean | undefined, value: object, line: string) =>
   console.log(json ? JSON.stringify(value) : line);
@@ -69,16 +73,6 @@ async function connectHost(args: string[]) {
   );
   return 0;
 }
-export const hostHint: Record<
-  string,
-  (h: { name: string; ssh?: string | null }) => string
-> = {
-  ssh_channel_refused: () =>
-    `ssh_channel_refused. ${channelRefusalFix.message}`,
-  auth_required: (h) => `auth_required (run: taube hosts connect ${h.name})`,
-  host_key_unknown: (h) =>
-    `host_key_unknown (run: taube hosts connect ${h.name} to confirm the host key)`,
-};
 function printHosts(hosts: Awaited<ReturnType<typeof hostList>>["hosts"]) {
   for (const h of hosts) {
     const hint = h.error ? hostHint[h.error] : undefined;
@@ -131,7 +125,10 @@ async function showHostInfo() {
 function authorizedBootstrap() {
   const raw = process.env.TAUBE_REPLAY_BOOTSTRAP;
   if (!raw) return false;
-  const { flags, dispatcher } = JSON.parse(raw);
+  const { flags, dispatcher } = JSON.parse(raw) as {
+    flags?: Record<string, string[]>;
+    dispatcher?: unknown;
+  };
   resolveCaller(process.env, flags);
   if (typeof dispatcher !== "string" || !dispatcher.trim())
     throw new Error("Missing authorized dispatcher.");
@@ -141,16 +138,24 @@ function authorizedBootstrap() {
 function authorizedLookup() {
   const raw = process.env.TAUBE_REPLAY_LOOKUP;
   if (!raw) return;
-  return authorizedReplayScope(raw);
+  return authorizedReplayScope(JSON.parse(raw));
 }
 
-function authorizedReplayScope(raw: string) {
-  const { flags, requestId, dispatcher, binding, generation } = JSON.parse(raw);
+function authorizedReplayScope(request: {
+  flags?: Record<string, string[]>;
+  requestId?: unknown;
+  dispatcher?: unknown;
+  binding?: unknown;
+  generation?: unknown;
+}) {
+  const { flags, requestId, dispatcher, binding, generation } = request;
   if (
     typeof dispatcher !== "string" ||
     !dispatcher.trim() ||
     typeof requestId !== "string" ||
-    !requestId.trim()
+    !requestId.trim() ||
+    typeof binding !== "string" ||
+    !binding.trim()
   )
     throw new Error("Missing authorized dispatch scope.");
   return {
@@ -158,17 +163,20 @@ function authorizedReplayScope(raw: string) {
     requestId,
     dispatcher,
     binding,
-    generation,
+    generation: typeof generation === "string" ? generation : undefined,
   };
 }
 
 async function reportRouteRelease(raw: string) {
-  const scope = authorizedReplayScope(raw);
+  const request = JSON.parse(raw);
+  const scope = authorizedReplayScope(request);
   const { releaseReceiverRoute } = await import("../dispatch/route-release.ts");
   try {
+    if (!validReceiverHomeId(scope.generation))
+      throw receiverHomeError("identity_malformed");
     const proof = await releaseReceiverRoute(
-      scope,
-      JSON.parse(raw).registered === true,
+      { ...scope, generation: scope.generation },
+      request.registered === true,
     );
     console.log(JSON.stringify({ replayRelease: proof }));
   } catch (error) {

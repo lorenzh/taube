@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { type CallerFlags, callerEnv, resolveCaller } from "./caller.ts";
-import { hostHint } from "./commands/hosts-cli.ts";
 import { type Parsed, remoteArgs } from "./commands/remote-options.ts";
 import { receiverHomeError } from "./config/receiver-home.ts";
 import type { DispatchDefaults } from "./contract.ts";
@@ -12,20 +11,23 @@ import {
   readConfig,
 } from "./dispatch-defaults.ts";
 import { DispatchError } from "./dispatch-error.ts";
-import { describe } from "./host-status.ts";
+import { describe, hostHint } from "./host-status.ts";
 import { parseAllowances, parsePermissionMode } from "./permission.ts";
 import { mismatch, place } from "./placement.ts";
 import {
   confirmReplayRoute,
   negotiateReplay,
+  type ReplayRoute,
   type RouteScope,
   readReplayRoute,
   releasePrunedRoute,
+  removeReplayRoute,
   retryAutoRoute,
   saveReplayRoute,
   withReplayRoute,
 } from "./remote/replay-route.ts";
 import { remoteResults } from "./remote-results.ts";
+import { currentOwner } from "./sessions.ts";
 import { bindSshHost, relay, type SshHostConfig } from "./ssh.ts";
 import { defaultsTarget } from "./targets.ts";
 
@@ -158,12 +160,11 @@ async function destination(command: string, p: Parsed, name: string) {
 function requestScope(p: Parsed, requestId: string): Promise<RouteScope> {
   const flags = callerFlags(p);
   const caller = resolveCaller(process.env, flags);
-  return import("./session-cli.ts").then(({ currentDispatcher }) => {
-    const dispatcher =
-      currentDispatcher(p.get("dispatcher"), caller) ??
-      `${caller.host}:${caller.conversationId}`;
-    return { caller, dispatcher, requestId };
-  });
+  return import("./session-cli.ts").then(({ replayDispatcher }) => ({
+    caller,
+    dispatcher: replayDispatcher(p.get("dispatcher"), caller),
+    requestId,
+  }));
 }
 
 function callerFlags(p: Parsed): CallerFlags {
@@ -189,9 +190,10 @@ async function newReplayRoute(input: {
   d: Destination;
   scope: RouteScope;
   inputs: string;
+  prior?: ReplayRoute;
   negotiate: (host: string) => ReturnType<typeof negotiateReplay>;
 }): Promise<Selection> {
-  const { name, d, scope, inputs, negotiate } = input;
+  const { name, d, scope, inputs, prior, negotiate } = input;
   const reservation =
     name === "auto"
       ? await place({
@@ -204,6 +206,12 @@ async function newReplayRoute(input: {
   try {
     const host = reservation?.host ?? name;
     const { binding, fenced } = await negotiate(host);
+    // A classic receiver owns the whole request ID. Persisting a route for it
+    // would fence a name the receiver may already have released.
+    if (binding === "classic") {
+      if (prior) await removeReplayRoute(scope);
+      return { host, binding, reservation };
+    }
     const generation = fenced ? randomUUID() : undefined;
     await saveReplayRoute(scope, {
       host,
@@ -211,7 +219,10 @@ async function newReplayRoute(input: {
       requestedHost: name,
       generation,
       inputs,
-      attempt: reservation && { id: reservation.id, pid: process.pid },
+      attempt: reservation && {
+        id: reservation.id,
+        owner: await currentOwner(),
+      },
     });
     return { host, binding, reservation, routeGeneration: generation };
   } catch (error) {
@@ -231,6 +242,19 @@ function matchesRoute(
   );
 }
 
+// A persisted route may name a host the current invocation did not select,
+// so its configuration is resolved separately from the placement candidates.
+async function routeHostConfig(d: Destination, host: string) {
+  if (host === "local") return undefined;
+  if (Object.hasOwn(d.hosts, host)) return d.hosts[host];
+  const config = (await readConfig()).hosts?.[host];
+  if (!config)
+    throw new Error(
+      `Unknown host ${host}. Add it with: taube config set hosts.${host} '{"ssh":"DESTINATION"}'`,
+    );
+  return bindSshHost(config);
+}
+
 async function selectReplayHost(
   p: Parsed,
   name: string,
@@ -238,12 +262,10 @@ async function selectReplayHost(
   requestId: string,
 ): Promise<Selection> {
   const scope = await requestScope(p, requestId);
-  const negotiate = (host: string, expected?: string) => {
-    if (host !== "local" && !Object.hasOwn(d.hosts, host))
-      throw receiverHomeError();
+  const negotiate = async (host: string, expected?: string) => {
     return negotiateReplay({
       host,
-      config: d.hosts[host],
+      config: await routeHostConfig(d, host),
       expected,
       required: !!d.repo || name === "auto",
       env: {
@@ -261,9 +283,11 @@ async function selectReplayHost(
     repo: d.repo,
   });
   const result = await withReplayRoute(scope, async () => {
-    const prior = await readReplayRoute(scope);
-    const fresh = () => newReplayRoute({ name, d, scope, inputs, negotiate });
+    const prior = await readReplayRoute(scope, true);
+    const fresh = (replaced?: ReplayRoute) =>
+      newReplayRoute({ name, d, scope, inputs, prior: replaced, negotiate });
     if (!prior) return fresh();
+    if (prior.binding === "classic") return fresh(prior);
     const env = {
       ...callerEnv(),
       TAUBE_REPLAY_LOOKUP: JSON.stringify({
@@ -273,17 +297,19 @@ async function selectReplayHost(
         generation: prior.generation,
       }),
     };
-    const { binding, fenced } = await negotiate(prior.host, prior.binding);
-    if (prior.generation && !fenced) throw receiverHomeError();
+    // A route that does not match this request is released before the
+    // receiver is asked anything about it.
     if (!matchesRoute(prior, name, inputs)) {
       await releasePrunedRoute(
         prior,
         scope,
-        d.hosts[prior.host],
+        await routeHostConfig(d, prior.host),
         callerFlags(p),
       );
-      return fresh();
+      return fresh(prior);
     }
+    const { binding, fenced } = await negotiate(prior.host, prior.binding);
+    if (prior.generation && !fenced) throw receiverHomeError();
     if (prior.requestedHost === "auto")
       return {
         ...(await retryAutoRoute({

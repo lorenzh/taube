@@ -40,7 +40,7 @@ export async function assertRouteOpen(
   if (generation === undefined) return;
   await verifyReceiverHome(binding);
   if ((await readPrivateJson(releasePath(scope, generation))) !== undefined)
-    throw requestConflict();
+    throw requestConflict(scope.requestId);
 }
 
 function sameCaller(

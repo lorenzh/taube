@@ -6,6 +6,7 @@ import manifest from "../package.json" with { type: "json" };
 import {
   CallerError,
   type CallerFlags,
+  callerDispatcher,
   callerOptions,
   probeCaller,
   resolveCaller,
@@ -1174,7 +1175,7 @@ async function detachedDispatcher(
     alias: !!request.alias,
     group: !!request.settings.target,
   })
-    ? `${caller.host}:${caller.conversationId}`
+    ? callerDispatcher(caller)
     : dispatcher;
 }
 

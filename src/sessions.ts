@@ -76,7 +76,7 @@ export type DispatchProvenance = DispatcherLocation & {
   caller: ResolvedCaller;
 };
 
-type Owner = {
+export type Owner = {
   lease?: true;
   pid: number;
   identity: string | null;
@@ -341,7 +341,7 @@ export async function publishJson(
 }
 
 function duplicateRequest(session: SessionRecord, replayable: boolean) {
-  if (replayable) return requestConflict();
+  if (replayable) return requestConflict(session.requestId);
   const { requestId, requestIdScope } = session;
   return new Error(
     requestIdScope === "caller-project"
@@ -632,10 +632,15 @@ export async function startSession(
       dispatchDefaults?: DispatchDefaults,
     ) {
       sessionRequestedMode = mode;
+      // A reclaim may configure a launcher without repeating the defaults.
+      // Spreading undefined over them would drop part of the receipt.
       return update({
         launcher,
-        dispatchDefaults,
-        sessionMode: { requested: mode ?? null, applied: null },
+        ...(dispatchDefaults !== undefined && { dispatchDefaults }),
+        sessionMode: {
+          requested: mode ?? null,
+          applied: session.sessionMode?.applied ?? null,
+        },
       });
     },
     get promptDelivered() {

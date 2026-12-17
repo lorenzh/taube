@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { type CallerFlags, callerEnv } from "../caller.ts";
 import {
   durableJson,
+  type ReceiverHomeReason,
   readPrivateJson,
   receiverHomeError,
   replayCapability,
@@ -18,9 +19,10 @@ import { releaseReceiverRoute } from "../dispatch/route-release.ts";
 import type { HostConfig } from "../dispatch-defaults.ts";
 import { DispatchError, requestConflict } from "../dispatch-error.ts";
 import { taubeHome } from "../home.ts";
-import { describe, hostInfo } from "../host-status.ts";
+import { describe, hostHint, hostInfo } from "../host-status.ts";
 import { mismatch, place } from "../placement.ts";
 import { withFileLock } from "../session-lease.ts";
+import { currentOwner, type Owner, ownerState } from "../sessions.ts";
 import { sshProbe } from "../ssh.ts";
 
 export type RouteScope = {
@@ -35,7 +37,7 @@ export type ReplayRoute = {
   binding: string;
   inputs: string;
   generation?: string;
-  attempt?: { id: string; pid: number };
+  attempt?: { id: string; owner: Owner };
   registered?: boolean;
   caller: Pick<ResolvedCaller, "host" | "conversationId">;
 };
@@ -47,20 +49,22 @@ function routePath({ dispatcher, requestId }: RouteScope) {
   return join(taubeHome(), "request-routes", `${name}.json`);
 }
 
+// A classic record describes a receiver without replay, where the request ID
+// is only a collection name. It never fences another caller or another host.
 export async function readReplayRoute(
   scope: RouteScope,
-  classicCollection = false,
+  ignoreClassic = false,
 ) {
   const route = (await readPrivateJson(routePath(scope))) as
     | ReplayRoute
     | undefined;
   if (
     route &&
-    !(classicCollection && route.binding === "classic") &&
+    !(ignoreClassic && route.binding === "classic") &&
     (route.caller.host !== scope.caller.host ||
       route.caller.conversationId !== scope.caller.conversationId)
   )
-    throw requestConflict();
+    throw requestConflict(scope.requestId);
   return route;
 }
 
@@ -78,6 +82,21 @@ export function withReplayRoute<T>(
   return withFileLock(`${routePath(scope)}.lock`, action);
 }
 
+async function reachableReceiver(host: string, config?: HostConfig) {
+  const info = await describe(host, config);
+  if (!info.reachable) {
+    // Named replay dispatch keeps the hints every other host path gives.
+    const hint = info.error ? hostHint[info.error] : undefined;
+    throw new Error(hint?.(info) ?? info.error ?? "Receiver unavailable.");
+  }
+  if (!info.compatible) throw new Error("incompatible host protocol");
+  if (!info.status?.slots || !Array.isArray(info.status.adapters))
+    throw new Error("incompatible host protocol");
+  if (mismatch(info, config))
+    throw new Error(`maxSessions mismatch for ${host}`);
+  return info;
+}
+
 export async function negotiateReplay(input: {
   host: string;
   config?: HostConfig;
@@ -86,13 +105,7 @@ export async function negotiateReplay(input: {
   expected?: string;
 }) {
   const { host, config, required, env, expected } = input;
-  const info = await describe(host, config);
-  if (!info.reachable) throw new Error(info.error ?? "Receiver unavailable.");
-  if (!info.compatible) throw new Error("incompatible host protocol");
-  if (!info.status?.slots || !Array.isArray(info.status.adapters))
-    throw receiverHomeError();
-  if (mismatch(info, config))
-    throw new Error(`maxSessions mismatch for ${host}`);
+  const info = await reachableReceiver(host, config);
   if (expected === "classic") return { binding: expected, fenced: false };
   if (
     info.receiverHomeError ||
@@ -100,7 +113,9 @@ export async function negotiateReplay(input: {
     (info.receiverHomeId !== undefined &&
       !validReceiverHomeId(info.receiverHomeId))
   )
-    throw receiverHomeError();
+    throw receiverHomeError(
+      (info.receiverHomeReason as ReceiverHomeReason) ?? "identity_malformed",
+    );
   if (expected || info.features?.includes(replayCapability))
     return requireReplayIdentity(info, expected);
   if (info.canInitializeReplay)
@@ -143,10 +158,15 @@ export async function routedState(
   return result.replayState;
 }
 
-export function routeAttemptAlive(attempt: ReplayRoute["attempt"]) {
+// The recorded owner carries boot and start time, so a reused PID cannot
+// make a dead caller look alive. Hosts without that evidence keep the
+// conservative PID probe.
+export async function routeAttemptAlive(attempt: ReplayRoute["attempt"]) {
   if (!attempt) return false;
+  const state = await ownerState(attempt.owner);
+  if (state !== "unknown") return state === "alive";
   try {
-    process.kill(attempt.pid, 0);
+    process.kill(attempt.owner.pid, 0);
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== "ESRCH";
@@ -171,7 +191,7 @@ export async function retryAutoRoute(input: {
   }
   if (state === "classic" || (state === "absent" && prior.registered))
     throw receiverHomeError();
-  if (routeAttemptAlive(prior.attempt))
+  if (await routeAttemptAlive(prior.attempt))
     return { host, binding, attemptId: prior.attempt?.id };
   const reservation = await place({
     hosts,
@@ -185,7 +205,7 @@ export async function retryAutoRoute(input: {
     await saveReplayRoute(scope, {
       ...prior,
       registered: false,
-      attempt: { id: reservation.id, pid: process.pid },
+      attempt: { id: reservation.id, owner: await currentOwner() },
     });
     return { host, binding, reservation };
   } catch (error) {
@@ -263,8 +283,12 @@ async function remoteRelease(
 
 export async function removeReplayRoute(scope: RouteScope) {
   const path = routePath(scope);
-  await rm(path);
-  await syncDirectory(dirname(path));
+  await rm(path, { force: true });
+  // A release may repeat, and a caller home that never routed has no
+  // directory to sync.
+  await syncDirectory(dirname(path)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
 }
 
 export async function releasePrunedRoute(
@@ -273,7 +297,7 @@ export async function releasePrunedRoute(
   config: HostConfig | undefined,
   flags: CallerFlags,
 ) {
-  if (!prior.generation) throw requestConflict();
+  if (!prior.generation) throw requestConflict(scope.requestId);
   try {
     await proveRouteRelease(prior, scope, {
       config,
@@ -286,7 +310,7 @@ export async function releasePrunedRoute(
       error instanceof DispatchError &&
       error.failure.code === "request_start_uncertain"
     )
-      throw requestConflict();
+      throw requestConflict(scope.requestId);
     throw error;
   }
 }

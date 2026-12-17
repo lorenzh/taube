@@ -3,7 +3,9 @@ import { availableParallelism, freemem, loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import manifest from "../package.json" with { type: "json" };
 import {
+  type ReceiverHomeReason,
   receiverHomeId,
+  receiverHomeReason,
   replayCapability,
   routeFenceCapability,
   verifyReceiverHome,
@@ -21,6 +23,18 @@ import {
 } from "./targets/availability.ts";
 import { sessionTargetAliases, surfaces } from "./targets.ts";
 import { optionalGit, repositoriesDirectory } from "./worktree.ts";
+
+// Host errors a user can act on carry their remedy wherever they surface.
+export const hostHint: Record<
+  string,
+  (h: { name: string; ssh?: string | null }) => string
+> = {
+  ssh_channel_refused: () =>
+    `ssh_channel_refused. ${channelRefusalFix.message}`,
+  auth_required: (h) => `auth_required (run: taube hosts connect ${h.name})`,
+  host_key_unknown: (h) =>
+    `host_key_unknown (run: taube hosts connect ${h.name} to confirm the host key)`,
+};
 
 function slots(limit: number | null, used: number) {
   return {
@@ -114,6 +128,7 @@ async function replayInfo(provision: boolean): Promise<{
   features: string[];
   receiverHomeId?: string;
   receiverHomeError?: string;
+  receiverHomeReason?: ReceiverHomeReason;
   canInitializeReplay?: boolean;
 }> {
   try {
@@ -124,8 +139,12 @@ async function replayInfo(provision: boolean): Promise<{
           receiverHomeId: id,
         }
       : { features: [], canInitializeReplay: true };
-  } catch {
-    return { features: [], receiverHomeError: "receiver_home_unverified" };
+  } catch (error) {
+    return {
+      features: [],
+      receiverHomeError: "receiver_home_unverified",
+      receiverHomeReason: receiverHomeReason(error),
+    };
   }
 }
 
@@ -223,6 +242,7 @@ export async function describe(
       features: info.features,
       receiverHomeId: info.receiverHomeId,
       receiverHomeError: info.receiverHomeError,
+      receiverHomeReason: info.receiverHomeReason,
       canInitializeReplay: info.canInitializeReplay,
       replayState: info.replayState,
       reachable: true,
@@ -241,6 +261,7 @@ export async function describe(
       features: undefined,
       replayState: undefined,
       receiverHomeError: undefined,
+      receiverHomeReason: undefined,
       receiverHomeId: undefined,
       canInitializeReplay: undefined,
       compatible: null,

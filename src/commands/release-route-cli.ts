@@ -9,7 +9,7 @@ import {
   removeReplayRoute,
   withReplayRoute,
 } from "../remote/replay-route.ts";
-import { currentDispatcher, printPreflightFailure } from "../session-cli.ts";
+import { printPreflightFailure, replayDispatcher } from "../session-cli.ts";
 
 export async function releaseRouteCommand(args: string[]) {
   const { values } = parseArgs({
@@ -24,10 +24,11 @@ export async function releaseRouteCommand(args: string[]) {
   if (!requestId?.trim())
     throw new Error("Use sessions release-route --request-id NAME.");
   const caller = resolveCaller(process.env, values);
-  const dispatcher =
-    currentDispatcher(values.dispatcher, caller) ??
-    `${caller.host}:${caller.conversationId}`;
-  const scope = { caller, dispatcher, requestId };
+  const scope = {
+    caller,
+    dispatcher: replayDispatcher(values.dispatcher, caller),
+    requestId,
+  };
   try {
     const receipt = await withReplayRoute(scope, async () => {
       const route = await readReplayRoute(scope);

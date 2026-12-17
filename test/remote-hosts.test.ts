@@ -216,6 +216,54 @@ test("classic named dispatch remains collectible and discovery never initializes
   ).toContain("receiver_home_unverified");
 });
 
+test("a classic receiver never fences a request ID for another host", async () => {
+  await receiver("pi6");
+  await localConfig({ a: host("pi5"), b: host("pi6") });
+  const env = { FAKE_REPLAY_PROBE: "classic" };
+  const dispatchTo = (name: string) => [
+    "dispatch",
+    "fixture",
+    "--host",
+    name,
+    "--detach",
+    "--request-id",
+    "shared",
+    "--prompt",
+    "classic prompt",
+  ];
+  const first = JSON.parse(await run(dispatchTo("a"), true, env));
+  // The name belongs to each receiver's own store, so host b knows nothing.
+  const second = JSON.parse(await run(dispatchTo("b"), true, env));
+  expect(second.sessionId).not.toBe(first.sessionId);
+  for (const [name, receipt] of [
+    ["a", first],
+    ["b", second],
+  ] as const)
+    expect(
+      (
+        await call(
+          "sessions",
+          "wait",
+          "--host",
+          name,
+          "--request-id",
+          "shared",
+          "--include-response",
+          "--timeout-ms",
+          "10000",
+        )
+      ).sessions,
+    ).toMatchObject([
+      { id: receipt.sessionId, response: "test-acp: classic prompt" },
+    ]);
+  // A classic selection records no route, so nothing can fence the name.
+  expect(
+    (await readdir(join(home, "request-routes"))).filter((entry) =>
+      entry.endsWith(".json"),
+    ),
+  ).toEqual([]);
+});
+
 test("bound dispatch and collection refuse a changed effective receiver home", async () => {
   const request = [
     "dispatch",

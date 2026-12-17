@@ -35,11 +35,7 @@ import {
   journalSubject,
   permissionAction,
 } from "./caller-permissions.ts";
-import {
-  durableJson,
-  receiverHomeId,
-  verifyReceiverHome,
-} from "./config/receiver-home.ts";
+import { receiverHomeId, verifyReceiverHome } from "./config/receiver-home.ts";
 import type {
   DispatchFailure,
   PermissionEvent,
@@ -777,10 +773,12 @@ async function bindNewRequest(
 }
 
 async function recoverReservation(
+  options: DirectOptions,
   pending: RequestRegistration,
   proposed: RequestRegistration,
 ) {
-  if (pending.fingerprint !== proposed.fingerprint) throw requestConflict();
+  if (pending.fingerprint !== proposed.fingerprint)
+    throw requestConflict(options.requestId);
   await removeSessionEndpoint(await proveUnclaimedOwner(pending));
   return pending;
 }
@@ -795,7 +793,10 @@ async function openNewRegistration<T>(
     return await open();
   } catch (error) {
     const id = run.requestRegistration.sessionId;
-    if (id && !run.record) await removeUnclaimedReservation(run.options, id);
+    // Cleanup diagnoses the reservation again. Its verdict must not replace
+    // the failure that brought us here.
+    if (id && !run.record)
+      await removeUnclaimedReservation(run.options, id).catch(() => undefined);
     throw error;
   }
 }
@@ -808,7 +809,7 @@ async function replayOrRecover(
 ) {
   const { requestRegistration: registration, session, record } = existing;
   if (registration.fingerprint !== proposed.fingerprint)
-    throw requestConflict();
+    throw requestConflict(run.options.requestId);
   if (registration.phase === "started" && registration.receipt) {
     if (
       (isActive(session.status) || session.failure?.code === "owner_lost") &&
@@ -892,7 +893,11 @@ async function openDispatch(
     await finishInterruptedRetirement(options);
     const pending = await unclaimedReservation(options);
     if (pending) {
-      run.requestRegistration = await recoverReservation(pending, proposed);
+      run.requestRegistration = await recoverReservation(
+        options,
+        pending,
+        proposed,
+      );
       return open();
     }
     const existing = await readRequestRegistration(options);
@@ -929,19 +934,13 @@ async function dispatch(run: Dispatch): Promise<Outcome> {
   if (!opening.run) return { status: "completed", exitCode: 0, error: null };
   const { adapter, handle, cwd, journal } = opening.run;
   const id = handle.id;
-  if (onRegistered) {
-    if (run.requestRegistration)
-      await authorizeRequestStart(options, run.requestRegistration);
-    else
-      await durableJson(
-        join(taubeHome(), "starts", `${id}.json`),
-        { owner: process.pid },
-        true,
-      );
-  }
   controller.signal.throwIfAborted();
   if (run.queue) await waitInQueue(run, id, run.queue, handle);
   run.admitted = true;
+  // Start authorization has to be durable before the adapter runs, and no
+  // earlier: a worker killed while queued must stay recoverable.
+  if (onRegistered && run.requestRegistration)
+    await authorizeRequestStart(options, run.requestRegistration);
   if (run.permissions)
     run.permissionChannel = await openPermissionChannel(
       id,

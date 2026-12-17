@@ -528,7 +528,6 @@ async function deleteSession(
   const remove = async () => {
     inStore(join(taubeHome(), "worktree-changes"), () => removeJournal(id));
     inStore(turns, () => removeJournal(id));
-    inStore(join(taubeHome(), "starts"), () => removeStart(id));
     inStore(leasesPath, () => {
       try {
         unlinkSync(id);
@@ -542,14 +541,6 @@ async function deleteSession(
   return name.startsWith("request-")
     ? retireRequest(name, id, !!current.replayBound, remove)
     : remove();
-}
-
-function removeStart(id: string) {
-  try {
-    unlinkSync(`${id}.json`);
-  } catch (error) {
-    if (!missing(error)) throw error;
-  }
 }
 
 async function deleteCandidate(run: PruneRun, id: string, name: string) {

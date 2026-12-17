@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import {
   CallerError,
   type CallerFlags,
+  callerDispatcher,
   callerOptions,
   parseCallerFlags,
   resolveCaller,
@@ -142,9 +143,17 @@ export function currentDispatcher(
   const claude = process.env.CLAUDE_CODE_SESSION_ID?.trim();
   if (codex && !claude) return `codex:${codex}`;
   if (claude && !codex) return `claude:${claude}`;
-  if (caller?.source === "provided")
-    return `${caller.host}:${caller.conversationId}`;
+  if (caller?.source === "provided") return callerDispatcher(caller);
   return null;
+}
+
+// A replayable request is scoped to a dispatcher even when the harness
+// supplies none. Every producer and reader of that scope uses this helper.
+export function replayDispatcher(
+  explicit: string | undefined,
+  caller: ResolvedCaller,
+) {
+  return currentDispatcher(explicit, caller) ?? callerDispatcher(caller);
 }
 
 export function printPreflightFailure(
@@ -196,11 +205,31 @@ export function sessionScope(values: DispatcherFlags, caller?: ResolvedCaller) {
   const dispatcher = values.all
     ? null
     : currentDispatcher(values.dispatcher, caller);
-  if (!values.all && dispatcher === null)
+  if (!values.all && dispatcher === null) {
+    // A named dispatch scopes its request to the caller pair when the harness
+    // supplies no dispatcher. Readers must resolve that same scope, or the
+    // documented recovery path cannot find the run it just registered.
+    const pair = detectedCallerPair(caller);
+    if (pair) return pair;
     throw new Error(
       "Could not identify the current dispatcher. Use --dispatcher ID to select a dispatcher or --all to include every dispatcher.",
     );
+  }
   return dispatcher;
+}
+
+function detectedCallerPair(caller?: ResolvedCaller) {
+  const detected = caller ?? resolveDetectedCaller();
+  return detected?.host ? callerDispatcher(detected) : undefined;
+}
+
+function resolveDetectedCaller() {
+  try {
+    return resolveCaller(process.env);
+  } catch {
+    // An unidentifiable caller leaves the dispatcher diagnostic in place.
+    return undefined;
+  }
 }
 
 function readScope(values: DispatcherFlags & CallerFlags) {
@@ -211,7 +240,7 @@ function readScope(values: DispatcherFlags & CallerFlags) {
       "Choose one scope: the caller pair, --mine, --dispatcher ID or --all.",
     );
   const { host, conversationId } = identity;
-  const legacyDispatcher = `${host}:${conversationId}`;
+  const legacyDispatcher = callerDispatcher(identity);
   return {
     dispatcher: null,
     matchesCaller(session: SessionRecord) {

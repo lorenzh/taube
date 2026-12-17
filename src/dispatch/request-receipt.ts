@@ -252,9 +252,9 @@ export async function saveRequestRegistration(
   );
 }
 
-function legacyDuplicate() {
+function legacyDuplicate(requestId?: string) {
   return new DispatchError(
-    "Request ID already exists for this dispatcher. Receipt replay is unsupported for the classic registration.",
+    `Request ID ${requestId ? `${requestId} ` : ""}already exists for this dispatcher. Receipt replay is unsupported for the classic registration.`,
     { code: "request_id_legacy" },
   );
 }
@@ -309,7 +309,7 @@ export async function unclaimedReservation(scope: RequestScope) {
     marker.caller?.host !== scope.caller.host ||
     marker.caller.conversationId !== scope.caller.conversationId
   )
-    throw requestConflict();
+    throw requestConflict(scope.requestId);
   await verifyReceiverHome(marker.receiverHomeId);
   return marker;
 }
@@ -371,7 +371,7 @@ export async function registrationStatus(
     session.caller?.host !== scope.caller.host ||
     session.caller.conversationId !== scope.caller.conversationId
   )
-    throw requestConflict();
+    throw requestConflict(scope.requestId);
   if (!existing.registration) return "classic";
   if (existing.registration.phase === "reserved") return "pending";
   if (
@@ -396,8 +396,8 @@ export async function readRequestRegistration(scope: RequestScope) {
     (session.caller?.host ?? null) !== scope.caller.host ||
     (session.caller?.conversationId ?? null) !== scope.caller.conversationId
   )
-    throw requestConflict();
-  if (!registration) throw legacyDuplicate();
+    throw requestConflict(scope.requestId);
+  if (!registration) throw legacyDuplicate(scope.requestId);
   return {
     session,
     requestRegistration: registration,
@@ -458,7 +458,7 @@ export async function finishInterruptedRetirement(scope: RequestScope) {
     marker.caller?.host !== scope.caller.host ||
     marker.caller.conversationId !== scope.caller.conversationId
   )
-    throw requestConflict();
+    throw requestConflict(scope.requestId);
   await verifyReceiverHome(marker.receiverHomeId);
   const remaining = await readFile(path).catch(
     (error: NodeJS.ErrnoException) => {
@@ -493,7 +493,9 @@ export function withRequestRecordLock<T>(
   name: string,
   operation: () => Promise<T>,
 ) {
-  const stripe = name.slice("request-".length, "request-".length + 2);
+  // Four hex characters keep concurrent named batches from sharing one lock
+  // while the number of lock files stays bounded.
+  const stripe = name.slice("request-".length, "request-".length + 4);
   return withFileLock(join(taubeHome(), "request-locks", stripe), operation);
 }
 

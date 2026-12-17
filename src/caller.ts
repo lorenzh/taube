@@ -149,6 +149,12 @@ export function resolveCaller(
   return { ...detected, source: "detected" };
 }
 
+// The caller conversation is the dispatcher scope of a replayable request
+// whose harness supplies none. One spelling keeps producers and readers equal.
+export function callerDispatcher(caller: CallerIdentity) {
+  return `${caller.host}:${caller.conversationId}`;
+}
+
 export function callerEnv() {
   const env: Record<string, string> = {};
   for (const k of [
