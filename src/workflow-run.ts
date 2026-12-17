@@ -5,9 +5,9 @@ import { isRecord } from "./shared/record.ts";
 import {
   childGrants,
   launcherFingerprint,
-  modeFailure,
   promptMode,
   type WorkflowModes,
+  WorkflowPreflightFailure,
 } from "./workflow/modes.ts";
 import type { PreparedConversation } from "./workflow/preparation.ts";
 import { resolveTargets } from "./workflow/targets.ts";
@@ -20,6 +20,7 @@ import {
 import { EmptyResult, WorkflowEvaluator } from "./workflow-evaluator.ts";
 import { lines } from "./workflow-expression.ts";
 import { type Fields, fields } from "./workflow-format.ts";
+import type { WriterRecordKind } from "./workflow-journal.ts";
 import { workflowEntries } from "./workflow-json.ts";
 import { RunLifecycle, WorkflowLimit } from "./workflow-lifecycle.ts";
 import type { Conversation, WorkflowReplay } from "./workflow-replay.ts";
@@ -74,7 +75,7 @@ type Options = {
   stub?: Fields | WorkflowStubs;
   dispatch?: (turn: WorkflowTurn) => ReturnType<typeof dispatchTurn>;
   runId?: string;
-  event?: (type: string, path: string | null, data: Fields) => void;
+  event?: (type: WriterRecordKind, path: string | null, data: Fields) => void;
   onReady?: (stop: () => void) => void;
 };
 type PendingMessage = { prompt?: string; recovery?: boolean };
@@ -165,7 +166,7 @@ class Run {
         this.options.modes ??
         (await prepareWorkflowModes(this.program, this.options));
   }
-  event(type: string, path: string | null, data: Fields) {
+  event(type: WriterRecordKind, path: string | null, data: Fields) {
     try {
       this.options.event?.(type, path, data);
     } catch (e) {
@@ -872,8 +873,8 @@ export async function prepareWorkflowModes(program: Program, options: Options) {
     cwd: options.cwd,
     grants: options,
   });
-  const [problem] = result.problems;
-  if (problem) throw modeFailure(problem.message);
+  const [problem, ...remaining] = result.problems;
+  if (problem) throw new WorkflowPreflightFailure([problem, ...remaining]);
   await options.replay?.verifyLauncherModes(modes, fields(program.raw.steps));
   return modes;
 }
@@ -928,14 +929,20 @@ export async function runWorkflow(program: Program, options: Options) {
     status: run.lifecycle.interrupted ? "interrupted" : "failed",
     output: null,
     error: cause instanceof WorkflowLimit ? cause.toJSON() : message(cause),
-    failure: workflowFailure(cause),
+    ...workflowFailure(cause),
   };
 }
 
-function workflowFailure(cause: unknown): { code: string } | undefined {
-  if (cause instanceof DispatchError) return cause.failure;
+function workflowFailure(cause: unknown): {
+  failure?: { code: string };
+  problems?: Program["result"]["problems"];
+} {
+  if (cause instanceof WorkflowPreflightFailure)
+    return { failure: cause.failure, problems: cause.problems };
+  if (cause instanceof DispatchError) return { failure: cause.failure };
   if (cause instanceof TerminalFailure && typeof cause.code === "string")
-    return { code: cause.code };
+    return { failure: { code: cause.code } };
   if (cause instanceof Error && cause.cause)
     return workflowFailure(cause.cause);
+  return {};
 }

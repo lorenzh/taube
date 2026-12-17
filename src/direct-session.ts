@@ -20,6 +20,7 @@ import { isRecord } from "./shared/record.ts";
 import type { Target } from "./targets.ts";
 
 export type DirectOptions = DispatchProvenance & {
+  origin?: SessionRecord["origin"];
   workflow?: SessionRecord["workflow"];
   installedOnly?: boolean;
   group?: SessionRecord["group"];

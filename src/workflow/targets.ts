@@ -29,7 +29,31 @@ type Context = {
   checked?: WorkflowModes;
 };
 
-type Requirement = { agent: string; path: string; mode: Mode };
+type Agent = { agent: string; setting?: string };
+type Requirement = Agent & {
+  path: string;
+  field: "agent" | "continue" | "workflow";
+  mode: Mode;
+  explicitReadOnly?: boolean;
+};
+
+function agentSelection(
+  step: Fields,
+  effective: Fields,
+  agents: Map<string, Agent>,
+): Agent {
+  const prior = agents.get(String(step.continue));
+  if (effective.agent === undefined && prior) return prior;
+  const setting = fields(step.agent).$setting;
+  return {
+    agent: String(effective.agent),
+    setting: typeof setting === "string" ? setting : undefined,
+  };
+}
+
+function diagnosticStep({ path, setting }: Requirement) {
+  return setting ? `${path} (setting ${setting})` : path;
+}
 
 export async function resolveTargets(
   selections: Selections,
@@ -56,15 +80,16 @@ function collect(
   context: Context & { effectiveSteps: Map<Fields, Fields> },
 ) {
   const requirements: Requirement[] = [];
-  const agents = new Map<string, string>();
-  const targets = new Set<string>();
+  const agents = new Map<string, Agent>();
+  const targets = new Map<string, Agent>();
   const grants = context.grants ?? {};
   for (const prompt of selections.prompts) {
     const { id, path, step, summary } = prompt;
     const effective = effectiveStep(step, values);
     context.effectiveSteps.set(step, effective);
-    const agent = String(effective.agent ?? agents.get(String(step.continue)));
-    agents.set(id, agent);
+    const selected = agentSelection(step, effective, agents);
+    const { agent } = selected;
+    agents.set(id, selected);
     summary.agent = agent;
     if (context.allowed && !context.allowed.includes(agent)) {
       result.problems.push({
@@ -74,17 +99,23 @@ function collect(
       });
       continue;
     }
-    targets.add(agent);
+    if (!targets.has(agent)) targets.set(agent, selected);
     requirements.push({
-      agent,
+      ...selected,
       path,
+      field: step.agent === undefined ? "continue" : "agent",
+      explicitReadOnly: step.readOnly === true,
       mode: promptMode(grants, summary.readOnly),
     });
     checkSelectors(result, prompt, effective);
   }
-  result.targets.push(...targets);
+  result.targets.push(...targets.keys());
   requirements.push(
-    ...generatedRequirements(selections, context.allowed ?? targets, grants),
+    ...generatedRequirements(
+      selections,
+      context.allowed?.map((agent) => ({ agent })) ?? targets.values(),
+      grants,
+    ),
   );
   return requirements;
 }
@@ -92,16 +123,17 @@ function collect(
 // A generated definition can contain read-only prompts and nested workflows.
 function generatedRequirements(
   selections: Selections,
-  targets: Iterable<string>,
+  targets: Iterable<Agent>,
   grants: Grants,
 ) {
   const requirements: Requirement[] = [];
   for (const { path, step } of selections.dynamic) {
     const inherited = childGrants(grants, step);
-    for (const agent of targets) {
-      requirements.push({ agent, path, mode: promptMode(inherited, true) });
+    for (const target of targets) {
+      const requirement = { ...target, path, field: "workflow" as const };
+      requirements.push({ ...requirement, mode: promptMode(inherited, true) });
       if (inherited.edits || inherited.callerPermissions)
-        requirements.push({ agent, path, mode: inherited });
+        requirements.push({ ...requirement, mode: inherited });
     }
   }
   return requirements;
@@ -135,7 +167,8 @@ async function checkModes(
     string,
     Awaited<ReturnType<typeof resolveEligibility>>
   >();
-  for (const { agent, path, mode } of requirements) {
+  for (const requirement of requirements) {
+    const { agent, path, field, mode } = requirement;
     if (context.checked) {
       context.checked.get(agent, mode, path);
       continue;
@@ -147,38 +180,39 @@ async function checkModes(
     }
     if ("error" in info) {
       result.problems.push({
-        path: `${path}.agent`,
+        path: `${path}.${field}`,
         rule: info.code,
         message: modeProblem(
-          path,
+          diagnosticStep(requirement),
           agent,
           { ...mode, source: info.source ?? "unresolved" },
           info.error,
         ),
       });
-    } else checkMapping(info, { agent, path, mode }, result, modes);
+    } else checkMapping(info, requirement, result, modes);
   }
 }
 
 function checkMapping(
   info: Eligibility,
-  { agent, path, mode }: Requirement,
+  requirement: Requirement,
   result: Report,
   modes: WorkflowModes,
 ) {
+  const { agent, path, field, mode, explicitReadOnly } = requirement;
   if ("deferred" in info) {
     result.warnings.push(
-      `${path} (${agent}, edits-${mode.edits ? "on" : "off"}, launcher provenance: ${info.deferred}): unverified mode until the worktree-relative executable is resolved in the run checkout.`,
+      `${diagnosticStep(requirement)} (${agent}, edits-${mode.edits ? "on" : "off"}, launcher provenance: ${info.deferred}): unverified mode until the worktree-relative executable is resolved in the run checkout.`,
     );
     return;
   }
   if (supportsMode(info.binding, mode)) modes.add(info.binding, mode);
   else
     result.problems.push({
-      path: `${path}.readOnly`,
+      path: `${path}.${explicitReadOnly ? "readOnly" : field}`,
       rule: "readonly-mode-unavailable",
       message: modeProblem(
-        path,
+        diagnosticStep(requirement),
         agent,
         { ...mode, source: info.binding.launcher.source },
         "no trusted safe off mapping",

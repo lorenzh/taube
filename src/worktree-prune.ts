@@ -40,13 +40,7 @@ export async function active(record: StoredSession) {
     !(await adapterIsGone(owner, session.adapterProcess))
   );
 }
-type Reason =
-  | "claimed"
-  | "missing"
-  | "active"
-  | "uncommitted"
-  | "detached"
-  | "commits";
+type Reason = "claimed" | "missing" | "active" | "detached" | "commits";
 export type CleanupReport = {
   keptWorktrees?: {
     sessionId: string;
@@ -57,7 +51,7 @@ export type CleanupReport = {
   keptBranches?: {
     sessionId: string;
     branch: string;
-    reason: "moved" | "checked-out";
+    reason: BranchReason;
   }[];
   keptSessions?: { sessionId: string; reason: "worktree" | "slot" }[];
   selectedWorktrees?: {
@@ -194,7 +188,8 @@ async function inspectExplicit({
 }: PruneContext) {
   const { path, base } = tree;
   report.base = base;
-  report.changes = await changes(tree);
+  // Remote fetches can leave the recorded base ref available only on origin.
+  report.changes = await changes(tree, { allowMissingBaseRef: true });
   if (!head && !options.discard) await checkDetachedCommits(path, ref);
   if (!options.discard) return;
   const logs = tip
@@ -237,12 +232,12 @@ async function checkDetachedCommits(path: string, ref: string) {
 
 async function uncleanReason({ tree, ref, head, tip }: PruneContext) {
   if (await git(tree.path, "status", "--porcelain", "--untracked-files=all"))
-    return "uncommitted";
+    return "commits";
   if (head !== ref) return "detached";
   if (tip !== tree.base) return "commits";
 }
 
-type BranchReason = "moved" | "checked-out";
+type BranchReason = "at-base" | "moved" | "checked-out";
 
 async function removeBranch(
   context: PruneContext,
@@ -258,6 +253,13 @@ async function removeBranch(
       if (await checkedOut()) return "checked-out";
       throw error;
     }
+    return;
+  }
+  if (context.options.explicit) {
+    const tip = (
+      await optionalGit(root, 1, "rev-parse", "--verify", "--quiet", ref)
+    )?.trim();
+    if (tip) return tip === context.tree.base ? "at-base" : "moved";
     return;
   }
   return removeUnmovedBranch(context, checkedOut);

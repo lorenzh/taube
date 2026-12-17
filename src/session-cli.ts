@@ -33,6 +33,7 @@ import {
 } from "./permission.ts";
 import { promptSource, readPrompt } from "./prompt.ts";
 import { canonical } from "./registry-overlay.ts";
+import type { RemoteRequest } from "./remote-cli.ts";
 import {
   compactSession,
   defaultInterruptTimeoutMs,
@@ -57,6 +58,7 @@ import {
   listSessions,
   matchesAliasScope,
   matchesStatus,
+  parseOrigin,
   persistOrphan,
   sessionRecordPath,
 } from "./sessions.ts";
@@ -143,7 +145,14 @@ export function currentDispatcher(
   return null;
 }
 
-export function printPreflightFailure(error: unknown, errorCode?: string) {
+export function printPreflightFailure(
+  error: unknown,
+  errorCode?: string,
+  fix?: { message: string; command: string | null } | null,
+) {
+  let failure: { code: string } | undefined;
+  if (error instanceof CallerError) failure = { code: error.code };
+  if (error instanceof DispatchError) failure = error.failure;
   console.log(
     JSON.stringify({
       sessionId: null,
@@ -154,13 +163,9 @@ export function printPreflightFailure(error: unknown, errorCode?: string) {
       status: "failed",
       exitCode: exitCodes.failure,
       error: error instanceof Error ? error.message : String(error),
-      failure:
-        error instanceof CallerError
-          ? { code: error.code }
-          : error instanceof DispatchError
-            ? error.failure
-            : undefined,
-      errorCode: error instanceof CallerError ? error.code : errorCode,
+      fix,
+      failure,
+      errorCode: failure?.code ?? errorCode ?? "preflight_failed",
       text: "",
     }),
   );
@@ -266,6 +271,7 @@ type FollowUpOptions = {
   byAlias?: boolean;
   relayResult?: boolean;
   remote?: boolean;
+  origin?: SessionRecord["origin"];
   outputSource?: "cli" | "defaults" | "builtin";
   queueTimeoutMs?: number;
   resultFile?: string;
@@ -378,6 +384,7 @@ async function runResumedSession(
     outputSource,
     queueTimeoutMs,
     remote,
+    origin,
     relayResult,
     target: selectedTarget,
     byAlias = false,
@@ -410,6 +417,7 @@ async function runResumedSession(
     target,
     {
       requestId,
+      origin,
       installedOnly,
       queueTimeoutMs,
       ...prompt,
@@ -726,14 +734,38 @@ function checkWorkflowResume(
   expected: string,
   checked: boolean,
 ) {
-  if (checked && (source.id !== expected || isActive(source.status)))
+  if (!checked) return;
+  if (source.id !== expected)
     throw modeFailure(
-      `Workflow continuation ${expected} changed or became active. Retry only after verifying the original conversation and launcher.`,
+      `Workflow continuation ${expected} changed. Retry only after verifying the original conversation and launcher.`,
+    );
+  // The queued reply lacks the terminal delivery evidence a workflow requires.
+  if (isActive(source.status))
+    throw new Error(
+      `Workflow continuation ${expected} requires a finished source runner. Wait for that runner to finish before continuing.`,
     );
 }
 
-function rejectQueued(source: SessionRecord) {
+// Queue behind a source that started another turn while stdin was read.
+async function settledFollowUpSource(
+  source: SessionRecord,
+  {
+    prompt,
+    options,
+    latest,
+    provenance,
+  }: {
+    prompt: string;
+    options: FollowUpOptions & { byAlias: boolean };
+    latest: (sourceId: string) => Promise<SessionRecord>;
+    provenance: DispatchProvenance;
+  },
+) {
   if (source.status === "queued") throw queuedHint(source);
+  if (!isActive(source.status)) return source;
+  if (options.installedOnly && options.byAlias)
+    await confirmedProject(provenance, true);
+  return await queueFollowUp(source, prompt, options, latest);
 }
 
 export async function dispatchToSession(
@@ -765,14 +797,17 @@ export async function dispatchToSession(
       dispatcher,
       options.requestId,
     );
-    let source = await latest(id);
+    const source = await latest(id);
     checkWorkflowResume(source, id, checkedWorkflow);
     checkFollowUpTarget(source, target, aliases, id);
     checkRemoteMode(
       options.remote,
       options.permissionMode ?? source.permissionMode,
     );
-    rejectQueued(source);
+    if (source.status === "queued") throw queuedHint(source);
+    // A checked continuation keeps the prompt unread until the child confirms
+    // the resumed ACP conversation, so the workflow can still choose between
+    // its opening and its focused follow-up message.
     if (checkedWorkflow)
       return await runResumedSession(
         source,
@@ -784,17 +819,15 @@ export async function dispatchToSession(
       );
     const prompt = await readPrompt(promptInput);
     // The run can finish or be resumed while the caller writes to stdin.
-    source = await latest(source.id);
-    rejectQueued(source);
-    if (isActive(source.status)) {
-      if (options.installedOnly && byAlias)
-        await confirmedProject(provenance, true);
-      const queued = await queueFollowUp(source, prompt, options, latest);
-      if (queued === 0) return 0;
-      source = queued;
-    }
+    const settled = await settledFollowUpSource(await latest(source.id), {
+      prompt,
+      options,
+      latest,
+      provenance,
+    });
+    if (settled === 0) return 0;
     return await runResumedSession(
-      source,
+      settled,
       { prompt },
       output,
       dispatcher,
@@ -833,7 +866,7 @@ async function resumeSession(
   command: "resume" | "continue",
   args: string[],
   help: string,
-  invokingDefaults?: Defaults,
+  request?: RemoteRequest,
 ) {
   const { values, positionals } = parseArgs({
     args,
@@ -856,7 +889,7 @@ async function resumeSession(
     console.log(help);
     return 0;
   }
-  const defaults = invokingDefaults ?? (await readConfig()).defaults;
+  const defaults = request?.defaults ?? (await readConfig()).defaults;
   const output = values.output ?? defaults?.output ?? "text";
   if (output !== "text" && output !== "json")
     throw new Error("--output must be text or json.");
@@ -895,7 +928,8 @@ async function resumeSession(
         installedOnly: values["installed-only"],
         queueTimeoutMs: queueTimeout(values["queue-timeout-ms"]),
         permissionMode,
-        remote: !!invokingDefaults,
+        remote: !!request?.defaults,
+        origin: request?.origin,
         acceptEdits: parseEditMode(values),
         allowances: parseAllowances(values.allow, values["no-allow"]),
         outputSource: outputSource(values.output, defaults?.output),
@@ -1974,7 +2008,7 @@ function sessionLine(session: SessionRecord, time: string) {
   const context = contextWindow
     ? `${contextWindow.used ?? "-"}/${contextWindow.size ?? "-"}`
     : "-";
-  return [
+  const columns = [
     time,
     session.id?.slice(0, 8),
     session.requestId,
@@ -1983,7 +2017,10 @@ function sessionLine(session: SessionRecord, time: string) {
     `${model ?? "-"}/${effort ?? "-"}`,
     "ctx",
     context,
-  ]
+  ];
+  const origin = parseOrigin(session.origin);
+  if (origin) columns.push(origin.hostname);
+  return columns
     .map((value) => value?.replace(/[\r\n\u2028\u2029]+/gu, " ") ?? "-")
     .join(" ");
 }
@@ -1998,8 +2035,7 @@ function watchText(event: SessionEvent) {
 type SessionsCommand = (
   args: string[],
   help: string,
-  invokingDefaults?: Defaults,
-  singleResult?: boolean,
+  request?: RemoteRequest,
 ) => Promise<number>;
 
 const sessionsCommands = new Map<string, SessionsCommand>([
@@ -2012,17 +2048,19 @@ const sessionsCommands = new Map<string, SessionsCommand>([
   ["send", (args, help) => controlSession("send", args, help)],
   ["compact", (args, help) => controlSession("compact", args, help)],
   ["stop", (args, help) => controlSession("stop", args, help)],
-  ["wait", waitSessions],
+  [
+    "wait",
+    (args, help, r) => waitSessions(args, help, r?.defaults, r?.singleResult),
+  ],
 ]);
 
 export async function showSessions(
   args: string[],
   help: string,
-  defaults?: Defaults,
-  singleResult?: boolean,
+  request?: RemoteRequest,
 ) {
   const command = sessionsCommands.get(args[0]);
-  if (command) return command(args.slice(1), help, defaults, singleResult);
+  if (command) return command(args.slice(1), help, request);
   return listOrWatchSessions(args, help);
 }
 
@@ -2198,16 +2236,36 @@ async function listAll({
   status,
   output,
 }: ListOptions) {
-  const sessions = (await listSessions()).filter(
+  const matching = (await listSessions()).filter((session) =>
+    matchesStatus(session, status),
+  );
+  const sessions = matching.filter(
     (session) =>
       (dispatcher === null || session.dispatcher === dispatcher) &&
-      (!matchesCaller || matchesCaller(session)) &&
-      matchesStatus(session, status),
+      (!matchesCaller || matchesCaller(session)),
   );
+  const outOfScope =
+    !sessions.length && (dispatcher !== null || matchesCaller)
+      ? {
+          sessions: matching.length,
+          remote: matching.filter((session) => parseOrigin(session.origin))
+            .length,
+        }
+      : undefined;
   if (output === "text") {
-    console.log("TIME ID REQUEST TARGET STATUS MODEL/EFFORT CTX USED/SIZE");
+    const header = "TIME ID REQUEST TARGET STATUS MODEL/EFFORT CTX USED/SIZE";
+    console.log(
+      sessions.some((session) => parseOrigin(session.origin))
+        ? `${header} ORIGIN`
+        : header,
+    );
     for (const session of sessions)
       console.log(sessionLine(session, session.startedAt));
-  } else console.log(JSON.stringify({ sessions }, null, 2));
+  } else console.log(JSON.stringify({ sessions, outOfScope }, null, 2));
+  if (outOfScope?.sessions) {
+    const hint = `${outOfScope.sessions} sessions of other callers; taube sessions list --all shows them.`;
+    if (output === "text") console.log(hint);
+    else console.error(hint);
+  }
   return 0;
 }

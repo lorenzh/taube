@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { startSession } from "../../src/sessions.ts";
 import { defaultLimits } from "../../src/workflow-format.ts";
 import { createRun } from "../../src/workflow-journal.ts";
 import { commitOutcome } from "../../src/workflow-store.ts";
@@ -150,6 +151,7 @@ test.skipIf(process.platform !== "linux")(
     const [id] = (await readdir(root)).filter((name) => name.startsWith("wf-"));
     const manifest = await Bun.file(join(root, id, "run.json")).json();
     expect(manifest.resolvedSettings).toEqual(resolvedSettings);
+    expect(await readdir(cwd)).not.toContain("sessions");
     const journal = await readFile(join(root, id, "events.jsonl"), "utf8");
     expect(journal).toContain('"type":"dispatch_started"');
     expect(journal).not.toContain('"type":"prompt_selected"');
@@ -168,7 +170,16 @@ test("live mode checks use the effective target before any run, while stub runs 
   const rejected = cli(...args);
   expect(rejected.code).toBe(1);
   expect(rejected.result.failure.code).toBe("mode_unavailable");
-  expect(rejected.result.error).toContain("steps.review (peer, edits-off");
+  expect(rejected.result.problems).toEqual([
+    {
+      path: "steps.review.agent",
+      rule: "readonly-mode-unavailable",
+      message: expect.stringContaining("(setting who) (peer, edits-off"),
+    },
+  ]);
+  expect(cli("wait", rejected.result.runId).result.problems).toEqual(
+    rejected.result.problems,
+  );
   expect(rejected.result.totals.dispatches).toBe(0);
   expect(await readdir(cwd)).not.toContain("sessions");
   const stub = cli(...args, "--stub");
@@ -195,9 +206,104 @@ test("dynamic children preflight all effective outer targets before the first pr
   );
   expect(rejected.code).toBe(1);
   expect(rejected.result.failure.code).toBe("mode_unavailable");
-  expect(rejected.result.error).toContain("steps.plan (peer, edits-off");
+  expect(rejected.result.problems).toEqual([
+    {
+      path: "steps.plan.workflow",
+      rule: "readonly-mode-unavailable",
+      message: expect.stringContaining("(setting who) (peer, edits-off"),
+    },
+  ]);
   expect(rejected.result.totals.dispatches).toBe(0);
   expect(await readdir(cwd)).not.toContain("sessions");
+});
+
+test("checked continuation reports a running source without reporting a mode mismatch", async () => {
+  const dispatcher = `wf-${randomUUID()}`;
+  const source = await startSession("peer", cwd, dispatcher);
+  try {
+    await source.attach("fixture-session");
+    const result = Bun.spawnSync(
+      [
+        "node",
+        resolve(import.meta.dir, "../../src/cli.ts"),
+        "dispatch",
+        "--installed-only",
+        "--session",
+        source.id,
+        "--dispatcher",
+        dispatcher,
+        "--request-id",
+        "d0002",
+        "--output",
+        "json",
+        "--no-accept-edits",
+        "--no-allow",
+        "--permission-mode",
+        "deny",
+        "--prompt",
+        "Follow",
+      ],
+      {
+        cwd,
+        env: {
+          ...process.env,
+          ...noCaller,
+          HOME: cwd,
+          CODEX_THREAD_ID: "test",
+          TAUBE_OFFLINE: "1",
+          TAUBE_WORKFLOW_STEP: "follow",
+          TAUBE_WORKFLOW_ATTEMPT_OWNER: `${dispatcher}/d0002`,
+          TAUBE_WORKFLOW_MODE: "{}",
+        },
+      },
+    );
+    expect(result.exitCode, result.stderr.toString()).toBe(1);
+    const receipt = JSON.parse(result.stdout.toString());
+    expect(receipt.error).toContain("requires a finished source runner");
+    expect(receipt.promptDelivered).toBe(false);
+    expect(receipt.failure).toBeUndefined();
+  } finally {
+    await source.finish("completed", 0);
+  }
+});
+
+test("launcher resolution problems preserve authored paths and setting hints on validate and run", async () => {
+  const steps = {
+    ...definition.steps,
+    followed: { continue: "review", prompt: "Follow" },
+  };
+  await writeFile(
+    join(root, "audit.json"),
+    JSON.stringify({ ...definition, steps }),
+  );
+  const args = [
+    "audit",
+    "--input",
+    "who=file",
+    "--set",
+    `model=${resolvedSettings.model}`,
+    "--set",
+    `effort=${resolvedSettings.effort}`,
+    "--set",
+    "who=unknown-agent",
+  ];
+  const validate = cli("validate", ...args);
+  const run = cli("run", ...args);
+  expect(validate.code).toBe(2);
+  expect(run.code).toBe(1);
+  const expected = ["steps.review.agent", "steps.followed.continue"].map(
+    (path) => ({
+      path,
+      rule: "target_unknown",
+      message: expect.stringContaining("(setting who)"),
+    }),
+  );
+  expect(validate.result.problems).toEqual(expected);
+  expect(run.result).toMatchObject({
+    failure: { code: "mode_unavailable" },
+    problems: expected,
+    totals: { dispatches: 0 },
+  });
 });
 
 test("actual child dispatch confirms an opaque model ID and effort, with independent inputs and unchanged launch flags", async () => {
@@ -336,6 +442,11 @@ test("continue rejects damaged saved selections and restores the original overri
     expect(rejected.result?.error ?? rejected.err).toMatch(
       /resolvedSettings|unknown-agent|steps.review.model/,
     );
+    if (snapshot && "who" in snapshot && snapshot.who === "unknown-agent")
+      expect(rejected.result.problems[0]).toMatchObject({
+        path: "steps.review.agent",
+        rule: "target_unknown",
+      });
   }
   expect(await readdir(cwd)).not.toContain("sessions");
   await writeFile(path, JSON.stringify(manifest));
