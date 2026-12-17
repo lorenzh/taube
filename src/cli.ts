@@ -7,6 +7,7 @@ import manifest from "../package.json" with { type: "json" };
 import {
   CallerError,
   callerOptions,
+  currentDispatcher,
   probeCaller,
   resolveCaller,
 } from "./caller.ts";
@@ -22,6 +23,7 @@ import {
 } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
 import type { RemoteRequest } from "./remote-cli.ts";
+import { questionDeadline } from "./sessions/question.ts";
 import { workflowModeEnvelope } from "./workflow/modes.ts";
 import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
@@ -58,6 +60,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "  taube workflow stop RUN [--epoch N]",
       "  taube workflow wait RUN",
       "  taube workflow permissions RUN [--wait] [--dispatcher RUN]",
+      "  taube workflow questions RUN [--wait] [--dispatcher RUN]",
       "  taube workflow continue RUN",
       "  taube workflow journal RUN [--tail N]",
       "  taube workflow eval EXPRESSION [--values FILE]",
@@ -239,6 +242,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "result-dir",
     ],
     prose: [
+      "Use --until-question to return when an open question is ready. Add --include-attachments to include authorized files up to 256 KiB in total.",
       "sessions wait prints a single JSON result after all selected sessions finish by default.",
       "With --exact-turn N, the entry has exactTurn and result is null for an interrupted or failed turn.",
     ],
@@ -272,6 +276,27 @@ export const commandHelp: Record<string, HelpEntry> = {
     prose: [
       "sessions watch --id ID streams live metadata and exits when that run finishes. Use sessions wait --include-result to collect the result.",
     ],
+  },
+  "sessions questions": {
+    usage: ["  taube sessions questions ID [--host NAME] [--dispatcher ID]"],
+    flags: [],
+    prose: ["List the questions and answers recorded for a session."],
+  },
+  "sessions answer": {
+    usage: [
+      "  taube sessions answer ID --question-id QID (--choose ID[,ID] | --text TEXT | --other TEXT) [--comment TEXT] [--attach FILE] [--host NAME] [--dispatcher ID]",
+    ],
+    flags: [],
+    prose: [
+      "Answer the session's open question. Repeat --attach for multiple files.",
+    ],
+  },
+  "sessions attachment": {
+    usage: [
+      "  taube sessions attachment ID ATT -o DIR [--host NAME] [--dispatcher ID]",
+    ],
+    flags: [],
+    prose: ["Fetch an attachment by its recorded ID into a local directory."],
   },
   "sessions permissions": {
     usage: [
@@ -422,6 +447,8 @@ export const commandHelp: Record<string, HelpEntry> = {
       "allow",
       "queue-timeout-ms",
       "permission-mode",
+      "require-caller-tool",
+      "question-deadline",
       "target",
       "group",
       "shared-cwd",
@@ -755,6 +782,9 @@ function parseDispatchArgs(
       "shared-cwd": { type: "boolean" },
       worktree: { type: "string" },
       "queue-timeout-ms": { type: "string" },
+      "question-deadline": { type: "string" },
+      "require-caller-tool": { type: "string", multiple: true },
+      "require-tool": { type: "string", multiple: true },
       "worktree-base": { type: "string" },
       session: { type: "string" },
       alias: { type: "string" },
@@ -824,6 +854,15 @@ function dispatchRequest(
     target,
     resultFile: settings["result-file"] && resolve(settings["result-file"]),
     queueTimeoutMs: modules.queueTimeout(settings["queue-timeout-ms"]),
+    questionDeadlineMs: questionDeadline(settings["question-deadline"]),
+    requiredCallerTools: [
+      ...new Set(
+        [
+          ...(settings["require-tool"] ?? []),
+          ...(settings["require-caller-tool"] ?? []),
+        ].map(requiredCallerTool),
+      ),
+    ],
     acceptEdits,
     allowances: modules.permission.parseAllowances(
       settings.allow,
@@ -835,6 +874,12 @@ function dispatchRequest(
   } as const;
   checkDispatchSelectors(request, tokens);
   return request;
+}
+
+function requiredCallerTool(name: string) {
+  if (name === "ask_caller" || name === "progress" || name === "brief")
+    return name;
+  throw new Error(`Unknown caller tool: ${name}.`);
 }
 
 function checkDispatchSelectors(
@@ -955,6 +1000,7 @@ async function dispatchGroupCommand(
       installedOnly: settings["installed-only"],
       repository: remoteRequest?.repository,
       remote: !!remoteRequest,
+      remoteAnswers: remoteRequest?.remoteAnswers,
       origin: remoteRequest?.origin,
       sshForwarded,
       ...provenance,
@@ -962,6 +1008,8 @@ async function dispatchGroupCommand(
       cwd: settings.cwd,
       acceptEdits: request.acceptEdits,
       queueTimeoutMs: request.queueTimeoutMs,
+      questionDeadlineMs: request.questionDeadlineMs,
+      requiredCallerTools: request.requiredCallerTools,
       worktree: settings.worktree,
       worktreeBase: settings["worktree-base"],
     },
@@ -979,6 +1027,11 @@ function followUpCommand(
   detachedEntry: string | undefined,
 ) {
   const { settings } = request;
+  if (
+    request.questionDeadlineMs !== undefined ||
+    request.requiredCallerTools?.length
+  )
+    throw new Error("Caller tool options apply only to a new dispatch.");
   if (settings.worktree !== undefined)
     throw new Error("--worktree applies only to a new conversation.");
   if (
@@ -1008,6 +1061,7 @@ function followUpCommand(
       installedOnly: settings["installed-only"],
       target: request.target,
       remote: !!remoteRequest,
+      remoteAnswers: remoteRequest?.remoteAnswers,
       origin: remoteRequest?.origin,
       queueTimeoutMs: request.queueTimeoutMs,
       outputSource:
@@ -1084,6 +1138,10 @@ async function routeDispatch(context: DispatchContext) {
     relayResult: remoteRequest?.relayResult,
     resultFile: request.resultFile,
     repository: remoteRequest?.repository,
+    remote: sshForwarded || !!remoteRequest,
+    remoteAnswers: remoteRequest?.remoteAnswers,
+    questionDeadlineMs: request.questionDeadlineMs,
+    requiredCallerTools: request.requiredCallerTools,
     sshForwarded,
     memberId: remoteRequest?.reservation,
     queueTimeoutMs: request.queueTimeoutMs,
@@ -1214,10 +1272,7 @@ async function dispatchCommand(
       sessionCli.printPreflightFailure(error);
     throw error;
   }
-  const dispatcher = sessionCli.currentDispatcher(
-    request.settings.dispatcher,
-    caller,
-  );
+  const dispatcher = currentDispatcher(request.settings.dispatcher, caller);
   const provenance = await sessionCli.dispatchProvenance(
     caller,
     parsed.values["installed-only"] && !!(request.session || request.alias),

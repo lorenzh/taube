@@ -89,7 +89,14 @@ export async function workflowCommand(
   try {
     if (command === "eval") return await evalCommand(args, help);
     if (
-      ["status", "stop", "journal", "permissions", "wait"].includes(command)
+      [
+        "status",
+        "stop",
+        "journal",
+        "permissions",
+        "questions",
+        "wait",
+      ].includes(command)
     ) {
       return await readCommand(command, args, help);
     }
@@ -283,9 +290,11 @@ async function readCommand(command: string, args: string[], help: string) {
     console.log(JSON.stringify(result));
     return runExit(result.status);
   }
-  if (command === "permissions") {
+  if (command === "permissions" || command === "questions") {
     const { workflowPermissions } = await import("./workflow-permissions.ts");
-    console.log(JSON.stringify(await workflowPermissions(args)));
+    console.log(
+      JSON.stringify(await workflowPermissions(args, command === "questions")),
+    );
     return 0;
   }
   const { workflowRead } = await import("./workflow-commands.ts");

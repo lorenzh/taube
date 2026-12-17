@@ -32,6 +32,8 @@ Each ACP session starts at the first step. Each step matches the full prompt tex
 
 Two optional step fields help to test interrupts. With `"permission": true`, the step first asks the client for permission to fetch a URL. An `allow` answer continues the step; any other answer ends the turn as cancelled. `onCancel` sets how the step reacts to `session/cancel`: `cancelled` (the default) ends the turn as cancelled, `ignore` keeps the step running until its reply, and `error` fails the prompt with JSON-RPC error `-32800`.
 
+Set a step’s `toolCalls` to an array of calls to `ask_caller`, `progress` or `brief`. Each call accepts a `name` and optional `arguments`. Add `contains` to check a substring of the serialized tool result, or set `isError` when testing a rejected call. Calls run in order before the scripted reply. For a late answer with a generated question ID, set `prompt` to `"Caller answer for question "` and `promptPrefix` to `true` on the next step.
+
 Unknown properties in the scenario, a step, or a step's `error` object are rejected.
 
 Sessions live in memory. Each new Taube dispatch starts a fresh session. Use an ACP client to send several prompts to the same session.

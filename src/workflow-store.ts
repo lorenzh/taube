@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
-import { type CallerFlags, resolveCaller } from "./caller.ts";
+import {
+  type CallerFlags,
+  currentDispatcher,
+  resolveCaller,
+} from "./caller.ts";
 import { DispatchError } from "./dispatch-error.ts";
 import { openSessionChannel } from "./session-channel.ts";
-import { currentDispatcher } from "./session-cli.ts";
 import { currentOwner, ownerState, publishJson } from "./sessions.ts";
 import { isRecord } from "./shared/record.ts";
 import { WorkflowPreflightFailure } from "./workflow/modes.ts";

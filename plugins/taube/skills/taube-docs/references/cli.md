@@ -23,12 +23,15 @@ This page is the reference for commands, flags, output and exit status. New to T
 | `npx @losoft/taube sessions compact [ID] [options]` | Queues the harness’s advertised context compaction command on a live session. |
 | `taube sessions permissions ID` | Lists pending permission requests for a live dispatch in caller mode. |
 | `taube sessions permission ID REQUEST_ID` | Accepts one decision with `--option OPTION_ID` or `--cancel`. |
+| `taube sessions questions ID` | Lists a session’s questions and answers. |
+| `taube sessions answer ID [options]` | Answers the open question with a choice or text. |
+| `taube sessions attachment ID ATT -o DIR` | Fetches a recorded question or answer attachment. |
 | `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible session records and transcripts. Add `--apply` to remove the selection. [**Experimental**](remote-hosts.md#remote-hosts). Use `--host NAME` to prune on a configured SSH host. |
 | `npx @losoft/taube sessions resume ID --prompt TEXT` | Starts a new Taube run in the completed run’s native ACP conversation. See [Resume a native session](resume.md). |
 | `npx @losoft/taube sessions continue ID` | Continues a failed or interrupted run in its native ACP conversation. Accepts a Taube ID or `--request-id NAME`. See [Continue a failed or interrupted run](resume.md#continue-a-failed-or-interrupted-run). |
 | `npx @losoft/taube sessions send [ID] [options]` | Queues a follow-up for a running dispatch selected by session ID, `--request-id NAME`, or `--alias NAME`. With `--interrupt`, it cancels the running turn and runs the message next in the same run. |
 | `npx @losoft/taube sessions stop (ID \| --request-id NAME \| --alias NAME) [options]` | Requests graceful cancellation of a running dispatch. |
-| `npx @losoft/taube sessions wait [IDs...] [options]` | Returns terminal session records. By default it waits for all selected dispatches. Use `--any` to return as soon as one finishes. |
+| `npx @losoft/taube sessions wait [IDs...] [options]` | Returns terminal records. Use `--until-question` to also return when a selected session has an open question. Use `--any` to return as soon as one finishes. |
 | `npx @losoft/taube sessions turns [ID] [--watch [--deltas]] [options]` | Reads the ordered conversation by session ID, `--request-id NAME`, or `--alias NAME`. |
 | `npx @losoft/taube sessions watch [options]` | Streams session changes as newline-delimited JSON by default. |
 | `taube config get [KEY]`, `set KEY VALUE`, `unset KEY`, `add KEY VALUE`, `remove KEY VALUE` | Reads or changes `config.json` in the Taube home. See [Configure dispatch defaults](configuration.md#configure-dispatch-defaults). |
@@ -81,6 +84,8 @@ With this flag, Taube skips adapter downloads, repairs, and background update ch
 | --- | --- | --- |
 | `--prompt TEXT` | Read stdin to EOF | Send this argument as the full instruction. |
 | `--prompt-file FILE` | Read stdin to EOF | Read the entire UTF-8 file as the instruction. Relative paths start in the calling shell’s directory, including when you set `--cwd`. Choose one input flag. |
+| `--require-caller-tool NAME` | Unset | Fail before prompting if the adapter did not register the requested caller tool. Repeat to require multiple tools. |
+| `--question-deadline DURATION` | Wait for the caller | Apply the recommendation after the question has been pending for this duration, for example `30s`. |
 | `--allow KIND` or `--allow execute:GLOB` | Recorded allowances for follow-ups, otherwise the [configured](configuration.md#configure-dispatch-defaults) allowances | Repeat to grant multiple allowances on dispatch, resume or continue. On a new dispatch they add to the configured allowances. On a follow-up that starts a new run they replace the inherited list. A follow-up queued on a running session keeps its allowances; a different list fails. |
 | `--permission-mode deny\|caller` | Recorded mode for follow-ups, otherwise the configured mode or `deny` | Choose who answers ACP permission requests for the new run. Also available on `sessions resume` and `sessions continue`. |
 | `--accept-edits` or `--no-accept-edits` | Recorded request on resume, otherwise the configured or adapter mode | Require the adapter to confirm the corresponding mode before sending the prompt. See [Permissions](permissions.md). Running sessions reject both flags. |
@@ -310,6 +315,31 @@ A running session or an orphan whose adapter may still be alive blocks removal. 
 
 The prune report lists retained worktrees and reasons in `keptWorktrees`. If another Git process moves or checks out the branch during deletion, inspect `keptBranches`. If prune is interrupted after deleting the ref but before repairing a concurrent checkout, run `git branch taube/<name> <base>` using the start commit from the record.
 
+## Answer a callee question
+
+Fresh local Codex ACP 2.15.0 sessions can expose `ask_caller` with `--installed-only`, caller permission mode, a qualified registry installation and a live answer channel. This profile uses the default model, effort and mode, and supports text and choice answers without attachments. Taube waits up to 15 seconds for a tool result, then uses a correlated follow-up. It does not shorten that wait to the remaining question deadline: a `--question-deadline` inside the wait applies the recommendation and returns it as the tool result. Native load sessions can expose `progress`. Native `brief` remains unavailable. `--require-caller-tool NAME` is also accepted as `--require-tool NAME`.
+
+An ACP target that registers Taube’s caller tools can use `progress` to report its current phase and `brief` to reread the dispatch instruction and question history after compaction. When the answer route is available, the target can also use `ask_caller`. Check the session’s `callerTools` in JSON. Use `--require-caller-tool NAME` on a new dispatch if it must fail before prompting when a tool is unavailable.
+
+The agent supplies context, a finding, a question and a recommendation. For a text question, the recommendation contains `text` and `why`. For a single or multiple choice, it contains the recommended option’s `id` and `why`. Each option has an ID, a label and a consequence. A session can open one question at a time and ask up to three in total.
+
+When `sessions wait --until-question` returns `questionPending: true`, inspect the question and answer using its session ID. Resume waiting after answering. Add `--include-attachments` to this JSON wait to include authorized attachments for open questions. If their combined size exceeds 256 KiB, the response includes attachment metadata and `attachmentsOmitted: "too_large"`.
+
+```sh
+taube sessions questions ID
+taube sessions answer ID --question-id QID --choose B --comment "Use the existing storage format"
+taube sessions answer ID --question-id QID --text "Use the existing storage format"
+taube sessions answer ID --question-id QID --other "Use TOML" --attach example.txt
+```
+
+Choose one answer form. Use comma-separated option IDs for a multiple-choice answer and `--other` when the question allows free text. An answer can arrive as a tool result on a verified blocking route. Otherwise the agent receives a queued follow-up correlated by `answersQuestionId`. With `--question-deadline 30s`, Taube records and applies the recommendation after 30 seconds if the caller has yet to answer.
+
+The agent can attach up to four files from its worktree. Repeat `--attach FILE` to include caller files with an answer. Each file can be up to 10 MiB, with up to 20 MiB per submission. Supported types are PNG, JPEG, WAV, MP3, PDF and UTF-8 text. Taube uses inline content for supported types up to 128 KiB and a host-local resource link for larger files or other supported types. Use `taube sessions attachment ID ATT -o DIR` to fetch any recorded attachment by ID. With `--host HOST`, the download uses raw SSH stdout for bytes, verifies the file against the requested SHA-256 ID and publishes it only after successful transfer. An existing destination is preserved. Pruning the session removes its attachments.
+
+Use the same `--host NAME` for questions, answers, waits and attachment retrieval on remote sessions. Remote answers use follow-ups and attachment bytes travel through the forwarded SSH command. For workflow steps, use `taube workflow questions RUN --wait` to find the pending step and its session ID, then answer that session.
+
+When both question and permission routes are available, keep `sessions wait --until-question` and `sessions permissions ID --wait` active independently. Answer the exact question ID or permission request ID through its corresponding command. On a lost answer receipt, read question history before retrying the same answer and attachments. A committed answer keeps its receipt. A question holds its runner’s execution slot while pending. Without an explicit deadline, a live question expires after five minutes. After confirmed owner loss, the durable history determines whether a previously accepted answer can be recovered. The runner does not apply the recommendation after owner loss.
+
 ## Watch sessions
 
 Use `taube sessions wait ID --include-result` to collect the result. Use continuous `taube sessions watch --id ID` for live metadata. It exits when that run finishes.
@@ -424,7 +454,7 @@ import {
 
 | Output | Type of one line |
 |--------|------------------|
-| `taube sessions watch` | `SessionEvent`: a `snapshot` with `SessionRecord[]`, or a `status` with one `SessionRecord` |
+| `taube sessions watch` | `SessionEvent`: snapshots, status changes, and caller activity tagged with the session ID |
 | `taube sessions turns ID`, also with `--watch` | `TurnsSnapshot`, whose turns hold `TurnEvent` entries |
 | `taube sessions turns ID --watch --deltas` | `TurnDelta` |
 
@@ -432,7 +462,15 @@ The module also exports two values. `sessionStatuses` lists every session status
 
 The contract covers these two commands in JSON output. It does not cover text output, the results of `sessions list` and `sessions wait`, or the dispatch receipt.
 
+Session status records and snapshots can carry the last progress, per-tool availability, and pending-question state. Those are projections of the committed session journal. Private briefs, question bodies, answer text and files stay in the scoped question and attachment commands. Pruning eligible sessions removes their caller history and managed files. A prune preview with `--all` can also report aged recordless caller stores when there is no session, lease, journal or retained workflow claim. Unknown ownership is retained.
+
 An older `taube` binary omits fields that a later release introduced, so these fields are optional. Where the first release is known, the type's comment names it, for example `Since 0.7.0.` Treat an absent optional field as unknown, not as empty. Ignore fields that the types do not list, so that a reader keeps working when a later release adds one.
+
+Caller activity adds `question_asked`, `question_answered`, `question_closed`, and `progress` to watch and turn streams. Public question events carry the question kind when recorded. Answer events expose timing, delivery route and whether the recommendation was applied. Authorized question history supplies the private question, answer, author and attachment metadata. Queued and delivered answer turns carry `answersQuestionId`. Turn deltas replace the question entry at its original index after settlement commits. Use the event’s session sequence to reconcile caller history and the delta envelope’s sequence to read that connection in order.
+
+On watch reconnect, take the snapshot’s `eventWatermark` as its replay boundary. Deduplicate sequenced events by receiving host, session ID and sequence. Use a consistent local host identity for lines without a host. The same session ID and sequence on a different host identify a separate event. Skip unfamiliar event variants and continue reading known records. An unfamiliar sequenced event can account for a gap in the sequence of events your reader understands. Legacy events without a sequence have no durable deduplication key.
+
+When a confirmed redirect cancels the question’s originating turn, an open question closes. A committed answer keeps its receipt. A discard or forced stop can prevent its queued follow-up from reaching the callee. If the original turn finishes before the interrupt takes effect, a pending question remains answerable and its deadline resumes.
 
 ### Stability of the contract
 
@@ -716,6 +754,8 @@ SIGINT, SIGTERM and SIGHUP interrupt the workflow. A second interrupt or a ten-s
 Workflow runs retain the workflow, resolved inputs, prompts, replies and values under `workflows/RUN` in the resolved Taube home. Run directories use mode 0700 and files use mode 0600. The run ID starts stderr progress and running workflows print a heartbeat every 30 seconds.
 
 Use `taube workflow run FILE --detach` to receive `{runId,status:"running",journal}` after registration. The workflow continues when the calling process exits. Collect its current epoch’s result with `taube workflow wait RUN`, or interrupt it with `taube workflow stop RUN`.
+
+`taube workflow wait RUN` returns the terminal `status` and available `output` or `error`. A follow-up answer continues its originating step. The final correlated reply determines the result. A delivered answer without a completed correlated reply fails the step with `correlated_reply_missing`. Unresolved answer delivery fails with `correlated_delivery_unresolved`.
 
 Add `--permission-mode caller` to a detached run to answer step requests. From the initiating caller and dispatcher, use `taube workflow permissions RUN --wait` to wait up to 15 seconds. Each request includes the step, Taube session ID, permission request ID and offered options. Workflow watch reports `permission_pending`. Read the current requests before answering with `taube sessions permission SESSION REQUEST --dispatcher RUN --option OPTION` or `--cancel`. Requests expire after 60 seconds. Read-only steps retain deny mode.
 

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { type FileHandle, open, readFile } from "node:fs/promises";
-import type { Readable } from "node:stream";
+import { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import type { HostConfig } from "./dispatch-defaults.ts";
 import { type AdmissionRequest, muxQualification } from "./remote/admission.ts";
@@ -13,7 +13,11 @@ import {
 } from "./remote/control.ts";
 import { openMux } from "./remote/mux.ts";
 import { muxReceiverEntry } from "./remote/mux-receiver.ts";
-import { type Receive, relayOutput } from "./remote/relay-output.ts";
+import {
+  type Receive,
+  type RelayFormat,
+  relayOutput,
+} from "./remote/relay-output.ts";
 import {
   channelRefusalFix,
   type ProbeErrorCode,
@@ -279,16 +283,22 @@ type RelayOptions = {
   host: string;
   argv: string[];
   env: Record<string, string>;
-  format: "raw" | "json" | "lines";
-  file?: string;
+  format: RelayFormat;
+  file?: string | Buffer;
   receive?: Receive;
   admission?: AdmissionRequest;
 };
 
-function spawnRelay(args: string[], input?: number) {
+function spawnRelay(args: string[], input?: number | Buffer) {
+  const frames = Buffer.isBuffer(input) ? input : undefined;
+  const descriptor = Buffer.isBuffer(input) ? undefined : input;
   const child = spawn("ssh", args, {
-    stdio: [input ?? "inherit", "pipe", "pipe"],
+    stdio: [frames ? "pipe" : (descriptor ?? "inherit"), "pipe", "pipe"],
   });
+  if (frames) {
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(frames);
+  }
   const done = new Promise<number | null>((resolve, reject) =>
     child.once("error", reject).once("close", resolve),
   );
@@ -306,9 +316,10 @@ export async function prepareRelay(
     env,
   );
   const start = admission
-    ? prepareMuxRelay(config, admission, command, argv)
-    : await prepareSshRelay(config, command);
-  const input = file === undefined ? undefined : await open(file);
+    ? prepareMuxRelay(config, admission, command, options)
+    : await prepareSshRelay(config, command, options);
+  // A Buffer carries binary attachment frames and goes to stdin directly.
+  const input = typeof file === "string" ? await open(file) : undefined;
   return async () => {
     try {
       const { connection, onSshFailure } = start(input);
@@ -324,11 +335,16 @@ type StartRelay = (input?: FileHandle) => {
   onSshFailure?: (diagnostic: string) => Promise<void>;
 };
 
+// Binary attachment frames arrive as one Buffer instead of a caller file.
+function frameStream(file: RelayOptions["file"]) {
+  return Buffer.isBuffer(file) ? Readable.from([file]) : undefined;
+}
+
 function prepareMuxRelay(
   config: HostConfig,
   admission: AdmissionRequest,
   command: string,
-  argv: string[],
+  { argv, file }: RelayOptions,
 ): StartRelay {
   const socket = admittedSocket(config, admission);
   return (input) => ({
@@ -336,7 +352,8 @@ function prepareMuxRelay(
       admission,
       socket,
       command,
-      input?.createReadStream({ autoClose: false }) ??
+      frameStream(file) ??
+        input?.createReadStream({ autoClose: false }) ??
         (usesPromptStdin(argv) ? process.stdin : undefined),
     ),
   });
@@ -345,10 +362,11 @@ function prepareMuxRelay(
 async function prepareSshRelay(
   config: SshHostConfig,
   command: string,
+  { file }: RelayOptions,
 ): Promise<StartRelay> {
   const { args, master } = await sshArgs(config, command);
   return (input) => ({
-    connection: spawnRelay(args, input?.fd),
+    connection: spawnRelay(args, Buffer.isBuffer(file) ? file : input?.fd),
     async onSshFailure(diagnostic: string) {
       throw (
         (await transportError(config, master, diagnostic)) ??
