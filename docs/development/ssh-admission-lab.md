@@ -133,7 +133,7 @@ bound() {
 }
 
 node dist/cli.js hosts --passive --json | jq -e '.capabilities.generationBoundSessions == true'
-node "$cli" hosts connect lab --persist forever --no-check --json
+node "$cli" hosts connect lab --persist forever --json
 gen=$(generation)
 marker=$(find "$lab/q/ssh" -name '*.connected' -print -quit)
 socket=${marker%.connected}
@@ -269,31 +269,9 @@ EOF_STREAM
 chmod 700 "$lab/receiver"
 ```
 
- Also run `bound wait --all --timeout-ms 300` on a receiver request that cannot finish in 300 ms, and repeat with a continuously writing fixture. Trace the local client with the same `connect,execve` filter as the list check. Verify the deadline initiates teardown, the receiver exits, and neither cancellation opens another channel or network transport. Compare PID, generation, receiver command count and authentication counters before issuing any follow-up. Other admitted session operations receive a five-minute transport budget.
+ Also run `bound wait --all --timeout-ms 300` on a receiver request that cannot finish in 300 ms, and repeat with a continuously writing fixture. Trace the local client with the same `connect,execve` filter as the list check. Verify the deadline initiates teardown, the receiver exits, and neither cancellation opens another channel or network transport. Compare PID, generation, receiver command count and authentication counters before issuing any follow-up. Other admitted session operations receive a five-minute transport budget. Test the read-only #263 probe with the shared admission request and a deadline of five seconds or less.
 
-### Check the chosen host through its approved master
-
-Use a separate lab Taube home for this check so it leaves the wrapper-based cancellation fixture intact. Configure `lab` with `command` set to `["node", "/absolute/receiver/path/to/qualification/cli.js"]`. Copy the qualification bundle and its JavaScript chunks unchanged to the receiver. The matching bundle establishes the read-only inspection entry before the probe invokes it. The receiver needs `setsid` for operation-scoped shell cancellation.
-
-With that configuration and the qualification CLI, run:
-
-```bash
-node "$cli" hosts connect lab --persist forever --no-check --json
-gen=$(generation)
-before=$(auth)
-node "$cli" hosts check lab --connected-only --master-generation "$gen" --json |
-  jq -e --arg gen "$gen" '.masterGeneration == $gen and .connection == "open" and .taube.status == "ready"'
-node "$cli" sessions list --host lab --all --output json
-bound list --all --output json
-test "$(auth)" -eq "$before"
-```
-
-Record the validated launcher and verify the receiver home remains unchanged. Repeat the check with the old generation after reconnecting and expect `connection_lost`. On an unsupported runtime expect `admission_unsupported`. The bound probe has a five-second budget and uses the existing master for discovery and verification.
-
-Ordinary named sessions on a managed destination use the generation observed at the start of the operation. Explicit generation tokens pin the operation to the supplied generation. With an absent, revoked or replaced approval, check for `connection_lost`, zero fresh authentication and zero retries. An expressly requested check can validate a compatible older launcher through `host-info --json`. Connect and automatic revalidation require the independently verified read-only receiver entry. Older receivers can pass the explicit environment check while still lacking the private session operation entry.
-
-
-Run Monitor #111 using the regular CLI on an unsupported runtime. Capture passive inventory and verify zero remote session invocations. Repeat on the qualified runtime with the regular CLI and the real receiver. Record the first and subsequent operation argv, then exercise withdrawal of capability, lost approval, generation rotation and all streamed session operations. Correlate the remote command records with the approved TCP connection. Repeat with absent, false, malformed and refused capability evidence. Complete the interactive askpass checks using a disposable encrypted key and a cold known-hosts file. Production enablement requires all applicable results, including the Monitor and #263 integrations, on each proposed runtime.
+Run Monitor #111 using the regular CLI first. Capture passive inventory and verify zero remote session invocations. Repeat with the qualification binary and the real receiver. Record the first and subsequent operation argv, then exercise withdrawal of capability, lost approval, generation rotation and all streamed session operations. Correlate the remote command records with the approved TCP connection. Repeat with absent, false, malformed and refused capability evidence. Complete the interactive askpass checks using a disposable encrypted key and a cold known-hosts file. Production enablement requires all applicable results, including the Monitor and #263 integrations, on each proposed runtime.
 
 Stop sshd in terminal 1 with Ctrl-C and remove the lab directory when the checks are complete.
 

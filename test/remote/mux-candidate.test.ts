@@ -7,9 +7,9 @@ import { join, resolve } from "node:path";
 import {
   managedSshArgs,
   matchesCandidateImage,
+  muxDriverParts,
   muxSsh,
 } from "../../src/remote/admission.ts";
-import { configIdentity } from "../../src/remote/control.ts";
 import {
   acceptsQualifiedPython,
   matchesQualifiedPlatform,
@@ -18,6 +18,20 @@ import {
 import { useCliTestTimeout } from "../fixtures/timeouts.ts";
 
 useCliTestTimeout();
+
+test("the composed driver program ends with its only entry point part", async () => {
+  const dir = resolve(import.meta.dir, "../../src/remote");
+  const guard = 'if __name__ == "__main__"';
+  const parts = await Promise.all(
+    muxDriverParts.map(async (part) => ({
+      part,
+      entry: (await readFile(join(dir, part), "utf8")).includes(guard),
+    })),
+  );
+  expect(parts.filter(({ entry }) => entry).map(({ part }) => part)).toEqual(
+    muxDriverParts.slice(-1),
+  );
+});
 
 test("the release policy matches the evidenced runtime exactly", () => {
   expect(matchesQualifiedPlatform(qualifiedMuxRuntime)).toBe(true);
@@ -203,219 +217,6 @@ printf '%s\\n' 'OpenSSH_9.2p1 Debian-2+deb12u10' >&2
       expect(connect).toBe(1);
       expect(error).toContain("admission_unsupported");
       expect(await readFile(calls, "utf8")).toBe("");
-    } finally {
-      await rm(home, { recursive: true, force: true });
-      await rm(outdir, { recursive: true, force: true });
-    }
-  },
-);
-
-test.skipIf(process.platform !== "linux" || !Bun.which("setsid"))(
-  "ordinary sessions use the observed master once and preserve the legacy route",
-  async () => {
-    const root = resolve(import.meta.dir, "../..");
-    const home = await mkdtemp(join(tmpdir(), "tm-route-"));
-    await mkdir(join(root, "dist"), { recursive: true });
-    const outdir = await mkdtemp(join(root, "dist", "mux-route-"));
-    const trace = join(home, "trace");
-    const bin = join(home, "bin");
-    await mkdir(bin);
-    const driver = join(home, "driver");
-    const executable = Bun.which("node") ?? "node";
-    const config = {
-      ssh: "ssh://fixture",
-      command: [executable, join(root, "dist/cli.js")],
-    };
-    const legacy = { ssh: "legacy" };
-    const old = { ssh: "ssh://old", command: [join(home, "older")] };
-    try {
-      await writeFile(
-        join(home, "config.json"),
-        JSON.stringify({ hosts: { test: config, legacy, old } }),
-      );
-      await mkdir(join(home, "hosts"));
-      const checkedAt = new Date().toISOString();
-      const configHash = configIdentity(config);
-      const plan = join(home, "hosts/test.json");
-      await writeFile(
-        plan,
-        JSON.stringify({
-          schemaVersion: 1,
-          ssh: config.ssh,
-          configHash,
-          checkedAt,
-          platform: "Linux",
-          loginPath: "/checked login's bin",
-          command: config.command,
-          source: "configured",
-          taubeVersion: "0.8.0",
-          node: "v24.0.0",
-        }),
-        { mode: 0o600 },
-      );
-      await writeFile(
-        `${plan}.scope`,
-        JSON.stringify({
-          checkedAt,
-          configHash,
-          readOnly: true,
-          generation: "observed",
-        }),
-        { mode: 0o600 },
-      );
-      await writeFile(
-        driver,
-        String.raw`#!/usr/bin/python3
-import json, os, subprocess, sys
-assert sys.argv[5] == "relay"
-request = json.loads(sys.argv[6])
-with open(os.environ["TAUBE_TRACE"], "a") as log:
-    log.write(request["generation"] + "\n")
-if request["generation"] != os.environ["TAUBE_LIVE"]:
-    os.write(3, b"connection_lost\n")
-    sys.exit(1)
-os.write(3, b"started\n")
-if request["destination"] == "ssh://old":
-    sys.exit(subprocess.call(request["command"], shell=True))
-assert "_mux-operation-v1" in request["command"] and "checked login" in request["command"]
-print("[]")
-`,
-        { mode: 0o700 },
-      );
-      await writeFile(
-        join(bin, "ssh"),
-        '#!/bin/sh\nprintf "legacy\n" >> "$TAUBE_TRACE"\nprintf "[]\n"\n',
-        { mode: 0o700 },
-      );
-      await writeFile(
-        old.command[0],
-        `#!/bin/sh
-case "$1" in
-  --version) echo 0.7.9 ;;
-  host-info) echo '{"protocolVersion":1,"status":{"slots":{"limit":null,"used":0,"free":null},"targetSlots":{},"targetPools":{},"adapters":[]}}' ;;
-  *) exit 99 ;;
-esac
-`,
-        { mode: 0o700 },
-      );
-      const login = join(home, "login");
-      await writeFile(login, '#!/bin/sh\nshift\nexec /bin/sh -c "$@"\n', {
-        mode: 0o700,
-      });
-      // Replace only native observation and process launch at the fixture
-      // edges. The CLI, check state, route and admission request stay real.
-      const build = await Bun.build({
-        entrypoints: [join(root, "src/cli.ts")],
-        outdir,
-        target: "node",
-        packages: "external",
-        define: { TAUBE_MUX_QUALIFICATION: "true" },
-        plugins: [
-          {
-            name: "fixture-transport",
-            setup(builder) {
-              builder.onLoad(
-                { filter: /\/remote\/admission\.ts$/ },
-                async ({ path }) => {
-                  const contents = (await readFile(path, "utf8"))
-                    .replace('"/usr/bin/python3"', JSON.stringify(driver))
-                    .replace(
-                      /export function muxExecutable\(\) \{[\s\S]*?\n\}/,
-                      'export function muxExecutable() { return { inode: "fixture", sha256: "fixture" }; }',
-                    );
-                  return { contents, loader: "ts" };
-                },
-              );
-              builder.onLoad(
-                { filter: /\/remote\/control\.ts$/ },
-                async ({ path }) => {
-                  const source = await readFile(path, "utf8");
-                  return {
-                    loader: "ts",
-                    contents: `${source.slice(0, source.indexOf("export async function inspectConnection"))}
-                export async function inspectConnection() {
-                  const value = process.env.TAUBE_OBSERVED;
-                  return { connection: value === "observed" ? "open" : "none",
-                    connectionErrorCode: value === "failed" ? "connection_check_failed" : null,
-                    masterGeneration: value === "observed" ? value : null };
-                }
-              `,
-                  };
-                },
-              );
-            },
-          },
-        ],
-      });
-      expect(build.success).toBe(true);
-      async function run(observed: string, live: string, args: string[]) {
-        await writeFile(trace, "");
-        const child = Bun.spawn([executable, join(outdir, "cli.js"), ...args], {
-          env: {
-            ...process.env,
-            LOSOFT_TAUBE_HOME: home,
-            SHELL: login,
-            PATH: `${bin}:${process.env.PATH}`,
-            TAUBE_TRACE: trace,
-            TAUBE_OBSERVED: observed,
-            TAUBE_LIVE: live,
-          },
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-        const [out, err, code] = await Promise.all([
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-          child.exited,
-        ]);
-        return { out, err, code, trace: await readFile(trace, "utf8") };
-      }
-      const list = (name: string) => [
-        "sessions",
-        "list",
-        "--host",
-        name,
-        "--all",
-        "--output",
-        "json",
-      ];
-      expect(await run("observed", "observed", list("test"))).toMatchObject({
-        code: 0,
-        out: "[]\n",
-        trace: "observed\n",
-      });
-      for (const [observed, live, expected] of [
-        ["observed", "replacement", "observed\n"],
-        ["observed", "", "observed\n"],
-        ["none", "", ""],
-        ["failed", "", ""],
-      ]) {
-        const result = await run(observed, live, list("test"));
-        expect(result).toMatchObject({ code: 1, trace: expected });
-        expect(JSON.parse(result.out).errorCode).toBe("connection_lost");
-      }
-      expect(await run("failed", "", list("legacy"))).toMatchObject({
-        code: 0,
-        trace: "legacy\n",
-      });
-      const checked = await run("observed", "observed", [
-        "hosts",
-        "check",
-        "old",
-        "--connected-only",
-        "--master-generation",
-        "observed",
-        "--json",
-      ]);
-      expect(checked.code, checked.err + checked.out).toBe(0);
-      expect(JSON.parse(checked.out).taube).toMatchObject({
-        version: "0.7.9",
-        status: "ready",
-      });
-      expect(checked.trace).toBe("observed\n");
-      expect(
-        await run("observed", "observed", ["hosts", "--passive", "--json"]),
-      ).toMatchObject({ code: 0, trace: "" });
     } finally {
       await rm(home, { recursive: true, force: true });
       await rm(outdir, { recursive: true, force: true });

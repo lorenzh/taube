@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "steps": {
+    "rounds": {
+      "repeat": { "max": 3, "until": "$verify.ready" },
+      "steps": {
+        "implement": {
+          "agent": "claude",
+          "continue": "implement",
+          "prompt": "Correct broken local links in README.md. Preserve any repairs already made."
+        },
+        "verify": {
+          "agent": "claude",
+          "readOnly": true,
+          "prompt": "Independently check the current README.md for broken local links using file inspection tools. Return ready and a repair instruction.",
+          "schema": {
+            "type": "object",
+            "required": ["ready", "instruction"],
+            "properties": {
+              "ready": { "type": "boolean" },
+              "instruction": { "type": "string" }
+            }
+          }
+        },
+        "repair": {
+          "when": "$not($verify.ready)",
+          "continue": "implement",
+          "prompt": "Address the verifier's findings: ${$verify.instruction}"
+        }
+      }
+    }
+  },
+  "output": "$rounds"
+}

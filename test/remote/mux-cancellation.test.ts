@@ -3,7 +3,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { muxProbeCommand } from "../../src/remote/mux-probe.ts";
 import { useCliTestTimeout } from "../fixtures/timeouts.ts";
 
 useCliTestTimeout();
@@ -95,34 +94,3 @@ test("channel EOF stops a continuously writing receiver with stdout still open",
     await child.exited;
   }
 });
-
-test.skipIf(!Bun.which("setsid"))(
-  "admitted shell probe exits on channel EOF and leaves another channel running",
-  async () => {
-    const command = muxProbeCommand("printf 'ready\\n'; exec /bin/sleep 30");
-    const probe = () =>
-      Bun.spawn(["/bin/sh", "-c", command], {
-        stdin: "pipe",
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-    const first = probe();
-    const second = probe();
-    try {
-      for (const child of [first, second]) {
-        child.stdin.write('""\n');
-        child.stdin.flush();
-        expect(await firstChunk(child)).toBe("ready\n");
-      }
-      first.stdin.end();
-      expect(await first.exited).not.toBe(0);
-      expect(second.exitCode).toBeNull();
-      second.stdin.end();
-      expect(await second.exited).not.toBe(0);
-    } finally {
-      first.stdin.end();
-      second.stdin.end();
-      await Promise.all([first.exited, second.exited]);
-    }
-  },
-);

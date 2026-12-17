@@ -16,23 +16,7 @@ export type ProbeErrorCode =
   | "taube_missing"
   | "remote_command_failed"
   | "taube_failed"
-  | "ssh_channel_refused"
-  | "invalid_host_info"
-  | "incompatible_protocol"
-  | "inspection_unsupported"
-  | "node_missing"
-  | "node_too_old"
-  | "unsupported_remote_platform"
-  | "check_superseded"
-  | "check_in_progress"
-  | "launch_state_failed"
-  | "mux_request_refused"
-  | "ssh_operation_uncertain";
-
-export type HostErrorCode =
-  | ProbeErrorCode
-  | "max_sessions_mismatch"
-  | "preflight_failed";
+  | "ssh_channel_refused";
 
 export class SshProbeError extends Error {
   readonly errorCode: ProbeErrorCode;

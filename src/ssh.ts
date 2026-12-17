@@ -1,62 +1,195 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { type FileHandle, open } from "node:fs/promises";
+import { type FileHandle, open, readFile } from "node:fs/promises";
+import { Readable } from "node:stream";
+import { text } from "node:stream/consumers";
 import type { HostConfig } from "./dispatch-defaults.ts";
+import { type AdmissionRequest, muxQualification } from "./remote/admission.ts";
 import {
-  type AdmissionRequest,
-  usesManagedAdmission,
-} from "./remote/admission.ts";
-import { checkedInspection } from "./remote/environment-probe.ts";
-import {
-  checkEnvironment,
-  inspectionGeneration,
-  launchFor,
-} from "./remote/host-check.ts";
-import { parseHostInfo } from "./remote/host-info-reader.ts";
-import { inspectionIdentity } from "./remote/inspection.ts";
-import {
-  invalidatePlan,
-  type LaunchPlan,
-  launchState,
-} from "./remote/launch-state.ts";
+  configIdentity,
+  controlSocket,
+  legacyBinding,
+  liveIdentity,
+  prepareControl,
+} from "./remote/control.ts";
 import { openMux } from "./remote/mux.ts";
-import {
-  admittedSocket,
-  currentSessionGeneration,
-} from "./remote/mux-probe.ts";
 import { muxReceiverEntry } from "./remote/mux-receiver.ts";
-import { productionProbe } from "./remote/probe-route.ts";
-import { type Receive, relayOutput } from "./remote/relay-output.ts";
-import { type ProbeErrorCode, SshProbeError } from "./remote/ssh-errors.ts";
 import {
-  bindSshHost,
-  connectionErrorCode,
-  type Probe,
-  probeCommand,
-  quote,
-  type SshHostConfig,
-  sshArgs,
-  sshError,
-  transportError,
-} from "./remote/ssh-probe.ts";
+  type Receive,
+  type RelayFormat,
+  relayOutput,
+} from "./remote/relay-output.ts";
+import {
+  channelRefusalFix,
+  type ProbeErrorCode,
+  SshProbeError,
+} from "./remote/ssh-errors.ts";
 
-export { bindSshHost, type SshHostConfig };
+const quote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
+type Master = NonNullable<Awaited<ReturnType<typeof legacyBinding>>>;
+export type SshHostConfig = HostConfig & { master?: Master | null };
+
+export async function bindSshHost(config: HostConfig): Promise<SshHostConfig> {
+  const base = muxQualification() ? undefined : controlSocket(config);
+  return { ...config, master: base ? await legacyBinding(base) : null };
+}
+
+async function masterIsLive(config: HostConfig, master: Master) {
+  try {
+    if ((await readFile(master.marker, "utf8")) !== master.raw) return false;
+    return !!(await liveIdentity(master.socket, config));
+  } catch {
+    return false;
+  }
+}
+
+async function sshArgs(config: SshHostConfig, command: string) {
+  const options = ["BatchMode=yes", "ConnectTimeout=3"];
+  const master =
+    config.master === undefined
+      ? (await bindSshHost(config)).master
+      : config.master;
+  const transient = controlSocket(config, true);
+  if (master) {
+    if (!(await masterIsLive(config, master)))
+      throw new SshProbeError("connection_lost", "connection_lost");
+    // OpenSSH can fall back after a failed mux request with ControlMaster=no.
+    options.push(
+      "ControlMaster=no",
+      "ControlPersist=no",
+      master.socket.option,
+      "ProxyCommand=false",
+    );
+  } else if (transient && (await prepareControl(transient)))
+    options.push("ControlMaster=auto", transient.option, "ControlPersist=60");
+  else options.push("ControlMaster=no", "ControlPath=none");
+  const args = [
+    ...options.flatMap((o) => ["-o", o]),
+    "--",
+    config.ssh,
+    command,
+  ];
+  return { args, master };
+}
 
 function remoteCommand(
   config: HostConfig,
   argv: string[],
   env: Record<string, string> = {},
-  replaceShell = false,
 ) {
   const vars = Object.entries(env).map(([k, v]) => `${k}=${quote(v)}`);
   return [
     ...vars,
-    ...(replaceShell ? ["exec"] : []),
     ...[...(config.command ?? ["taube"]), ...argv].map(quote),
   ].join(" ");
 }
+function sshError(code: number | null, stderr: string, master?: Master | null) {
+  if (
+    master &&
+    code === 255 &&
+    /^mux_client_request_session: session request failed: Session open refused by peer\r?$/m.test(
+      stderr,
+    )
+  )
+    return "ssh_channel_refused";
+  if (code === 255 && /Permission denied \(/.test(stderr))
+    return "auth_required";
+  if (code === 255 && /Host key verification failed/.test(stderr))
+    return "host_key_unknown";
+  return `unreachable: ${stderr.trim() || `ssh exited ${code}`}`;
+}
+
+export type HostErrorCode =
+  | ProbeErrorCode
+  | "invalid_host_info"
+  | "incompatible_protocol"
+  | "max_sessions_mismatch"
+  | "preflight_failed";
+
+async function transportError(
+  config: HostConfig,
+  master: Master | null | undefined,
+  stderr: string,
+) {
+  const message = sshError(255, stderr, master);
+  if (message === "ssh_channel_refused")
+    return new SshProbeError(
+      `${message}. ${channelRefusalFix.message}`,
+      message,
+    );
+  if (master && !(await masterIsLive(config, master)))
+    return new SshProbeError("connection_lost", "connection_lost");
+}
+
+async function captureSsh(args: string[], deadline: number) {
+  const child = spawn("ssh", args, {
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: process.platform !== "win32",
+  });
+  let timedOut = false;
+  const timer = setTimeout(
+    () => {
+      timedOut = true;
+      if (child.pid && process.platform !== "win32") {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {}
+      } else child.kill("SIGKILL");
+    },
+    Math.max(1, deadline - Date.now()),
+  );
+  try {
+    const [stdout, stderr, code] = await Promise.all([
+      text(child.stdout),
+      text(child.stderr),
+      new Promise<number | null>((resolve, reject) =>
+        child.once("error", reject).once("close", resolve),
+      ),
+    ]);
+    return { code, stderr, stdout, timedOut };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function probeCommand(
+  config: SshHostConfig,
+  command: string,
+  deadline: number,
+) {
+  const { args, master } = await sshArgs(config, command);
+  const result = await captureSsh(args, deadline);
+  if (result.code === 255) {
+    const error = await transportError(config, master, result.stderr);
+    if (error) throw error;
+  }
+  return result;
+}
+type Probe = Awaited<ReturnType<typeof probeCommand>>;
+
+function hostKeyError(stderr: string) {
+  if (/REMOTE HOST IDENTIFICATION HAS CHANGED/.test(stderr))
+    return "host_key_changed";
+  if (
+    /No .* host key is known for .* and you have requested strict checking/.test(
+      stderr,
+    )
+  )
+    return "host_key_unknown";
+  if (/Host key verification failed/.test(stderr))
+    return "host_key_verification_failed";
+}
+
+function connectionErrorCode(stderr: string): ProbeErrorCode {
+  const keyError = hostKeyError(stderr);
+  if (keyError) return keyError;
+  if (/Permission denied \(|Too many authentication failures/i.test(stderr))
+    return "auth_required";
+  if (/(?:connection|operation) timed out/i.test(stderr)) return "timeout";
+  return "unreachable";
+}
+
+// The bounded POSIX probe in #263 will supply lookup evidence independent
+// of the exit status and diagnostic text from executing the launcher.
 export type ProbeEvidence = Pick<Probe, "code" | "stderr" | "timedOut"> & {
-  overflow?: boolean;
   defaultLauncher?: "absent" | "present";
 };
 
@@ -65,46 +198,67 @@ export function probeErrorCode(
   evidence: ProbeEvidence,
 ): ProbeErrorCode {
   if (evidence.timedOut) return "timeout";
-  if (evidence.overflow) return "invalid_host_info";
   if (evidence.code === 255) return connectionErrorCode(evidence.stderr);
   if (config.command) return "remote_command_failed";
   if (evidence.defaultLauncher === "absent") return "taube_missing";
   return "taube_failed";
 }
 
-function bindLegacyProbe(config: SshHostConfig, generation?: string | null) {
-  return !generation && config.master === undefined
-    ? bindSshHost(config)
-    : config;
+function admittedSocket(config: HostConfig, request: AdmissionRequest) {
+  if (!muxQualification())
+    throw new SshProbeError("admission_unsupported", "admission_unsupported");
+  if (request.signal?.aborted)
+    throw new SshProbeError("connection_lost", "connection_lost");
+  const socket = controlSocket(config);
+  if (
+    !socket ||
+    config.ssh !== request.destination ||
+    configIdentity(config) !== request.configIdentity
+  )
+    throw new SshProbeError("connection_lost", "connection_lost");
+  return socket;
 }
 
-async function legacyProbe(
+export async function sshProbe(
   config: SshHostConfig,
-  tracking: string[] | undefined,
-  deadline: number,
+  tracking?: string[],
+  admission?: AdmissionRequest,
 ) {
+  const deadline = Date.now() + 3000;
   const command = remoteCommand(
     config,
-    ["host-info", "--json"],
+    [...(admission ? [muxReceiverEntry] : []), "host-info", "--json"],
     tracking ? { TAUBE_TRACK_SESSIONS: JSON.stringify(tracking) } : {},
   );
+  if (admission) {
+    const { child, done } = openMux(
+      admission,
+      admittedSocket(config, admission),
+      command,
+    );
+    const [stdout, stderr, code] = await Promise.all([
+      text(child.stdout as Readable),
+      text(child.stderr as Readable),
+      done,
+    ]);
+    if (code === 0) return stdout;
+    throw new SshProbeError(
+      stderr.trim() || `receiver exited ${code}`,
+      config.command ? "remote_command_failed" : "taube_failed",
+    );
+  }
   const bound =
     config.master === undefined ? await bindSshHost(config) : config;
   const r = await probeCommand(bound, command, deadline);
-  if (r.code === 0 && !r.timedOut && !r.overflow) return r.stdout;
+  if (r.code === 0) return r.stdout;
   // Releases before host protocol 1 reject host-info at command lookup.
-  if (
-    !r.overflow &&
-    !r.timedOut &&
-    r.code === 1 &&
-    /taube: Expected .*See taube --help/.test(r.stderr)
-  ) {
+  if (r.code === 1 && /taube: Expected .*See taube --help/.test(r.stderr)) {
     const version = await probeCommand(
       bound,
       remoteCommand(config, ["--version"]),
       deadline,
     );
-    if (version.code === 0 && !version.overflow && !version.timedOut)
+    if (version.code === 0)
       return JSON.stringify({
         protocolVersion: 0,
         taubeVersion: version.stdout.trim(),
@@ -114,88 +268,6 @@ async function legacyProbe(
     sshError(r.code, r.stderr || "probe timeout"),
     probeErrorCode(config, r),
   );
-}
-export async function sshProbe(
-  config: SshHostConfig,
-  host: string,
-  tracking?: string[],
-  deadline = Date.now() + 3000,
-) {
-  const state = await launchState(host, config);
-  const selected = await currentSessionGeneration(config);
-  if (!state.seen && !tracking && !selected)
-    return legacyProbe(config, tracking, deadline);
-  if (!state.plan)
-    return revalidatedProbe(host, config, deadline, {
-      tracking,
-      generation: selected ?? undefined,
-    });
-  const generation = await inspectionGeneration(host, config, state.plan, {
-    stored: state.generation,
-    requested: selected ?? undefined,
-  });
-  if (tracking && generation)
-    throw new SshProbeError("admission_unsupported", "admission_unsupported");
-  if (!state.readOnly)
-    throw new SshProbeError(
-      "Read-only inspection could not be established",
-      "inspection_unsupported",
-    );
-  const command = checkedInspection(
-    state.plan,
-    await inspectionIdentity(),
-    tracking,
-  );
-  const bound = await bindLegacyProbe(config, generation);
-  const run = await productionProbe(
-    { host, config: bound, deadline, generation },
-    command,
-  );
-  if (run.timedOut) throw new SshProbeError("probe timeout", "timeout");
-  if (run.overflow)
-    throw new SshProbeError(
-      "Probe output exceeded its limit",
-      "invalid_host_info",
-    );
-  if (run.code === 0 && validInspection(run.stdout)) return run.stdout;
-  if (!(await invalidatePlan(host, state.plan, deadline)))
-    throw new SshProbeError("Host plan changed", "check_superseded");
-  return revalidatedProbe(host, config, deadline, {
-    tracking,
-    generation: generation ?? undefined,
-  });
-}
-
-async function revalidatedProbe(
-  host: string,
-  config: HostConfig,
-  deadline: number,
-  options: { tracking?: string[]; generation?: string },
-) {
-  const { result } = await checkEnvironment(host, config, {
-    implicit: true,
-    deadline,
-    batchOnly: !!options.tracking,
-    ...options,
-  });
-  if (result.raw) return result.raw;
-  const code = result.errorCode ?? "invalid_host_info";
-  throw new SshProbeError(code, code);
-}
-
-function validInspection(raw: string) {
-  try {
-    return parseHostInfo(raw).protocolVersion === 1;
-  } catch {
-    return false;
-  }
-}
-// A guard failure proves the receiver command never started. Its unique
-// marker distinguishes that failure from exit 127 returned by the command.
-function guardLauncher(command: string, executable: string, marker: string) {
-  const path = quote(executable);
-  const guard = `if [ -f ${path} ] && [ -x ${path} ]; then ${command}; else printf '%s\\n' ${quote(marker)} >&2; exit 127; fi`;
-  return ["/bin/sh", "-c", guard].map(quote).join(" ");
 }
 
 function usesPromptStdin(argv: string[]) {
@@ -211,68 +283,47 @@ type RelayOptions = {
   host: string;
   argv: string[];
   env: Record<string, string>;
-  format: "raw" | "json" | "lines";
-  file?: string;
+  format: RelayFormat;
+  file?: string | Buffer;
   receive?: Receive;
   admission?: AdmissionRequest;
 };
 
-function spawnRelay(args: string[], input?: number) {
+function spawnRelay(args: string[], input?: number | Buffer) {
+  const frames = Buffer.isBuffer(input) ? input : undefined;
+  const descriptor = Buffer.isBuffer(input) ? undefined : input;
   const child = spawn("ssh", args, {
-    stdio: [input ?? "inherit", "pipe", "pipe"],
+    stdio: [frames ? "pipe" : (descriptor ?? "inherit"), "pipe", "pipe"],
   });
+  if (frames) {
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(frames);
+  }
   const done = new Promise<number | null>((resolve, reject) =>
     child.once("error", reject).once("close", resolve),
   );
   return { child, done, cancel: () => child.kill(), interrupted: () => false };
 }
 
-async function checkedCommand(config: SshHostConfig, options: RelayOptions) {
-  const { host, argv, env, admission } = options;
-  const plan = await launchFor(
-    host,
-    config,
-    admission?.deadline ?? Date.now() + 5000,
-    admission,
-  );
-  const command = remoteCommand(
-    plan ? { ...config, command: plan.command } : config,
-    admission ? [muxReceiverEntry, ...argv] : argv,
-    plan ? { ...env, PATH: plan.loginPath } : env,
-    !!plan,
-  );
-  const marker = plan && `taube-launch-unavailable-${randomUUID()}`;
-  return {
-    plan,
-    marker,
-    command:
-      plan && marker
-        ? guardLauncher(command, plan.command[0], marker)
-        : command,
-  };
-}
 export async function prepareRelay(
   config: SshHostConfig,
   options: RelayOptions,
 ) {
-  const { argv, admission, file } = options;
-  const launch = await checkedCommand(config, options);
+  const { argv, env, admission, file } = options;
+  const command = remoteCommand(
+    config,
+    admission ? [muxReceiverEntry, ...argv] : argv,
+    env,
+  );
   const start = admission
-    ? prepareMuxRelay(config, admission, launch.command, argv)
-    : await prepareSshRelay(
-        config,
-        launch.command,
-        !!launch.plan && usesManagedAdmission(config.ssh),
-      );
-  const input = file === undefined ? undefined : await open(file);
+    ? prepareMuxRelay(config, admission, command, options)
+    : await prepareSshRelay(config, command, options);
+  // A Buffer carries binary attachment frames and goes to stdin directly.
+  const input = typeof file === "string" ? await open(file) : undefined;
   return async () => {
     try {
       const { connection, onSshFailure } = start(input);
-      return await relayOutputAndExit(
-        connection,
-        { ...options, ...launch },
-        onSshFailure,
-      );
+      return await relayOutputAndExit(connection, options, onSshFailure);
     } finally {
       await input?.close();
     }
@@ -284,11 +335,16 @@ type StartRelay = (input?: FileHandle) => {
   onSshFailure?: (diagnostic: string) => Promise<void>;
 };
 
+// Binary attachment frames arrive as one Buffer instead of a caller file.
+function frameStream(file: RelayOptions["file"]) {
+  return Buffer.isBuffer(file) ? Readable.from([file]) : undefined;
+}
+
 function prepareMuxRelay(
   config: HostConfig,
   admission: AdmissionRequest,
   command: string,
-  argv: string[],
+  { argv, file }: RelayOptions,
 ): StartRelay {
   const socket = admittedSocket(config, admission);
   return (input) => ({
@@ -296,7 +352,8 @@ function prepareMuxRelay(
       admission,
       socket,
       command,
-      input?.createReadStream({ autoClose: false }) ??
+      frameStream(file) ??
+        input?.createReadStream({ autoClose: false }) ??
         (usesPromptStdin(argv) ? process.stdin : undefined),
     ),
   });
@@ -305,11 +362,11 @@ function prepareMuxRelay(
 async function prepareSshRelay(
   config: SshHostConfig,
   command: string,
-  isolated: boolean,
+  { file }: RelayOptions,
 ): Promise<StartRelay> {
-  const { args, master } = await sshArgs(config, command, isolated);
+  const { args, master } = await sshArgs(config, command);
   return (input) => ({
-    connection: spawnRelay(args, input?.fd),
+    connection: spawnRelay(args, Buffer.isBuffer(file) ? file : input?.fd),
     async onSshFailure(diagnostic: string) {
       throw (
         (await transportError(config, master, diagnostic)) ??
@@ -329,14 +386,7 @@ async function relayOutputAndExit(
     cancel,
     interrupted,
   }: ReturnType<typeof spawnRelay> | ReturnType<typeof openMux>,
-  {
-    host,
-    argv,
-    format,
-    receive,
-    marker,
-    plan,
-  }: RelayOptions & { marker: string | null; plan: LaunchPlan | null },
+  { host, argv, format, receive }: RelayOptions,
   onSshFailure?: (diagnostic: string) => Promise<void>,
 ) {
   const stdout = child.stdout;
@@ -362,12 +412,6 @@ async function relayOutputAndExit(
       }),
     ]);
     if (code === 255) await onSshFailure?.(diagnostic);
-    if (plan && marker && code === 127 && diagnostic.trim() === marker) {
-      await invalidatePlan(host, plan, Date.now() + 1000);
-      const error =
-        plan.source === "configured" ? "remote_command_failed" : "taube_failed";
-      throw new SshProbeError(error, error);
-    }
     return code ?? 1;
   } finally {
     process.stdout.off("close", cancel);

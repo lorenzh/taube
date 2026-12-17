@@ -1,11 +1,10 @@
 // Formats host inventory and handles explicit SSH connect and disconnect.
 import { parseArgs } from "node:util";
-import { type HostConfig, readConfig } from "../dispatch-defaults.ts";
-import { failureFix, hostInfo, hostList } from "../host-status.ts";
-import { admissionFailure, generationPattern } from "../remote/admission.ts";
+import { readConfig } from "../dispatch-defaults.ts";
+import { hostInfo, hostList } from "../host-status.ts";
 import { sshConnect, sshDisconnect } from "../remote/connection.ts";
-import { checkEnvironment } from "../remote/host-check.ts";
 import { channelRefusalFix } from "../remote/ssh-errors.ts";
+import { fixHint } from "../shared/host-fix.ts";
 
 const say = (json: boolean | undefined, value: object, line: string) =>
   console.log(json ? JSON.stringify(value) : line);
@@ -13,8 +12,7 @@ async function hostConfig(action: string, positionals: string[]) {
   const [name, ...rest] = positionals;
   if (!name || rest.length)
     throw new Error(`Expected one host name: taube hosts ${action} NAME`);
-  const hosts = (await readConfig()).hosts ?? {};
-  const config = Object.hasOwn(hosts, name) ? hosts[name] : undefined;
+  const config = (await readConfig()).hosts?.[name];
   if (!config)
     throw new Error(
       `Unknown host ${name}. Add it with: taube config set hosts.${name} '{"ssh":"DESTINATION"}'`,
@@ -38,86 +36,13 @@ async function disconnectHost(args: string[]) {
   );
   return 0;
 }
-async function hostCheck(
-  host: string,
-  config: HostConfig,
-  options: {
-    requireMaster?: boolean;
-    generation?: string;
-    readOnly?: boolean;
-  } = {},
-) {
-  const { connection, result } = await checkEnvironment(host, config, options);
-  return {
-    host,
-    ...connection,
-    taube: {
-      status: result.plan ? "ready" : "failed",
-      command: result.plan?.command ?? null,
-      version: result.version,
-      protocolVersion: result.protocolVersion,
-      source: result.plan?.source ?? null,
-    },
-    node: result.node,
-    platform: result.platform,
-    errorCode: result.errorCode,
-    fix:
-      result.errorCode === "connection_lost"
-        ? admissionFailure(host, true).fix
-        : result.errorCode && failureFix(host, result.errorCode),
-  };
-}
-function checkLine(check: Awaited<ReturnType<typeof hostCheck>>) {
-  if (!check.errorCode)
-    return `${check.host}: taube ${check.taube.version} ready`;
-  const line = `${check.host}: check failed (${check.errorCode})`;
-  if (!check.fix) return line;
-  return (
-    line +
-    ("argv" in check.fix
-      ? fixHint(check.fix, check.host)
-      : ` (${check.fix.message})`)
-  );
-}
-async function checkHost(args: string[]) {
-  const { values, positionals } = parseArgs({
-    args,
-    allowPositionals: true,
-    options: {
-      json: { type: "boolean" },
-      "connected-only": { type: "boolean" },
-      "master-generation": { type: "string" },
-    },
-  });
-  const { name, config } = await hostConfig("check", positionals);
-  const generation = values["master-generation"];
-  if (
-    (values["connected-only"] || generation !== undefined) &&
-    (!values["connected-only"] || !generationPattern.test(generation ?? ""))
-  )
-    throw new Error("Use --connected-only with one valid --master-generation");
-  const check = await hostCheck(name, config, {
-    requireMaster: !!generation,
-    generation,
-  });
-  say(values.json, check, checkLine(check));
-  return check.errorCode ? 1 : 0;
-}
 async function connectHost(args: string[]) {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: {
-      persist: { type: "string" },
-      json: { type: "boolean" },
-      "no-check": { type: "boolean" },
-      install: { type: "boolean" },
-    },
+    options: { persist: { type: "string" }, json: { type: "boolean" } },
   });
   const { name, config } = await hostConfig("connect", positionals);
-  if (values["no-check"] && values.install)
-    throw new Error("--no-check and --install cannot be combined");
-  if (values.install) throw new Error("--install is unavailable");
   const persist = values.persist ?? "8h";
   if (
     persist !== "forever" &&
@@ -134,36 +59,18 @@ async function connectHost(args: string[]) {
     config,
     persist === "forever" ? "yes" : persist,
   );
-  const check = values["no-check"]
-    ? null
-    : await hostCheck(name, config, { requireMaster: true, readOnly: true });
   const until =
     persist === "forever" ? "it closes" : `it has been idle for ${persist}`;
   say(
     values.json,
-    { host: name, status, persist, check },
+    { host: name, status, persist },
     status === "connected"
       ? `${name}: connected; Taube reuses this SSH connection until ${until}.`
       : `${name}: already connected`,
   );
-  if (check && !values.json) console.log(checkLine(check));
   return 0;
 }
 type Host = Awaited<ReturnType<typeof hostList>>["hosts"][number];
-type CommandFix = Extract<NonNullable<Host["fix"]>, { argv: string[] }>;
-
-export function fixCommand(fix: CommandFix) {
-  return fix.argv
-    .map((arg) =>
-      /^[\w./@-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`,
-    )
-    .join(" ");
-}
-
-export function fixHint(fix: CommandFix, name: string) {
-  const where = fix.runOn === "host" ? ` on ${name}` : "";
-  return ` (run${where}: ${fixCommand(fix)})`;
-}
 
 export function hostDiagnostic(
   h: Pick<Host, "name" | "errorCode" | "error" | "status">,
@@ -232,8 +139,6 @@ function printHosts(hosts: Host[]) {
   }
 }
 export async function showHosts(command: string, args: string[]) {
-  if (command === "hosts" && args[0] === "check")
-    return checkHost(args.slice(1));
   if (command === "hosts" && args[0] === "connect")
     return connectHost(args.slice(1));
   if (command === "hosts" && args[0] === "disconnect")

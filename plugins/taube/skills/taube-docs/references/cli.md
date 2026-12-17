@@ -23,19 +23,21 @@ This page is the reference for commands, flags, output and exit status. New to T
 | `npx @losoft/taube sessions compact [ID] [options]` | Queues the harness’s advertised context compaction command on a live session. |
 | `taube sessions permissions ID` | Lists pending permission requests for a live dispatch in caller mode. |
 | `taube sessions permission ID REQUEST_ID` | Accepts one decision with `--option OPTION_ID` or `--cancel`. |
-| `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible local session records and transcripts. Add `--apply` to remove them. |
+| `taube sessions questions ID` | Lists a session’s questions and answers. |
+| `taube sessions answer ID [options]` | Answers the open question with a choice or text. |
+| `taube sessions attachment ID ATT -o DIR` | Fetches a recorded question or answer attachment. |
+| `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible session records and transcripts. Add `--apply` to remove the selection. [**Experimental**](remote-hosts.md#remote-hosts). Use `--host NAME` to prune on a configured SSH host. |
 | `npx @losoft/taube sessions resume ID --prompt TEXT` | Starts a new Taube run in the completed run’s native ACP conversation. See [Resume a native session](resume.md). |
 | `npx @losoft/taube sessions continue ID` | Continues a failed or interrupted run in its native ACP conversation. Accepts a Taube ID or `--request-id NAME`. See [Continue a failed or interrupted run](resume.md#continue-a-failed-or-interrupted-run). |
 | `npx @losoft/taube sessions send [ID] [options]` | Queues a follow-up for a running dispatch selected by session ID, `--request-id NAME`, or `--alias NAME`. With `--interrupt`, it cancels the running turn and runs the message next in the same run. |
 | `npx @losoft/taube sessions stop (ID \| --request-id NAME \| --alias NAME) [options]` | Requests graceful cancellation of a running dispatch. |
-| `npx @losoft/taube sessions wait [IDs...] [options]` | Returns terminal session records. By default it waits for all selected dispatches. Use `--any` to return as soon as one finishes. |
+| `npx @losoft/taube sessions wait [IDs...] [options]` | Returns terminal records. Use `--until-question` to also return when a selected session has an open question. Use `--any` to return as soon as one finishes. |
 | `npx @losoft/taube sessions turns [ID] [--watch [--deltas]] [options]` | Reads the ordered conversation by session ID, `--request-id NAME`, or `--alias NAME`. |
 | `npx @losoft/taube sessions watch [options]` | Streams session changes as newline-delimited JSON by default. |
 | `taube config get [KEY]`, `set KEY VALUE`, `unset KEY`, `add KEY VALUE`, `remove KEY VALUE` | Reads or changes `config.json` in the Taube home. See [Configure dispatch defaults](configuration.md#configure-dispatch-defaults). |
 | `taube config list [--effective [--target ID]]` | Prints the file, or the values and sources a dispatch to that target would use. |
 | `taube hosts [--passive] [--connected] [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Lists the local host and configured SSH hosts with reachability, load and free slots. |
-| `taube hosts check NAME [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Discover and verify the host launch environment. |
-| `taube hosts connect NAME [--persist DURATION\|forever] [--no-check]`, `taube hosts disconnect NAME [--force]` | [**Experimental**](remote-hosts.md#remote-hosts). Open or close a reusable SSH connection to a configured host. Connect can ask in the terminal for a key passphrase, password or host key. |
+| `taube hosts connect NAME [--persist DURATION\|forever]`, `taube hosts disconnect NAME [--force]` | [**Experimental**](remote-hosts.md#remote-hosts). Open or close a reusable SSH connection to a configured host. Connect can ask in the terminal for a key passphrase, password or host key. |
 | `taube host-info [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Prints this machine's host protocol version and status. Taube runs it on a remote host over SSH. |
 | `npx @losoft/taube auth check <target>` | Checks a target’s login status over ACP and saves the result. |
 | `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
@@ -82,6 +84,8 @@ With this flag, Taube skips adapter downloads, repairs, and background update ch
 | --- | --- | --- |
 | `--prompt TEXT` | Read stdin to EOF | Send this argument as the full instruction. |
 | `--prompt-file FILE` | Read stdin to EOF | Read the entire UTF-8 file as the instruction. Relative paths start in the calling shell’s directory, including when you set `--cwd`. Choose one input flag. |
+| `--require-caller-tool NAME` | Unset | Fail before prompting if the adapter did not register the requested caller tool. Repeat to require multiple tools. |
+| `--question-deadline DURATION` | Wait for the caller | Apply the recommendation after the question has been pending for this duration, for example `30s`. |
 | `--allow KIND` or `--allow execute:GLOB` | Recorded allowances for follow-ups, otherwise the [configured](configuration.md#configure-dispatch-defaults) allowances | Repeat to grant multiple allowances on dispatch, resume or continue. On a new dispatch they add to the configured allowances. On a follow-up that starts a new run they replace the inherited list. A follow-up queued on a running session keeps its allowances; a different list fails. |
 | `--permission-mode deny\|caller` | Recorded mode for follow-ups, otherwise the configured mode or `deny` | Choose who answers ACP permission requests for the new run. Also available on `sessions resume` and `sessions continue`. |
 | `--accept-edits` or `--no-accept-edits` | Recorded request on resume, otherwise the configured or adapter mode | Require the adapter to confirm the corresponding mode before sending the prompt. See [Permissions](permissions.md). Running sessions reject both flags. |
@@ -143,6 +147,10 @@ A running dispatch renews its lease every 15 seconds. If Taube can verify that t
 ### Read sessions by caller
 
 Use `taube sessions [list] --output text` or `taube sessions watch --output text` for a terminal view. List prints a header and one line per session. Watch prints one line per session in a snapshot, one per status update, and `(no sessions)` after the timestamp for an empty snapshot. The timestamp is the recorded start time for list and the UTC emission time for watch.
+
+For runs relayed over SSH, `taube sessions list` and `taube sessions watch` can include `origin.hostname`, the short name of the sending machine. In text output they append it to rows that have it. The list header includes `ORIGIN` when a displayed row has a hostname. Scope and permissions still use the dispatcher and caller.
+
+An empty scoped `taube sessions list` in JSON includes `outOfScope.sessions` and `outOfScope.remote`. The first counts other callers’ sessions matching the status filter. The second counts how many have a valid stored origin. Both counts can be zero. If any sessions match, Taube prints a hint to use `--all`. In JSON mode the hint goes to stderr.
 
 Each row shows the time, first eight characters of the session ID, request ID, target, status, model/effort and context usage (used/size). A dash marks a missing value. The model comes from `reportedModel` when available, then the confirmed adapter option (which can be an alias), then the requested model. Effort uses the confirmed value when available and otherwise the requested value. Text formatting is unstable. Programs should use JSON, the default for both commands.
 
@@ -267,14 +275,16 @@ taube sessions compact --dispatcher review --request-id implementation
 
 Use this when a long conversation needs room for another turn. The running harness must advertise the `compact` command for this session. Taube queues it on the existing session and lets the active turn finish first. A queue receipt confirms acceptance. Read the recorded turn and the next reported `contextWindow` to see the outcome. The local turn history stays available.
 
-## Prune local sessions and workflows
+## Prune sessions and workflows
 
 ```sh
 taube sessions prune --dispatcher review --older-than 30d
 taube sessions prune --dispatcher review --older-than 30d --apply
 ```
 
-The first command previews the finished sessions eligible for removal. The second removes the selected local session records and their recorded conversations. The default scope is the caller’s dispatcher. If Taube cannot identify it, supply `--dispatcher ID` or `--all`. Use `--all` to include other dispatchers. Age is measured from the recorded finish time. Sessions still running or without a reliable finish time are skipped. The working directories shown in Flugbuch are outside the scope of pruning.
+The first command previews the finished sessions eligible for removal. The second removes the selected session records and their recorded conversations. The default scope is the caller’s dispatcher. If Taube cannot identify it, supply `--dispatcher ID` or `--all`. Use `--all` to include other dispatchers. Age is measured from the recorded finish time. Sessions still running or without a reliable finish time are skipped. The working directories shown in Flugbuch are outside the scope of pruning.
+
+For [experimental remote hosts](remote-hosts.md#remote-hosts), add the run’s `--host NAME` to either age-based pruning or explicit worktree removal. The dispatcher scope selects records on that host. `--all` widens that scope while ownership, workflow claims and active sessions still protect their checkouts. Session pruning leaves the host’s bare repository and branches on `origin` intact. Whole-cache cleanup is a separate operation tracked in #296.
 
 For workflow journals, a recommended retention policy is 30 days and 1 GiB. Preview it with `taube sessions prune --older-than 30d --max-bytes 1073741824 --mine`. Age uses the terminal journal event. The byte limit applies to all workflow storage in the selected launching dispatcher scope. Taube selects the oldest eligible terminal runs first. With only `--max-bytes`, Taube considers only workflows. Add `--apply` to remove the selection.
 
@@ -290,22 +300,51 @@ With `--apply`, Taube also removes permission descriptors for workers it can con
 
 Ordinary age-based prune keeps a worktree and its records while it is in use, dirty, detached from its recorded branch, or its branch has moved beyond the base. It removes a clean, idle worktree still on its original branch and base commit. Preview the outcome before applying it.
 
+In both age-based preview and apply, `reason: "commits"` in `keptWorktrees` covers an advanced branch, uncommitted changes, or both. A dirty detached checkout reports `"commits"` because Taube checks dirty files first. A clean detached checkout reports `"detached"`.
+
 ```sh
 taube sessions prune --remove-worktree ID --dispatcher review
 taube sessions prune --remove-worktree ID --dispatcher review --apply
 ```
 
-This command targets one worktree and keeps the session record. Applying it discards uncommitted changes. A branch with new commits stays. To discard those commits too, preview with `--discard-commits`, inspect the commit list, then add `--apply`. This also permits removal of an otherwise unreachable detached HEAD. Unmerged commits discarded this way may be recoverable only through the reflog. Merging and opening pull requests are up to the caller.
+The first command previews changes in one worktree without deleting files or refs. The second removes the worktree and keeps the session record. You can apply directly. Applying it discards tracked and untracked changes, even without `--discard-commits`. Applying without that flag keeps the run branch and lists it in `keptBranches` as `"at-base"` if its tip equals the starting commit or `"moved"` if the tip has changed. A branch checked out elsewhere stays with reason `"checked-out"` even with `--discard-commits`.
+
+To delete the run branch too, preview with `--discard-commits`, inspect the commit list, then add `--apply`. This also permits discarding detached commits that no other branch or tag saves. Use `--discard-commits` only with `--remove-worktree`. Unmerged commits discarded this way may be recoverable only through the reflog. Merging and opening pull requests are up to the caller.
 
 A running session or an orphan whose adapter may still be alive blocks removal. Older runners cannot participate in the path lock. Avoid running one during removal. If Taube cannot verify an orphan’s adapter process, check that it has stopped before removing the worktree manually with Git.
 
 The prune report lists retained worktrees and reasons in `keptWorktrees`. If another Git process moves or checks out the branch during deletion, inspect `keptBranches`. If prune is interrupted after deleting the ref but before repairing a concurrent checkout, run `git branch taube/<name> <base>` using the start commit from the record.
 
+## Answer a callee question
+
+Fresh local Codex ACP 2.15.0 sessions can expose `ask_caller` with `--installed-only`, caller permission mode, a qualified registry installation and a live answer channel. This profile uses the default model, effort and mode, and supports text and choice answers without attachments. Taube waits up to 15 seconds for a tool result, then uses a correlated follow-up. It does not shorten that wait to the remaining question deadline: a `--question-deadline` inside the wait applies the recommendation and returns it as the tool result. Native load sessions can expose `progress`. Native `brief` remains unavailable. `--require-caller-tool NAME` is also accepted as `--require-tool NAME`.
+
+An ACP target that registers Taube’s caller tools can use `progress` to report its current phase and `brief` to reread the dispatch instruction and question history after compaction. When the answer route is available, the target can also use `ask_caller`. Check the session’s `callerTools` in JSON. Use `--require-caller-tool NAME` on a new dispatch if it must fail before prompting when a tool is unavailable.
+
+The agent supplies context, a finding, a question and a recommendation. For a text question, the recommendation contains `text` and `why`. For a single or multiple choice, it contains the recommended option’s `id` and `why`. Each option has an ID, a label and a consequence. A session can open one question at a time and ask up to three in total.
+
+When `sessions wait --until-question` returns `questionPending: true`, inspect the question and answer using its session ID. Resume waiting after answering. Add `--include-attachments` to this JSON wait to include authorized attachments for open questions. If their combined size exceeds 256 KiB, the response includes attachment metadata and `attachmentsOmitted: "too_large"`.
+
+```sh
+taube sessions questions ID
+taube sessions answer ID --question-id QID --choose B --comment "Use the existing storage format"
+taube sessions answer ID --question-id QID --text "Use the existing storage format"
+taube sessions answer ID --question-id QID --other "Use TOML" --attach example.txt
+```
+
+Choose one answer form. Use comma-separated option IDs for a multiple-choice answer and `--other` when the question allows free text. An answer can arrive as a tool result on a verified blocking route. Otherwise the agent receives a queued follow-up correlated by `answersQuestionId`. With `--question-deadline 30s`, Taube records and applies the recommendation after 30 seconds if the caller has yet to answer.
+
+The agent can attach up to four files from its worktree. Repeat `--attach FILE` to include caller files with an answer. Each file can be up to 10 MiB, with up to 20 MiB per submission. Supported types are PNG, JPEG, WAV, MP3, PDF and UTF-8 text. Taube uses inline content for supported types up to 128 KiB and a host-local resource link for larger files or other supported types. Use `taube sessions attachment ID ATT -o DIR` to fetch any recorded attachment by ID. With `--host HOST`, the download uses raw SSH stdout for bytes, verifies the file against the requested SHA-256 ID and publishes it only after successful transfer. An existing destination is preserved. Pruning the session removes its attachments.
+
+Use the same `--host NAME` for questions, answers, waits and attachment retrieval on remote sessions. Remote answers use follow-ups and attachment bytes travel through the forwarded SSH command. For workflow steps, use `taube workflow questions RUN --wait` to find the pending step and its session ID, then answer that session.
+
+When both question and permission routes are available, keep `sessions wait --until-question` and `sessions permissions ID --wait` active independently. Answer the exact question ID or permission request ID through its corresponding command. On a lost answer receipt, read question history before retrying the same answer and attachments. A committed answer keeps its receipt. A question holds its runner’s execution slot while pending. Without an explicit deadline, a live question expires after five minutes. After confirmed owner loss, the durable history determines whether a previously accepted answer can be recovered. The runner does not apply the recommendation after owner loss.
+
 ## Watch sessions
 
 Use `taube sessions wait ID --include-result` to collect the result. Use continuous `taube sessions watch --id ID` for live metadata. It exits when that run finishes.
 
-`taube sessions watch` watches your own dispatches by default. In JSON mode it first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. A continuous watch emits updates for changes to status, `acpSessionId`, `permissionPending`, context window, confirmed model, confirmed effort, or reported model. After records are pruned, the watch sends a replacement snapshot. List and wait derive the current status from the record and lease. Watch, stop, and prune also save detected owner losses under the session’s record lock.
+`taube sessions watch` watches your own dispatches by default. In JSON mode it first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. A continuous watch emits updates for changes to status, `acpSessionId`, `permissionPending`, context window, confirmed model, confirmed effort, reported model, or origin hostname. After records are pruned, the watch sends a replacement snapshot. List and wait derive the current status from the record and lease. Watch, stop, and prune also save detected owner losses under the session’s record lock.
 
 With Claude ACP 0.114.0, `/effort` changes the effort inside the running Claude session, but the adapter does not report that change over ACP. The watch and session record keep the last effort the adapter confirmed.
 
@@ -399,6 +438,8 @@ Add `--demo` to try it with sample sessions. The monitor needs Bun 1.4.2 or late
 
 ## Stream contract
 
+Since 0.9.0 each new workflow summary carries `summaryVersion: 1`. The top-level fields `maxDispatches`, `runTimeout` (seconds) and `concurrency` report the effective saved launch budgets. The `cwd` field identifies the invocation directory. The `observedHarnesses` array lists distinct harness names from dispatch receipts in first-seen order across epochs. The `journalEpoch` field identifies the committed journal epoch. Historical data can omit any unknown value. A summary without the version marker still uses the base v1 format.
+
 `@losoft/taube/contract` exports the types of the JSON that `taube sessions watch` and `taube sessions turns` print. A program that reads these streams can import the types instead of copying them.
 
 ```ts
@@ -413,7 +454,7 @@ import {
 
 | Output | Type of one line |
 |--------|------------------|
-| `taube sessions watch` | `SessionEvent`: a `snapshot` with `SessionRecord[]`, or a `status` with one `SessionRecord` |
+| `taube sessions watch` | `SessionEvent`: snapshots, status changes, and caller activity tagged with the session ID |
 | `taube sessions turns ID`, also with `--watch` | `TurnsSnapshot`, whose turns hold `TurnEvent` entries |
 | `taube sessions turns ID --watch --deltas` | `TurnDelta` |
 
@@ -421,7 +462,15 @@ The module also exports two values. `sessionStatuses` lists every session status
 
 The contract covers these two commands in JSON output. It does not cover text output, the results of `sessions list` and `sessions wait`, or the dispatch receipt.
 
+Session status records and snapshots can carry the last progress, per-tool availability, and pending-question state. Those are projections of the committed session journal. Private briefs, question bodies, answer text and files stay in the scoped question and attachment commands. Pruning eligible sessions removes their caller history and managed files. A prune preview with `--all` can also report aged recordless caller stores when there is no session, lease, journal or retained workflow claim. Unknown ownership is retained.
+
 An older `taube` binary omits fields that a later release introduced, so these fields are optional. Where the first release is known, the type's comment names it, for example `Since 0.7.0.` Treat an absent optional field as unknown, not as empty. Ignore fields that the types do not list, so that a reader keeps working when a later release adds one.
+
+Caller activity adds `question_asked`, `question_answered`, `question_closed`, and `progress` to watch and turn streams. Public question events carry the question kind when recorded. Answer events expose timing, delivery route and whether the recommendation was applied. Authorized question history supplies the private question, answer, author and attachment metadata. Queued and delivered answer turns carry `answersQuestionId`. Turn deltas replace the question entry at its original index after settlement commits. Use the event’s session sequence to reconcile caller history and the delta envelope’s sequence to read that connection in order.
+
+On watch reconnect, take the snapshot’s `eventWatermark` as its replay boundary. Deduplicate sequenced events by receiving host, session ID and sequence. Use a consistent local host identity for lines without a host. The same session ID and sequence on a different host identify a separate event. Skip unfamiliar event variants and continue reading known records. An unfamiliar sequenced event can account for a gap in the sequence of events your reader understands. Legacy events without a sequence have no durable deduplication key.
+
+When a confirmed redirect cancels the question’s originating turn, an open question closes. A committed answer keeps its receipt. A discard or forced stop can prevent its queued follow-up from reaching the callee. If the original turn finishes before the interrupt takes effect, a pending question remains answerable and its deadline resumes.
 
 ### Stability of the contract
 
@@ -639,14 +688,7 @@ Configure SSH hosts under `hosts.NAME` in `config.json`, list them with `taube h
 
 `taube hosts` probes the configured hosts and refreshes the SSH connection state on each call. `taube hosts --passive` lists all hosts using only local control checks and eligible cached observations. `--connected` implies passive mode and lists only remotes with an explicitly approved live master. You can combine the flags. An open connection can belong to a host without Taube, and a short-lived master from an ordinary probe leaves the connection state at `none`.
 
-JSON inventory includes `schemaVersion: 1`, `checkedAt` and the local CLI's `capabilities.generationBoundSessions`. Each row includes `connection`, `connectionErrorCode`, `masterGeneration` and `probeStatus`. An unobserved passive row has `probeStatus: "not_probed"` and null status and error fields. A passive remote observation requires generation-bound evidence. Check the capability before using `--host NAME --connected-only --master-generation GENERATION`. Ordinary named session commands on qualified managed destinations select the currently approved generation. To pin an operation, supply both generation flags with the generation from the open connection. Unsupported runtimes return `admission_unsupported` with a null JSON fix. An expired or replaced connection returns `connection_lost`.
-
-
-Use `taube hosts check NAME [--json]` to find and verify a remote Taube launcher. Taube tries the configured command first, including an explicit `["taube"]`, then the managed install for the local version, then the login PATH. It excludes incidental npx cache launchers. The verified PATH is passed to the launcher, Node and adapters. Node managers that load only in interactive shells are invisible to this check. Set PATH in the login profile or configure `hosts.NAME.command`.
-
-`taube hosts connect` attempts the check after opening or reusing the connection and includes the result under `check` in JSON. A failed check leaves the SSH connection open. A runtime without generation-bound support reports `admission_unsupported` for master-bound checks. Use `--no-check` to skip discovery and return `check: null`. A failed recheck invalidates the previous launch environment. Run `taube hosts check NAME` to repair it after fixing the reported problem.
-
-Explicit checks can verify older compatible launchers. Automatic environment recovery and placement require the shipped read-only receiver entry, identified against the local bundle before invoking it. With an opaque wrapper or an unrecognized receiver build, run an explicit check to repair the launch environment for ordinary remote commands.
+JSON inventory includes `schemaVersion: 1`, `checkedAt` and the local CLI's `capabilities.generationBoundSessions`. Each row includes `connection`, `connectionErrorCode`, `masterGeneration` and `probeStatus`. An unobserved passive row has `probeStatus: "not_probed"` and null status and error fields. A passive remote observation requires generation-bound evidence. Check the capability before using `taube sessions list --host NAME --connected-only --master-generation GENERATION`. On a qualified runtime, use the generation from the approved, open connection. Unsupported runtimes return `admission_unsupported` with a null JSON fix. An expired or replaced connection returns `connection_lost`.
 
 `taube hosts --json` keeps the diagnostic `error` and adds a stable `errorCode` and a nullable `fix` to each host. A command fix contains an `argv` array and `runOn` set to `local` or `host`. The text listing prints the fix command when one is available. Remote dispatch preflight failures with `--output json` report `sessionId: null`, `status: "failed"` and an `errorCode`.
 
@@ -713,6 +755,8 @@ Workflow runs retain the workflow, resolved inputs, prompts, replies and values 
 
 Use `taube workflow run FILE --detach` to receive `{runId,status:"running",journal}` after registration. The workflow continues when the calling process exits. Collect its current epoch’s result with `taube workflow wait RUN`, or interrupt it with `taube workflow stop RUN`.
 
+`taube workflow wait RUN` returns the terminal `status` and available `output` or `error`. A follow-up answer continues its originating step. The final correlated reply determines the result. A delivered answer without a completed correlated reply fails the step with `correlated_reply_missing`. Unresolved answer delivery fails with `correlated_delivery_unresolved`.
+
 Add `--permission-mode caller` to a detached run to answer step requests. From the initiating caller and dispatcher, use `taube workflow permissions RUN --wait` to wait up to 15 seconds. Each request includes the step, Taube session ID, permission request ID and offered options. Workflow watch reports `permission_pending`. Read the current requests before answering with `taube sessions permission SESSION REQUEST --dispatcher RUN --option OPTION` or `--cancel`. Requests expire after 60 seconds. Read-only steps retain deny mode.
 
 `taube workflow continue RUN` continues a failed or interrupted run using its saved inputs, completed values, worktrees and remaining budget. A delivered step resumes its verified native conversation to finish the work or correct its reply. The command reports unresolved delivery and permanent failures before starting an epoch. A run whose engine died can continue after Taube verifies the owner identity. Unknown ownership blocks takeover, including on platforms without Linux process identity. Resolve pending permissions as the initiating caller and let surviving children finish, or stop them, before retrying. Taube can finish from recorded values without sending another prompt. Completed runs, including spreads that met `minOk`, are final. A missing result file can be reconstructed for the same terminal epoch.
@@ -721,10 +765,12 @@ Add `--permission-mode caller` to a detached run to answer step requests. From t
 
 `taube workflow watch [--once] [--mine | --dispatcher ID | --all]` emits version-1 NDJSON. The first `snapshot` lists matching runs, newest first. A changed run produces a `run` line and removal of its directory produces `removed`. Use `--once` to exit after the snapshot. The default and `--mine` select the launching dispatcher. Each run also identifies its own dispatcher (the run ID) and its caller.
 
-Add `--id RUN` to receive a `tree` of pending and executed steps with its `throughSeq` watermark. Subsequent `event` lines carry the journal discriminator in `event.type`. Display replayed events through the watermark in the journal. Apply only higher sequence numbers to the tree. Reconnect for a fresh tree. A terminal run emits `end` and exits.
+Add `--id RUN` to receive a `tree` of pending and executed steps with its `throughSeq` watermark, followed by a `run` summary since 0.9.0. The stream replays journal events in sequence order and then follows live events and summary changes. Each `event` line carries the public discriminator in `event.type`. An `opaque` event carries the original journal discriminator in `event.data.sourceType`. Display replayed events through the watermark in the journal. Apply only higher sequence numbers to the tree. Reconnect for a fresh tree. A terminal run emits its final `run` summary immediately before `end` and exits.
 
 `@losoft/taube/contract` exports `workflowStreamVersion` and `WorkflowStreamLine`. Check the version first. Treat unsupported major versions as incompatible and skip unknown line types and fields within version 1. Public events describe inputs, items and results by name, type, count or size where applicable. Read prompts and replies through scoped session turns. Workflow sessions carry optional `workflow: {runId, step}`. Engine turns name the step issuing the turn, and manual follow-ups retain their source binding.
 
 Use `taube workflow status RUN --values` for step values by path. Without a run ID, status lists the newest 50 runs of the launching dispatcher. Set a positive `--limit N` to change the count. Select one of `--mine`, `--dispatcher ID` and `--all`. An unresolved dispatcher requires an explicit ID or `--all`.
 
 `taube workflow journal RUN --tail N` prints the last N events in sequence order. Omit the tail to read the complete journal. If the result error ends with `[terminal diagnostic truncated]`, the journal reached its size budget for that message. Check the failed step’s earlier events for the full diagnostic. `taube workflow stop RUN` requests interruption through the verified control channel. For a known dead engine, stop cleans up its sessions. An unknown owner prevents stop. Dead-engine detection on non-Linux platforms is unverified.
+
+Add `--epoch N` to bind the stop to the epoch you observed, for example the `epoch` of `taube workflow status RUN` or the `journalEpoch` of a watch summary. A client that keeps a list or detail view open while an operator confirms the stop binds the confirmation to that view. When the run has reached another epoch, stop refuses with `{"stopping":false,"stale":true,"epoch":N}` and names the epoch the run reached; it contacts no control channel of the successor epoch and stops none of its sessions. Taube also checks the condition again under the writer lock, so a continuation between your observation and the cleanup of a dead engine's children refuses as well. Observe the run again and repeat the stop with the new epoch. An accepted stop prints `{"stopping":true}` and an already terminal epoch prints `{"stopping":false}` without `stale`. All three exit with 0. Omit `--epoch` to keep the unconditional behavior of earlier versions.

@@ -6,6 +6,7 @@ import {
   CallerError,
   type CallerFlags,
   callerOptions,
+  currentDispatcher,
   parseCallerFlags,
   resolveCaller,
 } from "./caller.ts";
@@ -17,11 +18,7 @@ import type {
   SessionRecord,
 } from "./contract.ts";
 import type { DirectOptions } from "./direct-session.ts";
-import {
-  type Defaults,
-  effectiveDefaults,
-  readConfig,
-} from "./dispatch-defaults.ts";
+import { effectiveDefaults, readConfig } from "./dispatch-defaults.ts";
 import { DispatchError } from "./dispatch-error.ts";
 import { loadGroup, selectMembers } from "./groups.ts";
 import { taubeChildEnv } from "./home.ts";
@@ -33,6 +30,7 @@ import {
 } from "./permission.ts";
 import { promptSource, readPrompt } from "./prompt.ts";
 import { canonical } from "./registry-overlay.ts";
+import type { RemoteRequest } from "./remote-cli.ts";
 import {
   compactSession,
   defaultInterruptTimeoutMs,
@@ -57,11 +55,15 @@ import {
   listSessions,
   matchesAliasScope,
   matchesStatus,
+  parseOrigin,
   persistOrphan,
+  publicSession,
+  type SessionWithQuestions,
   sessionRecordPath,
 } from "./sessions.ts";
 import { exitCodes } from "./shared/exit-codes.ts";
 import type { Target } from "./targets.ts";
+import { modeFailure, workflowModeEnvelope } from "./workflow/modes.ts";
 
 export function findDispatcherProject(cwd: string): Promise<string> {
   const env = taubeChildEnv();
@@ -121,25 +123,6 @@ export async function confirmedProject(
       "Cannot verify the installed-only alias in the selected Git project. Use a session ID.",
     );
   return actual;
-}
-
-export function currentDispatcher(
-  explicit?: string,
-  caller?: ResolvedCaller,
-): string | null {
-  if (explicit !== undefined) {
-    if (!explicit.trim())
-      throw new Error("--dispatcher needs a non-empty value");
-    return explicit;
-  }
-  if (process.env.TAUBE_DISPATCHER?.trim()) return process.env.TAUBE_DISPATCHER;
-  const codex = process.env.CODEX_THREAD_ID?.trim();
-  const claude = process.env.CLAUDE_CODE_SESSION_ID?.trim();
-  if (codex && !claude) return `codex:${codex}`;
-  if (claude && !codex) return `claude:${claude}`;
-  if (caller?.source === "provided")
-    return `${caller.host}:${caller.conversationId}`;
-  return null;
 }
 
 export function printPreflightFailure(
@@ -269,6 +252,8 @@ type FollowUpOptions = {
   byAlias?: boolean;
   relayResult?: boolean;
   remote?: boolean;
+  remoteAnswers?: true;
+  origin?: SessionRecord["origin"];
   outputSource?: "cli" | "defaults" | "builtin";
   queueTimeoutMs?: number;
   resultFile?: string;
@@ -348,6 +333,26 @@ function inheritedDefaults(
   if (allowances) dispatchDefaults.sources.allow = ["cli"];
   return dispatchDefaults;
 }
+async function installedResumeProvenance(
+  source: SessionRecord,
+  target: Target,
+  {
+    provenance,
+    byAlias,
+    checked,
+  }: {
+    provenance: DispatchProvenance;
+    byAlias: boolean;
+    checked: boolean;
+  },
+) {
+  if (!checked) {
+    const { installedAdapter } = await import("./installed-target.ts");
+    await installedAdapter(target, source.cwd, source.launcher);
+  }
+  return confirmedProject(provenance, byAlias);
+}
+
 async function runResumedSession(
   source: SessionRecord,
   prompt: ReturnType<typeof promptSource>,
@@ -361,6 +366,8 @@ async function runResumedSession(
     outputSource,
     queueTimeoutMs,
     remote,
+    remoteAnswers,
+    origin,
     relayResult,
     target: selectedTarget,
     byAlias = false,
@@ -378,11 +385,12 @@ async function runResumedSession(
   if (!isAbsolute(source.cwd))
     throw new Error("The source has no absolute working directory.");
   const target = await resumeTarget(source, selectedTarget, installedOnly);
-  if (installedOnly) {
-    const { installedAdapter } = await import("./installed-target.ts");
-    await installedAdapter(target, source.cwd, source.launcher);
-    provenance = await confirmedProject(provenance, byAlias);
-  }
+  if (installedOnly)
+    provenance = await installedResumeProvenance(source, target, {
+      provenance,
+      byAlias,
+      checked: !!workflowModeEnvelope(dispatcher, requestId),
+    });
   const dispatchDefaults = inheritedDefaults(source, target, output, {
     allowances,
     permissionMode,
@@ -393,11 +401,14 @@ async function runResumedSession(
     target,
     {
       requestId,
+      origin,
       installedOnly,
       queueTimeoutMs,
       ...prompt,
       resultFile,
       relayResult,
+      remote,
+      remoteAnswers,
       output,
       acceptEdits: acceptEdits ?? source.acceptEdits,
       mode: source.sessionMode?.requested ?? undefined,
@@ -718,6 +729,23 @@ function verifyReplyRun(source: SessionRecord, id: string, exactRun?: boolean) {
   return source;
 }
 
+function checkWorkflowResume(
+  source: SessionRecord,
+  expected: string,
+  checked: boolean,
+) {
+  if (!checked) return;
+  if (source.id !== expected)
+    throw modeFailure(
+      `Workflow continuation ${expected} changed. Retry only after verifying the original conversation and launcher.`,
+    );
+  // The queued reply lacks the terminal delivery evidence a workflow requires.
+  if (isActive(source.status))
+    throw new Error(
+      `Workflow continuation ${expected} requires a finished source runner. Wait for that runner to finish before continuing.`,
+    );
+}
+
 export async function dispatchToSession(
   id: string,
   promptInput: ReturnType<typeof promptSource>,
@@ -748,7 +776,12 @@ export async function dispatchToSession(
         id,
         options.exactRun,
       );
+    const checkedWorkflow = !!workflowModeEnvelope(
+      dispatcher,
+      options.requestId,
+    );
     let source = await latest(id);
+    checkWorkflowResume(source, id, checkedWorkflow);
     checkFollowUpTarget(source, target, aliases, id);
     checkRemoteMode(
       options.remote,
@@ -758,6 +791,7 @@ export async function dispatchToSession(
     const prompt = await readPrompt(promptInput);
     // The run can finish or be resumed while the caller writes to stdin.
     source = await latest(source.id);
+    checkWorkflowResume(source, id, checkedWorkflow);
     if (source.status === "queued") throw queuedHint(source);
     if (isActive(source.status)) {
       if (options.installedOnly && byAlias)
@@ -806,7 +840,7 @@ async function resumeSession(
   command: "resume" | "continue",
   args: string[],
   help: string,
-  invokingDefaults?: Defaults,
+  request?: RemoteRequest,
 ) {
   const { values, positionals } = parseArgs({
     args,
@@ -829,7 +863,7 @@ async function resumeSession(
     console.log(help);
     return 0;
   }
-  const defaults = invokingDefaults ?? (await readConfig()).defaults;
+  const defaults = request?.defaults ?? (await readConfig()).defaults;
   const output = values.output ?? defaults?.output ?? "text";
   if (output !== "text" && output !== "json")
     throw new Error("--output must be text or json.");
@@ -868,7 +902,9 @@ async function resumeSession(
         installedOnly: values["installed-only"],
         queueTimeoutMs: queueTimeout(values["queue-timeout-ms"]),
         permissionMode,
-        remote: !!invokingDefaults,
+        remote: !!request?.defaults,
+        origin: request?.origin,
+        remoteAnswers: request?.remoteAnswers,
         acceptEdits: parseEditMode(values),
         allowances: parseAllowances(values.allow, values["no-allow"]),
         outputSource: outputSource(values.output, defaults?.output),
@@ -1507,6 +1543,8 @@ function parseWaitArgs(args: string[]) {
       any: { type: "boolean" },
       exact: { type: "boolean" },
       "exact-turn": { type: "string" },
+      "until-question": { type: "boolean" },
+      "include-attachments": { type: "boolean" },
       "result-file": { type: "string" },
       "result-dir": { type: "string" },
       "include-result": { type: "boolean" },
@@ -1590,7 +1628,7 @@ async function waitExactTurn(values: WaitValues, positionals: string[]) {
     matchesCaller,
     values,
   );
-  const { waitForExactTurn } = await import("./sessions-wait.ts");
+  const { waitForExactTurn } = await import("./sessions/wait-turn.ts");
   const result = await waitForExactTurn(session, number, {
     timeout: values["timeout-ms"],
     includeResult: values["include-result"],
@@ -1602,17 +1640,30 @@ async function waitExactTurn(values: WaitValues, positionals: string[]) {
 async function waitSessions(
   args: string[],
   help: string,
-  _defaults?: Defaults,
-  singleResult = false,
+  remote?: RemoteRequest,
 ) {
   const { values, positionals } = parseWaitArgs(args);
   if (values.help) {
     console.log(help);
     return 0;
   }
+  if (
+    values["until-question"] &&
+    (values["exact-turn"] !== undefined ||
+      values["result-file"] !== undefined ||
+      values["result-dir"] !== undefined ||
+      values["include-result"] ||
+      values["include-response"] ||
+      values["include-final-response"])
+  )
+    throw new Error(
+      "--until-question cannot be combined with exact turn or result options.",
+    );
+  if (values["include-attachments"] && !values["until-question"])
+    throw new Error("--include-attachments requires --until-question.");
   if (values["exact-turn"] !== undefined)
     return waitExactTurn(values, positionals);
-  return waitSelected(values, positionals, singleResult);
+  return waitSelected(values, positionals, remote?.singleResult ?? false);
 }
 
 async function waitSelected(
@@ -1648,6 +1699,7 @@ async function waitSelected(
     onMissingRequest: requestIds.length ? requestAliasHint(values) : undefined,
     timeout: values["timeout-ms"],
     any: values.any,
+    untilQuestion: values["until-question"],
     singleResult,
     resultFile: values["result-file"] && resolve(values["result-file"]),
     resultDir: values["result-dir"] && resolve(values["result-dir"]),
@@ -1659,8 +1711,66 @@ async function waitSelected(
     values.group === undefined
       ? await waitForSessions(options)
       : await waitForGroup(values.group, options);
-  console.log(JSON.stringify(result));
+  console.log(
+    JSON.stringify(
+      values["include-attachments"]
+        ? await inlineWaitAttachments(result, values)
+        : result,
+    ),
+  );
   return resultFileFailed(values, result.sessions) ? 1 : 0;
+}
+
+async function inlineWaitAttachments<T extends { sessions: object[] }>(
+  result: T,
+  flags: WaitValues,
+) {
+  const { readStoredAttachment } = await import("./sessions/attachments.ts");
+  const groups = await Promise.all(
+    result.sessions.map(async (summary) => {
+      if (
+        !("questionPending" in summary) ||
+        !summary.questionPending ||
+        !("id" in summary) ||
+        typeof summary.id !== "string"
+      )
+        return { files: [] };
+      const { session } = await authorizedQuestionSession(summary.id, flags);
+      return {
+        id: session.id,
+        files:
+          session.status === "running" && session.questionPending
+            ? (session.questions?.at(-1)?.question.attachments ?? [])
+            : [],
+      };
+    }),
+  );
+  const total = groups
+    .flatMap(({ files }) => files)
+    .reduce((sum, file) => sum + file.size, 0);
+  const omit = total > 256 * 1024;
+  const sessions = await Promise.all(
+    result.sessions.map(async (session, index) => ({
+      ...session,
+      attachments: await Promise.all(
+        groups[index].files.map(async (file) => {
+          const id = groups[index].id;
+          if (omit || !id) return file;
+          const bytes = await readStoredAttachment(id, file.id);
+          if (bytes.length !== file.size)
+            throw new Error(
+              "Stored attachment size does not match the question record.",
+            );
+          return { ...file, dataBase64: bytes.toString("base64") };
+        }),
+      ),
+    })),
+  );
+  return {
+    ...result,
+    sessions,
+    ...(omit && { attachmentsOmitted: "too_large" }),
+  };
 }
 
 function resultFileFailed(values: WaitValues, sessions: object[]) {
@@ -1947,7 +2057,7 @@ function sessionLine(session: SessionRecord, time: string) {
   const context = contextWindow
     ? `${contextWindow.used ?? "-"}/${contextWindow.size ?? "-"}`
     : "-";
-  return [
+  const columns = [
     time,
     session.id?.slice(0, 8),
     session.requestId,
@@ -1956,7 +2066,12 @@ function sessionLine(session: SessionRecord, time: string) {
     `${model ?? "-"}/${effort ?? "-"}`,
     "ctx",
     context,
-  ]
+    ...(session.progress ? [session.progress.phase] : []),
+    ...(session.questionPending ? ["question pending"] : []),
+  ];
+  const origin = parseOrigin(session.origin);
+  if (origin) columns.push(origin.hostname);
+  return columns
     .map((value) => value?.replace(/[\r\n\u2028\u2029]+/gu, " ") ?? "-")
     .join(" ");
 }
@@ -1964,6 +2079,8 @@ function sessionLine(session: SessionRecord, time: string) {
 function watchText(event: SessionEvent) {
   const time = new Date().toISOString();
   if (event.type === "status") return sessionLine(event.session, time);
+  if (event.type !== "snapshot")
+    return `${event.at} ${event.sessionId.slice(0, 8)} ${event.type.replaceAll("_", " ")}`;
   if (!event.sessions.length) return `${time} (no sessions)`;
   return event.sessions.map((session) => sessionLine(session, time)).join("\n");
 }
@@ -1971,11 +2088,57 @@ function watchText(event: SessionEvent) {
 type SessionsCommand = (
   args: string[],
   help: string,
-  invokingDefaults?: Defaults,
-  singleResult?: boolean,
+  request?: RemoteRequest,
 ) => Promise<number>;
 
+function questionsCommand(
+  command: "questions" | "answer" | "attachment",
+): SessionsCommand {
+  return async (args, help) => {
+    const { sessionQuestions } = await import(
+      "./commands/session-questions.ts"
+    );
+    return sessionQuestions(command, args, help, authorizedQuestionSession);
+  };
+}
+
+async function authorizedQuestionSession(
+  id: string,
+  flags: Parameters<typeof resolveCaller>[1] & { dispatcher?: string },
+) {
+  const session = await resolveSession(null, id, undefined);
+  const caller = resolveCaller(process.env, flags);
+  const dispatcher = currentDispatcher(flags.dispatcher, caller);
+  if (session.workflow) {
+    const { readManifest } = await import("./workflow-journal.ts");
+    const { authorizedCaller } = await import("./workflow-permissions.ts");
+    authorizedCaller(await readManifest(session.workflow.runId), flags);
+  } else if (
+    session.dispatcher !== dispatcher ||
+    (session.caller &&
+      session.caller.source !== "unknown" &&
+      (session.caller.host !== caller.host ||
+        session.caller.conversationId !== caller.conversationId))
+  )
+    throw new Error(
+      "Caller tools require the session's initiating caller and dispatcher.",
+    );
+  const current: SessionWithQuestions =
+    (await persistOrphan(sessionRecordPath(session), session.id)) ?? session;
+  return {
+    session: current,
+    actor: {
+      host: caller.host,
+      conversationId: caller.conversationId,
+      dispatcher: session.dispatcher,
+    },
+  };
+}
+
 const sessionsCommands = new Map<string, SessionsCommand>([
+  ["questions", questionsCommand("questions")],
+  ["answer", questionsCommand("answer")],
+  ["attachment", questionsCommand("attachment")],
   ["permissions", (args, help) => sessionPermission(true, args, help)],
   ["permission", (args, help) => sessionPermission(false, args, help)],
   ["resume", (args, help, d) => resumeSession("resume", args, help, d)],
@@ -2000,11 +2163,10 @@ export function isSessionOperation(command: string | undefined) {
 export async function showSessions(
   args: string[],
   help: string,
-  defaults?: Defaults,
-  singleResult?: boolean,
+  request?: RemoteRequest,
 ) {
   const command = sessionsCommands.get(args[0]);
-  if (command) return command(args.slice(1), help, defaults, singleResult);
+  if (command) return command(args.slice(1), help, request);
   return listOrWatchSessions(args, help);
 }
 
@@ -2170,7 +2332,14 @@ async function listGroup(
             ? `${s.group.label} failed ${s.registrationError}`
             : sessionLine(s, s.startedAt),
         );
-  } else console.log(JSON.stringify({ sessions }));
+  } else
+    console.log(
+      JSON.stringify({
+        sessions: sessions.map((session) =>
+          session && "id" in session ? publicSession(session) : session,
+        ),
+      }),
+    );
   return 0;
 }
 
@@ -2180,16 +2349,43 @@ async function listAll({
   status,
   output,
 }: ListOptions) {
-  const sessions = (await listSessions()).filter(
+  const matching = (await listSessions()).filter((session) =>
+    matchesStatus(session, status),
+  );
+  const sessions = matching.filter(
     (session) =>
       (dispatcher === null || session.dispatcher === dispatcher) &&
-      (!matchesCaller || matchesCaller(session)) &&
-      matchesStatus(session, status),
+      (!matchesCaller || matchesCaller(session)),
   );
+  const outOfScope =
+    !sessions.length && (dispatcher !== null || matchesCaller)
+      ? {
+          sessions: matching.length,
+          remote: matching.filter((session) => parseOrigin(session.origin))
+            .length,
+        }
+      : undefined;
   if (output === "text") {
-    console.log("TIME ID REQUEST TARGET STATUS MODEL/EFFORT CTX USED/SIZE");
+    const header = "TIME ID REQUEST TARGET STATUS MODEL/EFFORT CTX USED/SIZE";
+    console.log(
+      sessions.some((session) => parseOrigin(session.origin))
+        ? `${header} ORIGIN`
+        : header,
+    );
     for (const session of sessions)
       console.log(sessionLine(session, session.startedAt));
-  } else console.log(JSON.stringify({ sessions }, null, 2));
+  } else
+    console.log(
+      JSON.stringify(
+        { sessions: sessions.map(publicSession), outOfScope },
+        null,
+        2,
+      ),
+    );
+  if (outOfScope?.sessions) {
+    const hint = `${outOfScope.sessions} sessions of other callers; taube sessions list --all shows them.`;
+    if (output === "text") console.log(hint);
+    else console.error(hint);
+  }
   return 0;
 }

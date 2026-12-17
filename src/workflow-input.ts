@@ -53,3 +53,17 @@ function inputValue(type: unknown, text: string) {
   if (type !== "json" && typeof v !== type) throw Error();
   return v;
 }
+
+export function checkRequiredInputs(
+  names: Iterable<string>,
+  inputs: Fields,
+  problem: (path: string, rule: string, message: string) => void,
+) {
+  for (const name of names)
+    if (!Object.hasOwn(inputs, name))
+      problem(
+        `inputs.${name}`,
+        "required-input",
+        `Supply --input ${name}=VALUE.`,
+      );
+}

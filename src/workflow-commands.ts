@@ -53,9 +53,18 @@ async function status(id: string, values = false) {
     }),
   };
 }
-async function stop(id: string) {
+// A caller that observed one epoch can bind its confirmed stop to that epoch.
+// A stale condition is refused before the request reaches the successor's
+// control channel or any of its child sessions, and reports the epoch the run
+// has reached so the caller can observe it again.
+const staleEpoch = (epoch: number) =>
+  ({ stopping: false, stale: true, epoch }) as const;
+async function stop(id: string, expected?: number) {
   const manifest = await readManifest(id);
   const { last } = checkedHistory(manifest);
+  const observed = last?.epoch ?? manifest.epoch;
+  if (expected !== undefined && expected !== observed)
+    return staleEpoch(observed);
   if (last?.type === "run_finished") return { stopping: false };
   const state = await ownerState(manifest.owner);
   if (state === "unknown") throw Error("Workflow owner identity is unknown.");
@@ -71,6 +80,10 @@ async function stop(id: string) {
   return lockedRun(id, async () => {
     const current = await readManifest(id);
     const history = checkedHistory(current).history.events;
+    // A continuation between the observation and this mutation invalidates the
+    // condition even though the cleanup path already selected the dead owner.
+    const epoch = history.at(-1)?.epoch ?? current.epoch;
+    if (expected !== undefined && expected !== epoch) return staleEpoch(epoch);
     if (history.at(-1)?.type === "run_finished") return { stopping: false };
     if (
       current.epoch !== manifest.epoch ||
@@ -150,14 +163,20 @@ export async function workflowRead(command: string, args: string[]) {
       return status(positionals[0], values.values);
     throw Error("Use status RUN [--values] or select a dispatcher for a list.");
   }
+  const options: Record<string, { type: "string" }> = {};
+  if (command === "journal") options.tail = { type: "string" };
+  if (command === "stop") options.epoch = { type: "string" };
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: command === "journal" ? { tail: { type: "string" } } : {},
+    options,
   });
   if (positionals.length !== 1) throw Error("Supply one workflow run ID.");
   const [id] = positionals;
-  if (command === "stop") return stop(id);
+  if (command === "stop") {
+    const epoch = values.epoch as string | undefined;
+    return stop(id, epoch === undefined ? undefined : integer(epoch, 1, 1));
+  }
   const tail = integer(values.tail as string | undefined, Infinity, 0);
   const { events } = replay(id);
   return { runId: id, events: events.slice(Math.max(0, events.length - tail)) };
