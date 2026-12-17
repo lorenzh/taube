@@ -23,7 +23,7 @@ This page is the reference for commands, flags, output and exit status. New to T
 | `npx @losoft/taube sessions compact [ID] [options]` | Queues the harness’s advertised context compaction command on a live session. |
 | `taube sessions permissions ID` | Lists pending permission requests for a live dispatch in caller mode. |
 | `taube sessions permission ID REQUEST_ID` | Accepts one decision with `--option OPTION_ID` or `--cancel`. |
-| `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible local session records and transcripts. Add `--apply` to remove them. |
+| `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible session records and transcripts. Add `--apply` to remove the selection. [**Experimental**](remote-hosts.md#remote-hosts). Use `--host NAME` to prune on a configured SSH host. |
 | `npx @losoft/taube sessions resume ID --prompt TEXT` | Starts a new Taube run in the completed run’s native ACP conversation. See [Resume a native session](resume.md). |
 | `npx @losoft/taube sessions continue ID` | Continues a failed or interrupted run in its native ACP conversation. Accepts a Taube ID or `--request-id NAME`. See [Continue a failed or interrupted run](resume.md#continue-a-failed-or-interrupted-run). |
 | `npx @losoft/taube sessions send [ID] [options]` | Queues a follow-up for a running dispatch selected by session ID, `--request-id NAME`, or `--alias NAME`. With `--interrupt`, it cancels the running turn and runs the message next in the same run. |
@@ -270,14 +270,16 @@ taube sessions compact --dispatcher review --request-id implementation
 
 Use this when a long conversation needs room for another turn. The running harness must advertise the `compact` command for this session. Taube queues it on the existing session and lets the active turn finish first. A queue receipt confirms acceptance. Read the recorded turn and the next reported `contextWindow` to see the outcome. The local turn history stays available.
 
-## Prune local sessions and workflows
+## Prune sessions and workflows
 
 ```sh
 taube sessions prune --dispatcher review --older-than 30d
 taube sessions prune --dispatcher review --older-than 30d --apply
 ```
 
-The first command previews the finished sessions eligible for removal. The second removes the selected local session records and their recorded conversations. The default scope is the caller’s dispatcher. If Taube cannot identify it, supply `--dispatcher ID` or `--all`. Use `--all` to include other dispatchers. Age is measured from the recorded finish time. Sessions still running or without a reliable finish time are skipped. The working directories shown in Flugbuch are outside the scope of pruning.
+The first command previews the finished sessions eligible for removal. The second removes the selected session records and their recorded conversations. The default scope is the caller’s dispatcher. If Taube cannot identify it, supply `--dispatcher ID` or `--all`. Use `--all` to include other dispatchers. Age is measured from the recorded finish time. Sessions still running or without a reliable finish time are skipped. The working directories shown in Flugbuch are outside the scope of pruning.
+
+For [experimental remote hosts](remote-hosts.md#remote-hosts), add the run’s `--host NAME` to either age-based pruning or explicit worktree removal. The dispatcher scope selects records on that host. `--all` widens that scope while ownership, workflow claims and active sessions still protect their checkouts. Session pruning leaves the host’s bare repository and branches on `origin` intact. Whole-cache cleanup is a separate operation tracked in #296.
 
 For workflow journals, a recommended retention policy is 30 days and 1 GiB. Preview it with `taube sessions prune --older-than 30d --max-bytes 1073741824 --mine`. Age uses the terminal journal event. The byte limit applies to all workflow storage in the selected launching dispatcher scope. Taube selects the oldest eligible terminal runs first. With only `--max-bytes`, Taube considers only workflows. Add `--apply` to remove the selection.
 
@@ -293,12 +295,16 @@ With `--apply`, Taube also removes permission descriptors for workers it can con
 
 Ordinary age-based prune keeps a worktree and its records while it is in use, dirty, detached from its recorded branch, or its branch has moved beyond the base. It removes a clean, idle worktree still on its original branch and base commit. Preview the outcome before applying it.
 
+In both age-based preview and apply, `reason: "commits"` in `keptWorktrees` covers an advanced branch, uncommitted changes, or both. A dirty detached checkout reports `"commits"` because Taube checks dirty files first. A clean detached checkout reports `"detached"`.
+
 ```sh
 taube sessions prune --remove-worktree ID --dispatcher review
 taube sessions prune --remove-worktree ID --dispatcher review --apply
 ```
 
-This command targets one worktree and keeps the session record. Applying it discards uncommitted changes. A branch with new commits stays. To discard those commits too, preview with `--discard-commits`, inspect the commit list, then add `--apply`. This also permits removal of an otherwise unreachable detached HEAD. Unmerged commits discarded this way may be recoverable only through the reflog. Merging and opening pull requests are up to the caller.
+The first command previews changes in one worktree without deleting files or refs. The second removes the worktree and keeps the session record. You can apply directly. Applying it discards tracked and untracked changes, even without `--discard-commits`. Applying without that flag keeps the run branch and lists it in `keptBranches` as `"at-base"` if its tip equals the starting commit or `"moved"` if the tip has changed. A branch checked out elsewhere stays with reason `"checked-out"` even with `--discard-commits`.
+
+To delete the run branch too, preview with `--discard-commits`, inspect the commit list, then add `--apply`. This also permits discarding detached commits that no other branch or tag saves. Use `--discard-commits` only with `--remove-worktree`. Unmerged commits discarded this way may be recoverable only through the reflog. Merging and opening pull requests are up to the caller.
 
 A running session or an orphan whose adapter may still be alive blocks removal. Older runners cannot participate in the path lock. Avoid running one during removal. If Taube cannot verify an orphan’s adapter process, check that it has stopped before removing the worktree manually with Git.
 

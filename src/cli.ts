@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+
 import { constants } from "node:os";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -21,6 +22,7 @@ import {
 } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
 import type { RemoteRequest } from "./remote-cli.ts";
+import { workflowModeEnvelope } from "./workflow/modes.ts";
 import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
 let remoteRequest: RemoteRequest | undefined;
@@ -1112,7 +1114,11 @@ async function offlineDispatchTarget(
   try {
     if (id) {
       target = await installedTarget(id, cwd);
-      if (!values.alias) await installedAdapter(target, cwd);
+      if (
+        !values.alias &&
+        !workflowModeEnvelope(values.dispatcher, values["request-id"])
+      )
+        await installedAdapter(target, cwd);
     }
     for (const spec of values.target ?? []) {
       const member = await installedTarget(spec.split(",")[0], cwd);
