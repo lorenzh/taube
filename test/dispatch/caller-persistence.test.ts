@@ -14,6 +14,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { persistOrphan } from "../../src/sessions.ts";
 import { readCallerEvents } from "../../src/turn-history.ts";
+import { scaled, useCliTestTimeout } from "../fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 const hook = resolve(
   import.meta.dir,
@@ -541,7 +544,7 @@ test.skipIf(process.platform !== "linux")(
       await rm(home, { recursive: true, force: true });
     }
   },
-  15_000,
+  scaled(15_000),
 );
 
 test.skipIf(process.platform !== "linux").each([false, true])(
@@ -592,7 +595,7 @@ test.skipIf(process.platform !== "linux").each([false, true])(
       await rm(home, { recursive: true, force: true });
     }
   },
-  15_000,
+  scaled(15_000),
 );
 
 test.skipIf(process.platform !== "linux")(
@@ -669,7 +672,7 @@ test.skipIf(process.platform !== "linux")(
       await rm(home, { recursive: true, force: true });
     }
   },
-  15_000,
+  scaled(15_000),
 );
 
 test.skipIf(process.platform !== "linux")(

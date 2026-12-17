@@ -120,7 +120,15 @@ export const version: 1 = contractVersion;
 export const statuses: readonly SessionStatus[] = sessionStatuses;
 
 export function records(event: SessionEvent): SessionRecord[] {
-  return event.type === "snapshot" ? event.sessions : [event.session];
+  if (event.type === "snapshot") return event.sessions;
+  if (event.type === "status") return [event.session];
+  return [];
+}
+
+// Since 0.9.0 a watch line can also carry a caller event for one session.
+export function callerSeq(event: SessionEvent): [string, number] | null {
+  if (event.type === "snapshot" || event.type === "status") return null;
+  return [event.sessionId, event.seq ?? 0];
 }
 
 export function events(line: TurnsSnapshot | TurnDelta): TurnEvent[] {

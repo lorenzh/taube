@@ -14,6 +14,7 @@ import { join, resolve } from "node:path";
 import type { SessionRecord } from "../src/contract.ts";
 import { sendSessionMessage } from "../src/session-channel.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
+import { unavailableCallerTools } from "./fixtures/caller-tools.ts";
 import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
@@ -588,6 +589,7 @@ test.each(["text", "json"] as const)(
     if (output === "json") {
       expect(JSON.parse(reply.out)).toEqual({
         promptDelivered: true,
+        callerTools: unavailableCallerTools("unsupported_transport"),
         dispatchDefaults: expect.any(Object),
         resultFile: null,
         resultFileSource: null,
@@ -666,6 +668,7 @@ test(
     expect(reply.status).toBe(1);
     expect(JSON.parse(reply.out)).toEqual({
       promptDelivered: true,
+      callerTools: unavailableCallerTools("unsupported_transport"),
       dispatchDefaults: expect.any(Object),
       resultFile: null,
       resultFileSource: null,
@@ -811,6 +814,7 @@ test(
     });
     expect(JSON.parse(success.out)).toEqual({
       promptDelivered: true,
+      callerTools: unavailableCallerTools("unsupported_transport"),
       dispatchDefaults: expect.any(Object),
       resultFile: null,
       resultFileSource: null,

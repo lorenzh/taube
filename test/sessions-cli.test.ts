@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SessionRecord as Session } from "../src/contract.ts";
 import { detectedCallerEnv, noCaller } from "./fixtures/caller-env.ts";
+import { unavailableCallerTools } from "./fixtures/caller-tools.ts";
 import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
@@ -140,6 +141,7 @@ test(
       ]);
       expect(leftSessions).toEqual([
         {
+          callerTools: unavailableCallerTools("unsupported_transport"),
           dispatchDefaults: expect.any(Object),
           promptDelivered: true,
           interruptNote: true,

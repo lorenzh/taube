@@ -33,6 +33,7 @@ import { CallerProgress } from "./caller-progress.ts";
 import {
   answerPrompt,
   autoRequest,
+  blockingWindowMs,
   diffStat,
   profileQuestion,
   questionContext,
@@ -376,7 +377,7 @@ export class CallerTools {
         originatingTurn: journal.activeTurn ?? journal.lastTurn,
         done: Promise.withResolvers(),
         blockingUntil:
-          performance.now() + Math.min(this.blockingMs, deadlineMs ?? 300_000),
+          performance.now() + blockingWindowMs(this.blockingMs, deadlineMs),
         busy: false,
       };
       this.pending = current;

@@ -254,19 +254,34 @@ function admit(
     return { error: { code: -32602, message: "MCP discovery is required." } };
 }
 
+type ToolStatus = {
+  advertised: boolean;
+  verified: boolean;
+  unavailable: string;
+  ask: boolean;
+  selectedAsk: boolean;
+  briefReason?: string;
+  askUnavailableReason?: string;
+};
+
+// Why one excluded tool is unavailable. Disabled admission reports its own
+// reason even on a route that never selected `ask_caller`; a qualified route
+// without an answer channel reports the missing route.
+function excludedReason(tool: CallerTool, status: ToolStatus) {
+  if (tool === "ask_caller" && !status.ask)
+    return (
+      status.askUnavailableReason ??
+      (status.selectedAsk ? "no_answer_route" : status.unavailable)
+    );
+  if (tool === "brief") return status.briefReason ?? status.unavailable;
+  return status.unavailable;
+}
+
 function toolAvailability(
   allowed: ReadonlySet<CallerTool>,
-  status: {
-    advertised: boolean;
-    verified: boolean;
-    unavailable: string;
-    ask: boolean;
-    selectedAsk: boolean;
-    briefReason?: string;
-    askUnavailableReason?: string;
-  },
+  status: ToolStatus,
 ): CallerToolAvailability {
-  const { advertised, verified, unavailable, ask } = status;
+  const { advertised, verified, unavailable } = status;
   const unverified = advertised ? "pending" : "unavailable";
   const state = verified ? "available" : unverified;
   return Object.fromEntries(
@@ -274,14 +289,7 @@ function toolAvailability(
       tool,
       allowed.has(tool)
         ? { state, reason: advertised ? null : unavailable }
-        : {
-            state: "unavailable",
-            reason:
-              tool === "ask_caller" && status.selectedAsk && !ask
-                ? (status.askUnavailableReason ?? "no_answer_route")
-                : ((tool === "brief" ? status.briefReason : undefined) ??
-                  unavailable),
-          },
+        : { state: "unavailable", reason: excludedReason(tool, status) },
     ]),
   ) as CallerToolAvailability;
 }

@@ -2331,99 +2331,106 @@ test.each([false, true])(
       await result.catch(() => {});
     }
   },
-  20_000,
+  scaled(20_000),
 );
 
-test("concurrent workflow questions settle independently before schema failure", async () => {
-  await writeFile(
-    join(cwd, "caller-question.json"),
-    JSON.stringify({
-      context: "Exercise the output contract",
-      finding: "The fixture replies with plain text",
-      question: "Proceed?",
-      kind: "text",
-      recommendation: { text: "proceed", why: "Verify schema rejection" },
-    }),
-  );
-  const id = await detachedPeer(
-    {
-      fan: {
-        ...askingStep,
-        prompt: "request caller decision",
-        spread: '["one","two"]',
-        worktree: "shared",
-        maxItems: 2,
-        minOk: 0,
-        schema: { type: "object" },
+test(
+  "concurrent workflow questions settle independently before schema failure",
+  async () => {
+    await writeFile(
+      join(cwd, "caller-question.json"),
+      JSON.stringify({
+        context: "Exercise the output contract",
+        finding: "The fixture replies with plain text",
+        question: "Proceed?",
+        kind: "text",
+        recommendation: { text: "proceed", why: "Verify schema rejection" },
+      }),
+    );
+    const id = await detachedPeer(
+      {
+        fan: {
+          ...askingStep,
+          prompt: "request caller decision",
+          spread: '["one","two"]',
+          worktree: "shared",
+          maxItems: 2,
+          minOk: 0,
+          schema: { type: "object" },
+        },
       },
-    },
-    30,
-    0,
-  );
-  const questionArgs = ["workflow", "questions", id];
-  const readPending = async () => {
-    const result = await clientResult(workflowClient(questionArgs));
-    expect(result.code, result.err).toBe(0);
-    return result.doc.questions as {
-      step: string;
-      sessionId: string;
-      question: { id: string };
-    }[];
-  };
-  let pending = await readPending();
-  for (let attempt = 0; pending.length !== 2 && attempt < 20; attempt++) {
-    await Bun.sleep(50);
-    pending = await readPending();
-  }
-  expect(pending.map(({ step }) => step).sort()).toEqual(["fan[0]", "fan[1]"]);
-  const answers = await Promise.all(
-    pending.map(({ sessionId, question }) =>
-      clientResult(
-        workflowClient([
-          "sessions",
-          "answer",
-          sessionId,
-          "--question-id",
-          question.id,
-          "--text",
-          "proceed",
-        ]),
-      ),
-    ),
-  );
-  for (const answer of answers) expect(answer.code, answer.err).toBe(0);
-  const wait = await clientResult(workflowClient(["workflow", "wait", id]));
-  expect(wait.code, wait.err).toBe(0);
-  const watch = await localCommand(
-    "workflow",
-    "watch",
-    "--id",
-    id,
-    "--once",
-    "--all",
-  );
-  const joined = watch.find(
-    (line) => line.event?.type === "spread_joined",
-  )?.event;
-  expect(joined?.data).toEqual({ ok: 0, errors: 2 });
-  const journal = await readFile(
-    join(cwd, "workflows", id, "events.jsonl"),
-    "utf8",
-  );
-  expect(
-    journal
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line))
-      .find((entry) => entry.type === "spread_joined")
-      ?.data.errors.filter((entry: unknown) =>
-        JSON.stringify(entry).includes(
-          "No JSON object or array found in the reply",
+      30,
+      0,
+    );
+    const questionArgs = ["workflow", "questions", id];
+    const readPending = async () => {
+      const result = await clientResult(workflowClient(questionArgs));
+      expect(result.code, result.err).toBe(0);
+      return result.doc.questions as {
+        step: string;
+        sessionId: string;
+        question: { id: string };
+      }[];
+    };
+    let pending = await readPending();
+    for (let attempt = 0; pending.length !== 2 && attempt < 20; attempt++) {
+      await Bun.sleep(50);
+      pending = await readPending();
+    }
+    expect(pending.map(({ step }) => step).sort()).toEqual([
+      "fan[0]",
+      "fan[1]",
+    ]);
+    const answers = await Promise.all(
+      pending.map(({ sessionId, question }) =>
+        clientResult(
+          workflowClient([
+            "sessions",
+            "answer",
+            sessionId,
+            "--question-id",
+            question.id,
+            "--text",
+            "proceed",
+          ]),
         ),
       ),
-  ).toHaveLength(2);
-  expect(await readPending()).toEqual([]);
-}, 35_000);
+    );
+    for (const answer of answers) expect(answer.code, answer.err).toBe(0);
+    const wait = await clientResult(workflowClient(["workflow", "wait", id]));
+    expect(wait.code, wait.err).toBe(0);
+    const watch = await localCommand(
+      "workflow",
+      "watch",
+      "--id",
+      id,
+      "--once",
+      "--all",
+    );
+    const joined = watch.find(
+      (line) => line.event?.type === "spread_joined",
+    )?.event;
+    expect(joined?.data).toEqual({ ok: 0, errors: 2 });
+    const journal = await readFile(
+      join(cwd, "workflows", id, "events.jsonl"),
+      "utf8",
+    );
+    expect(
+      journal
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .find((entry) => entry.type === "spread_joined")
+        ?.data.errors.filter((entry: unknown) =>
+          JSON.stringify(entry).includes(
+            "No JSON object or array found in the reply",
+          ),
+        ),
+    ).toHaveLength(2);
+    expect(await readPending()).toEqual([]);
+  },
+  scaled(35_000),
+);
 
 test("detached owner survives parent exit and authorizes live requests across steps", async () => {
   const id = await detachedPeer({

@@ -404,6 +404,7 @@ export type WorkflowEventData = {
   spread_element_finished: { index: number; done: number };
   spread_joined: { ok: number; errors: number };
   permission_pending: { requestId: string | null };
+  /** Since 0.9.0. */
   question_pending: { questionId: string | null; sessionId: string | null };
   limit_reached: { limit: string | null };
   run_output: { result: WorkflowValueDescriptor | null };
@@ -494,6 +495,7 @@ export type InterruptedBy = {
 };
 
 export type Turn = {
+  /** Since 0.9.0. The question this prompt answers. */
   answersQuestionId?: string;
   promptDelivered?: boolean | null;
   firstOutputAt: string | null;
@@ -516,6 +518,7 @@ export type Turn = {
 export type MessageStatus = "queued" | "delivered" | "discarded" | "unknown";
 /** A prompt that was sent to a running session. */
 export type TurnMessage = {
+  /** Since 0.9.0. The question this prompt answers. */
   answersQuestionId?: string;
   promptDelivered?: boolean | null;
   messageId: string;

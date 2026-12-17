@@ -80,7 +80,7 @@ export const flagHelp = {
   "interrupt-timeout-ms":
     "  --interrupt-timeout-ms MS  Wait MS (default 10000) for the cancelled turn to end before a forced stop.",
   "require-caller-tool":
-    "  --require-caller-tool NAME  Require ask_caller, progress or brief before the first prompt (repeatable).",
+    "  --require-caller-tool NAME, --require-tool NAME\n                   Require ask_caller, progress or brief before the first prompt (repeatable).",
   "question-deadline":
     "  --question-deadline DURATION  Apply the recommendation after this time if nobody answers (for example 30s).",
   "queue-timeout-ms":

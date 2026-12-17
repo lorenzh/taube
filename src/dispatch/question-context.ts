@@ -83,6 +83,13 @@ export function answerPrompt(
     JSON.stringify(answer),
   ].join("\n");
 }
+// How long `ask_caller` may block. An explicit deadline applies the
+// recommendation, so the call waits the full measured budget and returns that
+// answer. The default expiry answers nothing, so the call never blocks past it.
+export function blockingWindowMs(measuredMs: number, deadlineMs?: number) {
+  return deadlineMs === undefined ? Math.min(measuredMs, 300_000) : measuredMs;
+}
+
 export function autoRequest(question: CallerQuestion): AnswerRequest {
   const preferred = question.recommendation;
   const choices = "id" in preferred ? [preferred.id] : undefined;

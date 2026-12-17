@@ -12,6 +12,7 @@ import {
   turnHistory,
 } from "../src/turn-history.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
+import { unavailableCallerTools } from "./fixtures/caller-tools.ts";
 import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
@@ -463,6 +464,7 @@ test(
     expect(await snapshot()).toEqual({
       sessionId: id,
       available: true,
+      callerTools: unavailableCallerTools("unverified_profile"),
       turns: [],
       runEvents: [
         expect.objectContaining({

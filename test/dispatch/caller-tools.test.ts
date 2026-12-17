@@ -53,6 +53,9 @@ import type { TestScenario } from "../../src/test-acp.ts";
 import { readCallerEvents } from "../../src/turn-history.ts";
 import { openTurnJournal } from "../../src/turn-journal.ts";
 import { detectedCallerEnv } from "../fixtures/caller-env.ts";
+import { scaled, useCliTestTimeout } from "../fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 const cli = resolve(import.meta.dir, "../../src/cli.ts");
 const adapter = resolve(import.meta.dir, "../../src/taube-test-acp.ts");
@@ -246,220 +249,224 @@ test("attachments use the target content capabilities and verified fallback", as
   }
 });
 
-test("MCP registration, late answer, attachment fetch and correlated turn", async () => {
-  await writeFile(join(cwd, "report.txt"), "report from the agent");
-  await scenario([
-    {
-      prompt: "original brief",
-      text: "working",
-      toolCalls: [
-        { name: "ask_caller", arguments: {}, isError: true },
-        {
-          name: "progress",
-          arguments: { phase: "validate", step: 1, total: 3 },
-        },
-        {
-          name: "ask_caller",
-          arguments: { ...question, attachments: ["report.txt"] },
-          contains: "pending",
-        },
-      ],
-    },
-    {
-      prompt: "/compact",
-      text: "compacted",
-      toolCalls: [{ name: "brief", contains: "Readable diagnostics" }],
-    },
-    {
-      prompt: "Caller answer for question ",
-      promptPrefix: true,
-      text: "done",
-      toolCalls: [
-        { name: "brief", contains: "original brief" },
-        { name: "brief", contains: "follow_up" },
-      ],
-    },
-  ]);
-  const dispatch = start([
-    "dispatch",
-    "codex",
-    "--prompt",
-    "original brief",
-    "--output",
-    "json",
-    "--require-caller-tool",
-    "ask_caller",
-  ]);
-  const session = await pending();
-  const id = session.id;
-  const watch = start(["sessions", "watch", "--id", id]);
-  const turnWatch = start(["sessions", "turns", id, "--watch", "--deltas"]);
-  const wait = await json<{ sessions: SessionRecord[] }>([
-    "sessions",
-    "wait",
-    id,
-    "--until-question",
-  ]);
-  const inline = await json<{
-    sessions: { attachments: { dataBase64: string }[] }[];
-  }>(["sessions", "wait", "--until-question", "--include-attachments", id]);
-  expect(
-    Buffer.from(
-      inline.sessions[0].attachments[0].dataBase64,
-      "base64",
-    ).toString(),
-  ).toBe("report from the agent");
-  const [unscoped, unscopedOutput, scopeError] = await start(
-    [
+test(
+  "MCP registration, late answer, attachment fetch and correlated turn",
+  async () => {
+    await writeFile(join(cwd, "report.txt"), "report from the agent");
+    await scenario([
+      {
+        prompt: "original brief",
+        text: "working",
+        toolCalls: [
+          { name: "ask_caller", arguments: {}, isError: true },
+          {
+            name: "progress",
+            arguments: { phase: "validate", step: 1, total: 3 },
+          },
+          {
+            name: "ask_caller",
+            arguments: { ...question, attachments: ["report.txt"] },
+            contains: "pending",
+          },
+        ],
+      },
+      {
+        prompt: "/compact",
+        text: "compacted",
+        toolCalls: [{ name: "brief", contains: "Readable diagnostics" }],
+      },
+      {
+        prompt: "Caller answer for question ",
+        promptPrefix: true,
+        text: "done",
+        toolCalls: [
+          { name: "brief", contains: "original brief" },
+          { name: "brief", contains: "follow_up" },
+        ],
+      },
+    ]);
+    const dispatch = start([
+      "dispatch",
+      "codex",
+      "--prompt",
+      "original brief",
+      "--output",
+      "json",
+      "--require-caller-tool",
+      "ask_caller",
+    ]);
+    const session = await pending();
+    const id = session.id;
+    const watch = start(["sessions", "watch", "--id", id]);
+    const turnWatch = start(["sessions", "turns", id, "--watch", "--deltas"]);
+    const wait = await json<{ sessions: SessionRecord[] }>([
       "sessions",
       "wait",
+      id,
       "--until-question",
+    ]);
+    const inline = await json<{
+      sessions: { attachments: { dataBase64: string }[] }[];
+    }>(["sessions", "wait", "--until-question", "--include-attachments", id]);
+    expect(
+      Buffer.from(
+        inline.sessions[0].attachments[0].dataBase64,
+        "base64",
+      ).toString(),
+    ).toBe("report from the agent");
+    const [unscoped, unscopedOutput, scopeError] = await start(
+      [
+        "sessions",
+        "wait",
+        "--until-question",
+        "--include-attachments",
+        id,
+        "--all",
+      ],
+      true,
+      "other-conversation",
+    );
+    expect(unscoped).not.toBe(0);
+    expect(unscopedOutput).toBe("");
+    expect(scopeError).toContain("initiating caller and dispatcher");
+    const [wrongMode] = await start([
+      "sessions",
+      "wait",
       "--include-attachments",
       id,
-      "--all",
-    ],
-    true,
-    "other-conversation",
-  );
-  expect(unscoped).not.toBe(0);
-  expect(unscopedOutput).toBe("");
-  expect(scopeError).toContain("initiating caller and dispatcher");
-  const [wrongMode] = await start([
-    "sessions",
-    "wait",
-    "--include-attachments",
-    id,
-  ]);
-  expect(wrongMode).not.toBe(0);
-  expect(wait.sessions[0].questionPending).toBe(true);
-  expect(session.callerTools).toEqual({
-    ask_caller: { state: "available", reason: null },
-    progress: { state: "available", reason: null },
-    brief: { state: "available", reason: null },
-  });
-  expect(wait.sessions[0]).not.toHaveProperty("questions");
-  const [unauthorized, leaked] = await start([
-    "sessions",
-    "questions",
-    id,
-    "--dispatcher",
-    "other",
-  ]);
-  expect(unauthorized).not.toBe(0);
-  expect(leaked).toBe("");
-  expect(session).not.toHaveProperty("questions");
-  const asked = (await questions(id))[0].question;
-  expect(asked?.sessionContext.phase).toBe("validate");
-  const file = asked?.attachments[0];
-  expect(file?.mimeType).toBe("text/plain");
-  const output = join(root, "retrieved");
-  await json(["sessions", "attachment", id, file?.id ?? "", "-o", output]);
-  expect(await readFile(join(output, "report.txt"), "utf8")).toBe(
-    "report from the agent",
-  );
-  const [invalid] = await start([
-    "sessions",
-    "answer",
-    id,
-    "--question-id",
-    asked.id,
-    "--choose",
-    "Z",
-  ]);
-  expect(invalid).not.toBe(0);
-  await json(["sessions", "compact", id]);
-  await Bun.sleep(550);
-  const answerArgs = [
-    "sessions",
-    "answer",
-    id,
-    "--question-id",
-    asked.id,
-    "--choose",
-    "B",
-    "--attach",
-    join(cwd, "report.txt"),
-  ];
-  const [receipt, duplicate] = await Promise.all([
-    json<{ receiptId: string }>(answerArgs),
-    json<{ receiptId: string }>(answerArgs),
-  ]);
-  expect(duplicate).toEqual(receipt);
-  const [code, out, err] = await dispatch;
-  expect(code, err).toBe(0);
-  expect(JSON.parse(out).finalResponse).toBe("done");
-  expect(await json<typeof receipt>(answerArgs)).toEqual(receipt);
-  const [conflict] = await start([
-    ...answerArgs,
-    "--comment",
-    "Changed answer",
-  ]);
-  expect(conflict).not.toBe(0);
-  const [outsider] = await start([...answerArgs, "--dispatcher", "other"]);
-  expect(outsider).not.toBe(0);
-  const turns = await json<TurnsSnapshot>(["sessions", "turns", id]);
-  expect(turns.turns[2].answersQuestionId).toBe(asked?.id);
-  expect(turns.runEvents).toContainEqual(
-    expect.objectContaining({
-      type: "question_answered",
-      questionId: asked.id,
-      originatingTurn: 1,
-    }),
-  );
-  expect(turns.turns[2].response).toBe("done");
-  const archived = await current();
-  expect(archived).toMatchObject({
-    id,
-    progress: { phase: "validate" },
-  });
-  expect(archived.questionPending).not.toBe(true);
-  expect(archived).not.toHaveProperty("questions");
-  expect((await questions(id))[0].answer).toMatchObject({
-    choices: ["B"],
-    delivery: "follow_up",
-  });
-  expect(await readdir(join(home, "submissions", id))).toEqual([]);
-  const [watchCode, stream, watchErr] = await watch;
-  expect(watchCode, watchErr).toBe(0);
-  const events = stream
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line));
-  const firstSnapshot = events.find((event) => event.type === "snapshot");
-  const askedEvent = events.find((event) => event.type === "question_asked");
-  expect(askedEvent.questionId).toBe(asked.id);
-  expect(askedEvent.seq).toBeLessThanOrEqual(
-    firstSnapshot.sessions[0].eventWatermark,
-  );
-  const lifecycleSeq = events
-    .filter((event) => "seq" in event)
-    .map((event) => event.seq);
-  expect(lifecycleSeq).toEqual(
-    [...new Set(lifecycleSeq)].sort((a, b) => a - b),
-  );
-  const answerIndex = events.findIndex(
-    (event) => event.type === "question_answered",
-  );
-  expect(answerIndex).toBeGreaterThanOrEqual(0);
-  const known = events
-    .slice(answerIndex)
-    .filter((event) => event.type === "status");
-  expect(known.at(-1)?.session.status).toBe("completed");
-  const [turnCode, turnStream, turnErr] = await turnWatch;
-  expect(turnCode, turnErr).toBe(0);
-  const deltas = turnStream
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line));
-  const answerDelta = deltas.findIndex(
-    (delta) => delta.event?.type === "question_answered",
-  );
-  expect(answerDelta).toBeGreaterThanOrEqual(0);
-  expect(
-    deltas.slice(answerDelta).find((delta) => delta.type === "turn")?.turn
-      .answersQuestionId,
-  ).toBe(asked?.id);
-}, 15_000);
+    ]);
+    expect(wrongMode).not.toBe(0);
+    expect(wait.sessions[0].questionPending).toBe(true);
+    expect(session.callerTools).toEqual({
+      ask_caller: { state: "available", reason: null },
+      progress: { state: "available", reason: null },
+      brief: { state: "available", reason: null },
+    });
+    expect(wait.sessions[0]).not.toHaveProperty("questions");
+    const [unauthorized, leaked] = await start([
+      "sessions",
+      "questions",
+      id,
+      "--dispatcher",
+      "other",
+    ]);
+    expect(unauthorized).not.toBe(0);
+    expect(leaked).toBe("");
+    expect(session).not.toHaveProperty("questions");
+    const asked = (await questions(id))[0].question;
+    expect(asked?.sessionContext.phase).toBe("validate");
+    const file = asked?.attachments[0];
+    expect(file?.mimeType).toBe("text/plain");
+    const output = join(root, "retrieved");
+    await json(["sessions", "attachment", id, file?.id ?? "", "-o", output]);
+    expect(await readFile(join(output, "report.txt"), "utf8")).toBe(
+      "report from the agent",
+    );
+    const [invalid] = await start([
+      "sessions",
+      "answer",
+      id,
+      "--question-id",
+      asked.id,
+      "--choose",
+      "Z",
+    ]);
+    expect(invalid).not.toBe(0);
+    await json(["sessions", "compact", id]);
+    await Bun.sleep(550);
+    const answerArgs = [
+      "sessions",
+      "answer",
+      id,
+      "--question-id",
+      asked.id,
+      "--choose",
+      "B",
+      "--attach",
+      join(cwd, "report.txt"),
+    ];
+    const [receipt, duplicate] = await Promise.all([
+      json<{ receiptId: string }>(answerArgs),
+      json<{ receiptId: string }>(answerArgs),
+    ]);
+    expect(duplicate).toEqual(receipt);
+    const [code, out, err] = await dispatch;
+    expect(code, err).toBe(0);
+    expect(JSON.parse(out).finalResponse).toBe("done");
+    expect(await json<typeof receipt>(answerArgs)).toEqual(receipt);
+    const [conflict] = await start([
+      ...answerArgs,
+      "--comment",
+      "Changed answer",
+    ]);
+    expect(conflict).not.toBe(0);
+    const [outsider] = await start([...answerArgs, "--dispatcher", "other"]);
+    expect(outsider).not.toBe(0);
+    const turns = await json<TurnsSnapshot>(["sessions", "turns", id]);
+    expect(turns.turns[2].answersQuestionId).toBe(asked?.id);
+    expect(turns.runEvents).toContainEqual(
+      expect.objectContaining({
+        type: "question_answered",
+        questionId: asked.id,
+        originatingTurn: 1,
+      }),
+    );
+    expect(turns.turns[2].response).toBe("done");
+    const archived = await current();
+    expect(archived).toMatchObject({
+      id,
+      progress: { phase: "validate" },
+    });
+    expect(archived.questionPending).not.toBe(true);
+    expect(archived).not.toHaveProperty("questions");
+    expect((await questions(id))[0].answer).toMatchObject({
+      choices: ["B"],
+      delivery: "follow_up",
+    });
+    expect(await readdir(join(home, "submissions", id))).toEqual([]);
+    const [watchCode, stream, watchErr] = await watch;
+    expect(watchCode, watchErr).toBe(0);
+    const events = stream
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const firstSnapshot = events.find((event) => event.type === "snapshot");
+    const askedEvent = events.find((event) => event.type === "question_asked");
+    expect(askedEvent.questionId).toBe(asked.id);
+    expect(askedEvent.seq).toBeLessThanOrEqual(
+      firstSnapshot.sessions[0].eventWatermark,
+    );
+    const lifecycleSeq = events
+      .filter((event) => "seq" in event)
+      .map((event) => event.seq);
+    expect(lifecycleSeq).toEqual(
+      [...new Set(lifecycleSeq)].sort((a, b) => a - b),
+    );
+    const answerIndex = events.findIndex(
+      (event) => event.type === "question_answered",
+    );
+    expect(answerIndex).toBeGreaterThanOrEqual(0);
+    const known = events
+      .slice(answerIndex)
+      .filter((event) => event.type === "status");
+    expect(known.at(-1)?.session.status).toBe("completed");
+    const [turnCode, turnStream, turnErr] = await turnWatch;
+    expect(turnCode, turnErr).toBe(0);
+    const deltas = turnStream
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const answerDelta = deltas.findIndex(
+      (delta) => delta.event?.type === "question_answered",
+    );
+    expect(answerDelta).toBeGreaterThanOrEqual(0);
+    expect(
+      deltas.slice(answerDelta).find((delta) => delta.type === "turn")?.turn
+        .answersQuestionId,
+    ).toBe(asked?.id);
+  },
+  scaled(15_000),
+);
 
 test("deadline applies recommendation through the blocking tool result", async () => {
   await scenario([
@@ -493,52 +500,60 @@ test("deadline applies recommendation through the blocking tool result", async (
   });
 });
 
-test("a recommendation applied after the tool deadline queues a correlated answer", async () => {
-  await scenario([
-    {
-      prompt: "brief",
-      text: "waiting",
-      toolCalls: [
-        {
-          name: "ask_caller",
-          arguments: {
-            ...question,
-            kind: "text",
-            options: [],
-            canContinue: false,
-            recommendation: { text: "JSON", why: "Readable" },
+test(
+  "a recommendation applied after the tool deadline queues a correlated answer",
+  async () => {
+    await scenario([
+      {
+        prompt: "brief",
+        text: "waiting",
+        toolCalls: [
+          {
+            name: "ask_caller",
+            arguments: {
+              ...question,
+              kind: "text",
+              options: [],
+              canContinue: false,
+              recommendation: { text: "JSON", why: "Readable" },
+            },
+            contains: "pending",
           },
-          contains: "pending",
-        },
-      ],
-    },
-    { prompt: "Caller answer for question ", promptPrefix: true, text: "done" },
-  ]);
-  const result = await json<{ sessionId: string; finalResponse: string }>([
-    "dispatch",
-    "codex",
-    "--prompt",
-    "brief",
-    "--output",
-    "json",
-    "--question-deadline",
-    "1000ms",
-  ]);
-  expect(result.finalResponse).toBe("done");
-  const session = await current();
-  const entry = (await questions(session.id))[0];
-  expect(entry?.answer).toMatchObject({
-    autoApplied: true,
-    delivery: "follow_up",
-    text: "JSON",
-  });
-  const turns = await json<TurnsSnapshot>([
-    "sessions",
-    "turns",
-    result.sessionId,
-  ]);
-  expect(turns.turns[1].answersQuestionId).toBe(entry?.question.id);
-}, 10_000);
+        ],
+      },
+      {
+        prompt: "Caller answer for question ",
+        promptPrefix: true,
+        text: "done",
+      },
+    ]);
+    const result = await json<{ sessionId: string; finalResponse: string }>([
+      "dispatch",
+      "codex",
+      "--prompt",
+      "brief",
+      "--output",
+      "json",
+      "--question-deadline",
+      "1000ms",
+    ]);
+    expect(result.finalResponse).toBe("done");
+    const session = await current();
+    const entry = (await questions(session.id))[0];
+    expect(entry?.answer).toMatchObject({
+      autoApplied: true,
+      delivery: "follow_up",
+      text: "JSON",
+    });
+    const turns = await json<TurnsSnapshot>([
+      "sessions",
+      "turns",
+      result.sessionId,
+    ]);
+    expect(turns.turns[1].answersQuestionId).toBe(entry?.question.id);
+  },
+  scaled(10_000),
+);
 
 test("ACP capability without qualification preserves ordinary dispatch", async () => {
   await scenario([
@@ -957,17 +972,19 @@ test("callee cannot attach a symlink outside the worktree", async () => {
 });
 
 const sshLab = process.env.TAUBE_TEST_ATTACHMENT_SSH_HOST;
-test("forwarded SSH commands carry an answer attachment and fetch agent files", async () => {
-  const hostDir = join(root, "fixture-host");
-  await mkdir(hostDir);
-  await mkdir(home);
-  let command = [process.execPath, cli];
-  if (sshLab) {
-    // The local SSH alias reaches a disposable host sharing this workspace path.
-    command = [
-      "sh",
-      "-c",
-      `
+test(
+  "forwarded SSH commands carry an answer attachment and fetch agent files",
+  async () => {
+    const hostDir = join(root, "fixture-host");
+    await mkdir(hostDir);
+    await mkdir(home);
+    let command = [process.execPath, cli];
+    if (sshLab) {
+      // The local SSH alias reaches a disposable host sharing this workspace path.
+      command = [
+        "sh",
+        "-c",
+        `
       export HOME="$1" LOSOFT_TAUBE_HOME="$1" TAUBE_TEST_CALLER_TOOLS=1
       export TAUBE_REGISTRY_FILE="$2" TAUBE_OFFLINE=1
       cd "$1" || exit 1
@@ -982,146 +999,163 @@ test("forwarded SSH commands carry an answer attachment and fetch agent files", 
       fi
       exec "$@"
     `,
-      "taube-lab",
-      hostDir,
-      resolve(import.meta.dir, "../fixtures/offline-registry.json"),
-      ...command,
-    ];
-  } else {
-    await symlink(
-      resolve(import.meta.dir, "../fixtures/fake-ssh.cjs"),
-      join(root, "ssh"),
+        "taube-lab",
+        hostDir,
+        resolve(import.meta.dir, "../fixtures/offline-registry.json"),
+        ...command,
+      ];
+    } else {
+      await symlink(
+        resolve(import.meta.dir, "../fixtures/fake-ssh.cjs"),
+        join(root, "ssh"),
+      );
+    }
+    await writeFile(
+      join(home, "config.json"),
+      JSON.stringify({
+        hosts: { fixture: { ssh: sshLab ?? "fixture-host", command } },
+      }),
     );
-  }
-  await writeFile(
-    join(home, "config.json"),
-    JSON.stringify({
-      hosts: { fixture: { ssh: sshLab ?? "fixture-host", command } },
-    }),
-  );
-  const path = join(cwd, "agent.txt");
-  const agentBytes = "a".repeat(96 * 1024);
-  await writeFile(path, agentBytes);
-  await writeFile(join(cwd, "extra-b.txt"), "b".repeat(96 * 1024));
-  await writeFile(join(cwd, "extra-c.txt"), "c".repeat(96 * 1024));
-  const callerFile = join(root, "caller.txt");
-  const callerBytes = "b".repeat(1024 * 1024 + 17);
-  await writeFile(callerFile, callerBytes);
-  await scenario([
-    {
-      prompt: "remote brief",
-      text: "waiting",
-      toolCalls: [
-        ...(!sshLab
-          ? [
-              {
-                name: "progress" as const,
-                arguments: { phase: "remote-validate" },
-              },
-            ]
-          : []),
-        {
-          name: "ask_caller" as const,
-          arguments: {
-            ...question,
-            attachments: ["agent.txt", "extra-b.txt", "extra-c.txt"],
+    const path = join(cwd, "agent.txt");
+    const agentBytes = "a".repeat(96 * 1024);
+    await writeFile(path, agentBytes);
+    await writeFile(join(cwd, "extra-b.txt"), "b".repeat(96 * 1024));
+    await writeFile(join(cwd, "extra-c.txt"), "c".repeat(96 * 1024));
+    const callerFile = join(root, "caller.txt");
+    const callerBytes = "b".repeat(1024 * 1024 + 17);
+    await writeFile(callerFile, callerBytes);
+    await scenario([
+      {
+        prompt: "remote brief",
+        text: "waiting",
+        toolCalls: [
+          ...(!sshLab
+            ? [
+                {
+                  name: "progress" as const,
+                  arguments: { phase: "remote-validate" },
+                },
+              ]
+            : []),
+          {
+            name: "ask_caller" as const,
+            arguments: {
+              ...question,
+              attachments: ["agent.txt", "extra-b.txt", "extra-c.txt"],
+            },
+            contains: "pending",
           },
-          contains: "pending",
-        },
-      ],
-    },
-    {
-      prompt: "Caller answer for question ",
-      promptPrefix: true,
-      text: "remote done",
-    },
-  ]);
-  const host = ["--host", "fixture"];
-  const dispatch = start([
-    "dispatch",
-    "codex",
-    "--cwd",
-    cwd,
-    "--prompt",
-    "remote brief",
-    "--output",
-    "json",
-    "--require-caller-tool",
-    "ask_caller",
-    "--question-deadline",
-    "15s",
-    ...host,
-  ]);
-  const session = await pending("fixture");
-  const id = session.id;
-  const wait = await json<{ sessions: SessionRecord[] }>([
-    "sessions",
-    "wait",
-    "--until-question",
-    id,
-    ...host,
-  ]);
-  expect(wait.sessions[0].questionId).toBe(session.questionId);
-  expect(wait.sessions[0]).not.toHaveProperty("questions");
-  const overflow = await json<{
-    attachmentsOmitted?: string;
-    sessions: { attachments: object[] }[];
-  }>([
-    "sessions",
-    "wait",
-    "--include-attachments",
-    "--until-question",
-    id,
-    ...host,
-  ]);
-  expect(overflow.attachmentsOmitted).toBe("too_large");
-  expect(overflow.sessions[0].attachments).toHaveLength(3);
-  for (const file of overflow.sessions[0].attachments)
-    expect(file).not.toHaveProperty("dataBase64");
-  const asked = (await questions(id, "fixture"))[0].question;
-  const dir = join(root, "fetched");
-  await json([
-    "sessions",
-    "attachment",
-    id,
-    asked.attachments[0].id,
-    "-o",
-    dir,
-    ...host,
-  ]);
-  expect(await readFile(join(dir, "agent.txt"), "utf8")).toBe(agentBytes);
-  const [outside, leaked] = await start(
-    [
-      "sessions",
-      "attachment",
-      id,
-      asked.attachments[0].id,
-      "-o",
-      join(root, "denied"),
-      ...host,
-    ],
-    true,
-    "outsider",
-  );
-  expect(outside).not.toBe(0);
-  expect(leaked).toBe("");
-  if (sshLab) {
-    await writeFile(join(hostDir, "interrupt-download"), "");
-    const interrupted = join(root, "interrupted");
-    const [status] = await start([
-      "sessions",
-      "attachment",
-      id,
-      asked.attachments[0].id,
-      "-o",
-      interrupted,
+        ],
+      },
+      {
+        prompt: "Caller answer for question ",
+        promptPrefix: true,
+        text: "remote done",
+      },
+    ]);
+    const host = ["--host", "fixture"];
+    const dispatch = start([
+      "dispatch",
+      "codex",
+      "--cwd",
+      cwd,
+      "--prompt",
+      "remote brief",
+      "--output",
+      "json",
+      "--require-caller-tool",
+      "ask_caller",
+      "--question-deadline",
+      "15s",
       ...host,
     ]);
-    expect(status).toBe(75);
-    expect(await readdir(interrupted)).toEqual([]);
-  }
-  if (!sshLab) {
-    const [conflict, , diagnostic] = await start([
+    const session = await pending("fixture");
+    const id = session.id;
+    const wait = await json<{ sessions: SessionRecord[] }>([
+      "sessions",
+      "wait",
+      "--until-question",
+      id,
+      ...host,
+    ]);
+    expect(wait.sessions[0].questionId).toBe(session.questionId);
+    expect(wait.sessions[0]).not.toHaveProperty("questions");
+    const overflow = await json<{
+      attachmentsOmitted?: string;
+      sessions: { attachments: object[] }[];
+    }>([
+      "sessions",
+      "wait",
+      "--include-attachments",
+      "--until-question",
+      id,
+      ...host,
+    ]);
+    expect(overflow.attachmentsOmitted).toBe("too_large");
+    expect(overflow.sessions[0].attachments).toHaveLength(3);
+    for (const file of overflow.sessions[0].attachments)
+      expect(file).not.toHaveProperty("dataBase64");
+    const asked = (await questions(id, "fixture"))[0].question;
+    const dir = join(root, "fetched");
+    await json([
+      "sessions",
+      "attachment",
+      id,
+      asked.attachments[0].id,
+      "-o",
+      dir,
+      ...host,
+    ]);
+    expect(await readFile(join(dir, "agent.txt"), "utf8")).toBe(agentBytes);
+    const [outside, leaked] = await start(
+      [
+        "sessions",
+        "attachment",
+        id,
+        asked.attachments[0].id,
+        "-o",
+        join(root, "denied"),
+        ...host,
+      ],
+      true,
+      "outsider",
+    );
+    expect(outside).not.toBe(0);
+    expect(leaked).toBe("");
+    if (sshLab) {
+      await writeFile(join(hostDir, "interrupt-download"), "");
+      const interrupted = join(root, "interrupted");
+      const [status] = await start([
+        "sessions",
+        "attachment",
+        id,
+        asked.attachments[0].id,
+        "-o",
+        interrupted,
+        ...host,
+      ]);
+      expect(status).toBe(75);
+      expect(await readdir(interrupted)).toEqual([]);
+    }
+    if (!sshLab) {
+      const [conflict, , diagnostic] = await start([
+        "sessions",
+        "answer",
+        id,
+        "--question-id",
+        asked.id,
+        "--other",
+        "custom",
+        "--attach",
+        callerFile,
+        "--relay-attachments",
+        ...host,
+      ]);
+      expect(conflict).not.toBe(0);
+      expect(diagnostic).toContain("one attachment source");
+      expect((await questions(id, "fixture"))[0].answer).toBeUndefined();
+    }
+    await json([
       "sessions",
       "answer",
       id,
@@ -1131,69 +1165,54 @@ test("forwarded SSH commands carry an answer attachment and fetch agent files", 
       "custom",
       "--attach",
       callerFile,
-      "--relay-attachments",
       ...host,
     ]);
-    expect(conflict).not.toBe(0);
-    expect(diagnostic).toContain("one attachment source");
-    expect((await questions(id, "fixture"))[0].answer).toBeUndefined();
-  }
-  await json([
-    "sessions",
-    "answer",
-    id,
-    "--question-id",
-    asked.id,
-    "--other",
-    "custom",
-    "--attach",
-    callerFile,
-    ...host,
-  ]);
-  const [code, out, err] = await dispatch;
-  expect(code, err).toBe(0);
-  expect(JSON.parse(out).finalResponse).toBe("remote done");
-  if (!sshLab) {
-    const [watchCode, output, watchError] = await start([
-      "sessions",
-      "watch",
-      "--id",
-      id,
-      ...host,
-    ]);
-    expect(watchCode, watchError).toBe(0);
-    const events = output
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    const replay = events.filter((event) => Number.isSafeInteger(event.seq));
-    expect(replay.map((event) => event.seq)).toEqual([1, 2, 3]);
-    expect(replay.map((event) => event.type).sort()).toEqual([
-      "progress",
-      "question_answered",
-      "question_asked",
-    ]);
-    expect(
-      replay.every(
-        (event) => event.host === "fixture" && event.sessionId === id,
-      ),
-    ).toBe(true);
-    expect(JSON.stringify(replay)).not.toContain("Readable diagnostics");
-  }
+    const [code, out, err] = await dispatch;
+    expect(code, err).toBe(0);
+    expect(JSON.parse(out).finalResponse).toBe("remote done");
+    if (!sshLab) {
+      const [watchCode, output, watchError] = await start([
+        "sessions",
+        "watch",
+        "--id",
+        id,
+        ...host,
+      ]);
+      expect(watchCode, watchError).toBe(0);
+      const events = output
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const replay = events.filter((event) => Number.isSafeInteger(event.seq));
+      expect(replay.map((event) => event.seq)).toEqual([1, 2, 3]);
+      expect(replay.map((event) => event.type).sort()).toEqual([
+        "progress",
+        "question_answered",
+        "question_asked",
+      ]);
+      expect(
+        replay.every(
+          (event) => event.host === "fixture" && event.sessionId === id,
+        ),
+      ).toBe(true);
+      expect(JSON.stringify(replay)).not.toContain("Readable diagnostics");
+    }
 
-  const answer = (await questions(id, "fixture"))[0]?.answer;
-  expect(answer).toMatchObject({
-    other: "custom",
-    delivery: "follow_up",
-    attachments: [{ name: "caller.txt" }],
-  });
-  expect(
-    await readFile(
-      join(hostDir, "attachments", id, answer?.attachments[0].id ?? ""),
-      "utf8",
-    ),
-  ).toBe(callerBytes);
-}, 45_000);
+    const answer = (await questions(id, "fixture"))[0]?.answer;
+    expect(answer).toMatchObject({
+      other: "custom",
+      delivery: "follow_up",
+      attachments: [{ name: "caller.txt" }],
+    });
+    expect(
+      await readFile(
+        join(hostDir, "attachments", id, answer?.attachments[0].id ?? ""),
+        "utf8",
+      ),
+    ).toBe(callerBytes);
+  },
+  scaled(45_000),
+);
 
 test("a failed or corrupted download leaves no published attachment", async () => {
   const directory = join(root, "download");
@@ -1540,96 +1559,104 @@ test("identical manual answers receive the same receipt during a blocking call",
   }
 });
 
-test("a full per-home pool refuses another question and admits one after settlement", async () => {
-  await mkdir(home, { recursive: true });
-  await writeFile(
-    join(home, "config.json"),
-    JSON.stringify({ maxPendingQuestions: 1 }),
-  );
-  await scenario([
-    {
-      prompt: "first",
-      text: "waiting",
-      toolCalls: [{ name: "ask_caller", arguments: question }],
-    },
-    { prompt: "Caller answer for question ", promptPrefix: true, text: "done" },
-  ]);
-  const first = start([
-    "dispatch",
-    "codex",
-    "--prompt",
-    "first",
-    "--output",
-    "json",
-  ]);
-  const open = await pending();
-  await scenario([
-    {
-      prompt: "second",
-      text: "busy",
-      toolCalls: [
-        {
-          name: "ask_caller",
-          arguments: question,
-          contains: "retryable",
-          isError: true,
-        },
-      ],
-    },
-  ]);
-  const second = await json<{ finalResponse: string; sessionId: string }>([
-    "dispatch",
-    "codex",
-    "--prompt",
-    "second",
-    "--output",
-    "json",
-  ]);
-  expect(second.finalResponse).toBe("busy");
-  expect(await questions(second.sessionId)).toEqual([]);
-  expect(
-    (await json<TurnsSnapshot>(["sessions", "turns", second.sessionId]))
-      .eventWatermark,
-  ).toBe(0);
-  await json([
-    "sessions",
-    "answer",
-    open.id,
-    "--question-id",
-    open.questionId ?? "",
-    "--choose",
-    "A",
-  ]);
-  expect((await first)[0]).toBe(0);
-  await scenario([
-    {
-      prompt: "third",
-      text: "done",
-      toolCalls: [
-        { name: "ask_caller", arguments: question, contains: "autoApplied" },
-      ],
-    },
-  ]);
-  expect(
-    (
-      await start(
-        [
-          "dispatch",
-          "codex",
-          "--prompt",
-          "third",
-          "--output",
-          "json",
-          "--question-deadline",
-          "1000ms",
+test(
+  "a full per-home pool refuses another question and admits one after settlement",
+  async () => {
+    await mkdir(home, { recursive: true });
+    await writeFile(
+      join(home, "config.json"),
+      JSON.stringify({ maxPendingQuestions: 1 }),
+    );
+    await scenario([
+      {
+        prompt: "first",
+        text: "waiting",
+        toolCalls: [{ name: "ask_caller", arguments: question }],
+      },
+      {
+        prompt: "Caller answer for question ",
+        promptPrefix: true,
+        text: "done",
+      },
+    ]);
+    const first = start([
+      "dispatch",
+      "codex",
+      "--prompt",
+      "first",
+      "--output",
+      "json",
+    ]);
+    const open = await pending();
+    await scenario([
+      {
+        prompt: "second",
+        text: "busy",
+        toolCalls: [
+          {
+            name: "ask_caller",
+            arguments: question,
+            contains: "retryable",
+            isError: true,
+          },
         ],
-        true,
-        "fixture",
-        4000,
-      )
-    )[0],
-  ).toBe(0);
-}, 15_000);
+      },
+    ]);
+    const second = await json<{ finalResponse: string; sessionId: string }>([
+      "dispatch",
+      "codex",
+      "--prompt",
+      "second",
+      "--output",
+      "json",
+    ]);
+    expect(second.finalResponse).toBe("busy");
+    expect(await questions(second.sessionId)).toEqual([]);
+    expect(
+      (await json<TurnsSnapshot>(["sessions", "turns", second.sessionId]))
+        .eventWatermark,
+    ).toBe(0);
+    await json([
+      "sessions",
+      "answer",
+      open.id,
+      "--question-id",
+      open.questionId ?? "",
+      "--choose",
+      "A",
+    ]);
+    expect((await first)[0]).toBe(0);
+    await scenario([
+      {
+        prompt: "third",
+        text: "done",
+        toolCalls: [
+          { name: "ask_caller", arguments: question, contains: "autoApplied" },
+        ],
+      },
+    ]);
+    expect(
+      (
+        await start(
+          [
+            "dispatch",
+            "codex",
+            "--prompt",
+            "third",
+            "--output",
+            "json",
+            "--question-deadline",
+            "1000ms",
+          ],
+          true,
+          "fixture",
+          4000,
+        )
+      )[0],
+    ).toBe(0);
+  },
+  scaled(15_000),
+);
 
 test.each(["stop", "owner loss"] as const)(
   "a pending question closes once after %s",
@@ -1880,24 +1907,55 @@ test.each([false, true])(
       turns.turns.filter((turn) => turn.answersQuestionId === open.questionId),
     ).toHaveLength(late ? 1 : 0);
   },
-  30_000,
+  scaled(30_000),
 );
 
-test("production fresh dispatch rejects unqualified required tools before prompting", async () => {
-  await installProductionFixture([{ prompt: "brief", text: "must not run" }]);
-  for (const [mode, required] of [
-    ["deny", "ask_caller"],
-    ["caller", "brief"],
-  ]) {
+test(
+  "production fresh dispatch rejects unqualified required tools before prompting",
+  async () => {
+    await installProductionFixture([{ prompt: "brief", text: "must not run" }]);
+    for (const [mode, required] of [
+      ["deny", "ask_caller"],
+      ["caller", "brief"],
+    ]) {
+      const [code, output] = await start(
+        [
+          "dispatch",
+          "codex",
+          "--installed-only",
+          "--permission-mode",
+          mode,
+          "--require-tool",
+          required,
+          "--output",
+          "json",
+          "--prompt",
+          "brief",
+        ],
+        false,
+      );
+      expect(code).toBe(1);
+      expect(JSON.parse(output)).toMatchObject({
+        promptDelivered: false,
+        failure: {
+          code: "required_tool_unavailable",
+          tools: { [required]: "unverified_profile" },
+        },
+      });
+    }
+    await writeFile(
+      join(home, "config.json"),
+      JSON.stringify({ maxPendingQuestions: 0 }),
+    );
     const [code, output] = await start(
       [
         "dispatch",
         "codex",
         "--installed-only",
         "--permission-mode",
-        mode,
+        "caller",
         "--require-tool",
-        required,
+        "ask_caller",
         "--output",
         "json",
         "--prompt",
@@ -1908,39 +1966,12 @@ test("production fresh dispatch rejects unqualified required tools before prompt
     expect(code).toBe(1);
     expect(JSON.parse(output)).toMatchObject({
       promptDelivered: false,
-      failure: {
-        code: "required_tool_unavailable",
-        tools: { [required]: "unverified_profile" },
-      },
+      callerTools: { progress: { state: "available" } },
+      failure: { tools: { ask_caller: "question_admission_disabled" } },
     });
-  }
-  await writeFile(
-    join(home, "config.json"),
-    JSON.stringify({ maxPendingQuestions: 0 }),
-  );
-  const [code, output] = await start(
-    [
-      "dispatch",
-      "codex",
-      "--installed-only",
-      "--permission-mode",
-      "caller",
-      "--require-tool",
-      "ask_caller",
-      "--output",
-      "json",
-      "--prompt",
-      "brief",
-    ],
-    false,
-  );
-  expect(code).toBe(1);
-  expect(JSON.parse(output)).toMatchObject({
-    promptDelivered: false,
-    callerTools: { progress: { state: "available" } },
-    failure: { tools: { ask_caller: "question_admission_disabled" } },
-  });
-}, 20_000);
+  },
+  scaled(20_000),
+);
 
 test.each(["load", "resume"] as const)(
   "production session/%s keeps ask_caller unavailable",
@@ -2009,7 +2040,7 @@ test.each(["load", "resume"] as const)(
       },
     });
   },
-  15_000,
+  scaled(15_000),
 );
 
 test("the installed resolver qualifies receipt-backed Codex identity and rejects recorded or configured impostors", async () => {
@@ -2242,76 +2273,84 @@ test
   },
 );
 
-test("an answer keeps its reserved position alongside sixteen ordinary messages", async () => {
-  const ordinary = Array.from(
-    { length: 16 },
-    (_, index) => `ordinary ${index}`,
-  );
-  await scenario([
-    {
-      prompt: "brief",
-      text: "initial only",
-      delayMs: 2000,
-      toolCalls: [
-        { name: "ask_caller", arguments: question, contains: "pending" },
-      ],
-    },
-    ...ordinary.map((prompt) => ({ prompt, text: "ordinary reply" })),
-    {
-      prompt: "Caller answer for question ",
-      promptPrefix: true,
-      text: "final correlated reply",
-    },
-  ]);
-  const run = start([
-    "dispatch",
-    "codex",
-    "--prompt",
-    "brief",
-    "--output",
-    "json",
-  ]);
-  const prior = process.env.LOSOFT_TAUBE_HOME;
-  process.env.LOSOFT_TAUBE_HOME = home;
-  try {
-    const open = await pending();
-    for (const prompt of ordinary) await sendSessionMessage(open.id, prompt);
-    await expect(sendSessionMessage(open.id, "overflow")).rejects.toThrow(
-      "declined",
+test(
+  "an answer keeps its reserved position alongside sixteen ordinary messages",
+  async () => {
+    const ordinary = Array.from(
+      { length: 16 },
+      (_, index) => `ordinary ${index}`,
     );
-    await Bun.sleep(550);
-    const input = {
-      type: "answer" as const,
-      questionId: open.questionId ?? "",
-      actor: { host: "grok", conversationId: "fixture", dispatcher: "caller" },
-      answerer: "grok:fixture",
-      input: { choices: ["A"] },
-    };
-    const [receipt, retry] = await Promise.all([
-      sendQuestionAnswer(open.id, input),
-      sendQuestionAnswer(open.id, input),
+    await scenario([
+      {
+        prompt: "brief",
+        text: "initial only",
+        delayMs: 2000,
+        toolCalls: [
+          { name: "ask_caller", arguments: question, contains: "pending" },
+        ],
+      },
+      ...ordinary.map((prompt) => ({ prompt, text: "ordinary reply" })),
+      {
+        prompt: "Caller answer for question ",
+        promptPrefix: true,
+        text: "final correlated reply",
+      },
     ]);
-    expect(retry).toBe(receipt);
-    const [code, out, err] = await run;
-    expect(code, err).toBe(0);
-    expect(JSON.parse(out).finalResponse).toBe("final correlated reply");
-    const history = await json<TurnsSnapshot>(["sessions", "turns", open.id]);
-    expect(history.turns).toHaveLength(18);
-    expect(
-      history.turns.filter(
-        (turn) => turn.answersQuestionId === open.questionId,
-      ),
-    ).toHaveLength(1);
-    expect(
-      history.turns.filter(
-        (turn) => turn.finalResponse === "final correlated reply",
-      ),
-    ).toHaveLength(1);
-  } finally {
-    if (prior === undefined) delete process.env.LOSOFT_TAUBE_HOME;
-    else process.env.LOSOFT_TAUBE_HOME = prior;
-  }
-}, 15_000);
+    const run = start([
+      "dispatch",
+      "codex",
+      "--prompt",
+      "brief",
+      "--output",
+      "json",
+    ]);
+    const prior = process.env.LOSOFT_TAUBE_HOME;
+    process.env.LOSOFT_TAUBE_HOME = home;
+    try {
+      const open = await pending();
+      for (const prompt of ordinary) await sendSessionMessage(open.id, prompt);
+      await expect(sendSessionMessage(open.id, "overflow")).rejects.toThrow(
+        "declined",
+      );
+      await Bun.sleep(550);
+      const input = {
+        type: "answer" as const,
+        questionId: open.questionId ?? "",
+        actor: {
+          host: "grok",
+          conversationId: "fixture",
+          dispatcher: "caller",
+        },
+        answerer: "grok:fixture",
+        input: { choices: ["A"] },
+      };
+      const [receipt, retry] = await Promise.all([
+        sendQuestionAnswer(open.id, input),
+        sendQuestionAnswer(open.id, input),
+      ]);
+      expect(retry).toBe(receipt);
+      const [code, out, err] = await run;
+      expect(code, err).toBe(0);
+      expect(JSON.parse(out).finalResponse).toBe("final correlated reply");
+      const history = await json<TurnsSnapshot>(["sessions", "turns", open.id]);
+      expect(history.turns).toHaveLength(18);
+      expect(
+        history.turns.filter(
+          (turn) => turn.answersQuestionId === open.questionId,
+        ),
+      ).toHaveLength(1);
+      expect(
+        history.turns.filter(
+          (turn) => turn.finalResponse === "final correlated reply",
+        ),
+      ).toHaveLength(1);
+    } finally {
+      if (prior === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+      else process.env.LOSOFT_TAUBE_HOME = prior;
+    }
+  },
+  scaled(15_000),
+);
 
 test("disabled question admission leaves progress available and rejects a required question before prompting", async () => {
   await mkdir(home, { recursive: true });
@@ -2632,102 +2671,106 @@ test.each(["question", "permission", "concurrent"] as const)(
         .filter((event) => event.type === "permission"),
     ).toHaveLength(1);
   },
-  15_000,
+  scaled(15_000),
 );
 
-test("rapid question cycles preserve one ordered lifecycle per turn across reconnect", async () => {
-  const turn = {
-    name: "ask_caller" as const,
-    arguments: question,
-    contains: "pending",
-  };
-  await scenario([
-    { prompt: "brief", text: "one", toolCalls: [turn] },
-    {
-      prompt: "Caller answer for question ",
-      promptPrefix: true,
-      text: "two",
-      toolCalls: [turn],
-    },
-    {
-      prompt: "Caller answer for question ",
-      promptPrefix: true,
-      text: "three",
-      toolCalls: [turn],
-    },
-    {
-      prompt: "Caller answer for question ",
-      promptPrefix: true,
-      text: "final",
-      toolCalls: [
-        { ...turn, contains: "session question limit", isError: true },
-      ],
-    },
-  ]);
-  const run = start([
-    "dispatch",
-    "codex",
-    "--prompt",
-    "brief",
-    "--output",
-    "json",
-  ]);
-  let open = await pending();
-  const id = open.id;
-  const ids = [];
-  for (let turnIndex = 0; turnIndex < 3; turnIndex++) {
-    const questionId = open.questionId ?? "";
-    expect(questionId).not.toBe("");
-    ids.push(questionId);
-    await Bun.sleep(550);
-    await json([
-      "sessions",
-      "answer",
-      id,
-      "--question-id",
-      questionId,
-      "--choose",
-      "B",
+test(
+  "rapid question cycles preserve one ordered lifecycle per turn across reconnect",
+  async () => {
+    const turn = {
+      name: "ask_caller" as const,
+      arguments: question,
+      contains: "pending",
+    };
+    await scenario([
+      { prompt: "brief", text: "one", toolCalls: [turn] },
+      {
+        prompt: "Caller answer for question ",
+        promptPrefix: true,
+        text: "two",
+        toolCalls: [turn],
+      },
+      {
+        prompt: "Caller answer for question ",
+        promptPrefix: true,
+        text: "three",
+        toolCalls: [turn],
+      },
+      {
+        prompt: "Caller answer for question ",
+        promptPrefix: true,
+        text: "final",
+        toolCalls: [
+          { ...turn, contains: "session question limit", isError: true },
+        ],
+      },
     ]);
-    if (turnIndex < 2) {
-      for (let attempt = 0; attempt < 40; attempt++) {
-        const next = await current();
-        if (next.questionPending && next.questionId !== questionId) {
-          open = next;
-          break;
+    const run = start([
+      "dispatch",
+      "codex",
+      "--prompt",
+      "brief",
+      "--output",
+      "json",
+    ]);
+    let open = await pending();
+    const id = open.id;
+    const ids = [];
+    for (let turnIndex = 0; turnIndex < 3; turnIndex++) {
+      const questionId = open.questionId ?? "";
+      expect(questionId).not.toBe("");
+      ids.push(questionId);
+      await Bun.sleep(550);
+      await json([
+        "sessions",
+        "answer",
+        id,
+        "--question-id",
+        questionId,
+        "--choose",
+        "B",
+      ]);
+      if (turnIndex < 2) {
+        for (let attempt = 0; attempt < 40; attempt++) {
+          const next = await current();
+          if (next.questionPending && next.questionId !== questionId) {
+            open = next;
+            break;
+          }
+          await Bun.sleep(20);
         }
-        await Bun.sleep(20);
       }
     }
-  }
-  expect(new Set(ids).size).toBe(3);
-  const [code, output, error] = await run;
-  expect(code, error).toBe(0);
-  expect(JSON.parse(output).finalResponse).toBe("final");
-  const [watchCode, lines, watchError] = await start([
-    "sessions",
-    "watch",
-    "--id",
-    id,
-  ]);
-  expect(watchCode, watchError).toBe(0);
-  const events = lines
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line))
-    .filter(
-      (entry) =>
-        entry.type === "question_asked" || entry.type === "question_answered",
+    expect(new Set(ids).size).toBe(3);
+    const [code, output, error] = await run;
+    expect(code, error).toBe(0);
+    expect(JSON.parse(output).finalResponse).toBe("final");
+    const [watchCode, lines, watchError] = await start([
+      "sessions",
+      "watch",
+      "--id",
+      id,
+    ]);
+    expect(watchCode, watchError).toBe(0);
+    const events = lines
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .filter(
+        (entry) =>
+          entry.type === "question_asked" || entry.type === "question_answered",
+      );
+    expect(events.map((event) => event.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(events.map((event) => event.questionId)).toEqual(
+      ids.flatMap((id) => [id, id]),
     );
-  expect(events.map((event) => event.seq)).toEqual([1, 2, 3, 4, 5, 6]);
-  expect(events.map((event) => event.questionId)).toEqual(
-    ids.flatMap((id) => [id, id]),
-  );
-  const turns = await json<TurnsSnapshot>(["sessions", "turns", id]);
-  expect(turns.turns.slice(1).map((turn) => turn.answersQuestionId)).toEqual(
-    ids,
-  );
-}, 20_000);
+    const turns = await json<TurnsSnapshot>(["sessions", "turns", id]);
+    expect(turns.turns.slice(1).map((turn) => turn.answersQuestionId)).toEqual(
+      ids,
+    );
+  },
+  scaled(20_000),
+);
 
 async function settleBeforeInterrupt(
   accepted: boolean,
@@ -2881,70 +2924,74 @@ test.each(
     ).toHaveLength(0);
     if (!accepted) expect((await start(answer))[0]).not.toBe(0);
   },
-  15_000,
+  scaled(15_000),
 );
 
-test("an overdue recommendation resumes after the original turn wins the interrupt", async () => {
-  await mkdir(home, { recursive: true });
-  await writeFile(
-    join(home, "config.json"),
-    JSON.stringify({ defaults: { interruptNote: false } }),
-  );
-  await scenario([
-    {
-      prompt: "brief",
-      text: "original",
-      delayMs: 1800,
-      onCancel: "ignore",
-      toolCalls: [
-        { name: "ask_caller", arguments: question, contains: "pending" },
-      ],
-    },
-    { prompt: "replacement", text: "ordinary continuation" },
-    {
-      prompt: "Caller answer for question ",
-      promptPrefix: true,
-      text: "recommended continuation",
-    },
-  ]);
-  const run = start([
-    "dispatch",
-    "codex",
-    "--prompt",
-    "brief",
-    "--output",
-    "json",
-    "--question-deadline",
-    "1s",
-  ]);
-  const open = await pending();
-  const [sendCode, output, error] = await start([
-    "sessions",
-    "send",
-    open.id,
-    "--interrupt",
-    "--prompt",
-    "replacement",
-    "--interrupt-timeout-ms",
-    "5000",
-  ]);
-  expect(sendCode, error).toBe(0);
-  expect(JSON.parse(output).status).toBe("queued");
-  const [code, reply, stderr] = await run;
-  expect(code, stderr).toBe(0);
-  expect(JSON.parse(reply).finalResponse).toBe("recommended continuation");
-  const [entry] = await questions(open.id);
-  expect(entry.answer).toMatchObject({ autoApplied: true, choices: ["A"] });
-  const result = await json<TurnsSnapshot>(["sessions", "turns", open.id]);
-  expect(result.turns.map((turn) => turn.finalResponse)).toEqual([
-    "original",
-    "ordinary continuation",
-    "recommended continuation",
-  ]);
-  expect(
-    result.runEvents?.filter(
-      (item) =>
-        item.type === "question_answered" || item.type === "question_closed",
-    ),
-  ).toHaveLength(1);
-}, 15_000);
+test(
+  "an overdue recommendation resumes after the original turn wins the interrupt",
+  async () => {
+    await mkdir(home, { recursive: true });
+    await writeFile(
+      join(home, "config.json"),
+      JSON.stringify({ defaults: { interruptNote: false } }),
+    );
+    await scenario([
+      {
+        prompt: "brief",
+        text: "original",
+        delayMs: 1800,
+        onCancel: "ignore",
+        toolCalls: [
+          { name: "ask_caller", arguments: question, contains: "pending" },
+        ],
+      },
+      { prompt: "replacement", text: "ordinary continuation" },
+      {
+        prompt: "Caller answer for question ",
+        promptPrefix: true,
+        text: "recommended continuation",
+      },
+    ]);
+    const run = start([
+      "dispatch",
+      "codex",
+      "--prompt",
+      "brief",
+      "--output",
+      "json",
+      "--question-deadline",
+      "1s",
+    ]);
+    const open = await pending();
+    const [sendCode, output, error] = await start([
+      "sessions",
+      "send",
+      open.id,
+      "--interrupt",
+      "--prompt",
+      "replacement",
+      "--interrupt-timeout-ms",
+      "5000",
+    ]);
+    expect(sendCode, error).toBe(0);
+    expect(JSON.parse(output).status).toBe("queued");
+    const [code, reply, stderr] = await run;
+    expect(code, stderr).toBe(0);
+    expect(JSON.parse(reply).finalResponse).toBe("recommended continuation");
+    const [entry] = await questions(open.id);
+    expect(entry.answer).toMatchObject({ autoApplied: true, choices: ["A"] });
+    const result = await json<TurnsSnapshot>(["sessions", "turns", open.id]);
+    expect(result.turns.map((turn) => turn.finalResponse)).toEqual([
+      "original",
+      "ordinary continuation",
+      "recommended continuation",
+    ]);
+    expect(
+      result.runEvents?.filter(
+        (item) =>
+          item.type === "question_answered" || item.type === "question_closed",
+      ),
+    ).toHaveLength(1);
+  },
+  scaled(15_000),
+);
