@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import {
   appendFile,
@@ -10,6 +10,8 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as channel from "../src/session-channel.ts";
+import * as sessionStore from "../src/sessions.ts";
 import { publishJson } from "../src/sessions.ts";
 import { workflowRead } from "../src/workflow-commands.ts";
 import {
@@ -444,6 +446,191 @@ test("an epoch result survives failure to publish its manifest reference", async
   });
   expect((await recoverResult(id))?.status).toBe("completed");
 });
+
+// Interrupts the current epoch and opens the next one the way a continuation
+// does: a terminal record, a run_continued event and a republished manifest
+// that names a live owner.
+async function continueEpoch(runId: string) {
+  const dir = runDirectory(runId);
+  const file = join(dir, "events.jsonl");
+  const last = replay(runId).events.at(-1);
+  if (!last) throw Error("Expected journal events.");
+  const added: (typeof last)[] = [];
+  const add = (changes: Partial<typeof last>) => {
+    const previous = added.at(-1) ?? last;
+    added.push({
+      ...previous,
+      at: new Date().toISOString(),
+      seq: previous.seq + 1,
+      path: null,
+      data: {},
+      ...changes,
+    });
+  };
+  if (last.type !== "run_finished")
+    add({
+      type: "run_finished",
+      data: { status: "interrupted", error: "stopped", totals },
+    });
+  add({ type: "run_continued", epoch: (added.at(-1) ?? last).epoch + 1 });
+  await appendFile(file, `${added.map((e) => JSON.stringify(e)).join("\n")}\n`);
+  const next = added[added.length - 1];
+  const m = await readManifest(runId);
+  await publishJson(join(dir, "run.json"), {
+    ...m,
+    epoch: next.epoch,
+    lastSeq: next.seq,
+    owner: await sessionStore.currentOwner(),
+    status: "running",
+    finishedAt: null,
+  });
+  return next.epoch;
+}
+
+// Registers an active child session of the run under its dispatch request.
+async function childSession(runId: string, requestId: string) {
+  const childId = randomUUID();
+  const handle = await sessionStore.startSession(
+    "fixture",
+    home,
+    runId,
+    childId,
+    { requestId, workflow: { runId, step: "step" } },
+  );
+  return { id: childId, handle };
+}
+async function childStatus(childId: string) {
+  const sessions = await sessionStore.listSessions();
+  return sessions.find((s) => s.id === childId)?.status;
+}
+
+test("a stop bound to a stale epoch is refused without reaching the successor", async () => {
+  const stop = spyOn(channel, "stopSession").mockResolvedValue(undefined);
+  const owners = spyOn(sessionStore, "ownerState").mockResolvedValue("alive");
+  try {
+    await createRun(id, launch, async (w) => {
+      w.append("dispatch_started", "step", { requestId: "d0001" });
+      return true;
+    });
+    const child = await childSession(id, "d0001");
+    const epoch = await continueEpoch(id);
+    expect(epoch).toBe(2);
+    expect(await workflowRead("stop", [id, "--epoch", "1"])).toEqual({
+      stopping: false,
+      stale: true,
+      epoch: 2,
+    });
+    expect(owners).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+    expect(await childStatus(child.id)).toBe("running");
+    // The caller that observes the successor stops it through the same command.
+    expect(await workflowRead("stop", [id, "--epoch", "2"])).toEqual({
+      stopping: true,
+    });
+    expect(stop).toHaveBeenCalledWith(
+      id,
+      join(runDirectory(id), "control-2.json"),
+    );
+    await child.handle.finish("completed", 0);
+  } finally {
+    owners.mockRestore();
+    stop.mockRestore();
+  }
+});
+
+test("a continuation between observation and mutation refuses before dead-owner cleanup", async () => {
+  const stop = spyOn(channel, "stopSession").mockResolvedValue(undefined);
+  const owners = spyOn(sessionStore, "ownerState");
+  try {
+    await createRun(id, launch, async (w) => {
+      w.append("dispatch_started", "step", { requestId: "d0001" });
+      const owner = {
+        ...w.manifest.owner,
+        identity: w.manifest.owner.identity?.replace(/:\d+$/, ":0") ?? null,
+      };
+      await publishJson(join(w.dir, "run.json"), { ...w.manifest, owner });
+      return true;
+    });
+    const child = await childSession(id, "d0001");
+    // The continuation lands after the command observed the dead engine and
+    // before it takes the writer lock to clean up the epoch's children.
+    owners.mockImplementationOnce(async () => {
+      await continueEpoch(id);
+      return "dead";
+    });
+    expect(await workflowRead("stop", [id, "--epoch", "1"])).toEqual({
+      stopping: false,
+      stale: true,
+      epoch: 2,
+    });
+    expect(owners).toHaveBeenCalledTimes(1);
+    expect(stop).not.toHaveBeenCalled();
+    expect(await childStatus(child.id)).toBe("running");
+    await child.handle.finish("completed", 0);
+  } finally {
+    owners.mockRestore();
+    stop.mockRestore();
+  }
+});
+
+test("a matching epoch cleans up a dead engine and callers without one keep their result", async () => {
+  const stop = spyOn(channel, "stopSession").mockResolvedValue(undefined);
+  // Report a dead engine. Session records carry a lease and keep the real
+  // state, so reading the run's children stays unaffected.
+  const liveState = sessionStore.ownerState;
+  const owners = spyOn(sessionStore, "ownerState").mockImplementation(
+    async (owner) => (owner?.lease ? liveState(owner) : "dead"),
+  );
+  try {
+    await createRun(id, launch, async (w) => {
+      w.append("dispatch_started", "step", { requestId: "d0001" });
+      return true;
+    });
+    const child = await childSession(id, "d0001");
+    await expect(workflowRead("stop", [id, "--epoch", "0"])).rejects.toThrow(
+      "Invalid integer option.",
+    );
+    await expect(workflowRead("stop", [id, "--epoch", "two"])).rejects.toThrow(
+      "Invalid integer option.",
+    );
+    expect(await workflowRead("stop", [id, "--epoch", "1"])).toEqual({
+      stopping: true,
+    });
+    expect(stop).toHaveBeenCalledWith(child.id);
+    await child.handle.finish("interrupted", 130);
+    // An existing caller supplies no condition and keeps the original result:
+    // the dead engine of this epoch has no active child left to clean up.
+    expect(await workflowRead("stop", [id])).toEqual({ stopping: false });
+    const epoch = await continueEpoch(id);
+    expect(await workflowRead("stop", [id])).toEqual({ stopping: false });
+    // A terminal epoch stays distinguishable from a refused condition.
+    await finishEpoch(id);
+    expect(await workflowRead("stop", [id, "--epoch", String(epoch)])).toEqual({
+      stopping: false,
+    });
+    expect(await workflowRead("stop", [id, "--epoch", "1"])).toEqual({
+      stopping: false,
+      stale: true,
+      epoch,
+    });
+  } finally {
+    owners.mockRestore();
+    stop.mockRestore();
+  }
+});
+
+async function finishEpoch(runId: string) {
+  const { withRunWriter } = await import("../src/workflow-journal.ts");
+  await withRunWriter(runId, async (w) => {
+    w.append("run_finished", null, {
+      status: "interrupted",
+      error: "stopped",
+      totals,
+    });
+    // lockedRun reads an undefined result as a busy writer.
+    return true;
+  });
+}
 
 async function bytesWritten() {
   if (process.platform !== "linux") return null;
