@@ -36,7 +36,7 @@ This page is the reference for commands, flags, output and exit status. New to T
 | `npx @losoft/taube sessions watch [options]` | Streams session changes as newline-delimited JSON by default. |
 | `taube config get [KEY]`, `set KEY VALUE`, `unset KEY`, `add KEY VALUE`, `remove KEY VALUE` | Reads or changes `config.json` in the Taube home. See [Configure dispatch defaults](configuration.md#configure-dispatch-defaults). |
 | `taube config list [--effective [--target ID]]` | Prints the file, or the values and sources a dispatch to that target would use. |
-| `taube hosts [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Lists the local host and configured SSH hosts with reachability, load and free slots. |
+| `taube hosts [--passive] [--connected] [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Lists the local host and configured SSH hosts with reachability, load and free slots. |
 | `taube hosts connect NAME [--persist DURATION\|forever]`, `taube hosts disconnect NAME [--force]` | [**Experimental**](remote-hosts.md#remote-hosts). Open or close a reusable SSH connection to a configured host. Connect can ask in the terminal for a key passphrase, password or host key. |
 | `taube host-info [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Prints this machine's host protocol version and status. Taube runs it on a remote host over SSH. |
 | `npx @losoft/taube auth check <target>` | Checks a target’s login status over ACP and saves the result. |
@@ -686,6 +686,10 @@ If Taube reports an empty instruction, send a non-empty brief on stdin. If the a
 
 Configure SSH hosts under `hosts.NAME` in `config.json`, list them with `taube hosts` and dispatch with `--host NAME` or `--host auto`. For remote discovery and session commands, pass the named host with `--host NAME`. See the [remote-host guide](remote-hosts.md#remote-hosts) for setup and placement.
 
+`taube hosts` probes the configured hosts and refreshes the SSH connection state on each call. `taube hosts --passive` lists all hosts using only local control checks and eligible cached observations. `--connected` implies passive mode and lists only remotes with an explicitly approved live master. You can combine the flags. An open connection can belong to a host without Taube, and a short-lived master from an ordinary probe leaves the connection state at `none`.
+
+JSON inventory includes `schemaVersion: 1`, `checkedAt` and the local CLI's `capabilities.generationBoundSessions`. Each row includes `connection`, `connectionErrorCode`, `masterGeneration` and `probeStatus`. An unobserved passive row has `probeStatus: "not_probed"` and null status and error fields. A passive remote observation requires generation-bound evidence. Check the capability before using `taube sessions list --host NAME --connected-only --master-generation GENERATION`. On a qualified runtime, use the generation from the approved, open connection. Unsupported runtimes return `admission_unsupported` with a null JSON fix. An expired or replaced connection returns `connection_lost`.
+
 `taube hosts --json` keeps the diagnostic `error` and adds a stable `errorCode` and a nullable `fix` to each host. A command fix contains an `argv` array and `runOn` set to `local` or `host`. The text listing prints the fix command when one is available. Remote dispatch preflight failures with `--output json` report `sessionId: null`, `status: "failed"` and an `errorCode`.
 
 | Code | Meaning and action |
@@ -701,7 +705,7 @@ Configure SSH hosts under `hosts.NAME` in `config.json`, list them with `taube h
 | `max_sessions_mismatch` | The configured and reported global session limits disagree. |
 | `timeout`, `unreachable` | The SSH probe expired or could not reach the host. |
 
-Remote dispatch also uses `unknown_host` for an unconfigured name, `invalid_config` for a configuration read failure, `invalid_arguments` for rejected dispatch options, and `preflight_failed` for other preflight failures. The host error code `admission_unsupported` is reserved for a later remote-host feature.
+Remote dispatch also uses `unknown_host` for an unconfigured name, `invalid_config` for a configuration read failure, `invalid_arguments` for rejected dispatch options, and `preflight_failed` for other preflight failures. Generation-bound session operations report `connection_lost` when their approved connection is unavailable, or `admission_unsupported` when the runtime cannot bind the operation.
 
 `adapter_missing` is reported on the affected entry in `status.adapters` when the receiver reports that its launcher is unavailable. The fix gives the receiver's install command when it has a known distribution. Older receivers may report only boolean availability, which is displayed as received. Other adapters on the same host can still run, and the receiver checks for project-local launchers in the requested worktree or directory.
 

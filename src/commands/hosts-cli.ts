@@ -1,9 +1,10 @@
-// Host inventory rendering and interactive connection commands.
+// Formats host inventory and handles explicit SSH connect and disconnect.
 import { parseArgs } from "node:util";
 import { readConfig } from "../dispatch-defaults.ts";
-import { type describe, hostInfo, hostList } from "../host-status.ts";
+import { hostInfo, hostList } from "../host-status.ts";
+import { sshConnect, sshDisconnect } from "../remote/connection.ts";
+import { channelRefusalFix } from "../remote/ssh-errors.ts";
 import { fixHint } from "../shared/host-fix.ts";
-import { channelRefusalFix, sshConnect, sshDisconnect } from "../ssh.ts";
 
 const say = (json: boolean | undefined, value: object, line: string) =>
   console.log(json ? JSON.stringify(value) : line);
@@ -58,20 +59,18 @@ async function connectHost(args: string[]) {
     config,
     persist === "forever" ? "yes" : persist,
   );
-  const lifetime =
-    persist === "forever"
-      ? "until it closes"
-      : `until it has been idle for ${persist}`;
+  const until =
+    persist === "forever" ? "it closes" : `it has been idle for ${persist}`;
   say(
     values.json,
     { host: name, status, persist },
     status === "connected"
-      ? `${name}: connected; Taube reuses this SSH connection ${lifetime}.`
+      ? `${name}: connected; Taube reuses this SSH connection until ${until}.`
       : `${name}: already connected`,
   );
   return 0;
 }
-type Host = Awaited<ReturnType<typeof describe>>;
+type Host = Awaited<ReturnType<typeof hostList>>["hosts"][number];
 
 export function hostDiagnostic(
   h: Pick<Host, "name" | "errorCode" | "error" | "status">,
@@ -105,18 +104,38 @@ export function hostDiagnostic(
   }
 }
 
-function printHosts(hosts: Awaited<ReturnType<typeof hostList>>["hosts"]) {
+function hostSummary(h: Host) {
+  if (h.probeStatus === "not_probed") return "not probed";
+  if (h.errorCode || !h.status) return hostDiagnostic(h).replace(/\s+/g, " ");
+  const adapters = h.status.adapters.map((adapter) => {
+    let state = "unknown";
+    if (adapter.authenticated !== null)
+      state = adapter.authenticated ? "ok" : "login";
+    if (adapter.errorCode)
+      return `${adapter.id} ${adapter.errorCode}${adapter.fix ? fixHint(adapter.fix, h.name) : ""}`;
+    return `${adapter.id} ${state}`;
+  });
+  const { used, limit } = h.status.slots;
+  return [
+    `taube ${h.taubeVersion ?? "unknown"}`,
+    adapters.join(", "),
+    `slots ${used ?? "?"}/${limit === null ? "∞" : (limit ?? "?")}`,
+  ]
+    .filter(Boolean)
+    .join("  ");
+}
+
+function printHosts(hosts: Host[]) {
   for (const h of hosts) {
-    const state = hostDiagnostic(h);
+    const connection =
+      h.connection ?? h.connectionErrorCode ?? (h.ssh ? "unknown" : "local");
+    const fix = h.fix && "argv" in h.fix ? fixHint(h.fix, h.name) : "";
     console.log(
-      `${h.name} ${h.description ?? ""} ${h.labels.join(",")} ${state}${h.fix && "argv" in h.fix ? fixHint(h.fix, h.name) : ""}`,
+      `${h.name}  ${connection}  ${hostSummary(h)}${fix}`.replace(
+        /[\r\n]+/g,
+        " ",
+      ),
     );
-    for (const adapter of h.status?.adapters ?? []) {
-      if (adapter.errorCode === "adapter_missing" && adapter.fix)
-        console.log(
-          `  ${adapter.id}: ${adapter.errorCode}${fixHint(adapter.fix, h.name)}`,
-        );
-    }
   }
 }
 export async function showHosts(command: string, args: string[]) {
@@ -126,17 +145,25 @@ export async function showHosts(command: string, args: string[]) {
     return disconnectHost(args.slice(1));
   const { values } = parseArgs({
     args,
-    options: { json: { type: "boolean" } },
+    options: {
+      json: { type: "boolean" },
+      ...(command === "hosts" && {
+        passive: { type: "boolean" },
+        connected: { type: "boolean" },
+      }),
+    },
   });
   if (command === "host-info") {
+    const tracking = process.env.TAUBE_TRACK_SESSIONS;
     console.log(
-      JSON.stringify(
-        await hostInfo(JSON.parse(process.env.TAUBE_TRACK_SESSIONS ?? "[]")),
-      ),
+      JSON.stringify(await hostInfo(tracking && JSON.parse(tracking))),
     );
     return 0;
   }
-  const result = await hostList((await readConfig()).hosts ?? {}, true);
+  let mode: "active" | "passive" | "connected" = "active";
+  if (values.connected) mode = "connected";
+  else if (values.passive) mode = "passive";
+  const result = await hostList((await readConfig()).hosts ?? {}, mode);
   if (values.json) console.log(JSON.stringify(result));
   else printHosts(result.hosts);
   return 0;
