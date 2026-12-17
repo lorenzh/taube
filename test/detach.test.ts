@@ -998,6 +998,82 @@ test("a detected caller without a harness dispatcher can replay and collect", as
   expect(JSON.parse(waited.out).sessions).toMatchObject([
     { id: receipt.sessionId, status: "completed" },
   ]);
+
+  const id = receipt.sessionId;
+  const named = (...args: string[]) => [...args, "--request-id", "detected"];
+  // Every command that accepts --request-id reaches the registration. Each
+  // reply names the resolved session or request, so none of them can pass by
+  // reporting an unidentified dispatcher instead.
+  const resolved: [
+    string[],
+    (result: Awaited<ReturnType<typeof run>>) => void,
+  ][] = [
+    [
+      named("sessions", "turns"),
+      ({ code, out }) => {
+        expect(code).toBe(0);
+        expect(JSON.parse(out)).toMatchObject({
+          sessionId: id,
+          available: true,
+        });
+      },
+    ],
+    [
+      named("sessions", "watch", "--once"),
+      ({ code, out }) => {
+        expect(code).toBe(0);
+        expect(JSON.parse(out.trimEnd().split("\n")[0])).toMatchObject({
+          type: "status",
+          session: { id },
+        });
+      },
+    ],
+    [
+      named("sessions", "wait", id, "--timeout-ms", "5000"),
+      ({ code, out }) => {
+        expect(code).toBe(0);
+        expect(JSON.parse(out).sessions).toMatchObject([{ id }]);
+      },
+    ],
+    [
+      named("sessions", "compact"),
+      ({ err }) => expect(err).toContain("Session detected is completed."),
+    ],
+    [
+      named("sessions", "stop"),
+      ({ err }) => expect(err).toContain("Session detected is completed."),
+    ],
+    [
+      named("sessions", "send", "--prompt", "two"),
+      ({ err }) => {
+        expect(err).toContain("Session detected is completed.");
+        expect(err).toContain(`sessions resume ${id}`);
+      },
+    ],
+    [
+      named("sessions", "send", "--interrupt"),
+      ({ out }) =>
+        expect(JSON.parse(out)).toMatchObject({
+          sessionId: id,
+          code: "not_running",
+        }),
+    ],
+    [
+      named("sessions", "continue", "--prompt", "three"),
+      ({ err }) => expect(err).toContain(`Session ${id} is completed.`),
+    ],
+    [
+      named("sessions", "resume", "--prompt", "four"),
+      ({ err }) => expect(err).toContain("session/load or session/resume"),
+    ],
+  ];
+  for (const [args, assert] of resolved) {
+    const result = await run(args, "", { env });
+    expect(result.err + result.out, `taube ${args.join(" ")}`).not.toContain(
+      "Could not identify the current dispatcher",
+    );
+    assert(result);
+  }
 });
 
 test("pruning retires a replay record and frees the explicit request ID", async () => {

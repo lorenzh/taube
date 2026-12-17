@@ -213,7 +213,10 @@ export function sessionScope(
     // A named dispatch scopes its request to the caller pair when the harness
     // supplies no dispatcher. Lookup by request ID resolves that same scope,
     // or the documented recovery path cannot find the run it registered.
-    // Session IDs stay on the stricter diagnostic, which names the remedy.
+    // Lookup by session ID or alias stays on the stricter diagnostic, which
+    // names the remedy. Every command that accepts --request-id passes
+    // `named` so that send, stop, compact, interrupt, resume, continue,
+    // turns, watch and wait all reach the same registration.
     const pair = named ? detectedCallerPair(caller) : undefined;
     if (pair) return pair;
     throw new Error(
@@ -961,7 +964,9 @@ async function resumeSession(
     const caller = resolveCaller(process.env, values);
     if (values.mine && values.dispatcher !== undefined)
       throw new Error("Choose one of --mine or --dispatcher ID.");
-    const dispatcher = currentDispatcher(values.dispatcher, caller);
+    const dispatcher = ids.length
+      ? replayDispatcher(values.dispatcher, caller)
+      : currentDispatcher(values.dispatcher, caller);
     if (dispatcher === null)
       throw new Error(
         `Could not identify the current dispatcher. Use --dispatcher ID to ${command} a session.`,
@@ -1133,7 +1138,7 @@ async function controlTarget(
   if (alias !== undefined)
     return (await resolveAliases(aliases, values, command !== "send"))[0];
   return resolveSession(
-    sessionScope(values),
+    sessionScope(values, undefined, requestId !== undefined),
     id,
     requestId,
     undefined,
@@ -1371,7 +1376,7 @@ async function interruptTarget(
       throw new Error(interruptUsage);
     if (selectors.alias === undefined) {
       rejectCallerOptions(values);
-      sessionScope(values);
+      sessionScope(values, undefined, requestId !== undefined);
     }
   });
   return step("not_found", () => controlTarget("send", values, selectors));
@@ -1744,7 +1749,7 @@ async function waitSelected(
   const { dispatcher, matchesCaller } =
     aliases.length && !positionals.length && !requestIds.length
       ? { dispatcher: null }
-      : readScope(values, requestIds.length > 0 && !positionals.length);
+      : readScope(values, requestIds.length > 0);
   const aliasSelection =
     aliases.length && !values.exact
       ? await aliasSources(aliases, values)
@@ -2188,7 +2193,9 @@ function listScope(
 ) {
   return watching
     ? {
-        dispatcher: aliases.length ? null : sessionScope(values),
+        dispatcher: aliases.length
+          ? null
+          : sessionScope(values, undefined, values["request-id"] !== undefined),
         matchesCaller: undefined,
       }
     : readScope(values);
