@@ -174,9 +174,6 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ id, result: {} });
   }
   if (method === "session/prompt") {
-    if (params.sessionId !== native)
-      throw Error("Unexpected native session ID.");
-    traceOrder("prompt");
     const prompt = params.prompt[0].text;
     if (params.sessionId !== native)
       throw Error("Unexpected native session ID.");
