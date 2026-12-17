@@ -341,6 +341,7 @@ test("a reconnect builds a fresh checked tree and journal watermark; public repl
     const opaque = historicalEvents.filter((e) => e.type === "opaque");
     expect(opaque.map((e) => e.data)).toEqual([
       { sourceType: "execution" },
+      { sourceType: "prompt_selected" },
       { sourceType: "request_reserved" },
       { sourceType: "spread_snapshot" },
       { sourceType: "worktree_planned" },

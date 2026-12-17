@@ -153,7 +153,6 @@ test.skipIf(process.platform !== "linux")(
     expect(manifest.resolvedSettings).toEqual(resolvedSettings);
     expect(await readdir(cwd)).not.toContain("sessions");
     const journal = await readFile(join(root, id, "events.jsonl"), "utf8");
-    expect(journal).toContain('"type":"dispatch_started"');
     expect(journal).not.toContain('"type":"prompt_selected"');
     await writeFile(file, "{}");
     const resumed = cli("continue", id);

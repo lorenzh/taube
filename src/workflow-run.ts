@@ -584,17 +584,14 @@ class Run {
     for (let correction = first; ; correction++) {
       const prior = conv;
       const override = prompt;
-      const select = ({ resumed }: PreparedConversation) =>
-        this.selectPrompt(s, scope, {
-          resumed,
+      const { turn, result } = await this.attempt(
+        s,
+        await this.message(s, scope, {
           override,
           schemaText,
           prior,
           correction,
-        });
-      const { turn, result } = await this.attempt(
-        s,
-        select,
+        }),
         path,
         correction,
         conv,
@@ -628,6 +625,25 @@ class Run {
         prompt = `Correct your final JSON value. ${message(error)}`;
       }
     }
+  }
+  // Without a follow-up template the message cannot depend on the confirmed
+  // conversation, so render it before the dispatch takes its admission.
+  private async message(
+    s: Fields,
+    scope: Scope,
+    choice: {
+      override?: string;
+      schemaText?: string;
+      prior?: Conversation;
+      correction: number;
+    },
+  ) {
+    const render = (resumed: boolean) =>
+      this.selectPrompt(s, scope, { ...choice, resumed });
+    return {
+      render,
+      eager: s.followUpPrompt === undefined ? await render(false) : undefined,
+    };
   }
   private async selectPrompt(
     s: Fields,
@@ -702,7 +718,7 @@ class Run {
   }
   async attempt(
     s: Fields,
-    select: (prepared: PreparedConversation) => Promise<string>,
+    message: { eager?: string; render: (resumed: boolean) => Promise<string> },
     path: string,
     correction: number,
     conv: Conversation | undefined,
@@ -718,20 +734,26 @@ class Run {
       this.recordAttempt(path, s, turn, retry, correction, conv, pending);
       this.lifecycle.check(path);
       let completed = false;
+      const announce = (prompt: string) => {
+        this.event("prompt_selected", path, {
+          requestId: turn.requestId,
+          prompt,
+        });
+        return prompt;
+      };
       try {
         const result = await this.dispatch(
           turn,
           s,
           path,
-          async (prepared, signal) => {
-            const prompt = await select(prepared);
+          async ({ resumed }, signal) => {
+            const prompt = await message.render(resumed);
             signal.throwIfAborted();
-            this.event("prompt_selected", path, {
-              requestId: turn.requestId,
-              prompt,
-            });
-            return prompt;
+            return announce(prompt);
           },
+          message.eager === undefined
+            ? undefined
+            : () => announce(String(message.eager)),
         );
         completed = true;
         return { turn, result };
@@ -759,6 +781,9 @@ class Run {
       prepared: PreparedConversation,
       signal: AbortSignal,
     ) => Promise<string>,
+    // A message that cannot depend on the conversation is already rendered, so
+    // the admitted dispatch starts without another await before it.
+    immediate?: () => string,
   ) {
     const timeout = new AbortController();
     const ms =
@@ -787,15 +812,17 @@ class Run {
       const result = this.options.dispatch
         ? await this.options.dispatch({
             ...turn,
-            prompt: await select(
-              {
-                requestId: turn.requestId,
-                sessionId: turn.sessionId ?? turn.requestId,
-                native: turn.checkedMode?.native ?? turn.requestId,
-                resumed: turn.sessionId !== undefined,
-              },
-              signal,
-            ),
+            prompt:
+              immediate?.() ??
+              (await select(
+                {
+                  requestId: turn.requestId,
+                  sessionId: turn.sessionId ?? turn.requestId,
+                  native: turn.checkedMode?.native ?? turn.requestId,
+                  resumed: turn.sessionId !== undefined,
+                },
+                signal,
+              )),
           })
         : await dispatchTurn(
             turn,
