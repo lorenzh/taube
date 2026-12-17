@@ -112,7 +112,11 @@ function body({ type, data: d }: WorkflowEvent, c: Context) {
         target: text(d.target),
         readOnly: d.readOnly === true,
         promptBytes:
-          typeof d.prompt === "string" ? Buffer.byteLength(d.prompt) : null,
+          typeof d.prompt === "string"
+            ? Buffer.byteLength(d.prompt)
+            : typeof d.promptBytes === "number"
+              ? d.promptBytes
+              : null,
         schema:
           d.schemaType === "object" || d.schemaType === "array"
             ? { type: d.schemaType }

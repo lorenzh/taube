@@ -687,6 +687,7 @@ class Run {
     correction: number,
     conv: Conversation | undefined,
     pending: PendingMessage,
+    eager: string | undefined,
   ) {
     if (correction && !retry)
       this.event("schema_retry", path, {
@@ -711,6 +712,8 @@ class Run {
       retry,
       correction,
       preparedDelivery: true,
+      // A focused message is chosen later, so its size is not known yet.
+      promptBytes: eager === undefined ? null : Buffer.byteLength(eager),
       pendingPrompt: pending.prompt,
       recovery: pending.recovery,
       promptDelivered: null,
@@ -731,7 +734,16 @@ class Run {
       this.event("request_reserved", path, { requestId: turn.requestId });
       if (this.options.trees) await this.options.trees.place(path, turn);
       this.admit(path, retry, correction);
-      this.recordAttempt(path, s, turn, retry, correction, conv, pending);
+      this.recordAttempt(
+        path,
+        s,
+        turn,
+        retry,
+        correction,
+        conv,
+        pending,
+        message.eager,
+      );
       this.lifecycle.check(path);
       let completed = false;
       const announce = (prompt: string) => {

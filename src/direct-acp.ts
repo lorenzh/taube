@@ -494,6 +494,7 @@ function publishSession(
     acceptEdits: options.acceptEdits,
     selection,
     caller: options.caller,
+    origin: options.origin,
     dispatcherCwd: options.dispatcherCwd,
     dispatcherProject: options.dispatcherProject,
     onFenced: () => controller.abort(ownerLost),

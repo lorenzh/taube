@@ -158,6 +158,30 @@ test("every writer record kind has an explicit public projection", () => {
   }
 });
 
+test("a deferred focused message reports its recorded prompt size", () => {
+  const context = { inputs: {}, nodes: [], worktree: null };
+  const started = (data: object) =>
+    publicEvent(
+      {
+        v: 1,
+        runId: id,
+        epoch: 1,
+        seq: 1,
+        at: new Date(0).toISOString(),
+        path: "outer",
+        type: "dispatch_started",
+        data: { requestId: "d0001", target: "fixture", ...data },
+      },
+      context,
+    );
+  // A step that renders before dispatch records the size, not the prompt.
+  expect(started({ promptBytes: 12 })?.data).toMatchObject({ promptBytes: 12 });
+  // A focused message is chosen after the event, so no size is known.
+  expect(started({ promptBytes: null })?.data).toMatchObject({
+    promptBytes: null,
+  });
+});
+
 test("unknown historical budgets are omitted", async () => {
   await createRun(id, launch, async (w) => w.append("run_finished", null, end));
   const path = join(runDirectory(id), "run.json");

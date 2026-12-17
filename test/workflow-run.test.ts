@@ -414,6 +414,23 @@ test("bundled review ownership sends focused repair in round one and keeps the s
   expect(
     order.filter((row) => row.event === "prepared").map((row) => row.sessionId),
   ).toEqual(expected.map((row) => row.session));
+
+  // Only a step that can send a focused message defers its prompt size.
+  const started = (await peerRows(join(result.journal, "events.jsonl"))).filter(
+    (row) => row.type === "dispatch_started",
+  );
+  expect(
+    started.map((row) => [row.path, row.data.promptBytes === null]),
+  ).toEqual([
+    ["rounds#1.implement", true],
+    ["rounds#1.verify", false],
+    ["rounds#1.repair", true],
+    ["rounds#2.implement", true],
+    ["rounds#2.verify", false],
+  ]);
+  expect(started[1].data.promptBytes).toBe(
+    Buffer.byteLength(verify.history[0]),
+  );
 });
 
 const schemaOpening = {
