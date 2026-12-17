@@ -17,12 +17,12 @@ Save a named workflow when the roles, checks and stopping rules should stay cons
 
 Use the [bounded discussion example](../taube-docs/references/examples/bounded-discussion.json) and [role settings guide](../taube-docs/references/workflow.md#configure-roles). Check that its role defaults fit the installed adapters. Pin selections the task depends on and expose settings the caller can safely override. In the example, the mediator's target is pinned, the participants' targets have defaults, and the decision topic is run input. Preserve any required differences between roles when overriding their targets.
 
-With Taube 0.9.0+, save the example as `.taube/workflows/boundedDiscussion.json` in the invocation project. From that project, try the commands below with your execution directory. Use the same input and setting overrides for validation and execution. Follow [Validate and run](#validate-and-run) for a stub check and live confirmation.
+With Taube 0.9.0+, save the example as `.taube/workflows/bounded-discussion.json` in the invocation project. The short name follows the hyphenated grammar in [Discover and configure workflows](#discover-and-configure-workflows). From that project, try the commands below with your execution directory. Use the same input and setting overrides for validation and execution. Follow [Validate and run](#validate-and-run) for a stub check and live confirmation.
 
 ```sh
-taube workflow show boundedDiscussion
-taube workflow validate boundedDiscussion --cwd DIR --input 'topic=Should we keep both output formats?'
-taube workflow run boundedDiscussion --cwd DIR --input 'topic=Should we keep both output formats?'
+taube workflow show bounded-discussion
+taube workflow validate bounded-discussion --cwd DIR --input 'topic=Should we keep both output formats?'
+taube workflow run bounded-discussion --cwd DIR --input 'topic=Should we keep both output formats?'
 ```
 
 Check the installed command and feature support first. Older strict validators reject metadata, settings and focused follow-up fields. Use supported direct dispatches when those features are unavailable, or explain the 0.9.0 requirement. A passing stub checks control flow. Live launcher or mode availability and model selection still need confirmation. If a mapping is untrusted, use a compatible launcher within the existing grants.

@@ -61,7 +61,11 @@ afterEach(async () => {
   else process.env.LOSOFT_TAUBE_HOME = previousHome;
   await rm(tmp, { recursive: true, force: true });
 });
-async function command(args: string[], success = true) {
+async function command(
+  args: string[],
+  success = true,
+  env: Record<string, string> = {},
+) {
   const child = Bun.spawn(["node", cli, ...args], {
     cwd: root,
     env: {
@@ -71,6 +75,7 @@ async function command(args: string[], success = true) {
       HOME: tmp,
       TAUBE_DISPATCHER: "fixture",
       GIT_CEILING_DIRECTORIES: tmp,
+      ...env,
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -537,7 +542,7 @@ test("dirty and committed work survives age prune; explicit discard previews the
     uncommitted: 2,
   });
   expect(await pruneSessions(age)).toMatchObject({
-    keptWorktrees: [{ reason: "uncommitted" }],
+    keptWorktrees: [{ reason: "commits" }],
     deletedCount: 0,
   });
   await git(tree.path, "add", ".");
@@ -631,11 +636,13 @@ test("pruned root and reused path reject stale continuation and cleanup", async 
     "--output",
     "json",
   ]);
-  await remove(source.worktree, true);
+  // Reusing the name requires releasing the branch as well as the checkout.
+  await remove(source.worktree, true, true);
+  expect(await git(root, "branch", "--list", source.worktree.branch)).toBe("");
   await old(source.sessionId);
   await pruneSessions(age);
   const replacement = await dispatch(["--worktree=again"]);
-  await commit(replacement.worktree.path);
+  const replacementTip = await commit(replacement.worktree.path);
   const activeRun = await startSession(
     "agent",
     replacement.worktree.path,
@@ -670,6 +677,9 @@ test("pruned root and reused path reject stale continuation and cleanup", async 
     expect(
       await git(replacement.worktree.path, "rev-parse", "--abbrev-ref", "HEAD"),
     ).toBe("taube/again\n");
+    expect(
+      (await git(root, "rev-parse", replacement.worktree.branch)).trim(),
+    ).toBe(replacementTip);
   } finally {
     await activeRun.finish("completed", 0);
   }
@@ -830,21 +840,24 @@ exec "${realGit}" "$@"
     }
   },
 );
-test("an already checked-out branch survives worktree removal", async () => {
-  const tree = await managed();
-  await git(
-    root,
-    "worktree",
-    "add",
-    "--force",
-    join(tmp, "other"),
-    tree.branch,
-  );
-  expect(await remove(tree, true)).toMatchObject({
-    keptBranches: [{ branch: tree.branch, reason: "checked-out" }],
-  });
-  expect((await git(root, "rev-parse", tree.branch)).trim()).toBe(tree.base);
-});
+test.each([false, true])(
+  "an already checked-out branch survives worktree removal with discard-commits=%s",
+  async (discard) => {
+    const tree = await managed();
+    await git(
+      root,
+      "worktree",
+      "add",
+      "--force",
+      join(tmp, "other"),
+      tree.branch,
+    );
+    expect(await remove(tree, true, discard)).toMatchObject({
+      keptBranches: [{ branch: tree.branch, reason: "checked-out" }],
+    });
+    expect((await git(root, "rev-parse", tree.branch)).trim()).toBe(tree.base);
+  },
+);
 test("follow-up registration and removal serialize in both orders", async () => {
   await adapter();
   const source = await dispatch(["--worktree=locked"]);
@@ -1023,6 +1036,10 @@ test("built watch stream reports both live turns and the terminal sample", async
     TAUBE_DISPATCHER: "fixture",
     TAUBE_TEST_SEND_TRACE: trace,
     TAUBE_TEST_SEND_RELEASE: release,
+    TAUBE_REMOTE_REQUEST: JSON.stringify({
+      defaults: {},
+      origin: { hostname: "remote-sender" },
+    }),
   };
   await mkdir(home, { recursive: true });
   await writeFile(
@@ -1066,6 +1083,11 @@ test("built watch stream reports both live turns and the terminal sample", async
   try {
     let observed = await next();
     expect(observed.type).toBe("snapshot");
+    expect(
+      observed.sessions.find(
+        (session: { id: string }) => session.id === blocker.id,
+      ),
+    ).not.toHaveProperty("origin");
     while (!reportsQueuedSession(observed)) observed = await next();
     await loseBlockerOwner(blocker.id);
     while ((await next()).session?.failure?.code !== "owner_lost") {}
@@ -1081,7 +1103,17 @@ test("built watch stream reports both live turns and the terminal sample", async
       .find((name) => name.endsWith(".json") && name !== `${blocker.id}.json`)
       ?.slice(0, -5);
     if (!id) throw new Error("Missing session record.");
-    await command(["sessions", "send", id, "--prompt", "hold next turn"]);
+    const queued = await command(
+      ["dispatch", "--session", id, "--prompt", "hold next turn"],
+      true,
+      {
+        TAUBE_REMOTE_REQUEST: JSON.stringify({
+          defaults: {},
+          origin: { hostname: "another-sender" },
+        }),
+      },
+    );
+    expect(queued).toMatchObject({ sessionId: id, status: "queued" });
     await writeFile(join(root, ".worktrees/turns/local"), "one\n");
     await writeFile(release, "");
     while (!(await Bun.file(trace).text()).includes("hold next turn"))
@@ -1094,7 +1126,20 @@ test("built watch stream reports both live turns and the terminal sample", async
       ["running", 2, 0],
       ["completed", 3, 0],
     ]);
+    const terminal = JSON.parse(stream.at(-1) ?? "{}");
+    expect(terminal.session).toMatchObject({
+      id,
+      status: "completed",
+      origin: { hostname: "remote-sender" },
+    });
     await expectMonitorDecodes(stream);
+    await expectMonitorDecodes(
+      stream.map((line) =>
+        JSON.stringify(JSON.parse(line), (key, value) =>
+          key === "origin" ? undefined : value,
+        ),
+      ),
+    );
   } finally {
     watcher.kill();
     lines.close();

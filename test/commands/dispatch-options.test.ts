@@ -76,6 +76,23 @@ test("the dispatch skill exposes every advertised dispatch option", async () => 
   expect(options.filter((flag) => !documented.has(flag))).toEqual([]);
 });
 
+test("the dispatch skill keys host key guidance on errorCode", async () => {
+  const skill = await Bun.file(
+    new URL(
+      "../../plugins/taube/skills/taube-dispatch/SKILL.md",
+      import.meta.url,
+    ),
+  ).text();
+  // The legacy `error` string stays `host_key_unknown` for every host key
+  // failure, so connect must never be suggested from it.
+  expect(skill).toContain(
+    "Branch on a host's `errorCode`, not on the legacy `error` string",
+  );
+  expect(skill).toContain(
+    "Never suggest `taube hosts connect` for `host_key_changed` or `host_key_verification_failed`",
+  );
+});
+
 const remoteNotice =
   "> **Experimental** — Remote-host flags, JSON fields and configuration keys may change without a major version. For unattended use, authenticate with an SSH key loaded into an agent. For interactive authentication, run `taube hosts connect NAME` in a terminal.";
 const remoteGuide = new URL("remote-hosts.md", cliGuide);
@@ -90,7 +107,7 @@ test("the CLI reference marks remote commands and options and shares the guide n
     `# Remote hosts\n\n${remoteNotice}`,
   );
   for (const entry of [
-    "taube hosts [--json]",
+    "taube hosts [--passive] [--connected] [--json]",
     "taube hosts connect NAME",
     "taube hosts disconnect NAME",
     "taube host-info [--json]",

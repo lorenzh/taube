@@ -37,7 +37,7 @@ export function describe(v: unknown): WorkflowValueDescriptor | null {
   return { type, bytes };
 }
 const codes = new Set(
-  "prompt_empty target_unknown target_not_installed caller_required caller_ambiguous caller_conflict caller_invalid auth_required model_unavailable effort_unavailable adapter_launch_failed adapter_exited transport_closed stop_reason load_unsupported queue_timeout owner_lost interrupt_timeout permission_required permission_rejected mode_unavailable mode_unconfirmed".split(
+  "prompt_empty target_unknown target_not_installed caller_required caller_ambiguous caller_conflict caller_invalid auth_required model_unavailable effort_unavailable adapter_launch_failed adapter_exited transport_closed stop_reason load_unsupported queue_timeout owner_lost interrupt_timeout permission_required permission_rejected mode_unavailable mode_unconfirmed correlated_reply_missing correlated_delivery_unresolved".split(
     " ",
   ),
 );
@@ -88,6 +88,11 @@ function dispatchResult(d: Fields) {
     reply: describe(d.reply),
   };
 }
+// A step that renders its message only after dispatch records the size as null.
+function promptSize(d: Fields) {
+  if (typeof d.prompt === "string") return Buffer.byteLength(d.prompt);
+  return typeof d.promptBytes === "number" ? d.promptBytes : null;
+}
 function body({ type, data: d }: WorkflowEvent, c: Context) {
   switch (type) {
     case "run_started":
@@ -111,8 +116,7 @@ function body({ type, data: d }: WorkflowEvent, c: Context) {
         requestId: text(d.requestId),
         target: text(d.target),
         readOnly: d.readOnly === true,
-        promptBytes:
-          typeof d.prompt === "string" ? Buffer.byteLength(d.prompt) : null,
+        promptBytes: promptSize(d),
         schema:
           d.schemaType === "object" || d.schemaType === "array"
             ? { type: d.schemaType }
@@ -135,6 +139,11 @@ function body({ type, data: d }: WorkflowEvent, c: Context) {
       return payload(type, {
         requestId: text(d.requestId),
         correction: number(d.correction),
+      });
+    case "question_pending":
+      return payload(type, {
+        questionId: text(d.questionId),
+        sessionId: text(d.sessionId),
       });
     case "permission_pending":
       return payload(type, { requestId: text(d.requestId) });
@@ -174,12 +183,8 @@ function body({ type, data: d }: WorkflowEvent, c: Context) {
       return payload(type, { worktree: c.worktree });
   }
 }
-export function publicEvent(
-  e: WorkflowEvent,
-  c: Context,
-): WorkflowPublicEvent | undefined {
-  const result = body(e, c);
-  if (!result) return;
+export function publicEvent(e: WorkflowEvent, c: Context): WorkflowPublicEvent {
+  const result = body(e, c) ?? payload("opaque", { sourceType: e.type });
   const { v, runId, epoch, seq, at, path } = e;
   return { v, runId, epoch, seq, at, path, ...result };
 }

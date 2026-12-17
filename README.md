@@ -184,7 +184,7 @@ npx --yes @losoft/taube dispatch TARGET --prompt 'Summarize this repository.' \
 
 Taube streams the reply in your terminal. See the [CLI reference](plugins/taube/skills/taube-docs/references/cli.md) for all commands, [dispatch defaults](plugins/taube/skills/taube-docs/references/configuration.md#configure-dispatch-defaults) and the [caller guide](plugins/taube/skills/taube-docs/references/cli.md#identify-the-calling-conversation).
 
-For programs consuming session events, import the [public stream contract](plugins/taube/skills/taube-docs/references/cli.md#stream-contract) to read the versioned watch and turn records.
+Programs can import the versioned watch and turn types from `@losoft/taube/contract`. On reconnect, deduplicate sequenced watch events by receiving host, session ID and sequence. Skip unknown event variants and keep reading. Caller question bodies and answers are available through the scoped session commands. [Public stream contract](plugins/taube/skills/taube-docs/references/cli.md#stream-contract)
 
 ## Documentation
 

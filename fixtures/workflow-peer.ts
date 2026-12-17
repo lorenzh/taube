@@ -26,6 +26,9 @@ const traceOrder = (event: string) =>
     join(dir, "acp-order"),
     `${JSON.stringify({ event, native, mode })}\n`,
   );
+let questionPrompt: number | undefined;
+let callerServer: string | undefined;
+const callerQuestion = join(dir, "caller-question.json");
 const send = (data: object) =>
   console.log(JSON.stringify({ jsonrpc: "2.0", ...data }));
 const modes = () => ({
@@ -101,6 +104,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       result: { stopReason: approved ? "end_turn" : "cancelled" },
     });
   }
+  if (id === "caller-question") {
+    send({ id: questionPrompt, result: { stopReason: "end_turn" } });
+    questionPrompt = undefined;
+    continue;
+  }
   if (method === "initialize")
     send({
       id,
@@ -108,12 +116,26 @@ for await (const line of createInterface({ input: process.stdin })) {
         protocolVersion: 1,
         agentCapabilities: {
           loadSession: true,
+          ...(existsSync(callerQuestion) && { mcpCapabilities: { acp: true } }),
           sessionCapabilities: { resume: {} },
         },
       },
     });
   if (method === "session/new") {
     traceOrder("new");
+    callerServer = params.mcpServers.find(
+      (server: { name: string }) => server.name === "taube-caller",
+    )?.serverId;
+    if (callerServer)
+      send({
+        id: "list-caller-tools",
+        method: "mcp/message",
+        params: {
+          serverId: callerServer,
+          requestId: "list-caller-tools",
+          method: "tools/list",
+        },
+      });
     send({ id, result: { sessionId: native, modes: modes() } });
   }
   if (method === "session/load" || method === "session/resume") {
@@ -152,10 +174,50 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ id, result: {} });
   }
   if (method === "session/prompt") {
+    const prompt = params.prompt[0].text;
     if (params.sessionId !== native)
       throw Error("Unexpected native session ID.");
     traceOrder("prompt");
-    const prompt = params.prompt[0].text;
+    if (
+      callerServer &&
+      (prompt === "request caller decision" ||
+        prompt.startsWith(
+          "request caller decision\n\nReturn JSON matching this schema:\n",
+        ))
+    ) {
+      send({
+        method: "session/update",
+        params: {
+          sessionId: native,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "provisional reply" },
+          },
+        },
+      });
+      questionPrompt = id;
+      send({
+        id: "caller-question",
+        method: "mcp/message",
+        params: {
+          serverId: callerServer,
+          requestId: "caller-question",
+          method: "tools/call",
+          params: {
+            name: "ask_caller",
+            arguments: JSON.parse(readFileSync(callerQuestion, "utf8")),
+          },
+        },
+      });
+      continue;
+    }
+    if (
+      prompt.startsWith("Caller answer for question ") &&
+      existsSync(join(dir, "omit-correlated-reply"))
+    ) {
+      send({ id, result: { stopReason: "end_turn" } });
+      continue;
+    }
     if (prompt === "hold" || prompt === "fault") {
       const idle = spawn(
         process.execPath,

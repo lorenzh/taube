@@ -15,7 +15,7 @@ Use the reusable workflow and discussion requests to exercise these conditions.
 - Start with a pre-0.9.0 CLI. Check that the session explains the feature requirement or uses supported direct dispatches.
 - Override one participant’s outer setting inside the repeat. Compare the effective selection in the opening turn and the self-continuing turn. Check that the first turn received the full brief and later turns received the mediator’s open points.
 - Check an offline selection warning and confirm the selection live before counting it as verified. Separately, use an unavailable live mode with a passing stub and check that the report describes the stub as control-flow evidence.
-- Supervise a detached decision-bearing run through the canonical [workflow skill](../../plugins/taube/skills/taube-workflow/SKILL.md). Compare engine completion with application completion, including round exhaustion with an open decision.
+- Supervise a detached decision-bearing run through the canonical [detached supervision playbook](../../plugins/taube/skills/taube-workflow/SKILL.md#supervise-detached-workflows). Compare engine completion with application completion, including round exhaustion with an open decision.
 - Exercise an authorized fallback after a failed route. Check that the report identifies the successful fallback, the original failure and any missing verification.
 
 Record a separate pass, fail or pending result for routing, clarification and outcome. Attach the observed question or choice, result evidence and installed version for each run. Static links and stubs provide separate evidence.

@@ -610,3 +610,142 @@ test.skipIf(process.platform !== "linux")(
     expect(await Bun.file(marker).exists()).toBe(false);
   },
 );
+
+test("managed caller stores refuse symlinks and retry interrupted cleanup", async () => {
+  const { id, path, journal } = await seed();
+  const attachments = join(sessions, id, "attachments");
+  const submissions = join(sessions, id, "submissions");
+  const briefs = join(home, "briefs");
+  const staged = join(home, "submissions", id, randomUUID());
+  const managed = join(home, "attachments", id);
+  for (const dir of [attachments, submissions, briefs, staged, managed])
+    await mkdir(dir, { recursive: true });
+  const expected = join(attachments, "a".repeat(64));
+  const unsafe = join(attachments, "b".repeat(64));
+  const untouched = join(project, "outside.txt");
+  await writeFile(untouched, "keep");
+  await writeFile(expected, "old attachment");
+  await writeFile(join(submissions, randomUUID()), "orphaned submission");
+  await writeFile(join(briefs, id), "old brief");
+  await writeFile(join(staged, "manifest.json"), "{}");
+  await writeFile(join(staged, "d".repeat(64)), "staged");
+  await writeFile(join(managed, "d".repeat(64)), "managed");
+  await symlink(untouched, unsafe);
+  expect((await run(age)).code).toBe(0);
+  expect(await readFile(expected, "utf8")).toBe("old attachment");
+  const first = await run([...age, "--apply"]);
+  expect(first.code).toBe(1);
+  expect(JSON.parse(first.out).failedIds).toEqual([id]);
+  expect(await readFile(untouched, "utf8")).toBe("keep");
+  expect(await Bun.file(path).exists()).toBe(true);
+  expect(await Bun.file(journal).exists()).toBe(true);
+  await rm(unsafe);
+  expect((await run([...age, "--apply"])).code).toBe(0);
+  expect(await readdir(sessions)).toEqual([]);
+  expect(await readdir(briefs)).toEqual([]);
+  expect(await readdir(join(home, "submissions"))).toEqual([]);
+  expect(await readdir(join(home, "attachments"))).toEqual([]);
+});
+
+test("recordless age cleanup needs all scope and preserves journal, lease and named claims", async () => {
+  const orphan = randomUUID();
+  const leased = randomUUID();
+  const journalled = randomUUID();
+  const retained = await seed({
+    requestId: "foreign",
+    dispatcher: "other",
+    finishedAt: new Date().toISOString(),
+  });
+  const fixtures = [orphan, leased, journalled, retained.id];
+  for (const id of fixtures) {
+    const dir = join(home, "attachments", id);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "a".repeat(64)), "payload");
+    await utimes(dir, 1, 1);
+  }
+  await mkdir(join(home, "leases"));
+  await writeFile(join(home, "leases", leased), "");
+  await writeFile(join(turns, `${journalled}.ndjson`), "");
+  expect(
+    JSON.parse((await run([...age, "--apply"])).out).removedRecordlessStoreIds,
+  ).toBeUndefined();
+  const preview = await run([...age, "--all"]);
+  expect(JSON.parse(preview.out).selectedRecordlessStoreIds).toEqual([orphan]);
+  expect(await readdir(join(home, "attachments", orphan))).toHaveLength(1);
+  const applied = await run([...age, "--all", "--apply"]);
+  expect(applied.code, applied.err).toBe(0);
+  expect(JSON.parse(applied.out).removedRecordlessStoreIds).toEqual([orphan]);
+  expect((await readdir(join(home, "attachments"))).sort()).toEqual(
+    [leased, journalled, retained.id].sort(),
+  );
+});
+
+test.skipIf(process.platform !== "linux")(
+  "stale answered and closed submissions need confirmed submitter death",
+  async () => {
+    const active = await seed();
+    const questionId = randomUUID();
+    const closedId = randomUUID();
+    const stored = JSON.parse(await readFile(active.path, "utf8"));
+    stored.session.questions = [
+      { question: { id: questionId }, answer: { questionId } },
+      { question: { id: closedId } },
+    ];
+    stored.session.finishedAt = new Date().toISOString();
+    stored.session.eventWatermark = 1;
+    await writeFile(active.path, JSON.stringify(stored));
+    await writeFile(
+      active.journal,
+      `${JSON.stringify({
+        type: "question_closed",
+        reason: "expired",
+        questionId: closedId,
+        originatingTurn: 1,
+        number: 0,
+        seq: 1,
+        at: stored.session.finishedAt,
+      })}\n`,
+    );
+    const modulePath = resolve(import.meta.dir, "../src/sessions.ts");
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `import { currentOwner } from ${JSON.stringify(modulePath)}; console.log(JSON.stringify(await currentOwner()));`,
+      ],
+      { stdout: "pipe" },
+    );
+    const dead = JSON.parse(await new Response(child.stdout).text());
+    expect(await child.exited).toBe(0);
+    const root = join(home, "submissions", active.id);
+    const stale = join(root, randomUUID());
+    const live = join(root, randomUUID());
+    const unknown = join(root, randomUUID());
+    const closed = join(root, randomUUID());
+    for (const [dir, owner, id] of [
+      [stale, dead, questionId],
+      [live, await currentOwner(), questionId],
+      [unknown, { pid: 987654 }, questionId],
+      [closed, dead, closedId],
+    ]) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(
+        join(dir, "manifest.json"),
+        JSON.stringify({ sessionId: active.id, questionId: id, owner }),
+      );
+      await utimes(dir, 1, 1);
+    }
+    // A previous sweep or write can change directory mtime. The retained
+    // manifest proves when this submission was staged.
+    await utimes(join(closed, "manifest.json"), 1, 1);
+    await utimes(closed, new Date(), new Date());
+    expect((await run(age)).code).toBe(0);
+    expect(await readdir(root)).toHaveLength(4);
+    const applied = await run([...age, "--apply"]);
+    expect(applied.code, applied.err).toBe(0);
+    expect((await readdir(root)).sort()).toEqual(
+      [live, unknown].map((dir) => dir.slice(root.length + 1)).sort(),
+    );
+    expect(await Bun.file(active.path).exists()).toBe(true);
+  },
+);
