@@ -23,7 +23,7 @@ This page is the reference for commands, flags, output and exit status. New to T
 | `npx @losoft/taube sessions compact [ID] [options]` | Queues the harness’s advertised context compaction command on a live session. |
 | `taube sessions permissions ID` | Lists pending permission requests for a live dispatch in caller mode. |
 | `taube sessions permission ID REQUEST_ID` | Accepts one decision with `--option OPTION_ID` or `--cancel`. |
-| `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible session records and transcripts. Add `--apply` to remove the selection. [**Experimental**](remote-hosts.md#remote-hosts) Use `--host NAME` to prune on a configured SSH host. |
+| `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible session records and transcripts. Add `--apply` to remove the selection. [**Experimental**](remote-hosts.md#remote-hosts). Use `--host NAME` to prune on a configured SSH host. |
 | `npx @losoft/taube sessions resume ID --prompt TEXT` | Starts a new Taube run in the completed run’s native ACP conversation. See [Resume a native session](resume.md). |
 | `npx @losoft/taube sessions continue ID` | Continues a failed or interrupted run in its native ACP conversation. Accepts a Taube ID or `--request-id NAME`. See [Continue a failed or interrupted run](resume.md#continue-a-failed-or-interrupted-run). |
 | `npx @losoft/taube sessions send [ID] [options]` | Queues a follow-up for a running dispatch selected by session ID, `--request-id NAME`, or `--alias NAME`. With `--interrupt`, it cancels the running turn and runs the message next in the same run. |
