@@ -7,6 +7,7 @@ import {
   readFile,
   rm,
   stat,
+  statfs,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -14,6 +15,11 @@ import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { hostDiagnostic } from "../src/commands/hosts-cli.ts";
 import { hostFailure } from "../src/host-status.ts";
+import {
+  socketCapableFilesystem,
+  socketlessFilesystems,
+  supportsSockets,
+} from "../src/remote/control.ts";
 import { currentOwner } from "../src/sessions.ts";
 import { fixHint } from "../src/shared/host-fix.ts";
 import { probeErrorCode } from "../src/ssh.ts";
@@ -2094,13 +2100,17 @@ test("passive filtering only checks local mux and preserves the active cache", a
   }
   expect(await readFile(join(dir, "events"), "utf8")).toBe(priorEvents);
   expect(await readFile(cacheFile, "utf8")).toBe(saved);
+  // The receiver volunteers private tracking fields. Neither the published
+  // row nor the inventory cache may carry them.
   for (const field of [
     "runningSessions",
     "poolSessions",
     "placementAuth",
     "operationConfirmation",
-  ])
+  ]) {
     expect(saved).not.toContain(field);
+    expect(JSON.stringify(open)).not.toContain(field);
+  }
   const calls = (await readFile(join(dir, "calls"), "utf8")).trim().split("\n");
   expect(calls).toHaveLength(4);
   expect(
@@ -2121,6 +2131,33 @@ test("passive filtering only checks local mux and preserves the active cache", a
     probeStatus: "not_probed",
     status: null,
   });
+});
+
+test("every JSON inventory mode carries the envelope and admission capability", async () => {
+  await call("hosts", "connect", "a", "--json");
+  for (const flags of [
+    [],
+    ["--passive"],
+    ["--connected"],
+    ["--passive", "--connected"],
+  ]) {
+    const result = await call("hosts", "--json", ...flags);
+    expect(Number.isFinite(Date.parse(result.checkedAt)), flags.join(" ")).toBe(
+      true,
+    );
+    expect(result, flags.join(" ")).toMatchObject({
+      schemaVersion: 1,
+      capabilities: { generationBoundSessions: false },
+    });
+  }
+});
+
+test("a filesystem without usable sockets cannot hold a control socket", async () => {
+  expect(socketCapableFilesystem((await statfs(dir)).type)).toBe(true);
+  for (const type of Object.values(socketlessFilesystems))
+    expect(socketCapableFilesystem(type)).toBe(false);
+  // A home below a directory that does not exist yet answers from its parent.
+  expect(await supportsSockets(join(dir, "absent", "ssh"))).toBe(true);
 });
 
 test("passive inventory rejects socket replacement, malformed mux replies and changed config", async () => {
