@@ -43,17 +43,68 @@ function parse(args) {
     else return { options, flags };
   }
 }
-function main() {
-  const args = process.argv.slice(2);
-  fs.appendFileSync(
-    join(process.env.FAKE_ROOT, "calls"),
-    `${JSON.stringify(args)}\n`,
+function partialInventory(command, legacy) {
+  if (
+    command.includes("'dispatch' 'codex'") ||
+    (legacy && command.includes("'dispatch' 'claude'"))
+  ) {
+    console.log(
+      JSON.stringify({ sessionId: "fixture-session", status: "completed" }),
+    );
+    return;
+  }
+  console.log(
+    JSON.stringify({
+      protocolVersion: 1,
+      taubeVersion: "fixture",
+      status: {
+        slots: { limit: null, free: null, used: 0 },
+        targetSlots: {},
+        targetPools: {},
+        adapters: [
+          {
+            id: "codex",
+            available: true,
+            authenticated: true,
+            ...(!legacy && {
+              availability: "installed",
+              launcherSource: "path",
+              installedOnlyEligible: true,
+            }),
+          },
+          {
+            id: "claude",
+            available: false,
+            authenticated: null,
+            ...(!legacy && {
+              availability: "install-required",
+              launcherSource: "unavailable",
+              installedOnlyEligible: false,
+              fix: {
+                argv: ["taube", "install", "claude", "npx"],
+                runOn: "host",
+              },
+            }),
+          },
+          ...(!legacy
+            ? [
+                {
+                  id: "pi-acp",
+                  available: false,
+                  authenticated: null,
+                  availability: "install-required",
+                  launcherSource: "unavailable",
+                  installedOnlyEligible: false,
+                },
+              ]
+            : []),
+        ],
+      },
+    }),
   );
-  const { options, flags } = parse(args);
-  if (args.shift() !== "--") process.exit(2);
-  if (flags.length) master(options, flags, args[0]);
-  if (args.length !== 2) process.exit(2);
-  const [destination, command] = args;
+  return;
+}
+function refuseChannel(options, destination, command) {
   const refusal = join(process.env.FAKE_ROOT, `refuse-channel-${destination}`);
   if (
     fs.existsSync(refusal) &&
@@ -66,9 +117,27 @@ function main() {
     // Match OpenSSH falling through to a fresh connection unless guarded.
     if (options.includes("ProxyCommand=false")) process.exit(255);
   }
+}
+function main() {
+  const args = process.argv.slice(2);
+  fs.appendFileSync(
+    join(process.env.FAKE_ROOT, "calls"),
+    `${JSON.stringify(args)}\n`,
+  );
+  const { options, flags } = parse(args);
+  if (args.shift() !== "--") process.exit(2);
+  if (flags.length) master(options, flags, args[0]);
+  if (args.length !== 2) process.exit(2);
+  const [destination, command] = args;
+  refuseChannel(options, destination, command);
   const errors = {
     denied: "Permission denied (password).",
     down: "ssh: connection refused",
+    unverified: "Host key verification failed.",
+    unknown:
+      "No ED25519 host key is known for unknown and you have requested strict checking.\nHost key verification failed.",
+    changed:
+      "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.",
   };
   if (errors[destination]) {
     console.error(errors[destination]);
@@ -82,12 +151,27 @@ function main() {
     console.log(JSON.stringify({ protocolVersion: 2, taubeVersion: "older" }));
     return;
   }
-  const child = spawnSync("sh", ["-c", command], {
-    cwd: join(process.env.FAKE_ROOT, destination),
+  if (destination === "malformed") {
+    console.log(JSON.stringify({ protocolVersion: 1, status: { slots: {} } }));
+    return;
+  }
+  const projectProbe =
+    destination === "project-only" && command.includes("'host-info'");
+  if (
+    destination === "partial" ||
+    destination === "partial-legacy" ||
+    projectProbe
+  ) {
+    return partialInventory(command, destination === "partial-legacy");
+  }
+  const cwd = join(process.env.FAKE_ROOT, destination);
+  const child = spawnSync("/bin/sh", ["-c", command], {
+    cwd,
     stdio: "inherit",
     env: {
       ...process.env,
-      LOSOFT_TAUBE_HOME: join(process.env.FAKE_ROOT, destination),
+      LOSOFT_TAUBE_HOME: cwd,
+      ...(destination.startsWith("launcher-") && { PATH: cwd }),
     },
   });
   process.exit(child.status ?? 1);

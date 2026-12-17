@@ -115,6 +115,8 @@ export const outputFields: OutputFields = {
       "dispatcherCwd",
       "exitCode",
       "failure.code",
+      "origin",
+      "origin.hostname",
       "selection.confirmed",
       "reportedModel",
       "origin.hostname",
@@ -125,12 +127,19 @@ export const outputFields: OutputFields = {
       "outOfScope.sessions",
       "outOfScope.remote",
     ),
+    cliOnly(
+      "aggregate counts in the ordinary sessions list response",
+      "outOfScope",
+      "outOfScope.sessions",
+      "outOfScope.remote",
+    ),
   ],
   "sessions watch": [
     record(
       "acpSessionId",
       "permissionPending",
       "failure.code",
+      "origin",
       "origin.hostname",
       "worktree.dirtyAtStart",
     ),

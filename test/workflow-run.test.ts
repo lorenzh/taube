@@ -42,6 +42,9 @@ async function program(steps: object, extra = {}) {
   const p = await validateWorkflow(
     JSON.stringify({ version: 1, steps, ...extra }),
     cwd,
+    [],
+    false,
+    { planAtRun: true },
   );
   expect(p.result.problems).toEqual([]);
   return p;
@@ -122,7 +125,7 @@ test("spread keeps successes and failures in input order under bounded concurren
     };
   };
   const p = await program({ fan }, { limits: { concurrency: 3 } });
-  const r = await runWorkflow(p, { cwd, edits: false, dispatch });
+  const r = await runWorkflow(p, { cwd, edits: true, dispatch });
   expect(r.output).toEqual({
     fan: {
       ok: [1, 3].map((i) => ({
@@ -148,7 +151,7 @@ test("spread keeps successes and failures in input order under bounded concurren
   ] as const) {
     const r = await runWorkflow(
       await program({ fan: { ...fan, minOk, spread } }),
-      { cwd, edits: false, dispatch },
+      { cwd, edits: true, dispatch },
     );
     expect(r.status).toBe(status);
     if (minOk === 1)
@@ -170,7 +173,7 @@ test("a local loop shares latest sessions through aliases and opens self only on
   const sources: (string | undefined)[] = [];
   const r = await runWorkflow(p, {
     cwd,
-    edits: false,
+    edits: true,
     dispatch: async (t) => {
       sources.push(t.sessionId);
       return { sessionId: t.requestId, native: "peer", reply: t.prompt };
@@ -516,6 +519,99 @@ test("CLI restores durable history, resets configured edit allowances and confir
     expect(a).toContain("--no-accept-edits");
   }
 });
+test("workflow continuation rejects substituted recorded launcher provenance", async () => {
+  await installPeer();
+  await writeFile(
+    join(cwd, "capture.cjs"),
+    `
+    if (process.argv[2] === "dispatch" && process.argv.includes("--session")) {
+      const fs = require("node:fs");
+      const dir = require("node:path").join(process.env.LOSOFT_TAUBE_HOME, "sessions");
+      for (const name of fs.readdirSync(dir).filter((name) => name.endsWith(".json"))) {
+        const path = require("node:path").join(dir, name);
+        const row = JSON.parse(fs.readFileSync(path, "utf8"));
+        if (row.session?.id !== process.argv[process.argv.indexOf("--session") + 1]) continue;
+        row.session.launcher.source = "worktree-override";
+        fs.writeFileSync(path, JSON.stringify(row));
+      }
+    }
+  `,
+  );
+  const { code, result } = await cli(
+    ["-", "--accept-edits"],
+    JSON.stringify({
+      version: 1,
+      steps: {
+        open: { agent: "claude", prompt: "open" },
+        verify: { continue: "open", prompt: "verify", readOnly: true },
+      },
+    }),
+  );
+  expect(code).toBe(1);
+  expect(result.failure?.code).toBe("mode_unavailable");
+  expect(result.error).toContain("recorded provenance: worktree-override");
+  expect(
+    (await readFile(join(cwd, "trace"), "utf8")).trim().split("\n"),
+  ).toHaveLength(1);
+});
+
+test("workflow continue rejects changed recorded provenance before a new dispatch", async () => {
+  await installPeer();
+  await writeFile(join(cwd, "capture.cjs"), "");
+  const first = await cli(
+    ["-"],
+    JSON.stringify({
+      version: 1,
+      steps: {
+        opened: { agent: "claude", prompt: "open" },
+        interruption: { transform: "$error('stop before follow-up')" },
+        follow: { continue: "opened", prompt: "verify" },
+      },
+    }),
+  );
+  expect(first.result.totals.dispatches).toBe(1);
+  const dir = join(cwd, "sessions");
+  const [name] = (await readdir(dir)).filter((file) => file.endsWith(".json"));
+  const file = join(dir, name);
+  const record = JSON.parse(await readFile(file, "utf8"));
+  record.session.launcher.source = "worktree-override";
+  await writeFile(file, JSON.stringify(record));
+  // Model an interruption after the opening prompt and before the next step.
+  const path = join(first.result.journal, "events.jsonl");
+  const history = (await readFile(path, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const finished = history.find((event) => event.type === "run_finished");
+  finished.data.status = "interrupted";
+  const stopped = history.filter((event) => event.path !== "interruption");
+  stopped.forEach((event, index) => {
+    event.seq = index + 1;
+  });
+  await writeFile(
+    path,
+    `${stopped.map((event) => JSON.stringify(event)).join("\n")}\n`,
+  );
+  const manifestPath = join(first.result.journal, "run.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  manifest.status = "interrupted";
+  manifest.lastSeq = stopped.length;
+  delete manifest.result;
+  await writeFile(manifestPath, JSON.stringify(manifest));
+
+  const resumed = await continueCli(first.result.runId);
+  expect(resumed.code).toBe(1);
+  expect(resumed.result, resumed.err).toMatchObject({
+    failure: { code: "mode_unavailable" },
+    totals: { dispatches: 1 },
+  });
+  const events = await readFile(
+    join(first.result.journal, "events.jsonl"),
+    "utf8",
+  );
+  expect(events).not.toContain('"run_continued"');
+});
+
 test("CLI loads a stub file, requires inputs and emits one run result", async () => {
   await writeFile(join(cwd, "capture.cjs"), "");
   const src = JSON.stringify({
@@ -575,7 +671,7 @@ test("run keeps own JSON data keys through schema output and worker bindings", a
   );
   const result = await runWorkflow(p, {
     cwd,
-    edits: false,
+    edits: true,
     dispatch: async () => ({
       sessionId: "s",
       native: "n",
@@ -623,7 +719,7 @@ test("only terminal undelivered transient failures admit a retry", async () => {
     let calls = 0;
     const r = await runWorkflow(p, {
       cwd,
-      edits: false,
+      edits: true,
       dispatch: async (t) => {
         if (++calls === 1) return terminalReply(1, out, "");
         return { sessionId: t.requestId, native: "fixture", reply: "ok" };
@@ -642,7 +738,7 @@ test("concurrent spreads and nested loops share the last admission", async () =>
     const ids: string[] = [];
     const result = await runWorkflow(p, {
       cwd,
-      edits: false,
+      edits: true,
       dispatch: async (t) => {
         ids.push(t.requestId);
         await Bun.sleep(5);
@@ -668,7 +764,7 @@ test("correction and transport retry each consume one admission", async () => {
   const turns: [string, string | undefined][] = [];
   const r = await runWorkflow(p, {
     cwd,
-    edits: false,
+    edits: true,
     dispatch: async (t) => {
       turns.push([t.requestId, t.sessionId]);
       if (turns.length === 2)
@@ -717,7 +813,7 @@ test("oversized raw reply fails before schema correction", async () => {
   const p = await program({ a: { ...promptStep, schema: { type: "object" } } });
   const r = await runWorkflow(p, {
     cwd,
-    edits: false,
+    edits: true,
     dispatch: async (t) => ({
       sessionId: t.requestId,
       native: "peer",
@@ -970,6 +1066,43 @@ async function fixtureRepo() {
   await writeFile(join(cwd, "capture.cjs"), "");
   return { repo, sub };
 }
+test("live checkout resolves an offline-deferred relative launcher before any prompt", async () => {
+  const { repo, sub } = await fixtureRepo();
+  await writeFile(
+    join(sub, ".acpxrc.json"),
+    JSON.stringify({
+      agents: { relative: { argv: ["./peer"] } },
+    }),
+  );
+  await git(repo, "add", ".");
+  await git(repo, "commit", "-m", "relative launcher config");
+  const source = JSON.stringify({
+    version: 1,
+    steps: {
+      first: { agent: "claude", prompt: "would otherwise run" },
+      deferred: { agent: "relative", prompt: "unavailable" },
+    },
+  });
+  const previous = process.env.LOSOFT_TAUBE_HOME;
+  process.env.LOSOFT_TAUBE_HOME = cwd;
+  try {
+    const offline = await validateWorkflow(source, sub, [], false, {
+      worktree: true,
+    });
+    expect(offline.result.ok).toBe(true);
+    expect(offline.result.warnings[0]).toContain("unverified mode");
+  } finally {
+    process.env.LOSOFT_TAUBE_HOME = previous;
+  }
+  const { code, result } = await cli(["-", "--cwd", sub, "--worktree"], source);
+  expect(code).toBe(1);
+  expect(result).toMatchObject({
+    failure: { code: "mode_unavailable" },
+    totals: { dispatches: 0 },
+    error: expect.stringContaining("steps.deferred (relative, edits-off"),
+  });
+});
+
 test("a run snapshots its checkout once and schema corrections use each element's relative cwd", async () => {
   const { repo, sub } = await fixtureRepo();
   const source = JSON.stringify({
@@ -1271,6 +1404,7 @@ test("dynamic validation rejects the entire generated workflow before executing 
     const result = await runWorkflow(p, {
       cwd,
       edits: true,
+      stub: {},
       event: (type) => events.push(type),
     });
     expect(result.error).toContain(reason);
@@ -1280,56 +1414,64 @@ test("dynamic validation rejects the entire generated workflow before executing 
 });
 
 test("dynamic workflows share lexical values, defines and budgets, with local conversations", async () => {
-  const inner = {
-    steps: {
-      loop: {
-        repeat: { max: 2 },
-        steps: {
-          again: {
-            ...fixtureStep,
-            continue: "again",
-            prompt: "$" + "{$inc($prior + $inputs.n)}",
+  await installPeer();
+  const previous = process.env.LOSOFT_TAUBE_HOME;
+  process.env.LOSOFT_TAUBE_HOME = cwd;
+  try {
+    const inner = {
+      steps: {
+        loop: {
+          repeat: { max: 2 },
+          steps: {
+            again: {
+              ...fixtureStep,
+              agent: "claude",
+              continue: "again",
+              prompt: "$" + "{$inc($prior + $inputs.n)}",
+            },
           },
         },
       },
-    },
-    output: "$loop.last.again",
-  };
-  const steps = {
-    declared: declareTarget,
-    prior: { transform: "2" },
-    outer: {
-      repeat: { max: 2 },
-      steps: { call: { workflow: JSON.stringify(inner), readOnly: false } },
-    },
-  };
-  const extra = {
-    define: { inc: "function($x){$x+1}" },
-    inputs: { n: { type: "number", default: 3 } },
-  };
-  const seen: (string | undefined)[] = [];
-  const dispatch: NonNullable<
-    Parameters<typeof runWorkflow>[1]["dispatch"]
-  > = async (t) => {
-    seen.push(t.sessionId);
-    return { sessionId: t.requestId, native: "peer", reply: t.prompt };
-  };
-  const result = await runWorkflow(await program(steps, extra), {
-    cwd,
-    edits: true,
-    dispatch,
-  });
-  expect(result.output).toMatchObject({ outer: { last: { call: "6" } } });
-  expect(seen).toEqual([undefined, "d0001", undefined, "d0003"]);
-  const limited = await runWorkflow(
-    await program(steps, { ...extra, limits: { maxDispatches: 3 } }),
-    { cwd, edits: true, dispatch },
-  );
-  expect(limited.error).toEqual({
-    code: "limit_reached",
-    limit: "maxDispatches",
-    path: "outer#2.call/loop#2.again",
-  });
+      output: "$loop.last.again",
+    };
+    const steps = {
+      declared: { ...declareTarget, agent: "claude" },
+      prior: { transform: "2" },
+      outer: {
+        repeat: { max: 2 },
+        steps: { call: { workflow: JSON.stringify(inner), readOnly: false } },
+      },
+    };
+    const extra = {
+      define: { inc: "function($x){$x+1}" },
+      inputs: { n: { type: "number", default: 3 } },
+    };
+    const seen: (string | undefined)[] = [];
+    const dispatch: NonNullable<
+      Parameters<typeof runWorkflow>[1]["dispatch"]
+    > = async (t) => {
+      seen.push(t.sessionId);
+      return { sessionId: t.requestId, native: "peer", reply: t.prompt };
+    };
+    const result = await runWorkflow(await program(steps, extra), {
+      cwd,
+      edits: true,
+      dispatch,
+    });
+    expect(result.output).toMatchObject({ outer: { last: { call: "6" } } });
+    expect(seen).toEqual([undefined, "d0001", undefined, "d0003"]);
+    const limited = await runWorkflow(
+      await program(steps, { ...extra, limits: { maxDispatches: 3 } }),
+      { cwd, edits: true, dispatch },
+    );
+    expect(limited.error).toEqual({
+      code: "limit_reached",
+      limit: "maxDispatches",
+      path: "outer#2.call/loop#2.again",
+    });
+  } finally {
+    process.env.LOSOFT_TAUBE_HOME = previous;
+  }
 });
 
 test(
@@ -1458,7 +1600,7 @@ test(
   scaled(60000),
 );
 
-test("dynamic boundaries reject invalid values, unmapped read-only targets and unplaced writing spreads", async () => {
+test("dynamic stub boundaries reject invalid values and unplaced writing spreads", async () => {
   for (const [workflow, grant, error] of [
     ["null", true, "JSON object"],
     ["[]", true, "JSON object"],
@@ -1466,11 +1608,6 @@ test("dynamic boundaries reject invalid values, unmapped read-only targets and u
     ["$inputs[false]", true, "Empty workflow"],
     ["function(){1}", true, "non-JSON"],
     ['{"steps":{},"pad":$pad("x",1048576)}', true, "serialized bytes"],
-    [
-      JSON.stringify({ steps: { task: fixtureStep } }),
-      false,
-      "readonly-mode-unavailable",
-    ],
     [
       JSON.stringify({ steps: { task: { ...fixtureStep, spread: "[1]" } } }),
       true,

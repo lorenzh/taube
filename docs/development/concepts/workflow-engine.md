@@ -340,7 +340,7 @@ Steps that run one after another can share a directory: `impl` writes, `review` 
 - **Values.** Isolated entries in `ok` and `errors` have `worktree: { path, branch }`; shared entries have `worktree: null`. The engine does not merge. A later step does, for example an agent step in the run worktree that is told to merge `${$map($extract.ok, function($e) { $e.worktree.branch })}`, or the caller after the run.
 - **Conversations.** A step with `continue` runs in the directory of the conversation it continues, also inside an element worktree.
 - **Sub-workflows** run in the directory of their `workflow` step.
-- **Cleanup.** Worktrees are kept after the run, as in #152. Prune previews eligible terminal runs. Active dependents, uncertain claims, dirty trees and advanced branches protect work. See the [retention rules](../../cli.md#prune-local-sessions-and-workflows).
+- **Cleanup.** Worktrees are kept after the run, as in #152. Prune previews eligible terminal runs. Active dependents, uncertain claims, dirty trees and advanced branches protect work. See the [retention rules](../../cli.md#prune-sessions-and-workflows).
 
 ### Failure
 

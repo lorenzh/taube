@@ -49,6 +49,19 @@ import type {
 } from "./sessions/question.ts";
 import { recoverQuestion } from "./sessions/question-recovery.ts";
 import { exitCodes } from "./shared/exit-codes.ts";
+import { isRecord } from "./shared/record.ts";
+
+export function parseOrigin(value: unknown): SessionRecord["origin"] {
+  if (!isRecord(value)) return;
+  const { hostname } = value;
+  if (
+    typeof hostname === "string" &&
+    hostname.length > 0 &&
+    hostname.length <= 64 &&
+    !/[^A-Za-z0-9._-]/.test(hostname)
+  )
+    return { hostname };
+}
 
 export function isActive(
   status: SessionStatus,

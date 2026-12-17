@@ -13,6 +13,8 @@ Read the [workflow reference](../taube-docs/references/workflow.md). Choose inpu
 2. Run `taube workflow run FILE --cwd DIR --stub REPLIES.json`. Check the output, including empty inputs, joins and loop termination where applicable.
 3. Run the same command with the authorized grants and without the stub. Inspect the result and use the run ID for the journal or step values.
 
+Stub execution checks control flow with zero dispatches and skips launcher-mode checks. Standalone validation checks the default edits-off mode and any stricter read-only steps. Installed Grok Build lacks a trusted edits-off mapping. Use a managed or registry-installed Claude or Codex adapter for read-only steps. Dynamic children can force read-only access for any target in the outer allowlist.
+
 For an implementation-to-review handoff, use an isolated checkout of the exact commit as the run's execution directory or supply minimal numbered source excerpts from the pin. Pass check results for that full commit. Set `readOnly: true` and ask Claude to inspect with native Read, Glob and Grep only. Codex can use sandboxed read commands. Keep the same constraints on follow-ups and ask the reviewer to name missing evidence. A successful implementation can still be awaiting review if the run ends before a verdict. See the [pinned review example and verification steps](../taube-docs/references/workflow.md#pinned-review).
 
 ## Discover and configure workflows

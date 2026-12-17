@@ -14,6 +14,14 @@ import {
 } from "./sessions.ts";
 import { sessionTargetAliases } from "./targets.ts";
 import { readAttemptDelivery, readAttemptTurn } from "./turn-history.ts";
+import {
+  launcherFingerprint,
+  type Mode,
+  modeFailure,
+  modeProblem,
+  sameLauncher,
+  type WorkflowModes,
+} from "./workflow/modes.ts";
 import { TerminalFailure } from "./workflow-dispatch.ts";
 import { type Fields, fields } from "./workflow-format.ts";
 import type { Manifest, WorkflowEvent } from "./workflow-journal.ts";
@@ -25,6 +33,7 @@ export type Conversation = {
   native: string;
   sessionId: string;
   cwd: string;
+  checked?: { mode: Mode; fingerprint: unknown; path: string };
 };
 type Pending = {
   prompt: string;
@@ -62,6 +71,7 @@ function recordedConversation({
     cwd: expectedCwd(start.data),
     native,
     sessionId: end.sessionId,
+    checked: recordedMode(start),
   };
 }
 
@@ -146,6 +156,26 @@ export class WorkflowReplay {
     if (shared) Object.assign(shared, conv);
     conversations.set(id, shared ?? conv);
     this.conversations.set(namespace, conversations);
+  }
+  async verifyLauncherModes(modes: WorkflowModes, root: Fields) {
+    const required = new Map<string, Conversation>();
+    for (const [prefix, conversations] of this.conversations) {
+      const steps = prefix ? this.structures.get(prefix.slice(0, -1)) : root;
+      for (const id of continuationOwners(steps ?? {}, prefix, (path) =>
+        this.covered(path),
+      )) {
+        const conv = conversations.get(id);
+        if (conv) required.set(conv.sessionId, conv);
+      }
+    }
+    for (const { conv, reply } of this.pending.values())
+      if (conv && reply === undefined) required.set(conv.sessionId, conv);
+    if (!required.size) return;
+    const records = new Map(
+      (await listSessions()).map((record) => [record.id, record]),
+    );
+    for (const [id, conv] of required)
+      verifyRecoveredLauncher(modes, conv, records.get(id));
   }
   namespace(prefix: string) {
     return new Map(this.conversations.get(prefix));
@@ -255,8 +285,37 @@ export class WorkflowReplay {
         ? evidence.reply
         : (completedReply(end) ?? evidence?.reply);
     const sourceConv = this.originalConversation(start, sessions);
-    if (reply !== undefined)
-      return this.completed(path, pending, attempt, reply, source, sessions);
+    const resolved =
+      reply !== undefined
+        ? this.completed(path, pending, attempt, reply, source, sessions)
+        : this.uncompleted(start, attempt, source, {
+            sessions,
+            evidence,
+            queued,
+            sourceConv,
+            record,
+          });
+    if (resolved.conv) resolved.conv.checked = recordedMode(start);
+    return resolved;
+  }
+  private uncompleted(
+    start: WorkflowEvent,
+    { end }: Attempt,
+    source: SessionRecord | undefined,
+    {
+      sessions,
+      evidence,
+      queued,
+      sourceConv,
+      record,
+    }: {
+      sessions: SessionRecord[];
+      evidence: Awaited<ReturnType<typeof readAttemptTurn>> | undefined;
+      queued: boolean;
+      sourceConv?: Conversation;
+      record?: SessionRecord;
+    },
+  ) {
     if (end?.status === "completed" || record?.status === "completed")
       throw Error("Completed dispatch has no recoverable reply.");
     return this.failed(
@@ -285,13 +344,16 @@ export class WorkflowReplay {
       if (pending.retry >= Number(this.manifest.limits.retries))
         throw Error("Retry budget exhausted.");
       const conv = turn.sessionId
-        ? (verifiedConversation(source, sessions) ?? sourceConv)
+        ? (verifiedConversation(source, sessions, String(start.data.target)) ??
+          sourceConv)
         : undefined;
       if (turn.sessionId && !conv)
         throw Error("Cannot verify original follow-up conversation.");
       return { ...pending, conv, retry: pending.retry + 1 };
     }
-    const conv = verifiedConversation(source, sessions) ?? sourceConv;
+    const conv =
+      verifiedConversation(source, sessions, String(start.data.target)) ??
+      sourceConv;
     if (!conv)
       throw Error("Delivery unresolved; no verified resumable conversation.");
     return {
@@ -333,7 +395,7 @@ export class WorkflowReplay {
       )
     )
       return;
-    return verifiedConversation(s, sessions);
+    return verifiedConversation(s, sessions, String(start.data.target));
   }
   private completed(
     path: string,
@@ -343,13 +405,18 @@ export class WorkflowReplay {
     source: SessionRecord | undefined,
     sessions: SessionRecord[],
   ) {
+    const { start } = attempt;
     const schema = this.schema(path);
     try {
       if (schema) checkedValue(schema, lastReplyValue(reply));
     } catch (error) {
       if (pending.correction >= Number(this.manifest.limits.schemaRetries))
         throw Error("Schema correction budget exhausted.");
-      const conv = verifiedConversation(source, sessions);
+      const conv = verifiedConversation(
+        source,
+        sessions,
+        String(start.data.target),
+      );
       if (!conv)
         throw Error("Pending correction has no verified conversation.");
       return {
@@ -364,10 +431,69 @@ export class WorkflowReplay {
       ...pending,
       reply,
       conv:
-        recordedConversation(attempt) ?? verifiedConversation(source, sessions),
+        recordedConversation(attempt) ??
+        verifiedConversation(source, sessions, String(start.data.target)),
     };
   }
 }
+function* continuationOwners(
+  steps: Fields,
+  prefix: string,
+  covered: (path: string) => boolean,
+): Generator<string> {
+  for (const [id, value] of Object.entries(steps)) {
+    const path = `${prefix}${id}`;
+    if (covered(path)) continue;
+    const step = fields(value);
+    if (typeof step.continue === "string") yield step.continue;
+    yield* continuationOwners(fields(step.steps), `${path}.`, covered);
+  }
+}
+
+function recordedMode(start: WorkflowEvent) {
+  return {
+    path: start.path ?? String(start.data.requestId),
+    mode: {
+      edits: start.data.edits === true,
+      callerPermissions: start.data.callerPermissions === true,
+    },
+    fingerprint: start.data.launcherFingerprint,
+  };
+}
+
+function verifyRecoveredLauncher(
+  modes: WorkflowModes,
+  conv: Conversation,
+  record?: SessionRecord,
+) {
+  const { mode, fingerprint, path } = conv.checked ?? {
+    mode: {
+      edits: record?.acceptEdits === true,
+      callerPermissions: record?.permissionMode === "caller",
+    },
+    path: conv.sessionId,
+  };
+  const binding = modes.get(conv.target, mode, path);
+  if (
+    record?.acpSessionId !== conv.native ||
+    record.cwd !== conv.cwd ||
+    !sameLauncher(binding, record.launcher, record.targetId) ||
+    (typeof fingerprint === "string" &&
+      fingerprint !== launcherFingerprint(binding))
+  )
+    throw modeFailure(
+      modeProblem(
+        path,
+        conv.target,
+        {
+          ...mode,
+          source: record?.launcher?.source ?? "unresolved",
+        },
+        "recorded launcher or conversation identity changed",
+      ),
+    );
+}
+
 // A channel that disappeared may still have a live worker or adapter. Only
 // terminal attempt evidence, or verified loss of both owners, releases a turn.
 async function reconcileChildren(
@@ -510,7 +636,8 @@ function verifySource(
 function verifiedConversation(
   source: SessionRecord | undefined,
   sessions: SessionRecord[],
-) {
+  target: string,
+): Conversation | undefined {
   if (!source?.acpSessionId) return;
   if (
     sessions.some(
@@ -524,7 +651,7 @@ function verifiedConversation(
     sessionId: source.id,
     native: source.acpSessionId,
     cwd: source.cwd,
-    target: source.target,
+    target,
   };
 }
 function deliveryState(

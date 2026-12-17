@@ -102,7 +102,7 @@ test("the packed package resolves @losoft/taube/contract for a consumer", async 
   await writeFile(
     join(home, "consumer.ts"),
     `import {
-  workflowStreamVersion, type WorkflowStreamLine,
+  workflowStreamVersion, type WorkflowStreamLine, type RunSummary,
   contractVersion,
   sessionStatuses,
   type SessionEvent,
@@ -116,6 +116,20 @@ test("the packed package resolves @losoft/taube/contract for a consumer", async 
 export const workflowVersion: 1 = workflowStreamVersion;
 // @ts-expect-error Version 2 is incompatible with the v1 envelope.
 export const incompatible: WorkflowStreamLine = {version:2,type:"snapshot",runs:[]};
+const legacyRun: RunSummary = {
+  runId: "run", dispatcher: "run", ownerDispatcher: "owner",
+  caller: { source: "unknown", host: null, conversationId: null },
+  workflow: { name: null, file: null }, status: "completed", stub: false,
+  startedAt: "", finishedAt: "", totals: { dispatches: 0, retries: 0, schemaRetries: 0, ms: 0 },
+  current: null, limit: null, error: null, worktree: null,
+};
+export const legacySnapshot: WorkflowStreamLine = {version:1,type:"snapshot",runs:[legacyRun]};
+export const detailSummary: WorkflowStreamLine = {
+  version: 1, type: "run", run: {
+    ...legacyRun, summaryVersion: 1, maxDispatches: 7, runTimeout: 23, concurrency: 2,
+    cwd: "/workspace", observedHarnesses: [], journalEpoch: 2,
+  },
+};
 export const version: 1 = contractVersion;
 export const statuses: readonly SessionStatus[] = sessionStatuses;
 

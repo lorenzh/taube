@@ -542,7 +542,7 @@ test("dirty and committed work survives age prune; explicit discard previews the
     uncommitted: 2,
   });
   expect(await pruneSessions(age)).toMatchObject({
-    keptWorktrees: [{ reason: "uncommitted" }],
+    keptWorktrees: [{ reason: "commits" }],
     deletedCount: 0,
   });
   await git(tree.path, "add", ".");
@@ -636,11 +636,13 @@ test("pruned root and reused path reject stale continuation and cleanup", async 
     "--output",
     "json",
   ]);
-  await remove(source.worktree, true);
+  // Reusing the name requires releasing the branch as well as the checkout.
+  await remove(source.worktree, true, true);
+  expect(await git(root, "branch", "--list", source.worktree.branch)).toBe("");
   await old(source.sessionId);
   await pruneSessions(age);
   const replacement = await dispatch(["--worktree=again"]);
-  await commit(replacement.worktree.path);
+  const replacementTip = await commit(replacement.worktree.path);
   const activeRun = await startSession(
     "agent",
     replacement.worktree.path,
@@ -675,6 +677,9 @@ test("pruned root and reused path reject stale continuation and cleanup", async 
     expect(
       await git(replacement.worktree.path, "rev-parse", "--abbrev-ref", "HEAD"),
     ).toBe("taube/again\n");
+    expect(
+      (await git(root, "rev-parse", replacement.worktree.branch)).trim(),
+    ).toBe(replacementTip);
   } finally {
     await activeRun.finish("completed", 0);
   }
@@ -835,21 +840,24 @@ exec "${realGit}" "$@"
     }
   },
 );
-test("an already checked-out branch survives worktree removal", async () => {
-  const tree = await managed();
-  await git(
-    root,
-    "worktree",
-    "add",
-    "--force",
-    join(tmp, "other"),
-    tree.branch,
-  );
-  expect(await remove(tree, true)).toMatchObject({
-    keptBranches: [{ branch: tree.branch, reason: "checked-out" }],
-  });
-  expect((await git(root, "rev-parse", tree.branch)).trim()).toBe(tree.base);
-});
+test.each([false, true])(
+  "an already checked-out branch survives worktree removal with discard-commits=%s",
+  async (discard) => {
+    const tree = await managed();
+    await git(
+      root,
+      "worktree",
+      "add",
+      "--force",
+      join(tmp, "other"),
+      tree.branch,
+    );
+    expect(await remove(tree, true, discard)).toMatchObject({
+      keptBranches: [{ branch: tree.branch, reason: "checked-out" }],
+    });
+    expect((await git(root, "rev-parse", tree.branch)).trim()).toBe(tree.base);
+  },
+);
 test("follow-up registration and removal serialize in both orders", async () => {
   await adapter();
   const source = await dispatch(["--worktree=locked"]);

@@ -25,6 +25,19 @@ import {
 } from "./workflow-public-event.ts";
 import { verifyCheckout } from "./worktree.ts";
 
+function effectiveLimits(saved: Manifest["limits"] | undefined) {
+  const limits: Pick<
+    RunSummary,
+    "maxDispatches" | "runTimeout" | "concurrency"
+  > = {};
+  for (const key of ["maxDispatches", "runTimeout", "concurrency"] as const) {
+    const value = saved?.[key];
+    if (typeof value === "number" && Number.isSafeInteger(value) && value > 0)
+      limits[key] = value;
+  }
+  return limits;
+}
+
 function initial(m: Manifest): RunSummary {
   const { runId, ownerDispatcher, startedAt } = m;
   const { host, conversationId, source } = m.caller;
@@ -32,6 +45,7 @@ function initial(m: Manifest): RunSummary {
     source === "unknown"
       ? { source, host: null, conversationId: null }
       : { host, conversationId, source };
+  const limits = effectiveLimits(m.limits);
   return {
     runId,
     dispatcher: runId,
@@ -42,6 +56,9 @@ function initial(m: Manifest): RunSummary {
       name: typeof m.settings.name === "string" ? m.settings.name : null,
       file: typeof m.settings.file === "string" ? m.settings.file : null,
     },
+    summaryVersion: 1,
+    ...limits,
+    ...(typeof m.cwd === "string" && { cwd: m.cwd }),
     stub: m.settings.stub === true,
     status: "running",
     finishedAt: null,
@@ -125,6 +142,7 @@ export class RunProjection {
   failurePath: string | null = null;
   detail: boolean;
   private epochStart: string;
+  private harnesses = new Set<string>();
   constructor(m: Manifest, detail: boolean) {
     this.manifest = m;
     this.epochStart = m.startedAt;
@@ -132,7 +150,24 @@ export class RunProjection {
     this.detail = detail;
     if (detail) this.tree.definitions(fields(m.workflow.steps));
   }
+  fork(manifest: Manifest): RunProjection {
+    const next = new RunProjection(manifest, false);
+    next.detail = this.detail;
+    next.summary = structuredClone(this.summary);
+    // Clone roots and the index together so both refer to the same copied nodes.
+    next.tree = Object.assign(new WorkflowNodes(), structuredClone(this.tree));
+    next.claims = new Map(this.claims);
+    next.active = new Set(this.active);
+    next.rounds = structuredClone(this.rounds);
+    next.spreads = structuredClone(this.spreads);
+    next.failureCode = this.failureCode;
+    next.failurePath = this.failurePath;
+    next.epochStart = this.epochStart;
+    next.harnesses = new Set(this.harnesses);
+    return next;
+  }
   async apply(e: WorkflowEvent): Promise<WorkflowPublicEvent | undefined> {
+    this.summary.journalEpoch = e.epoch;
     if (e.type === "run_continued") {
       this.epochStart = e.at;
       this.continued();
@@ -250,6 +285,8 @@ export class RunProjection {
         else if (data.correction) run.totals.schemaRetries++;
         break;
       case "dispatch_finished":
+        if (typeof data.harness === "string" && data.harness.length)
+          this.harnesses.add(data.harness);
         this.failureCode = failure(data.failure);
         break;
       case "step_finished":
@@ -279,11 +316,13 @@ export class RunProjection {
           : "Workflow did not complete.",
       };
   }
-  async sample() {
+  async sample(manifest = this.manifest) {
     const run = structuredClone(this.summary);
+    run.observedHarnesses = [...this.harnesses];
     if (
       run.status === "running" &&
-      (await ownerState(this.manifest.owner)) === "dead"
+      run.journalEpoch === manifest.epoch &&
+      (await ownerState(manifest.owner)) === "dead"
     )
       run.status = "interrupted";
     if (run.status === "running") {

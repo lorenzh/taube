@@ -203,9 +203,7 @@ export type CallerToolAvailability = Record<
     reason: string | null;
   }
 >;
-export type SessionProgress = {
-  phase: string;
-  at: string;
+export type SessionProgress = Record<"phase" | "at", string> & {
   note?: string;
 } & Partial<Record<"step" | "total", number>>;
 
@@ -262,7 +260,10 @@ export interface SessionRecord
   /** Since 0.7.0. */
   host?: string;
   /** Since 0.9.0. Display name of the machine that relayed this run over SSH. */
-  origin?: { hostname: string };
+  origin?: {
+    /** Since 0.9.0. Short hostname reported by the SSH sender. */
+    hostname: string;
+  };
   /** Since 0.6.0. */
   worktree?: Worktree;
   /** Since 0.6.0. */
@@ -337,6 +338,18 @@ export type RunSummary = Record<"runId" | "dispatcher" | "startedAt", string> &
   Record<"ownerDispatcher" | "finishedAt" | "limit", string | null> & {
     caller: Caller;
     workflow: { name: string | null; file: string | null };
+    /** Since 0.9.0. Marker for the additive workflow summary fields. */
+    summaryVersion?: 1;
+    /** Since 0.9.0. Effective saved launch budgets. runTimeout is in seconds. */
+    maxDispatches?: number;
+    runTimeout?: number;
+    concurrency?: number;
+    /** Since 0.9.0. Invocation directory, visible within the same scope as workflow.file. */
+    cwd?: string;
+    /** Since 0.9.0. Distinct harness names observed in dispatch receipts across the run. */
+    observedHarnesses?: string[];
+    /** Since 0.9.0. Latest observed journal epoch, starting at 1. */
+    journalEpoch?: number;
     status: WorkflowStatus;
     stub: boolean;
     totals: WorkflowTotals;
@@ -411,18 +424,17 @@ export type WorkflowEventData = {
   run_finished: { status: WorkflowStatus; totals: WorkflowTotals };
   worktree_bound: { worktree: WorkflowCheckout | null };
   run_worktree: { worktree: WorkflowCheckout | null };
+  /** Since 0.9.0. Identity of a journal record without a public payload mapping. */
+  opaque: { sourceType: string };
 };
 export type WorkflowPublicEvent = {
-  [K in keyof WorkflowEventData]: {
-    v: 1;
-    runId: string;
-    epoch: number;
-    seq: number;
-    at: string;
-    path: string | null;
-    type: K;
-    data: WorkflowEventData[K];
-  };
+  [K in keyof WorkflowEventData]: Record<"runId" | "at", string> &
+    Record<"epoch" | "seq", number> & {
+      v: 1;
+      path: string | null;
+      type: K;
+      data: WorkflowEventData[K];
+    };
 }[keyof WorkflowEventData];
 export type WorkflowStreamLine = { version: 1 } & (
   | { type: "snapshot"; runs: RunSummary[] }
@@ -486,34 +498,28 @@ export type TurnEvent =
 
 export type DiscardReason = "interrupt" | "forced_stop";
 /** Since 0.7.0. */
-export type InterruptedBy = {
-  messageId: string;
+export type InterruptedBy = Record<"messageId" | "at", string> & {
   dispatcher: string | null;
   caller?: CallerIdentity;
-  at: string;
   outcome: InterruptOutcome;
 };
 
-export type Turn = {
-  /** Since 0.9.0. The question this prompt answers. */
-  answersQuestionId?: string;
-  promptDelivered?: boolean | null;
-  firstOutputAt: string | null;
-  omittedEvents: number;
-  events?: TurnEvent[];
-  number: number;
-  messageId?: string;
-  startedAt: string;
-  finishedAt: string | null;
-  status: SessionStatus;
-  stopReason: string | null;
-  prompt: string;
-  response: string;
-  finalResponse?: string;
-  reportedModel?: string;
-  /** Since 0.7.0. */
-  interruptedBy?: InterruptedBy;
-};
+export type Turn = Record<"startedAt" | "prompt" | "response", string> &
+  Record<"number" | "omittedEvents", number> & {
+    /** Since 0.9.0. The question this prompt answers. */
+    answersQuestionId?: string;
+    promptDelivered?: boolean | null;
+    firstOutputAt: string | null;
+    events?: TurnEvent[];
+    messageId?: string;
+    finishedAt: string | null;
+    status: SessionStatus;
+    stopReason: string | null;
+    finalResponse?: string;
+    reportedModel?: string;
+    /** Since 0.7.0. */
+    interruptedBy?: InterruptedBy;
+  };
 
 export type MessageStatus = "queued" | "delivered" | "discarded" | "unknown";
 /** A prompt that was sent to a running session. */
