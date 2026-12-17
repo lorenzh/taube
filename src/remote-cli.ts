@@ -1,6 +1,7 @@
+import { hostname } from "node:os";
 import { parseArgs } from "node:util";
 import { hostDiagnostic } from "./commands/hosts-cli.ts";
-import type { DispatchDefaults } from "./contract.ts";
+import type { DispatchDefaults, SessionRecord } from "./contract.ts";
 import {
   type Defaults,
   effectiveDefaults,
@@ -11,6 +12,7 @@ import { describe } from "./host-status.ts";
 import { parseAllowances, parsePermissionMode } from "./permission.ts";
 import { place } from "./placement.ts";
 import { remoteResults } from "./remote-results.ts";
+import { parseOrigin } from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
 import { fixCommand, fixHint } from "./shared/host-fix.ts";
 import {
@@ -25,6 +27,7 @@ import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
 export type RemoteRequest = {
   defaults: Defaults;
+  origin?: SessionRecord["origin"];
   relayResult?: boolean;
   singleResult?: boolean;
   resolved?: DispatchDefaults;
@@ -384,6 +387,7 @@ async function prepareForward(
     ...callerEnv(),
     TAUBE_REMOTE_REQUEST: JSON.stringify({
       ...req,
+      origin: parseOrigin({ hostname: hostname().split(".")[0] }),
       singleResult: command === "sessions" && p.values.has("result-file"),
       relayResult: results && command === "dispatch",
     }),

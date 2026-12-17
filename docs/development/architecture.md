@@ -38,6 +38,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `commands/workflow-inspect.ts` | Render definition lists and details in text or JSON. |
 | `workflow/definitions.ts` | Discover project and personal definitions, enforce containment and load metadata. |
 | `workflow/selections.ts` | Inspect step fields and resolve typed settings from overrides or a saved snapshot. |
+| `workflow/modes.ts` | Compute effective prompt permissions and carry checked launcher identities into dispatch. |
 | `workflow/targets.ts` | Check effective launcher eligibility and restrict dynamic children to outer targets. |
 | `workflow-cli.ts` | Read a workflow file or stdin, parse validation flags, and print the report. |
 | `workflow-watch.ts`, `workflow-projection.ts`, `workflow-nodes.ts`, `workflow-public-event.ts` | Stream scoped summaries, step trees and public journal metadata. |

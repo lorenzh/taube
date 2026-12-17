@@ -91,6 +91,13 @@ import { exitCodes } from "./shared/exit-codes.ts";
 import type { Target } from "./targets.ts";
 import { readLatestTurnText } from "./turn-history.ts";
 import { openTurnJournal } from "./turn-journal.ts";
+import {
+  type CheckedMode,
+  modeFailure,
+  modeProblem,
+  sameLauncher,
+  supportsMode,
+} from "./workflow/modes.ts";
 
 import {
   createWorktree,
@@ -348,15 +355,8 @@ async function dispatchAdapter(
   { target, options, controller }: Dispatch,
   { originalCwd }: Placement,
 ) {
-  if (options.installedOnly) {
-    const { installedAdapter, installedTarget } = await import(
-      "./installed-target.ts"
-    );
-    const current = options.resume?.launcher
-      ? target
-      : await installedTarget(target.typedId ?? target.id, originalCwd);
-    return installedAdapter(current, originalCwd, options.resume?.launcher);
-  }
+  if (options.installedOnly)
+    return localDispatchAdapter(target, options, originalCwd);
   const current =
     target.registryId && !options.resume
       ? await registration(target.registryId)
@@ -373,13 +373,94 @@ async function dispatchAdapter(
   );
 }
 
+async function localDispatchAdapter(
+  target: Target,
+  options: DirectOptions,
+  originalCwd: string,
+) {
+  const { installedAdapter, installedTarget } = await import(
+    "./installed-target.ts"
+  );
+  const expected = process.env.TAUBE_WORKFLOW_MODE;
+  delete process.env.TAUBE_WORKFLOW_MODE;
+  if (
+    options.workflow &&
+    process.env.TAUBE_WORKFLOW_ATTEMPT_OWNER ===
+      `${options.dispatcher}/${options.requestId}`
+  ) {
+    if (!expected)
+      throw modeFailure(
+        `No checked launcher for workflow step ${options.workflow.step} on ${target.id}.`,
+      );
+    const checked: CheckedMode = JSON.parse(expected);
+    checkWorkflowMode(target, options, checked);
+    try {
+      return await installedAdapter(target, originalCwd, checked.launcher);
+    } catch (error) {
+      throw workflowModeError(options, checked, errorMessage(error));
+    }
+  }
+  const current = options.resume?.launcher
+    ? target
+    : await installedTarget(target.typedId ?? target.id, originalCwd);
+  return installedAdapter(current, originalCwd, options.resume?.launcher);
+}
+
+function workflowModeError(
+  options: DirectOptions,
+  checked: CheckedMode,
+  detail: string,
+) {
+  return modeFailure(
+    modeProblem(
+      options.workflow?.step ?? "workflow",
+      checked.target,
+      { ...checked, source: checked.launcher.source },
+      detail,
+    ),
+  );
+}
+
+function checkWorkflowMode(
+  target: Target,
+  options: DirectOptions,
+  checked: CheckedMode,
+) {
+  const { resume } = options;
+  const matches = resume
+    ? resume.acpSessionId === checked.native &&
+      sameLauncher(checked, resume.launcher, resume.sourceTargetId)
+    : (target.typedId ?? target.id) === checked.target &&
+      target.registryId === checked.registryId;
+  if (!matches)
+    throw workflowModeError(
+      options,
+      checked,
+      `launcher identity changed (recorded provenance: ${resume?.launcher?.source ?? "unresolved"})`,
+    );
+  if (
+    options.acceptEdits !== checked.edits ||
+    options.permissionMode !==
+      (checked.callerPermissions ? "caller" : "deny") ||
+    options.allowances?.length ||
+    !supportsMode(checked, checked)
+  )
+    throw workflowModeError(
+      options,
+      checked,
+      "checked permissions or mode no longer match dispatch",
+    );
+}
+
 // A legacy record can gain a normalized targetId when resumed. Keep that
 // migration independent of the identity available for its recorded launcher.
 function recordedLauncher(
-  { resume }: DirectOptions,
+  options: DirectOptions,
   adapter: Adapter,
   target: Target,
 ) {
+  const { resume } = options;
+  if (resume?.launcher && options.workflow) return resume.launcher;
   if (resume?.launcher && resume.sourceTargetId !== target.registryId)
     return { ...adapter.launcher, registryId: resume.sourceTargetId ?? null };
   return adapter.launcher;
@@ -396,7 +477,10 @@ function publishSession(
     queued: !!limits,
     worktree: tree,
     launcher: recordedLauncher(options, adapter, target),
-    targetId: target.registryId,
+    targetId:
+      options.workflow && options.resume
+        ? options.resume.sourceTargetId
+        : target.registryId,
     requestId: options.requestId,
     requestIdScope: options.requestIdScope,
     resumedFromSessionId: options.resume?.sourceId,
@@ -408,6 +492,7 @@ function publishSession(
     acceptEdits: options.acceptEdits,
     selection,
     caller: options.caller,
+    origin: options.origin,
     dispatcherCwd: options.dispatcherCwd,
     dispatcherProject: options.dispatcherProject,
     onFenced: () => controller.abort(ownerLost),
