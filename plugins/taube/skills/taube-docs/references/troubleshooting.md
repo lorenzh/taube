@@ -135,12 +135,14 @@ A forced stop prints `status: "forced_stop"` and `"next":"taube sessions continu
 | Message | Cause | Remedy |
 | --- | --- | --- |
 | `auth_required: run taube hosts connect NAME in a terminal`. `taube hosts` shows `auth_required (run: taube hosts connect NAME)`. | SSH denied the login in batch mode. The key has a passphrase that no agent holds, or the host accepts only a password. | Run `taube hosts connect NAME` in a terminal. For lasting access, load the key into an SSH agent or set up key login with `ssh-copy-id`. |
-| `host_key_unknown: run taube hosts connect NAME in a terminal`. `taube hosts` shows `host_key_unknown (run: taube hosts connect NAME to confirm the host key)`. | The host key is not trusted yet. This also applies to each jump host. | Run `taube hosts connect NAME` and confirm the key. |
+| `host_key_unknown: run taube hosts connect NAME in a terminal`. `taube hosts` shows `host_key_unknown (run: taube hosts connect NAME)`. | The host key is not trusted yet. This also applies to each jump host. | Run `taube hosts connect NAME` and confirm the key. |
+| `host_key_changed: verify the host fingerprint independently` | The host key differs from the one in `known_hosts`. | Verify the fingerprint through a second channel before you accept it. Taube suggests no command, and `taube hosts connect NAME` would accept the new key. |
+| `host_key_verification_failed: check the SSH host key configuration` | SSH rejected the host key without a confirmed cause. | Check `known_hosts` and the host key options of the destination. |
 | `unreachable:` followed by the SSH error | SSH failed for another reason, such as a wrong name or a network error. | Test the destination with `ssh`. Check the `ssh` value of the host. |
-| `incompatible host protocol` | The `taube` on the host answers with another host protocol version, or with none. | Install a matching Taube version on the host, 0.7.0 or later. Check `taube host-info --json` there. |
-| `maxSessions mismatch for NAME` | The host entry and the receiver set different global limits. | Make both limits agree. |
+| `incompatible_protocol: Use a compatible Taube receiver on NAME.` | The `taube` on the host answers with another host protocol version, or with none. | Install a matching Taube version on the host, 0.7.0 or later. Check `taube host-info --json` there. |
+| `max_sessions_mismatch: maxSessions mismatch for NAME. Check the caller and receiver limits.` | The host entry and the receiver set different global limits. | Make both limits agree. |
 | `Unknown host NAME. Add it with: taube config set hosts.NAME '{"ssh":"DESTINATION"}'` | The host is not configured. | Add it with the printed command. |
-| `Remote dispatch requires --permission-mode deny.` | The effective permission mode is `caller`. | Pass `--permission-mode deny`. |
+| `Remote dispatch requires --permission-mode deny; caller cannot relay across SSH.` | The effective permission mode is `caller`. | Pass `--permission-mode deny`. |
 | `No eligible host has free global and target slots.` | `--host auto` found no reachable, compatible host with a signed-in adapter and a free slot. | Run `taube hosts --json`. Run `taube auth check TARGET` on the host. Set `--host-wait-ms`, or name the host. |
 | `Group dispatch does not support --host auto.` | The dispatch uses multiple `--target` specifications. | Use `--host NAME` for the whole group, or dispatch each job separately with a positional target and `--host auto`. |
 | `--host-label and --host-wait-ms require --host auto` | The flags were used with a named host or without `--host`. | Add `--host auto` or drop the flags. |

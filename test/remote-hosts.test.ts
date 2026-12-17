@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { hostDiagnostic } from "../src/commands/hosts-cli.ts";
 import { hostFailure } from "../src/host-status.ts";
+import { fixHint } from "../src/shared/host-fix.ts";
 import { probeErrorCode } from "../src/ssh.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
@@ -517,6 +518,18 @@ test("parallel probes, protocol, authentication, cache, deadlines and private co
   );
 });
 
+test("automatic placement names the fix command of a rejected host", async () => {
+  await localConfig({ denied: host("denied") });
+  const output = await run(
+    ["dispatch", "fixture", "--host", "auto", "--prompt", "x"],
+    false,
+  );
+  expect(output).toContain("No eligible host");
+  expect(output).toContain(
+    "denied: auth_required (run: taube hosts connect denied)",
+  );
+});
+
 async function dispatchFailure(
   host: string,
   target = "fixture",
@@ -690,6 +703,25 @@ test("confirmed launcher absence and reserved host errors use synthetic evidence
   expect(hostDiagnostic({ name: "local", ...local })).toContain(
     "preflight_failed: Check the local Taube configuration",
   );
+});
+
+test("the troubleshooting table quotes the host lines that the CLI prints", async () => {
+  const guide = await Bun.file(
+    join(root, "plugins/taube/skills/taube-docs/references/troubleshooting.md"),
+  ).text();
+  for (const [errorCode, error] of [
+    ["auth_required", "auth_required"],
+    ["host_key_unknown", "host_key_unknown"],
+    ["host_key_changed", "host_key_unknown"],
+    ["host_key_verification_failed", "host_key_unknown"],
+    ["incompatible_protocol", null],
+    ["max_sessions_mismatch", null],
+  ] as const) {
+    const failure = hostFailure("NAME", errorCode, error ?? "");
+    const host = { name: "NAME", ...failure, errorCode, error };
+    const line = `${hostDiagnostic(host)}${host.fix && "argv" in host.fix ? fixHint(host.fix, "NAME") : ""}`;
+    expect(guide, errorCode).toContain(`\`${line}\``);
+  }
 });
 
 test("remote dispatch serializes configuration, argument and fallback preflight codes once", async () => {

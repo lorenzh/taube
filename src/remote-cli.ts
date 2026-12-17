@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import { fixCommand, fixHint, hostDiagnostic } from "./commands/hosts-cli.ts";
+import { hostDiagnostic } from "./commands/hosts-cli.ts";
 import type { DispatchDefaults } from "./contract.ts";
 import {
   type Defaults,
@@ -12,6 +12,7 @@ import { parseAllowances, parsePermissionMode } from "./permission.ts";
 import { place } from "./placement.ts";
 import { remoteResults } from "./remote-results.ts";
 import { errorMessage } from "./shared/errors.ts";
+import { fixCommand, fixHint } from "./shared/host-fix.ts";
 import {
   bindSshHost,
   type channelRefusalFix,

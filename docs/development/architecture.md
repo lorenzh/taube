@@ -24,6 +24,7 @@ No daemon exists. All shared state is in the [Taube home](#taube-home).
 | `shared/errors.ts` | `errorMessage`, the message of a caught value: `Error.message`, the string `message` of a plain object, or the value as a string. |
 | `shared/record.ts` | `isRecord`, the guard for a plain object that is not an array. |
 | `shared/exit-codes.ts` | `exitCodes`, the process exit codes of the CLI keyed by the cause that sets them. `direct-acp.ts`, `sessions.ts`, `session-cli.ts` and `workflow-cli.ts` use it, and the table in the CLI guide names each cause. |
+| `shared/host-fix.ts` | Renders a host fix as text: `fixCommand` quotes its argv, `fixHint` adds the parenthesized run hint and `fixSuffix` appends whichever form a failure carries. `commands/hosts-cli.ts`, `remote-cli.ts` and `placement.ts` use it so that every surface names the same command. |
 
 ### Command line
 

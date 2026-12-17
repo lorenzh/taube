@@ -2,6 +2,7 @@
 import { parseArgs } from "node:util";
 import { readConfig } from "../dispatch-defaults.ts";
 import { type describe, hostInfo, hostList } from "../host-status.ts";
+import { fixHint } from "../shared/host-fix.ts";
 import { channelRefusalFix, sshConnect, sshDisconnect } from "../ssh.ts";
 
 const say = (json: boolean | undefined, value: object, line: string) =>
@@ -71,24 +72,6 @@ async function connectHost(args: string[]) {
   return 0;
 }
 type Host = Awaited<ReturnType<typeof describe>>;
-
-export function fixCommand(
-  fix: Extract<NonNullable<Host["fix"]>, { argv: string[] }>,
-) {
-  return fix.argv
-    .map((arg) =>
-      /^[\w./@-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`,
-    )
-    .join(" ");
-}
-
-export function fixHint(
-  fix: Extract<NonNullable<Host["fix"]>, { argv: string[] }>,
-  name: string,
-) {
-  const where = fix.runOn === "host" ? ` on ${name}` : "";
-  return ` (run${where}: ${fixCommand(fix)})`;
-}
 
 export function hostDiagnostic(
   h: Pick<Host, "name" | "errorCode" | "error" | "status">,
