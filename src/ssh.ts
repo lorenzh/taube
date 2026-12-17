@@ -223,12 +223,15 @@ export async function sshProbe(
   config: SshHostConfig,
   tracking?: string[],
   admission?: AdmissionRequest,
+  env: Record<string, string> = {},
 ) {
   const deadline = Date.now() + 3000;
+  const vars = { ...env };
+  if (tracking) vars.TAUBE_TRACK_SESSIONS = JSON.stringify(tracking);
   const command = remoteCommand(
     config,
     [...(admission ? [muxReceiverEntry] : []), "host-info", "--json"],
-    tracking ? { TAUBE_TRACK_SESSIONS: JSON.stringify(tracking) } : {},
+    vars,
   );
   if (admission) {
     const { child, done } = openMux(

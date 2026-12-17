@@ -106,6 +106,37 @@ function parse(args) {
     else return { options, flags };
   }
 }
+function printProbe(stdout, fixture) {
+  const info = JSON.parse(stdout.toString());
+  if (fixture === "saturated") {
+    info.status.slots.free = 0;
+  } else {
+    delete info.canInitializeReplay;
+    delete info.receiverHomeError;
+    info.features =
+      fixture === "classic" ? ["launcher-consent-v1"] : ["request-replay-v1"];
+    delete info.receiverHomeId;
+    if (fixture === "malformed") info.receiverHomeId = "bad-id";
+  }
+  console.log(JSON.stringify(info));
+}
+function dispatchFault(command) {
+  if (command.includes("TAUBE_REPLAY_RELEASE="))
+    return process.env.FAKE_DROP_RELEASE === "1";
+  if (
+    !command.includes("'dispatch'") &&
+    !command.includes("'_replay-dispatch'")
+  )
+    return false;
+  if (process.env.FAKE_SKIP_DISPATCH === "1") process.exit(255);
+  return process.env.FAKE_DROP_RECEIPT === "1";
+}
+function childResult(child, probeFixture, dropReceipt) {
+  if (probeFixture && child.status === 0)
+    printProbe(child.stdout, probeFixture);
+  if (dropReceipt && child.status === 0 && child.stdout.length) return 255;
+  return child.status ?? 1;
+}
 function partialInventory(command, legacy) {
   if (
     command.includes("'dispatch' 'codex'") ||
@@ -185,6 +216,45 @@ function refuseChannel(options, destination, command) {
     if (options.includes("ProxyCommand=false")) process.exit(255);
   }
 }
+// Fixture destinations that answer without spawning a receiver command.
+function fixtureDestination(destination, command) {
+  const errors = {
+    denied: "Permission denied (password).",
+    down: "ssh: connection refused",
+    unverified: "Host key verification failed.",
+    unknown:
+      "No ED25519 host key is known for unknown and you have requested strict checking.\nHost key verification failed.",
+    changed:
+      "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.",
+  };
+  if (errors[destination]) {
+    console.error(errors[destination]);
+    process.exit(255);
+  }
+  if (destination === "slow") {
+    setTimeout(() => process.exit(1), 8000);
+    return true;
+  }
+  if (destination === "old") {
+    console.log(JSON.stringify({ protocolVersion: 2, taubeVersion: "older" }));
+    return true;
+  }
+  if (destination === "malformed") {
+    console.log(JSON.stringify({ protocolVersion: 1, status: { slots: {} } }));
+    return true;
+  }
+  const projectProbe =
+    destination === "project-only" && command.includes("'host-info'");
+  if (
+    destination === "partial" ||
+    destination === "partial-legacy" ||
+    projectProbe
+  ) {
+    partialInventory(command, destination === "partial-legacy");
+    return true;
+  }
+  return false;
+}
 function main() {
   const args = process.argv.slice(2);
   fs.appendFileSync(
@@ -213,50 +283,26 @@ function main() {
 }
 function runRemote(destination, command) {
   event("command", destination);
-  const errors = {
-    denied: "Permission denied (password).",
-    down: "ssh: connection refused",
-    unverified: "Host key verification failed.",
-    unknown:
-      "No ED25519 host key is known for unknown and you have requested strict checking.\nHost key verification failed.",
-    changed:
-      "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.",
-  };
-  if (errors[destination]) {
-    console.error(errors[destination]);
-    process.exit(255);
-  }
-  if (destination === "slow") {
-    setTimeout(() => process.exit(1), 8000);
-    return;
-  }
-  if (destination === "old") {
-    console.log(JSON.stringify({ protocolVersion: 2, taubeVersion: "older" }));
-    return;
-  }
-  if (destination === "malformed") {
-    console.log(JSON.stringify({ protocolVersion: 1, status: { slots: {} } }));
-    return;
-  }
-  const projectProbe =
-    destination === "project-only" && command.includes("'host-info'");
-  if (
-    destination === "partial" ||
-    destination === "partial-legacy" ||
-    projectProbe
-  ) {
-    return partialInventory(command, destination === "partial-legacy");
-  }
+  if (fixtureDestination(destination, command)) return;
+  const dropReceipt = dispatchFault(command);
+  const probeFixture =
+    command.includes("'host-info'") &&
+    (process.env.FAKE_REPLAY_PROBE ||
+      (process.env.FAKE_SATURATE === destination ? "saturated" : undefined));
   const cwd = join(process.env.FAKE_ROOT, destination);
   const child = spawnSync("/bin/sh", ["-c", command], {
     cwd,
-    stdio: "inherit",
+    stdio:
+      dropReceipt || probeFixture ? ["inherit", "pipe", "inherit"] : "inherit",
     env: {
       ...process.env,
-      LOSOFT_TAUBE_HOME: cwd,
+      LOSOFT_TAUBE_HOME: join(
+        process.env.FAKE_ROOT,
+        process.env.FAKE_EFFECTIVE_HOME ?? destination,
+      ),
       ...(destination.startsWith("launcher-") && { PATH: cwd }),
     },
   });
-  process.exit(child.status ?? 1);
+  process.exit(childResult(child, probeFixture, dropReceipt));
 }
 main();

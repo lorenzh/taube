@@ -6,6 +6,11 @@ import { type HostConfig, readConfig } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
 import { generationBoundSessions } from "./remote/admission.ts";
 import { inspectConnection } from "./remote/control.ts";
+import {
+  lookupReplay,
+  type ReplayLookup,
+  replayInfo,
+} from "./remote/replay-inventory.ts";
 import { channelRefusalFix, SshProbeError } from "./remote/ssh-errors.ts";
 import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
@@ -117,7 +122,11 @@ async function homeDisk() {
   }
 }
 
-export async function hostInfo(tracking?: string[]) {
+export async function hostInfo(
+  tracking?: string[],
+  provision = false,
+  lookup?: ReplayLookup,
+) {
   const [config, { targets }, sessions, aliases, repos] = await Promise.all([
     readConfig(),
     surfaces(),
@@ -150,6 +159,8 @@ export async function hostInfo(tracking?: string[]) {
         .filter((s) => tracking.includes(s.id) && s.status !== "queued")
         .map((s) => s.id),
     }),
+    ...(await replayInfo(provision)),
+    ...(await lookupReplay(lookup)),
     protocolVersion: 1,
     taubeVersion: manifest.version,
     status: {
@@ -338,27 +349,43 @@ export async function describe(
   name: string,
   config?: SshHostConfig,
   tracking?: string[],
+  probeEnv: Record<string, string> = {},
 ) {
   const common = hostIdentity(name, config);
   let errorCode: HostErrorCode = config ? "unreachable" : "preflight_failed";
   try {
     let info: Info;
     if (config) {
-      const raw = await sshProbe(config, tracking);
+      const raw = await sshProbe(config, tracking, undefined, probeEnv);
       errorCode = "invalid_host_info";
       info = parseHostInfo(raw);
-    } else info = await hostInfo(tracking);
+    } else info = await hostInfo(tracking, !!probeEnv.TAUBE_REPLAY_BOOTSTRAP);
     return {
       ...common,
       ...(tracking && {
         registered: info.registered ?? [],
         missing: info.missing ?? [],
       }),
+      features: info.features,
+      receiverHomeId: info.receiverHomeId,
+      receiverHomeError: info.receiverHomeError,
+      receiverHomeReason: info.receiverHomeReason,
+      canInitializeReplay: info.canInitializeReplay,
+      replayState: info.replayState,
       ...describeInfo(info, config),
     };
   } catch (e) {
     const code = e instanceof SshProbeError ? e.errorCode : errorCode;
-    return { ...common, ...hostFailure(name, code, errorMessage(e)) };
+    return {
+      ...common,
+      features: undefined,
+      replayState: undefined,
+      receiverHomeError: undefined,
+      receiverHomeReason: undefined,
+      receiverHomeId: undefined,
+      canInitializeReplay: undefined,
+      ...hostFailure(name, code, errorMessage(e)),
+    };
   }
 }
 type Observation = Awaited<ReturnType<typeof describe>>;

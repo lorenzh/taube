@@ -6,6 +6,8 @@ import { parseArgs } from "node:util";
 import manifest from "../package.json" with { type: "json" };
 import {
   CallerError,
+  type CallerFlags,
+  callerDispatcher,
   callerOptions,
   currentDispatcher,
   probeCaller,
@@ -214,6 +216,15 @@ export const commandHelp: Record<string, HelpEntry> = {
     ],
     prose: [
       "sessions turns prints one session's prompts and responses. With --watch, it streams snapshots until the session finishes. Add --deltas to stream incremental updates.",
+    ],
+  },
+  "sessions release-route": {
+    usage: [
+      `  taube sessions release-route --request-id NAME [--dispatcher ID] ${fallbackUsage}`,
+    ],
+    flags: ["request-id", "dispatcher", "caller-harness"],
+    prose: [
+      "Release a replay route only after the original receiver fences the attempt or confirms pruning.",
     ],
   },
   "sessions wait": {
@@ -756,6 +767,17 @@ async function sessionsCommand(
   targetId: string | undefined,
   args: string[],
 ) {
+  const binding = remoteRequest?.replayBinding;
+  if (binding && binding !== "classic") {
+    try {
+      await (await import("./config/receiver-home.ts")).verifyReceiverHome(
+        binding,
+      );
+    } catch (error) {
+      (await import("./session-cli.ts")).printPreflightFailure(error);
+      return 1;
+    }
+  }
   const { showSessions } = await import("./session-cli.ts");
   return showSessions(
     targetId === undefined ? [] : [targetId, ...args],
@@ -1077,6 +1099,10 @@ function followUpCommand(
       requestId: settings["request-id"],
       relayResult: remoteRequest?.relayResult,
       resultFile: request.resultFile,
+      routeGeneration: remoteRequest?.routeGeneration,
+      replayBinding: remoteRequest
+        ? (remoteRequest.replayBinding ?? "classic")
+        : undefined,
       detachedEntry,
     },
   );
@@ -1144,6 +1170,10 @@ async function routeDispatch(context: DispatchContext) {
     requiredCallerTools: request.requiredCallerTools,
     sshForwarded,
     memberId: remoteRequest?.reservation,
+    routeGeneration: remoteRequest?.routeGeneration,
+    replayBinding: remoteRequest
+      ? (remoteRequest.replayBinding ?? "classic")
+      : undefined,
     queueTimeoutMs: request.queueTimeoutMs,
     worktree: settings.worktree,
     worktreeBase: settings["worktree-base"],
@@ -1236,6 +1266,85 @@ async function prepareLocalDispatch(
   }
 }
 
+async function detachedDispatcher(
+  dispatcher: string | null,
+  request: DispatchRequest,
+  caller: ReturnType<typeof resolveCaller>,
+) {
+  if (dispatcher || remoteRequest?.replayBinding === "classic")
+    return dispatcher;
+  const { classifyReplay } = await import("./dispatch/request-receipt.ts");
+  return classifyReplay({
+    detached: !!request.detach,
+    requestId: request.settings["request-id"],
+    alias: !!request.alias,
+    group: !!request.settings.target,
+  })
+    ? callerDispatcher(caller)
+    : dispatcher;
+}
+
+async function verifyDispatchBinding(
+  sessionCli: SessionCli,
+  request: DispatchRequest,
+  scope: {
+    caller: ReturnType<typeof resolveCaller>;
+    dispatcher: string | null;
+  },
+) {
+  const binding = remoteRequest?.replayBinding;
+  try {
+    if (binding && binding !== "classic")
+      await (await import("./config/receiver-home.ts")).verifyReceiverHome(
+        binding,
+      );
+    else if (!remoteRequest) await rejectLocalRelocation(request, scope);
+    return true;
+  } catch (error) {
+    sessionCli.printPreflightFailure(error);
+    return false;
+  }
+}
+
+async function rejectLocalRelocation(
+  request: DispatchRequest,
+  {
+    caller,
+    dispatcher,
+  }: { caller: ReturnType<typeof resolveCaller>; dispatcher: string | null },
+) {
+  const requestId = request.settings["request-id"];
+  const { classifyReplay } = await import("./dispatch/request-receipt.ts");
+  if (
+    !dispatcher ||
+    !requestId ||
+    !classifyReplay({
+      detached: !!request.detach,
+      requestId,
+      alias: !!request.alias,
+      group: !!request.settings.target,
+    })
+  )
+    return;
+  const { readReplayRoute } = await import("./remote/replay-route.ts");
+  if (await readReplayRoute({ caller, dispatcher, requestId }))
+    throw (await import("./dispatch-error.ts")).requestConflict();
+}
+
+function resolveDispatchCaller(
+  flags: CallerFlags,
+  output: "text" | "json",
+  sessionCli: SessionCli,
+) {
+  try {
+    return resolveCaller(process.env, flags);
+  } catch (error) {
+    if (output === "json" && error instanceof CallerError)
+      sessionCli.printPreflightFailure(error);
+    throw error;
+  }
+}
+
 async function dispatchCommand(
   _command: string,
   targetId: string | undefined,
@@ -1261,18 +1370,24 @@ async function dispatchCommand(
     effectiveDefaults(defaults, target, cliSettings(request));
   if (remoteRequest && dispatchDefaults.values.permissionMode === "caller")
     throw new Error("Remote dispatch requires --permission-mode deny.");
-  let caller: ReturnType<typeof resolveCaller>;
-  try {
-    caller = resolveCaller(process.env, parsed.values);
-  } catch (error) {
-    if (
-      dispatchDefaults.values.output === "json" &&
-      error instanceof CallerError
-    )
-      sessionCli.printPreflightFailure(error);
-    throw error;
-  }
-  const dispatcher = currentDispatcher(request.settings.dispatcher, caller);
+  const caller = resolveDispatchCaller(
+    parsed.values,
+    dispatchDefaults.values.output,
+    sessionCli,
+  );
+  const scopedDispatcher = currentDispatcher(
+    request.settings.dispatcher,
+    caller,
+  );
+  const dispatcher = await detachedDispatcher(
+    scopedDispatcher,
+    request,
+    caller,
+  );
+  if (
+    !(await verifyDispatchBinding(sessionCli, request, { caller, dispatcher }))
+  )
+    return 1;
   const provenance = await sessionCli.dispatchProvenance(
     caller,
     parsed.values["installed-only"] && !!(request.session || request.alias),
@@ -1329,7 +1444,22 @@ const commands = new Map<string, Command>([
   ],
 ]);
 
+async function receiverDispatch(targetId: string | undefined, args: string[]) {
+  const { validReceiverHomeId } = await import("./config/receiver-home.ts");
+  if (
+    !validReceiverHomeId(remoteRequest?.routeGeneration) ||
+    !validReceiverHomeId(remoteRequest?.replayBinding)
+  )
+    throw new Error("Missing receiver home binding or route generation.");
+  return dispatchCommand("dispatch", targetId, args);
+}
+
 async function main([command, targetId, ...args]: string[]): Promise<number> {
+  if (command === "_replay-dispatch") return receiverDispatch(targetId, args);
+  if (command === "sessions" && targetId === "release-route")
+    return (
+      await import("./commands/release-route-cli.ts")
+    ).releaseRouteCommand(args);
   if (
     command &&
     !["sessions", "dispatch"].includes(command) &&

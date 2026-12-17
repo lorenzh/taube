@@ -1,4 +1,5 @@
 import type { SessionRecord } from "./contract.ts";
+import { requestSession } from "./dispatch/request-receipt.ts";
 import { loadGroup, selectMembers } from "./groups.ts";
 import { noResultFile, resultPaths, writeResultFile } from "./result-file.ts";
 import { watchSessions } from "./session-watch.ts";
@@ -108,6 +109,12 @@ async function selectSnapshot(
       findSessionByRequestId(requestSessions, name, dispatcher)?.id;
     if (id) {
       if (!exact) registered.set(name, id);
+      const source = byId.get(id);
+      if (source)
+        await requestSession({
+          dispatcher: source.dispatcher,
+          requestId: name,
+        });
       select(id);
       continue;
     }

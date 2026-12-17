@@ -16,6 +16,7 @@ import type {
   SelectionConfigIds,
   SessionRecord,
 } from "./contract.ts";
+import type { FollowUpSource } from "./dispatch/request-receipt.ts";
 import { DispatchError } from "./dispatch-error.ts";
 import { ModeError } from "./permission.ts";
 import type { DispatchProvenance } from "./sessions.ts";
@@ -36,9 +37,14 @@ export type DirectOptions = DispatchProvenance & {
   >;
   queueTimeoutMs?: number;
   remote?: boolean;
+  replayBinding?: string;
+  routeGeneration?: string;
   remoteAnswers?: true;
   sshForwarded?: boolean;
   repository?: { url: string; ref: string };
+  // Populated only by a receiver that has verified the transferred commit.
+  verifiedTransfer?: { oid: string; objectFormat: "sha1" | "sha256" };
+  followUp?: { selector: string; source: FollowUpSource };
   reservedQueueSeq?: number;
   worktree?: string;
   worktreeBase?: string;
