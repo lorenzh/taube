@@ -1,29 +1,22 @@
-import { readdir, readFile, statfs } from "node:fs/promises";
+import { mkdir, readdir, readFile, statfs } from "node:fs/promises";
 import { availableParallelism, freemem, loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import manifest from "../package.json" with { type: "json" };
-import {
-  type ReceiverHomeReason,
-  receiverHomeId,
-  receiverHomeReason,
-  replayCapability,
-  routeFenceCapability,
-  verifyReceiverHome,
-} from "./config/receiver-home.ts";
-import { registrationStatus } from "./dispatch/request-receipt.ts";
 import { type HostConfig, readConfig } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
+import { generationBoundSessions } from "./remote/admission.ts";
+import { inspectConnection } from "./remote/control.ts";
+import {
+  lookupReplay,
+  type ReplayLookup,
+  replayInfo,
+} from "./remote/replay-inventory.ts";
+import { channelRefusalFix, SshProbeError } from "./remote/ssh-errors.ts";
 import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
 import { isRecord } from "./shared/record.ts";
-import {
-  channelRefusalFix,
-  type HostErrorCode,
-  type SshHostConfig,
-  SshProbeError,
-  sshProbe,
-} from "./ssh.ts";
+import { type HostErrorCode, type SshHostConfig, sshProbe } from "./ssh.ts";
 import {
   compactAdapter,
   type HostAdapter,
@@ -129,46 +122,8 @@ async function homeDisk() {
   }
 }
 
-async function replayInfo(provision: boolean): Promise<{
-  features: string[];
-  receiverHomeId?: string;
-  receiverHomeError?: string;
-  receiverHomeReason?: ReceiverHomeReason;
-  canInitializeReplay?: boolean;
-}> {
-  try {
-    const id = await receiverHomeId(provision);
-    return id
-      ? {
-          features: [replayCapability, routeFenceCapability],
-          receiverHomeId: id,
-        }
-      : { features: [], canInitializeReplay: true };
-  } catch (error) {
-    return {
-      features: [],
-      receiverHomeError: "receiver_home_unverified",
-      receiverHomeReason: receiverHomeReason(error),
-    };
-  }
-}
-
-type ReplayLookup = Parameters<typeof registrationStatus>[0] & {
-  binding: string;
-};
-
-async function lookupReplay(lookup?: ReplayLookup) {
-  if (!lookup) return {};
-  try {
-    await verifyReceiverHome(lookup.binding);
-    return { replayState: await registrationStatus(lookup) };
-  } catch {
-    return { replayState: "unverified" as const };
-  }
-}
-
 export async function hostInfo(
-  tracking: string[] = [],
+  tracking?: string[],
   provision = false,
   lookup?: ReplayLookup,
 ) {
@@ -198,7 +153,7 @@ export async function hostInfo(
       : adapter;
   });
   return {
-    ...(tracking.length && {
+    ...(tracking && {
       missing: tracking.filter((id) => !sessions.some((s) => s.id === id)),
       registered: sessions
         .filter((s) => tracking.includes(s.id) && s.status !== "queued")
@@ -251,6 +206,11 @@ function readAdapterFix(id: string, value: unknown): Fix | null {
   return { argv: ["taube", "install", id, method], runOn: "host" };
 }
 
+function publicSlots(value: Info["status"]["slots"]) {
+  const { limit, free, used } = value;
+  return { limit, free, used };
+}
+
 function readStatus(status: Info["status"]) {
   const adapters = status.adapters.map((input): AdapterProjection => {
     const adapter = readHostAdapter(input);
@@ -258,7 +218,34 @@ function readStatus(status: Info["status"]) {
       ? { ...adapter, ...adapterFinding(readAdapterFix(adapter.id, input.fix)) }
       : adapter;
   });
-  return { ...status, adapters };
+  const {
+    running,
+    queued,
+    slots,
+    targetSlots,
+    targetPools,
+    loadPerCore,
+    freeMemoryBytes,
+    freeDiskBytes,
+    repositories,
+  } = status;
+  return {
+    running,
+    queued,
+    slots: publicSlots(slots),
+    targetSlots: Object.fromEntries(
+      Object.entries(targetSlots).map(([name, value]) => [
+        name,
+        publicSlots(value),
+      ]),
+    ),
+    targetPools,
+    loadPerCore,
+    freeMemoryBytes,
+    freeDiskBytes,
+    adapters,
+    repositories,
+  };
 }
 
 function describeInfo(info: Info, config?: HostConfig) {
@@ -296,7 +283,11 @@ function validSlots(value: unknown): boolean {
 
 function parseHostInfo(raw: string): Info {
   const info: unknown = JSON.parse(raw);
-  if (!isRecord(info) || typeof info.protocolVersion !== "number")
+  if (
+    !isRecord(info) ||
+    typeof info.protocolVersion !== "number" ||
+    (info.taubeVersion != null && typeof info.taubeVersion !== "string")
+  )
     throw new Error("Invalid host info");
   if (info.protocolVersion === 1) {
     const status = info.status;
@@ -345,64 +336,33 @@ export function hostFailure(
   };
 }
 
-export function hostDiagnostic(h: {
-  name: string;
-  errorCode: HostErrorCode | null;
-  error: string | null;
-  status: unknown;
-}) {
-  switch (h.errorCode) {
-    case "ssh_channel_refused":
-      return `ssh_channel_refused. ${channelRefusalFix.message}`;
-    case "connection_lost":
-      return "connection_lost: The shared SSH connection ended or was replaced. Check the connection before dispatching again.";
-    case "host_key_changed":
-      return "host_key_changed: verify the host fingerprint independently";
-    case "host_key_verification_failed":
-      return "host_key_verification_failed: check the SSH host key configuration";
-    case "taube_missing":
-      return `Taube was not found on ${h.name}. Install a compatible Taube CLI on the host or configure hosts.${h.name}.command.`;
-    case "incompatible_protocol":
-      return `incompatible_protocol: Use a compatible Taube receiver on ${h.name}.`;
-    case "invalid_host_info":
-      return "invalid_host_info: Check the receiver's host-info output for malformed data or shell startup banners.";
-    case "preflight_failed":
-      return `preflight_failed: Check the local Taube configuration and host inspection error (${h.error}).`;
-    case "max_sessions_mismatch":
-      return `max_sessions_mismatch: maxSessions mismatch for ${h.name}. Check the caller and receiver limits.`;
-    case "remote_command_failed":
-      return `remote_command_failed: check hosts.${h.name}.command (${h.error})`;
-    default:
-      if (!h.errorCode) return h.error ?? JSON.stringify(h.status);
-      if (h.error === h.errorCode || h.error?.startsWith(`${h.errorCode}: `))
-        return h.error;
-      return `${h.errorCode}: ${h.error?.replace(/^unreachable: /, "") ?? "Host check failed."}`;
-  }
-}
-
-export async function describe(
-  name: string,
-  config?: SshHostConfig,
-  tracking: string[] = [],
-  probeEnv: Record<string, string> = {},
-) {
-  const common = {
+function hostIdentity(name: string, config?: HostConfig) {
+  return {
     name,
     ssh: config?.ssh ?? null,
     labels: config?.labels ?? [],
     description: config?.description ?? null,
   };
+}
+
+export async function describe(
+  name: string,
+  config?: SshHostConfig,
+  tracking?: string[],
+  probeEnv: Record<string, string> = {},
+) {
+  const common = hostIdentity(name, config);
   let errorCode: HostErrorCode = config ? "unreachable" : "preflight_failed";
   try {
     let info: Info;
     if (config) {
-      const raw = await sshProbe(config, tracking, probeEnv);
+      const raw = await sshProbe(config, tracking, undefined, probeEnv);
       errorCode = "invalid_host_info";
       info = parseHostInfo(raw);
     } else info = await hostInfo(tracking, !!probeEnv.TAUBE_REPLAY_BOOTSTRAP);
     return {
       ...common,
-      ...(tracking.length && {
+      ...(tracking && {
         registered: info.registered ?? [],
         missing: info.missing ?? [],
       }),
@@ -428,40 +388,117 @@ export async function describe(
     };
   }
 }
+type Observation = Awaited<ReturnType<typeof describe>>;
+type Connection = Awaited<ReturnType<typeof inspectConnection>>;
+type CacheRow = {
+  observation: Observation;
+  generationAtProbe: string | null;
+  observedAt: number;
+};
+type InventoryMode = "active" | "passive" | "connected";
+
+async function readInventoryCache(
+  file: string,
+  key: string,
+): Promise<CacheRow[]> {
+  try {
+    const prior = JSON.parse(await readFile(file, "utf8"));
+    if (prior.key === key && Array.isArray(prior.rows))
+      return prior.rows.filter((row: CacheRow) => {
+        const age = Date.now() - row?.observedAt;
+        return (
+          age >= 0 && age < 5000 && typeof row.observation?.name === "string"
+        );
+      });
+  } catch {}
+  return [];
+}
+
+function unobserved(name: string, config?: HostConfig) {
+  return {
+    ...hostIdentity(name, config),
+    reachable: null,
+    compatible: null,
+    taubeVersion: null,
+    status: null,
+    error: null,
+    errorCode: null,
+    fix: null,
+  };
+}
+
+async function inventoryRow(
+  entry: [string, HostConfig?],
+  mode: InventoryMode,
+  prior: CacheRow | undefined,
+) {
+  const [name, config] = entry;
+  const connection = await inspectConnection(config);
+  if (mode === "connected" && connection.connection !== "open") return;
+  // An ordinary SSH invocation can fall back to a fresh transport. Its
+  // result cannot serve as passive evidence for an approved generation.
+  const reusable =
+    mode === "active"
+      ? prior?.generationAtProbe === connection.masterGeneration
+      : !config;
+  const cached = reusable ? prior : undefined;
+  const observation =
+    cached?.observation ??
+    (mode === "active" ? await describe(name, config) : undefined);
+  const current: Connection =
+    mode === "active" && config && !cached && connection.masterGeneration
+      ? await inspectConnection(config)
+      : connection;
+  let probeStatus = "not_probed";
+  if (observation) probeStatus = observation.reachable ? "probed" : "failed";
+  return {
+    host: {
+      ...(observation ?? unobserved(name, config)),
+      ...current,
+      probeStatus,
+    },
+    cache:
+      cached ??
+      (observation && {
+        observation,
+        generationAtProbe: connection.masterGeneration,
+        observedAt: Date.now(),
+      }),
+    refreshed: !cached,
+  };
+}
+
 export async function hostList(
   config: Record<string, HostConfig>,
-  cached: boolean,
+  mode: InventoryMode,
 ) {
   const file = join(taubeHome(), "host-status.json");
   const key = JSON.stringify([4, config]);
-  if (cached) {
-    try {
-      const prior = JSON.parse(await readFile(file, "utf8"));
-      if (
-        prior.key === key &&
-        Date.now() - Date.parse(prior.result.checkedAt) < 5000
-      ) {
-        const { result }: { result: Result } = prior;
-        for (const host of result.hosts)
-          if (host.status) host.status = readStatus(host.status);
-        return result;
-      }
-    } catch {}
+  const prior = await readInventoryCache(file, key);
+  const entries: [string, HostConfig?][] = [
+    ["local"],
+    ...Object.entries(config),
+  ];
+  const rows = (
+    await Promise.all(
+      entries.map((entry) =>
+        inventoryRow(
+          entry,
+          mode,
+          prior.find((row) => row.observation.name === entry[0]),
+        ),
+      ),
+    )
+  ).filter((row) => row !== undefined);
+  const checkedAt = new Date().toISOString();
+  if (mode === "active" && rows.some((row) => row.refreshed)) {
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+    await publishJson(file, { key, rows: rows.map((row) => row.cache) });
   }
-  const hosts = await Promise.all([
-    describe("local"),
-    ...Object.entries(config).map(([n, h]) => describe(n, h)),
-  ]);
-  const result = {
+  return {
     schemaVersion: 1,
-    checkedAt: new Date().toISOString(),
-    hosts,
+    checkedAt,
+    capabilities: { generationBoundSessions: generationBoundSessions() },
+    hosts: rows.map((row) => row.host),
   };
-  if (cached) await publishJson(file, { key, result });
-  return result;
 }
-type Result = {
-  schemaVersion: number;
-  checkedAt: string;
-  hosts: Awaited<ReturnType<typeof describe>>[];
-};

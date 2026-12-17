@@ -1,18 +1,19 @@
-// Parses remote arguments and separates the options forwarded to the receiver.
 import { parseArgs } from "node:util";
 import { rewriteWorktreeArgs } from "../worktree-args.ts";
 
 const remoteFlags = ["host", "repo", "ref", "host-label", "host-wait-ms"];
-
 function callerFileOption(name: string, command: string | undefined) {
   if (["result-file", "result-dir", "prompt-file"].includes(name)) return true;
   if (command === "answer") return name === "attach";
   return command === "attachment" && (name === "output" || name === "out");
 }
 
-export function remoteArgs(argv: string[]) {
+// Every option the CLI forwards or consumes here. A value option is repeatable
+// so that the last one wins the same way the receiver's own parser decides.
+function remoteOptionSchema() {
   const strings = [
     ...remoteFlags,
+    "master-generation",
     "output",
     "prompt",
     "prompt-file",
@@ -52,23 +53,37 @@ export function remoteArgs(argv: string[]) {
     "comment",
     "attach",
   ];
+  return {
+    ...Object.fromEntries(
+      strings.map((n) => [n, { type: "string", multiple: true } as const]),
+    ),
+    out: { type: "string", multiple: true, short: "o" } as const,
+    "connected-only": { type: "boolean", multiple: true } as const,
+    "until-question": { type: "boolean" } as const,
+    "include-attachments": { type: "boolean" } as const,
+    "include-result": { type: "boolean" } as const,
+    "include-response": { type: "boolean" } as const,
+    "include-final-response": { type: "boolean" } as const,
+  };
+}
+
+export function parseRemoteOptions(argv: string[]) {
   const { tokens, positionals } = parseArgs({
     args: rewriteWorktreeArgs(argv),
     allowPositionals: true,
     strict: false,
     tokens: true,
-    options: {
-      ...Object.fromEntries(
-        strings.map((n) => [n, { type: "string", multiple: true }]),
-      ),
-      out: { type: "string", multiple: true, short: "o" },
-      "until-question": { type: "boolean" },
-      "include-attachments": { type: "boolean" },
-      "include-result": { type: "boolean" },
-      "include-response": { type: "boolean" },
-      "include-final-response": { type: "boolean" },
-    },
+    options: remoteOptionSchema(),
   });
+  if (
+    tokens.some(
+      (token) =>
+        token.kind === "option" &&
+        token.name === "connected-only" &&
+        token.inlineValue,
+    )
+  )
+    throw new Error("--connected-only takes no value");
   const subcommand = positionals[0];
   const values = new Map<string, string[]>(),
     remove = new Set<number>();
@@ -76,7 +91,10 @@ export function remoteArgs(argv: string[]) {
   for (const t of tokens) {
     if (t.kind !== "option") continue;
     values.set(t.name, [...(values.get(t.name) ?? []), t.value ?? ""]);
-    const transportOption = remoteFlags.includes(t.name);
+    const transportOption =
+      remoteFlags.includes(t.name) ||
+      t.name === "connected-only" ||
+      t.name === "master-generation";
     const callerFile = callerFileOption(t.name, subcommand);
     if (!transportOption && !callerFile) continue;
     const indexes = transportOption ? remove : localOnly;
@@ -94,4 +112,4 @@ export function remoteArgs(argv: string[]) {
     positionals,
   };
 }
-export type Parsed = ReturnType<typeof remoteArgs>;
+export type RemoteOptions = ReturnType<typeof parseRemoteOptions>;

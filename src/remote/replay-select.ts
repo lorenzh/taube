@@ -21,6 +21,11 @@ import {
   withReplayRoute,
 } from "./replay-route.ts";
 
+// Printed once when the receiver cannot replay a receipt, so the caller sees
+// the documented fallback before the dispatch runs.
+export const replayUnsupportedNotice =
+  "taube: receipt replay unsupported; collect with sessions wait --request-id.";
+
 export type Destination = {
   hosts: Record<string, SshHostConfig>;
   placement: { labels: string[]; wait: number };
@@ -271,4 +276,12 @@ export async function confirmSelection(code: number, selected?: Selection) {
   const { routeScope, binding } = selected ?? {};
   if (code === 0 && routeScope && binding && binding !== "classic")
     await confirmReplayRoute(routeScope, binding, selected?.routeGeneration);
+}
+
+export function replayRequest(selection: Selection) {
+  return {
+    reservation: selection.reservation?.id ?? selection.attemptId,
+    replayBinding: selection.binding,
+    routeGeneration: selection.routeGeneration,
+  };
 }

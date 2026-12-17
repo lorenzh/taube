@@ -19,11 +19,12 @@ import { releaseReceiverRoute } from "../dispatch/route-release.ts";
 import type { HostConfig } from "../dispatch-defaults.ts";
 import { DispatchError, requestConflict } from "../dispatch-error.ts";
 import { taubeHome } from "../home.ts";
-import { describe, hostDiagnostic, hostInfo } from "../host-status.ts";
+import { describe, hostInfo } from "../host-status.ts";
 import { place } from "../placement.ts";
 import { withFileLock } from "../session-lease.ts";
 import { currentOwner, type Owner, ownerState } from "../sessions.ts";
 import { sshProbe } from "../ssh.ts";
+import { hostDiagnostic } from "./host-diagnostic.ts";
 
 export type RouteScope = {
   caller: ResolvedCaller;
@@ -116,7 +117,7 @@ export async function negotiateReplay(input: {
   if (expected || info.features?.includes(replayCapability))
     return requireReplayIdentity(info, expected);
   if (info.canInitializeReplay)
-    return requireReplayIdentity(await describe(host, config, [], env));
+    return requireReplayIdentity(await describe(host, config, undefined, env));
   if (required)
     throw new DispatchError("The receiver does not support request replay.", {
       code: "host_too_old",
@@ -149,7 +150,7 @@ export async function routedState(
   const result =
     route.host === "local"
       ? await hostInfo([], false, { ...scope, binding: route.binding })
-      : await describe(route.host, config, [], env);
+      : await describe(route.host, config, undefined, env);
   if (!result.replayState || result.replayState === "unverified")
     throw receiverHomeError();
   return result.replayState;
@@ -267,7 +268,7 @@ async function remoteRelease(
   },
 ) {
   const response = JSON.parse(
-    await sshProbe(config, [], {
+    await sshProbe(config, undefined, undefined, {
       ...callerEnv(),
       TAUBE_REPLAY_RELEASE: JSON.stringify(input),
     }),

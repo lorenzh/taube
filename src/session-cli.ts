@@ -313,6 +313,7 @@ function isRequestConflict(error: unknown): error is DispatchError {
 }
 
 type FollowUpOptions = {
+  exactRun?: boolean;
   installedOnly?: boolean;
   byAlias?: boolean;
   relayResult?: boolean;
@@ -446,6 +447,7 @@ async function runResumedSession(
     replayBinding,
     routeGeneration,
     detachedEntry,
+    exactRun,
   }: FollowUpOptions,
 ) {
   if (isActive(source.status))
@@ -518,7 +520,13 @@ async function runResumedSession(
       },
     },
     detachedEntry,
-  );
+  ).catch((error) => {
+    if (exactRun)
+      throw new FollowUpReceiptUnknown(
+        "Reply delivery is unknown. Check the conversation before sending again.",
+      );
+    throw error;
+  });
 }
 
 function latestFollowUpSource(
@@ -802,6 +810,14 @@ async function queueFollowUp(
   }
 }
 
+function verifyReplyRun(source: SessionRecord, id: string, exactRun?: boolean) {
+  if (exactRun && source.id !== id)
+    throw new Error(
+      "A newer run exists. Refresh the session and select it before replying.",
+    );
+  return source;
+}
+
 async function retrySource(
   id: string,
   scope: DispatchProvenance & { dispatcher: string | null; requestId?: string },
@@ -837,15 +853,21 @@ function followUpFinder(context: {
       if (pinned) {
         if (!matchesFollowUpTarget(pinned, options.target, aliases))
           throw requestConflict();
+        // The registration pins one run, so --exact-run has nothing to check.
         return pinned;
       }
     }
-    return latestFollowUpSource(
-      sessions,
-      aliases,
-      dispatcher,
-      sourceId,
-      aliasScope,
+    return verifyReplyRun(
+      latestFollowUpSource(
+        sessions,
+        aliases,
+        dispatcher,
+        sourceId,
+        aliasScope,
+        options.exactRun,
+      ),
+      id,
+      options.exactRun,
     );
   };
 }
@@ -2290,6 +2312,15 @@ const sessionsCommands = new Map<string, SessionsCommand>([
   ["stop", (args, help) => controlSession("stop", args, help)],
   ["wait", waitSessions],
 ]);
+
+export function isSessionOperation(command: string | undefined) {
+  return (
+    command === undefined ||
+    command === "list" ||
+    command === "watch" ||
+    sessionsCommands.has(command)
+  );
+}
 
 export async function showSessions(
   args: string[],

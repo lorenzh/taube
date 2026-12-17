@@ -56,8 +56,9 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `workflow-evaluator.ts`, `workflow-worker.ts`, `workflow-value.ts` | Serialize evaluations per run, enforce worker deadlines and check JSON result boundaries. |
 | `commands/session-questions.ts` | Lists and answers questions and retrieves session attachments. |
 | `config-cli.ts` | The `config` command. |
-| `remote-cli.ts` | Dispatch, discovery and session commands that carry `--host`, `--repo` or `--ref`. |
-| `commands/hosts-cli.ts` | Host inventory, diagnostic rendering and interactive SSH connection commands. |
+| `remote-cli.ts` | Routes remote operations and handles caller-side dispatch preflight. |
+| `commands/remote-options.ts` | Parses and separates transport, caller-file and forwarded command arguments. |
+| `commands/hosts-cli.ts` | Renders active and passive host inventory and diagnostics, and handles `host-info`, connect and disconnect. |
 | `worktree-args.ts` | Rewrites a bare `--worktree` flag so that `parseArgs` accepts it. |
 | `prompt.ts` | Reads the prompt from `--prompt`, `--prompt-file` or stdin. |
 | `home.ts` | Resolves the Taube home and builds the environment for child processes. |
@@ -113,6 +114,8 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `worktrees/recover-checkout.ts` | Verify a winning checkout or create it from its recorded Git store after an interruption. |
 | `config/receiver-home.ts` | Durable receiver-home identity, bootstrap history and verification. |
 | `remote/replay-route.ts` | Caller-side replay routes and receiver negotiation. |
+| `remote/replay-inventory.ts` | Replay capability and registration state for host-info. |
+| `remote/host-diagnostic.ts` | One line of guidance per host failure code. |
 | `remote/replay-select.ts` | Host selection, reservation and confirmation for a replayable dispatch. |
 | `commands/remote-options.ts` | Parses remote options and selects which arguments reach the receiver. |
 | `commands/hosts-cli.ts` | Host inspection and SSH connection commands. |
@@ -180,7 +183,22 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 
 | File | Owns |
 | --- | --- |
-| `ssh.ts` | Builds the `ssh` command line, relays a remote command and manages the control connections of `hosts connect`. |
+| `remote/qualification-policy.ts` | Records the exact evidenced runtime tuple and the reviewed release gate. |
+| `remote/admission.ts` | Generation token, admission request and classified failure contract. |
+| `remote/mux-reply.ts` | Validates the admitted full-reply form on both ends. |
+| `commands/mux-reply-cli.ts` | Routes an admitted full reply and prints its delivery receipt. |
+| `remote/mux.ts` | Starts the detached master driver and runs guarded probes and streaming relays. |
+| `remote/mux-receiver.ts` | Owns operation-scoped receiver input and cancellation over SSH channel EOF. |
+| `remote/mux-driver.d.ts` | Declares the embedded Python driver import. |
+| `remote/mux-driver-asset.ts` | Embeds the Python driver parts in the Bun bundle and joins them in order. |
+| `remote/mux-driver.py` | Verifies Linux peer identity on the command socket and runs generation-bound requests. |
+| `remote/mux-launch.py` | Starts, approves and supervises a detached master, and holds the driver entry point. |
+| `remote/ssh-errors.ts` | Shares typed SSH failures and channel refusal guidance between transports. |
+| `remote/connection.ts` | Opens and closes explicit SSH masters. |
+| `remote/relay-output.ts` | Streams receiver output and tags structured receipts with the host. |
+| `remote/tty.ts` | Resolves the terminal for interactive connect prompts. |
+| `remote/control.ts` | Read-only SSH control inspection and explicit approval records. |
+| `ssh.ts` | Prepares SSH transports and runs remote probes and relays. |
 | `host-status.ts` | The status of a host: slots, adapters, repositories and disk. `host-info` and the internal read-only entry `_inspect-host-v1` print it for the local machine; `describe` reads it from a remote host. |
 | `placement.ts` | `--host auto`: chooses a host and holds a reservation for it. |
 | `remote-results.ts` | Receives the result that a remote run relays and writes the local result file. |
@@ -243,7 +261,7 @@ The adapter asks with the ACP request `session/request_permission`. `onPermissio
 1. `main` in `cli.ts` sees `--host`, `--repo` or `--ref` on `dispatch`, `surfaces` or `sessions` and calls `remoteCommand` in `remote-cli.ts`.
 2. `--host local` without a repository runs the command locally. Otherwise `remote-cli.ts` reads the hosts from `config.json` and refuses permission mode `caller`, which cannot cross SSH.
 3. With `--host auto`, `place` in `placement.ts` reads the status of each host (`host-status.ts`), picks one with a free slot and an authenticated adapter and records a reservation in `placement.json`.
-4. `relay` in `ssh.ts` runs `taube` with the forwarded arguments on the host over `ssh` in batch mode. The environment variable `TAUBE_REMOTE_REQUEST` carries the resolved defaults, the repository and the reservation.
+4. `prepareRelay` in `ssh.ts` prepares the transport and prompt file before handing off to `taube` on the host. The environment variable `TAUBE_REMOTE_REQUEST` carries the resolved defaults, the repository and the reservation.
 5. On the host, `cli.ts` reads `TAUBE_REMOTE_REQUEST` and dispatches as usual. For `--repo`, `planRemoteWorktree` in `worktree.ts` fetches the ref into a bare repository under `repositories/` and creates a worktree with the branch `taube/run-ID`. After a completed run the runner pushes that branch to `origin`.
 6. The local process copies the remote output. `remote-results.ts` turns a relayed result into the local result file.
 

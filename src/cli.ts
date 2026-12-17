@@ -88,7 +88,7 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   hosts: {
     usage: [
-      "  taube hosts [--json] (Experimental)",
+      "  taube hosts [--passive] [--connected] [--json] (Experimental)",
       "  taube hosts connect NAME [--persist DURATION|forever] [--json] (Experimental)",
       "  taube hosts disconnect NAME [--force] [--json] (Experimental)",
     ],
@@ -178,6 +178,7 @@ export const commandHelp: Record<string, HelpEntry> = {
     wording: { output: sessionOutputHelp },
     prose: [
       "sessions lists the current dispatcher's sessions and their recorded callers as JSON by default.",
+      "For an open remote connection that advertises generationBoundSessions, use --host NAME --connected-only --master-generation GENERATION.",
     ],
   },
   "sessions prune": {
@@ -1461,9 +1462,24 @@ async function main([command, targetId, ...args]: string[]): Promise<number> {
     ).releaseRouteCommand(args);
   if (
     command &&
+    !["sessions", "dispatch"].includes(command) &&
+    [targetId, ...args].some(
+      (arg) =>
+        arg && /^--(?:connected-only|master-generation)(?:=|$)/.test(arg),
+    )
+  )
+    throw new Error(
+      "Generation-bound options require sessions or dispatch --session",
+    );
+  if (
+    command &&
     ["dispatch", "surfaces", "sessions"].includes(command) &&
     [targetId, ...args].some(
-      (a) => a && /^--(?:host(?:-wait-ms|-label)?|repo|ref)(?:=|$)/.test(a),
+      (a) =>
+        a &&
+        /^--(?:host(?:-wait-ms|-label)?|repo|ref|connected-only|master-generation)(?:=|$)/.test(
+          a,
+        ),
     )
   ) {
     return (await import("./remote-cli.ts")).remoteCommand(
@@ -1505,6 +1521,12 @@ async function main([command, targetId, ...args]: string[]): Promise<number> {
   return run(command, targetId, args);
 }
 
+async function admittedReceiverCommand(argv: string[]) {
+  if (argv[0] !== "dispatch") return main(argv);
+  const { receiveMuxReply } = await import("./commands/mux-reply-cli.ts");
+  return receiveMuxReply(argv.slice(1), import.meta.url);
+}
+
 // Older supported Node releases do not expose import.meta.main.
 if (import.meta.main ?? true) {
   try {
@@ -1516,7 +1538,14 @@ if (import.meta.main ?? true) {
       remoteRequest = { ...request, origin: parseOrigin(request.origin) };
       delete process.env.TAUBE_REMOTE_REQUEST;
     }
-    process.exitCode = await main(process.argv.slice(2));
+    const argv = process.argv.slice(2);
+    const { muxReceiverEntry, runMuxReceiver } = await import(
+      "./remote/mux-receiver.ts"
+    );
+    process.exitCode =
+      argv[0] === muxReceiverEntry
+        ? await runMuxReceiver(argv.slice(1), admittedReceiverCommand)
+        : await main(argv);
   } catch (error) {
     const code =
       error instanceof CallerError || error instanceof ConfigError
