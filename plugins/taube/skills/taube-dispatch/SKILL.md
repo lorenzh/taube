@@ -24,6 +24,8 @@ For existing jobs, go straight to [Collect existing jobs](#collect-existing-jobs
 | Choose or recover output | `--output text` streams the reply, and `--output json` returns the structured outcome. Use `--result-file PATH` for one answer or `--result-dir DIR` for a group. For existing jobs, use the collection procedure below. |
 | Recover caller scope | If caller detection fails, pass `--caller-harness NAME --caller-session-id ID` together. Reuse the recorded dispatcher for permission decisions and collection. |
 
+- Use `--require-caller-tool NAME` when the brief needs a caller tool. Use `--question-deadline DURATION` to apply the recommendation if the caller has yet to answer.
+
 ## 1. Discover the dispatch surface
 
 Before the first delegation, check which dispatch tool the user selected. If the user selected Taube, use Taube. If the tool is unspecified, check Taube availability and ask which tool to use before starting any jobs.
@@ -53,6 +55,14 @@ Let the harness wake on command completion. A background process whose output is
 For several jobs, keep one outstanding permission wait per active ID. Resume on the first completed wait and handle every returned request while the other waits remain active. A result-only wait, a periodic status check, or a sleep between requests can leave a worker blocked until its request expires.
 
 For a named group, one `taube sessions permissions --group NAME --wait --include-action` covers its running caller-mode members. Respond using each entry’s `sessionId` and `requestId`. Keep a group result wait active alongside it. An empty permission list can mean an idle group or a finished one. Re-arm while members are active and stop once the result wait confirms completion.
+
+### Answer callee questions
+
+Check `questionPending` in `sessions wait --until-question` or `sessions watch`. Read `taube sessions questions ID`, then use `taube sessions answer ID --question-id QID --choose B[,C]`, `--text TEXT`, or `--other TEXT` when the question allows it. Add context with `--comment TEXT` and files with `--attach FILE`. Use the session’s original dispatcher and host. Continue waiting for the result after answering. In `sessions turns`, a late answer appears as a follow-up marked with `answersQuestionId`.
+
+Keep the question wait and permission wait active at the same time when both routes are available. Answer questions and permissions independently, then re-arm the corresponding wait. A pending question holds its execution slot. A confirmed redirect closes an open question from the cancelled turn. A settled answer retains its receipt even if its queued turn is discarded. If an answer command loses its receipt, inspect question history before retrying the identical answer and attachments. A later follow-up answer continues the current attempt, and a workflow needs the completed reply from that continuation before it can report success.
+
+The agent uses `ask_caller` for a decision that changes the outcome, `progress` to update the visible phase, and `brief` to recover the instruction and question history after compaction. Check the dispatch session’s `callerTools` for availability. See [Answer a callee question](../taube-docs/references/cli.md#answer-a-callee-question).
 
 ### Launch and follow up
 

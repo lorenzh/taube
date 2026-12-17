@@ -106,6 +106,10 @@ function waitWriter(
       throw new Error("Use --result-dir with several sessions.");
     const paths = directory ? resultPaths(path, records) : [path];
     for (const [index, { item, turn }] of records.entries()) {
+      if (item.questionPending === true) {
+        hideExtraText(item, options);
+        continue;
+      }
       const outcome = await writeResultFile(paths[index], turn, directory);
       delete item.resultFileError;
       Object.assign(item, outcome);

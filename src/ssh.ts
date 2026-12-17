@@ -295,13 +295,20 @@ function tag(value: unknown, host: string, turn: boolean): unknown {
   return obj;
 }
 type Receive = (value: unknown) => Promise<unknown>;
+type RelayFormat =
+  | "raw"
+  | "json"
+  | "lines"
+  | { sink: (stdout: Readable) => Promise<void> };
+
 async function relayOutput(
   stdout: Readable,
-  format: "raw" | "json" | "lines",
+  format: RelayFormat,
   host: string,
   argv: string[],
   receive?: Receive,
 ) {
+  if (typeof format === "object") return await format.sink(stdout);
   if (format === "raw") {
     stdout.pipe(process.stdout, { end: false });
     return;
@@ -326,8 +333,8 @@ type RelayOptions = {
   host: string;
   argv: string[];
   env: Record<string, string>;
-  format: "raw" | "json" | "lines";
-  file?: string;
+  format: RelayFormat;
+  file?: string | Buffer;
   receive?: Receive;
 };
 
@@ -341,8 +348,9 @@ export async function prepareRelay(
     options.env,
     Date.now() + 3000,
   );
+  // A Buffer carries binary attachment frames and goes to stdin directly.
   const input =
-    options.file === undefined ? undefined : await open(options.file);
+    typeof options.file === "string" ? await open(options.file) : undefined;
   return async () => {
     try {
       return await relay(config, transport, options, input);
@@ -355,12 +363,20 @@ export async function prepareRelay(
 async function relay(
   config: SshHostConfig,
   { args, master }: Awaited<ReturnType<typeof sshArgs>>,
-  { host, argv, format, receive }: RelayOptions,
+  { host, argv, format, file, receive }: RelayOptions,
   input?: FileHandle,
 ) {
   const child = spawn("ssh", args, {
-    stdio: [input?.fd ?? "inherit", "pipe", "pipe"],
+    stdio: [
+      Buffer.isBuffer(file) ? "pipe" : (input?.fd ?? "inherit"),
+      "pipe",
+      "pipe",
+    ],
   });
+  if (Buffer.isBuffer(file)) {
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(file);
+  }
   const done = new Promise<number | null>((resolve, reject) =>
     child.once("error", reject).once("close", resolve),
   );

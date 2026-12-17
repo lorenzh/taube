@@ -55,6 +55,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `workflow-json.ts`, `workflow-input.ts` | Reject duplicate JSON keys and check declared and supplied inputs. |
 | `workflow-expression.ts`, `workflow-template.ts` | Compile JSONata and collect lexical reads from expressions and prompt placeholders. |
 | `workflow-evaluator.ts`, `workflow-worker.ts`, `workflow-value.ts` | Serialize evaluations per run, enforce worker deadlines and check JSON result boundaries. |
+| `commands/session-questions.ts` | Lists and answers questions and retrieves session attachments. |
 | `config-cli.ts` | The `config` command. |
 | `remote-cli.ts` | Dispatch, discovery and session commands that carry `--host`, `--repo` or `--ref`. |
 | `commands/hosts-cli.ts` | Host inventory, diagnostic rendering and interactive SSH connection commands. |
@@ -96,6 +97,15 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | File | Owns |
 | --- | --- |
 | `dispatch-error.ts` | Carries a classified dispatch failure alongside its diagnostic. |
+| `dispatch/test-mcp.ts` | Runs the scripted adapter’s stateless discovery and list requests. |
+| `remote/attachment-download.ts` | Verifies remote attachment bytes before publishing the local copy. |
+| `dispatch/stateless-mcp.ts` | Validates and stamps MCP 2026-07-28 requests and results for caller tools. |
+| `dispatch/caller-profile.ts` | Matches per-tool caller qualification evidence to an explicitly enabled installed profile. |
+| `dispatch/question-context.ts` | Collects a bounded diff summary for a caller question. |
+| `dispatch/brief-admission.ts` | Bounds the complete serialized brief tool result before profile registration. |
+| `dispatch/caller-progress.ts` | Coalesces caller progress and flushes the last update on shutdown. |
+| `dispatch/caller-mcp.ts` | Registers and serves the caller tools over MCP on the ACP connection. |
+| `dispatch/caller-tools.ts` | Owns open questions, answer delivery and coalesced progress updates. |
 | `direct-acp.ts` | The runner. `runDirectAcp` registers the session, waits for a slot, starts the adapter, runs turns, answers permission requests, accepts follow-ups and interrupts, and finishes the record. |
 | `direct-session.ts` | The `DirectOptions` type of a dispatch and the ACP client steps before the first prompt: initialize, open or load a session, set model, effort and mode and verify them. |
 | `acp-process.ts` | Starts and stops the adapter process and keeps the tail of its stderr. |
@@ -113,6 +123,17 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | File | Owns |
 | --- | --- |
 | `sessions.ts` | The session record: its type, its file name, `startSession` with the owner lease and heartbeat, status updates, orphan detection and `listSessions`. |
+| `sessions/brief-store.ts` | Stores the immutable opening brief for the caller tool and session retention. |
+| `sessions/correlated-reply.ts` | Selects the terminal reply in an attempt’s correlated answer chain. |
+| `sessions/question-pool.ts` | Reserves a per-home question slot until settlement or process exit. |
+| `sessions/question-recovery.ts` | Commits closure of a pending question after a confirmed terminal session record. |
+| `sessions/answer-submission.ts` | Stages answer attachments outside the control channel and verifies their caller, question and digest. |
+| `sessions/submission-store.ts` | Pins staged attachment directories for writes and cleanup. |
+| `sessions/answer-header.ts` | Authenticates the declared answer frame length before payload admission. |
+| `sessions/question.ts` | Validates questions, answers, progress and question deadlines. |
+| `sessions/attachment-frames.ts` | Encodes and verifies bounded binary SSH submission frames. |
+| `sessions/attachments.ts` | Checks source files, stores attachments by content hash and prepares ACP content. |
+| `sessions/wait-turn.ts` | Reads the result of one specific turn, including cancelled turns. |
 | `session-lease.ts` | File locks. `withFileLock` takes a SQLite lock on a file; `withSessionLock` uses it for one session. |
 | `sqlite.ts` | Loads `node:sqlite` once and hides its experimental warning. |
 | `linux-boot.ts` | A host ID and boot history on Linux, used to tell whether a recorded runner can still be alive. |
@@ -228,6 +249,8 @@ The session record, the journal and the worktree of a remote run live in the Tau
 | `workflows/` | Personal definition files and private run journals in separate `wf-<uuid>/` directories. | `workflow/definitions.ts`, `workflow-journal.ts` |
 | `sessions/` | One JSON file per run: the session record with its owner. The name is `ID.json`, or `request-HASH.json` for a run with a request ID or alias. | `sessions.ts` |
 | `leases/` | Per run a lease file that the runner touches every 15 seconds, and its lock file. | `sessions.ts`, `session-lease.ts` |
+| `attachments/ID/` | Stores question and answer attachments under their SHA-256 IDs. | `sessions/attachments.ts` |
+| `submissions/ID/` | Stages private answer manifests and binary payloads until the broker reads them. | `sessions/answer-submission.ts` |
 | `turns/` | `ID.ndjson`, the turn journal of a run. | `turn-journal.ts` |
 | `worktree-changes/` | `ID.ndjson`, the change samples of a run's worktree. | `sessions.ts` |
 | `channels/` | `ID.json`, the descriptor of a live session channel. | `session-channel.ts` |

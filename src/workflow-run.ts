@@ -819,8 +819,14 @@ class Run {
       });
     };
     try {
-      const pending = (requestId: string) =>
-        this.event("permission_pending", path, { requestId });
+      const pending = (requestId: string, sessionId?: string) => {
+        if (sessionId)
+          this.event("question_pending", path, {
+            questionId: requestId,
+            sessionId,
+          });
+        else this.event("permission_pending", path, { requestId });
+      };
       const result = this.options.dispatch
         ? await this.options.dispatch({
             ...turn,
