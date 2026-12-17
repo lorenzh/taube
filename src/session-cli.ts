@@ -247,6 +247,7 @@ export async function runDispatch(
 }
 
 type FollowUpOptions = {
+  exactRun?: boolean;
   installedOnly?: boolean;
   byAlias?: boolean;
   relayResult?: boolean;
@@ -374,6 +375,7 @@ async function runResumedSession(
     resultFile,
     requestId,
     detachedEntry,
+    exactRun,
   }: FollowUpOptions,
 ) {
   if (isActive(source.status))
@@ -437,7 +439,13 @@ async function runResumedSession(
       },
     },
     detachedEntry,
-  );
+  ).catch((error) => {
+    if (exactRun)
+      throw new FollowUpReceiptUnknown(
+        "Reply delivery is unknown. Check the conversation before sending again.",
+      );
+    throw error;
+  });
 }
 
 function latestFollowUpSource(
@@ -713,6 +721,14 @@ async function queueFollowUp(
   }
 }
 
+function verifyReplyRun(source: SessionRecord, id: string, exactRun?: boolean) {
+  if (exactRun && source.id !== id)
+    throw new Error(
+      "A newer run exists. Refresh the session and select it before replying.",
+    );
+  return source;
+}
+
 function checkWorkflowResume(
   source: SessionRecord,
   expected: string,
@@ -748,12 +764,17 @@ export async function dispatchToSession(
     const { sessionTargetAliases } = await import("./targets.ts");
     const aliases = await sessionTargetAliases();
     const latest = async (sourceId: string) =>
-      latestFollowUpSource(
-        await listSessions(),
-        aliases,
-        dispatcher,
-        sourceId,
-        aliasScope,
+      verifyReplyRun(
+        latestFollowUpSource(
+          await listSessions(),
+          aliases,
+          dispatcher,
+          sourceId,
+          aliasScope,
+          options.exactRun,
+        ),
+        id,
+        options.exactRun,
       );
     const checkedWorkflow = !!workflowModeEnvelope(
       dispatcher,
@@ -2129,6 +2150,15 @@ const sessionsCommands = new Map<string, SessionsCommand>([
   ["stop", (args, help) => controlSession("stop", args, help)],
   ["wait", waitSessions],
 ]);
+
+export function isSessionOperation(command: string | undefined) {
+  return (
+    command === undefined ||
+    command === "list" ||
+    command === "watch" ||
+    sessionsCommands.has(command)
+  );
+}
 
 export async function showSessions(
   args: string[],

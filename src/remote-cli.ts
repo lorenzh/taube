@@ -1,6 +1,9 @@
 import { hostname } from "node:os";
-import { parseArgs } from "node:util";
 import { hostDiagnostic } from "./commands/hosts-cli.ts";
+import {
+  type RemoteOptions as Parsed,
+  parseRemoteOptions,
+} from "./commands/remote-options.ts";
 import type { DispatchDefaults, SessionRecord } from "./contract.ts";
 import {
   type Defaults,
@@ -11,19 +14,20 @@ import {
 import { describe } from "./host-status.ts";
 import { parseAllowances, parsePermissionMode } from "./permission.ts";
 import { place } from "./placement.ts";
+import {
+  type AdmissionRequest,
+  admissionFailure,
+  generationPattern,
+  muxQualification,
+} from "./remote/admission.ts";
+import { configIdentity } from "./remote/control.ts";
+import { channelRefusalFix, SshProbeError } from "./remote/ssh-errors.ts";
 import { remoteResults } from "./remote-results.ts";
 import { parseOrigin } from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
 import { fixCommand, fixHint } from "./shared/host-fix.ts";
-import {
-  bindSshHost,
-  type channelRefusalFix,
-  prepareRelay,
-  type SshHostConfig,
-  SshProbeError,
-} from "./ssh.ts";
+import { bindSshHost, prepareRelay, type SshHostConfig } from "./ssh.ts";
 import { defaultsTarget } from "./targets.ts";
-import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
 export type RemoteRequest = {
   defaults: Defaults;
@@ -35,98 +39,6 @@ export type RemoteRequest = {
   reservation?: string;
   repository?: { url: string; ref: string };
 };
-const remoteFlags = ["host", "repo", "ref", "host-label", "host-wait-ms"];
-function callerFileOption(name: string, command: string | undefined) {
-  if (["result-file", "result-dir", "prompt-file"].includes(name)) return true;
-  if (command === "answer") return name === "attach";
-  return command === "attachment" && (name === "output" || name === "out");
-}
-
-function options(argv: string[]) {
-  const strings = [
-    ...remoteFlags,
-    "output",
-    "prompt",
-    "prompt-file",
-    "request-id",
-    "session",
-    "alias",
-    "target",
-    "cwd",
-    "dispatcher",
-    "model",
-    "effort",
-    "mode",
-    "allow",
-    "permission-mode",
-    "caller-harness",
-    "caller-session-id",
-    "worktree",
-    "worktree-base",
-    "queue-timeout-ms",
-    "result-file",
-    "result-dir",
-    "group",
-    "id",
-    "status",
-    "timeout-ms",
-    "exact-turn",
-    "interrupt-timeout-ms",
-    "older-than",
-    "remove-worktree",
-    "question-deadline",
-    "question-id",
-    "require-caller-tool",
-    "require-tool",
-    "choose",
-    "text",
-    "other",
-    "comment",
-    "attach",
-  ];
-  const { tokens, positionals } = parseArgs({
-    args: rewriteWorktreeArgs(argv),
-    allowPositionals: true,
-    strict: false,
-    tokens: true,
-    options: {
-      ...Object.fromEntries(
-        strings.map((n) => [n, { type: "string", multiple: true }]),
-      ),
-      out: { type: "string", multiple: true, short: "o" },
-      "until-question": { type: "boolean" },
-      "include-attachments": { type: "boolean" },
-      "include-result": { type: "boolean" },
-      "include-response": { type: "boolean" },
-      "include-final-response": { type: "boolean" },
-    },
-  });
-  const subcommand = positionals[0];
-  const values = new Map<string, string[]>(),
-    remove = new Set<number>();
-  const localOnly = new Set<number>();
-  for (const t of tokens) {
-    if (t.kind !== "option") continue;
-    values.set(t.name, [...(values.get(t.name) ?? []), t.value ?? ""]);
-    const transportOption = remoteFlags.includes(t.name);
-    const callerFile = callerFileOption(t.name, subcommand);
-    if (!transportOption && !callerFile) continue;
-    const indexes = transportOption ? remove : localOnly;
-    indexes.add(t.index);
-    if (!t.inlineValue && t.value !== undefined) indexes.add(t.index + 1);
-  }
-  const stripped = argv.filter((_, i) => !remove.has(i));
-  const forwarded = argv.filter((_, i) => !remove.has(i) && !localOnly.has(i));
-  const get = (k: string) => values.get(k)?.at(-1);
-  return {
-    get,
-    values,
-    args: stripped,
-    forwarded,
-    positionals,
-  };
-}
-type Parsed = ReturnType<typeof options>;
 function repository(parsed: Parsed) {
   const url = parsed.get("repo"),
     ref = parsed.get("ref");
@@ -263,7 +175,11 @@ async function reportRemotePreflight(
   if (error instanceof RemotePreflightError)
     printPreflightFailure(error, error.errorCode, error.fix);
   else if (error instanceof SshProbeError)
-    printPreflightFailure(error, error.errorCode, null);
+    printPreflightFailure(
+      error,
+      error.errorCode,
+      error.errorCode === "ssh_channel_refused" ? channelRefusalFix : null,
+    );
   else printPreflightFailure(error);
 }
 
@@ -427,11 +343,13 @@ async function prepareForward(
     host,
     req,
     d,
+    admission,
   }: {
     config: SshHostConfig;
     host: string;
     req: RemoteRequest;
     d: DispatchDefaults;
+    admission?: AdmissionRequest;
   },
 ) {
   const { args, file, results } = dispatchArguments(() => {
@@ -478,6 +396,7 @@ async function prepareForward(
     format: attachment ? "json" : (results?.format ?? format(command, p, d)),
     file: attachment?.input ?? file,
     receive: results?.receive,
+    admission,
   });
   return async () => {
     const code = await run();
@@ -485,12 +404,105 @@ async function prepareForward(
   };
 }
 
+async function requestedGeneration(command: string, p: Parsed, name: string) {
+  if (!p.values.has("connected-only") && !p.values.has("master-generation"))
+    return;
+  if (!["sessions", "dispatch"].includes(command))
+    throw new Error(
+      "Generation-bound options require sessions or dispatch --session",
+    );
+  const generation = p.get("master-generation") ?? "";
+  if (
+    p.values.get("connected-only")?.length !== 1 ||
+    p.values.get("master-generation")?.length !== 1 ||
+    !generationPattern.test(generation)
+  )
+    throw new Error("Use --connected-only with one valid --master-generation");
+  if (
+    !name ||
+    name === "local" ||
+    name === "auto" ||
+    p.values.get("host")?.length !== 1 ||
+    ["repo", "ref", "host-label", "host-wait-ms"].some((flag) =>
+      p.values.has(flag),
+    )
+  )
+    throw new Error(
+      "Generation-bound sessions require one explicit remote --host NAME",
+    );
+  if (command === "dispatch") return generation;
+  const { isSessionOperation } = await import("./session-cli.ts");
+  if (!isSessionOperation(p.positionals[0]))
+    throw new Error("Unsupported generation-bound sessions subcommand");
+  return generation;
+}
+
+function reportAdmission(host: string, p: Parsed, supported: boolean): never {
+  const failure = admissionFailure(host, supported);
+  if (p.get("output") === "json") console.log(JSON.stringify(failure));
+  throw new SshProbeError(failure.errorCode, failure.errorCode);
+}
+
+function admissionDeadline(p: Parsed, startedAt: number) {
+  const wait = p.positionals[0] === "wait" ? p.get("timeout-ms") : undefined;
+  const budget = wait === undefined ? 300_000 : Number(wait);
+  if (!Number.isSafeInteger(budget) || budget <= 0 || budget > 2_147_483_647)
+    throw new Error("Invalid admission timeout");
+  return startedAt + budget;
+}
+
+async function routeAdmitted(
+  command: string,
+  p: Parsed,
+  request: Pick<AdmissionRequest, "host" | "generation" | "deadline">,
+) {
+  if (command === "dispatch") {
+    const { sendMuxReply } = await import("./commands/mux-reply-cli.ts");
+    return sendMuxReply(p.args, request);
+  }
+  if (!muxQualification()) reportAdmission(request.host, p, false);
+  const { host } = request;
+  const { hosts = {}, defaults = {} } = await remoteConfig();
+  if (!Object.hasOwn(hosts, host)) reportAdmission(host, p, true);
+  const config = hosts[host];
+  const d = effectiveDefaults(defaults, undefined, {
+    output: p.get("output") as "text" | "json" | undefined,
+  });
+  try {
+    const run = await prepareForward(command, p, {
+      config,
+      host,
+      req: { defaults },
+      d,
+      admission: {
+        ...request,
+        destination: config.ssh,
+        configIdentity: configIdentity(config),
+      },
+    });
+    return await run();
+  } catch (error) {
+    if (error instanceof SshProbeError && error.errorCode === "connection_lost")
+      reportAdmission(host, p, true);
+    throw error;
+  }
+}
+
 export async function remoteCommand(
   command: string,
   argv: string[],
   local: LocalCommand,
 ) {
-  const p = options(argv);
+  const startedAt = Date.now();
+  const p = parseRemoteOptions(argv);
+  const name = p.get("host") ?? "local";
+  const generation = await requestedGeneration(command, p, name);
+  if (generation)
+    return routeAdmitted(command, p, {
+      host: name,
+      generation,
+      deadline: admissionDeadline(p, startedAt),
+    });
   const preflight: Preflight = { output: p.get("output") };
   let code = 1;
   try {

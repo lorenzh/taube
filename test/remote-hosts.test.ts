@@ -7,6 +7,7 @@ import {
   readFile,
   rm,
   stat,
+  statfs,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -14,6 +15,11 @@ import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { hostDiagnostic } from "../src/commands/hosts-cli.ts";
 import { hostFailure } from "../src/host-status.ts";
+import {
+  socketCapableFilesystem,
+  socketlessFilesystems,
+  supportsSockets,
+} from "../src/remote/control.ts";
 import { currentOwner } from "../src/sessions.ts";
 import { fixHint } from "../src/shared/host-fix.ts";
 import { probeErrorCode } from "../src/ssh.ts";
@@ -32,7 +38,11 @@ const adapter = ["node", join(root, "dist/taube-test-acp.js")];
 let dir: string, home: string;
 const json = (path: string, data: unknown) =>
   writeFile(path, JSON.stringify(data));
-async function invoke(args: string[], env?: NodeJS.ProcessEnv, cli = command) {
+async function invoke(
+  args: string[],
+  overrides: NodeJS.ProcessEnv = {},
+  cli = command,
+) {
   const p = Bun.spawn([...cli, ...args], {
     cwd: dir,
     env: {
@@ -42,11 +52,12 @@ async function invoke(args: string[], env?: NodeJS.ProcessEnv, cli = command) {
       TAUBE_TEST_CALLER_TOOLS: undefined,
       LOSOFT_TAUBE_HOME: home,
       FAKE_ROOT: dir,
+      FAKE_MASTER_PID: String(process.pid),
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_CONFIG_NOSYSTEM: "1",
       HOME: dir,
       PATH: `${dir}:${process.env.PATH}`,
-      ...env,
+      ...overrides,
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -222,7 +233,7 @@ test("hosts connect opens, reuses and closes an interactive master connection", 
     status: "connected",
     persist: "8h",
   });
-  const open = (await log()).at(-1) ?? [];
+  const open = (await log()).find((args) => args.includes("-f")) ?? [];
   expect(open).not.toContain("BatchMode=yes");
   for (const option of [
     "BatchMode=no",
@@ -258,12 +269,12 @@ test("hosts connect opens, reuses and closes an interactive master connection", 
   ).toContain("until it closes");
   expect(await master()).toContain("ControlPersist=yes");
   await call("hosts", "disconnect", "a", "--json");
-  // A master that a batch probe left behind is replaced, not reused.
-  await writeFile(join(dir, "master-pi5"), "ControlPersist=60");
+  // A batch probe creates a separate transient master.
+  await call("hosts", "--json");
   expect((await call("hosts", "connect", "a", "--json")).status).toBe(
     "connected",
   );
-  expect((await log()).at(-2)).toContain("stop");
+  expect((await log()).at(-2)).toContain("-f");
   expect(await master()).toContain("ControlPersist=8h");
   for (const bad of ["soon", "0", "0s"])
     expect(
@@ -310,11 +321,10 @@ test("reconnecting replaces a dead explicit binding and removes its stale socket
   );
   if (!markerName) throw new Error("Missing connected marker");
   const marker = join(socketDir, markerName);
-  const dead = JSON.parse(await readFile(marker, "utf8"));
-  await writeFile(join(socketDir, dead), "");
+  const dead = JSON.parse(await readFile(marker, "utf8")).socketName;
   await rm(join(dir, "master-pi5"));
   expect((await call(...args)).status).toBe("connected");
-  expect(JSON.parse(await readFile(marker, "utf8"))).not.toBe(dead);
+  expect(JSON.parse(await readFile(marker, "utf8")).socketName).not.toBe(dead);
   expect(await readdir(socketDir)).not.toContain(dead);
 });
 
@@ -1801,6 +1811,9 @@ test("typed pool keys, eligibility and unlimited capacity ordering", async () =>
     "json",
   );
   expect(result.host).toBe("unlimited");
+  expect(await readFile(join(dir, "calls"), "utf8")).toContain(
+    "TAUBE_TRACK_SESSIONS='[]'",
+  );
 });
 
 test("prompt-file is read by the invoker and SSH relays its exact text", async () => {
@@ -2201,7 +2214,7 @@ test("protocol 1 inventory retains legacy flags but automatic placement needs la
     expect(info.hosts[1].compatible).toBe(true);
     expect(info.hosts[1].status.adapters).toEqual(legacy.status.adapters);
   }
-  expect(await run(["hosts"])).toContain('"authenticated":false');
+  expect(await run(["hosts"])).toContain("claude login");
   expect(
     await run(
       [
@@ -2217,4 +2230,270 @@ test("protocol 1 inventory retains legacy flags but automatic placement needs la
       false,
     ),
   ).toContain("No eligible host");
+});
+
+test("passive inventory is read-only on a cold home and never uses a transient master", async () => {
+  const cold = join(dir, "absent", "local");
+  const { out, err, code } = await invoke(["hosts", "--passive", "--json"], {
+    LOSOFT_TAUBE_HOME: cold,
+  });
+  expect(code, err).toBe(0);
+  expect(JSON.parse(out)).toMatchObject({
+    schemaVersion: 1,
+    capabilities: { generationBoundSessions: false },
+    hosts: [{ name: "local", connection: null, probeStatus: "not_probed" }],
+  });
+  expect(await readdir(dir)).not.toContain("absent");
+  const result = await call("hosts", "--passive", "--json");
+  expect(result.hosts[1]).toMatchObject({
+    name: "a",
+    connection: "none",
+    masterGeneration: null,
+    probeStatus: "not_probed",
+    reachable: null,
+    compatible: null,
+    taubeVersion: null,
+    status: null,
+    error: null,
+    errorCode: null,
+    fix: null,
+  });
+  expect(await readdir(home)).toEqual(["config.json"]);
+  expect(await readdir(dir)).not.toContain("calls");
+  // The old publisher could cache a speculative install fix.
+  await json(join(home, "host-status.json"), {
+    key: JSON.stringify([3, { a: host("pi5") }]),
+    rows: [
+      {
+        observation: {
+          name: "a",
+          errorCode: "taube_missing",
+          fix: { argv: ["npm", "install", "-g", "taube"], runOn: "host" },
+        },
+        generationAtProbe: null,
+        observedAt: Date.now(),
+      },
+    ],
+  });
+  expect((await call("hosts", "--json")).hosts[1]).toMatchObject({
+    connection: "none",
+    errorCode: null,
+    fix: null,
+  });
+  expect(await readFile(join(dir, "events"), "utf8")).toContain(
+    "fresh pi5\nauth pi5\ncommand pi5",
+  );
+  expect(
+    (await call("hosts", "--passive", "--json")).hosts.map(
+      (h: { probeStatus: string }) => h.probeStatus,
+    ),
+  ).toEqual(["probed", "not_probed"]);
+  expect((await call("hosts", "--connected", "--json")).hosts).toEqual([]);
+  expect(await run(["hosts", "--connected"])).toBe("");
+  expect(await run(["hosts", "--passive", "--connected"])).toBe("");
+});
+
+test("passive filtering only checks local mux and preserves the active cache", async () => {
+  await localConfig({ a: host("partial"), b: host("down") });
+  const a = async (...flags: string[]) =>
+    (await call("hosts", "--json", ...flags)).hosts.find(
+      (row: { name: string }) => row.name === "a",
+    );
+  expect((await a()).connection).toBe("none");
+  await call("hosts", "connect", "a", "--json");
+  const open = await a();
+  expect(open).toMatchObject({
+    connection: "open",
+    probeStatus: "probed",
+    status: {
+      slots: { used: 0, free: null, limit: null },
+      adapters: [
+        { id: "codex", authenticated: true },
+        expect.anything(),
+        expect.anything(),
+      ],
+    },
+  });
+  expect(open.masterGeneration).toMatch(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
+  const cacheFile = join(home, "host-status.json");
+  const saved = await readFile(cacheFile, "utf8");
+  const priorEvents = await readFile(join(dir, "events"), "utf8");
+  await writeFile(join(dir, "calls"), "");
+  for (const flags of [["--connected"], ["--passive", "--connected"]]) {
+    const result = await call("hosts", ...flags, "--json");
+    expect(result.hosts).toEqual([
+      expect.objectContaining({
+        name: "a",
+        connection: "open",
+        masterGeneration: open.masterGeneration,
+        probeStatus: "not_probed",
+        status: null,
+      }),
+    ]);
+    expect(await run(["hosts", ...flags])).toBe("a  open  not probed\n");
+  }
+  expect(await readFile(join(dir, "events"), "utf8")).toBe(priorEvents);
+  expect(await readFile(cacheFile, "utf8")).toBe(saved);
+  // The receiver volunteers private tracking fields. Neither the published
+  // row nor the inventory cache may carry them.
+  for (const field of [
+    "runningSessions",
+    "poolSessions",
+    "placementAuth",
+    "operationConfirmation",
+  ]) {
+    expect(saved).not.toContain(field);
+    expect(JSON.stringify(open)).not.toContain(field);
+  }
+  const calls = (await readFile(join(dir, "calls"), "utf8")).trim().split("\n");
+  expect(calls).toHaveLength(4);
+  expect(
+    calls.every((line) => (JSON.parse(line) as string[]).includes("check")),
+  ).toBe(true);
+  await call("hosts", "disconnect", "a", "--json");
+  expect((await call("hosts", "--passive", "--json")).hosts[1]).toMatchObject({
+    connection: "none",
+    masterGeneration: null,
+    probeStatus: "not_probed",
+    status: null,
+  });
+  await call("hosts", "connect", "a", "--json");
+  const reconnected = await a("--passive");
+  expect(reconnected.masterGeneration).not.toBe(open.masterGeneration);
+  expect(reconnected).toMatchObject({
+    connection: "open",
+    probeStatus: "not_probed",
+    status: null,
+  });
+});
+
+test("every JSON inventory mode carries the envelope and admission capability", async () => {
+  await call("hosts", "connect", "a", "--json");
+  for (const flags of [
+    [],
+    ["--passive"],
+    ["--connected"],
+    ["--passive", "--connected"],
+  ]) {
+    const result = await call("hosts", "--json", ...flags);
+    expect(Number.isFinite(Date.parse(result.checkedAt)), flags.join(" ")).toBe(
+      true,
+    );
+    expect(result, flags.join(" ")).toMatchObject({
+      schemaVersion: 1,
+      capabilities: { generationBoundSessions: false },
+    });
+  }
+});
+
+test("a filesystem without usable sockets cannot hold a control socket", async () => {
+  expect(socketCapableFilesystem((await statfs(dir)).type)).toBe(true);
+  for (const type of Object.values(socketlessFilesystems))
+    expect(socketCapableFilesystem(type)).toBe(false);
+  // A home below a directory that does not exist yet answers from its parent.
+  expect(await supportsSockets(join(dir, "absent", "ssh"))).toBe(true);
+});
+
+test("passive inventory rejects socket replacement, malformed mux replies and changed config", async () => {
+  await call("hosts", "connect", "a", "--json");
+  for (const overrides of [
+    { FAKE_MUX_RESPONSE: "Master running (pid=0)" },
+    { FAKE_MUX_RESPONSE: "failed" },
+    { FAKE_REPLACE_ON_CHECK: "1" },
+  ]) {
+    const { out, err, code } = await invoke(
+      ["hosts", "--passive", "--json"],
+      overrides,
+    );
+    expect(code, err).toBe(0);
+    expect(JSON.parse(out).hosts[1]).toMatchObject({
+      connection: null,
+      connectionErrorCode: "connection_check_failed",
+      masterGeneration: null,
+    });
+  }
+  expect((await call("hosts", "--passive", "--json")).hosts[1].connection).toBe(
+    "none",
+  );
+  await call("hosts", "connect", "a", "--json");
+  await localConfig({ a: { ...host("pi5"), labels: ["changed"] } });
+  expect((await call("hosts", "--passive", "--json")).hosts[1].connection).toBe(
+    "none",
+  );
+});
+
+test("overlong control paths are reported without creating a socket directory", async () => {
+  home = join(dir, "x".repeat(90));
+  await mkdir(home);
+  await localConfig({ a: host("pi5") });
+  const result = await call("hosts", "--passive", "--json");
+  expect(result.hosts[1]).toMatchObject({
+    connection: null,
+    connectionErrorCode: "multiplexing_unsupported",
+    masterGeneration: null,
+  });
+  expect(await readdir(home)).toEqual(["config.json"]);
+  expect(await run(["hosts", "connect", "a"], false)).toContain(
+    "multiplexing_unsupported",
+  );
+});
+
+test("generation-bound flags fail closed on each remote sessions surface", async () => {
+  await call("hosts", "connect", "a", "--json");
+  const { hosts } = await call("hosts", "--connected", "--json");
+  const paired = [
+    "--connected-only",
+    "--master-generation",
+    hosts[0].masterGeneration,
+  ];
+  await writeFile(join(dir, "calls"), "");
+  for (const subcommand of [
+    "list",
+    "watch",
+    "turns",
+    "permissions",
+    "permission",
+    "wait",
+    "resume",
+    "continue",
+    "send",
+    "compact",
+    "stop",
+    "prune",
+  ]) {
+    const { out, err, code } = await invoke([
+      "sessions",
+      subcommand,
+      "--host",
+      "a",
+      ...paired,
+      "--output",
+      "json",
+    ]);
+    expect(code, err).toBe(1);
+    expect(JSON.parse(out)).toEqual({
+      errorCode: "admission_unsupported",
+      fix: null,
+    });
+  }
+  for (const flags of [
+    paired,
+    [...paired, "--host", "auto"],
+    [...paired, "--host", "local"],
+    ["--connected-only", "--host", "a"],
+    ["--connected-only", "--master-generation", "bad!", "--host", "a"],
+    [...paired, "--host", "a", "--repo", "."],
+    ["--master-generation", "bad!", "--host", "a"],
+  ]) {
+    expect(await run(["sessions", "watch", ...flags], false)).not.toContain(
+      "admission_unsupported",
+    );
+  }
+  expect(
+    await run(["dispatch", "codex", "--host", "a", ...paired], false),
+  ).toContain("Unexpected argument");
+  expect(
+    await run(["sessions", "unknown", "--host", "a", ...paired], false),
+  ).toContain("Unsupported generation-bound sessions subcommand");
+  expect(await readFile(join(dir, "calls"), "utf8")).toBe("");
 });

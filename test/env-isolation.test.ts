@@ -61,7 +61,8 @@ export function unfilteredCallerSpawns(files: Map<string, string>): string[] {
   for (const [path, source] of files) {
     if (!source.includes("...process.env")) continue;
     if (!/"--caller-session-id",|"--caller-harness",/.test(source)) continue;
-    if (source.includes('from "./fixtures/caller-env.ts"')) continue;
+    // A test in a subdirectory of test/ reaches the fixture through "../".
+    if (/from "(?:\.\.?\/)+fixtures\/caller-env\.ts"/.test(source)) continue;
     failures.push(
       `${path} passes caller flags to a spawned CLI but never imports noCaller from test/fixtures/caller-env.ts. Spread noCaller after process.env in that spawn environment.`,
     );
@@ -83,7 +84,10 @@ function testSources(dir: string) {
 }
 
 test("no test spawns a CLI with caller flags and an unfiltered process.env", () => {
-  expect(unfilteredCallerSpawns(testSources(import.meta.dir))).toEqual([]);
+  const sources = testSources(import.meta.dir);
+  // The samples below are strings for the scan itself, not a spawn.
+  sources.delete(join(import.meta.dir, "env-isolation.test.ts"));
+  expect(unfilteredCallerSpawns(sources)).toEqual([]);
 });
 
 test("the scan reports an unfiltered spawn and accepts a filtered one", () => {
@@ -91,10 +95,16 @@ test("the scan reports an unfiltered spawn and accepts a filtered one", () => {
   expect(unfilteredCallerSpawns(new Map([["a.test.ts", unfiltered]]))).toEqual([
     expect.stringContaining("a.test.ts passes caller flags"),
   ]);
-  const filtered = `import { noCaller } from "./fixtures/caller-env.ts";\n${unfiltered}`;
-  expect(
-    unfilteredCallerSpawns(new Map([["a.test.ts", filtered]])),
-  ).toHaveLength(0);
+  for (const from of [
+    "./fixtures/caller-env.ts",
+    "../fixtures/caller-env.ts",
+  ]) {
+    const filtered = `import { noCaller } from "${from}";\n${unfiltered}`;
+    expect(
+      unfilteredCallerSpawns(new Map([["a.test.ts", filtered]])),
+      from,
+    ).toHaveLength(0);
+  }
   const noFlags = `env: { ...process.env }`;
   expect(
     unfilteredCallerSpawns(new Map([["a.test.ts", noFlags]])),
