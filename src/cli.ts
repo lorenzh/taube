@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+
 import { constants } from "node:os";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -21,6 +22,7 @@ import {
 } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
 import type { RemoteRequest } from "./remote-cli.ts";
+import { workflowModeEnvelope } from "./workflow/modes.ts";
 import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
 let remoteRequest: RemoteRequest | undefined;
@@ -733,8 +735,7 @@ async function sessionsCommand(
     targetId && Object.hasOwn(commandHelp, `sessions ${targetId}`)
       ? renderHelp([commandHelp[`sessions ${targetId}`]])
       : help,
-    remoteRequest?.defaults,
-    remoteRequest?.singleResult,
+    remoteRequest,
   );
 }
 
@@ -954,6 +955,7 @@ async function dispatchGroupCommand(
       installedOnly: settings["installed-only"],
       repository: remoteRequest?.repository,
       remote: !!remoteRequest,
+      origin: remoteRequest?.origin,
       sshForwarded,
       ...provenance,
       dispatcher,
@@ -1006,6 +1008,7 @@ function followUpCommand(
       installedOnly: settings["installed-only"],
       target: request.target,
       remote: !!remoteRequest,
+      origin: remoteRequest?.origin,
       queueTimeoutMs: request.queueTimeoutMs,
       outputSource:
         request.output !== undefined
@@ -1076,6 +1079,7 @@ async function routeDispatch(context: DispatchContext) {
       `Alias ${alias} does not exist in this caller conversation and project. Supply a target to start it.`,
     );
   const dispatch: DirectOptions = {
+    origin: remoteRequest?.origin,
     installedOnly: settings["installed-only"],
     relayResult: remoteRequest?.relayResult,
     resultFile: request.resultFile,
@@ -1110,7 +1114,11 @@ async function offlineDispatchTarget(
   if (id) {
     target = await installedTarget(id, cwd);
     selected(target);
-    if (!values.alias) await installedAdapter(target, cwd);
+    if (
+      !values.alias &&
+      !workflowModeEnvelope(values.dispatcher, values["request-id"])
+    )
+      await installedAdapter(target, cwd);
   }
   for (const spec of values.target ?? []) {
     const member = await installedTarget(spec.split(",")[0], cwd);
@@ -1338,7 +1346,11 @@ async function admittedReceiverCommand(argv: string[]) {
 if (import.meta.main ?? true) {
   try {
     if (process.env.TAUBE_REMOTE_REQUEST) {
-      remoteRequest = JSON.parse(process.env.TAUBE_REMOTE_REQUEST);
+      const { parseOrigin } = await import("./sessions.ts");
+      const request: RemoteRequest = JSON.parse(
+        process.env.TAUBE_REMOTE_REQUEST,
+      );
+      remoteRequest = { ...request, origin: parseOrigin(request.origin) };
       delete process.env.TAUBE_REMOTE_REQUEST;
     }
     const argv = process.argv.slice(2);

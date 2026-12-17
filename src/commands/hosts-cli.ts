@@ -4,6 +4,7 @@ import { readConfig } from "../dispatch-defaults.ts";
 import { hostInfo, hostList } from "../host-status.ts";
 import { sshConnect, sshDisconnect } from "../remote/connection.ts";
 import { channelRefusalFix } from "../remote/ssh-errors.ts";
+import { fixHint } from "../shared/host-fix.ts";
 
 const say = (json: boolean | undefined, value: object, line: string) =>
   console.log(json ? JSON.stringify(value) : line);
@@ -70,20 +71,6 @@ async function connectHost(args: string[]) {
   return 0;
 }
 type Host = Awaited<ReturnType<typeof hostList>>["hosts"][number];
-type CommandFix = Extract<NonNullable<Host["fix"]>, { argv: string[] }>;
-
-export function fixCommand(fix: CommandFix) {
-  return fix.argv
-    .map((arg) =>
-      /^[\w./@-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`,
-    )
-    .join(" ");
-}
-
-export function fixHint(fix: CommandFix, name: string) {
-  const where = fix.runOn === "host" ? ` on ${name}` : "";
-  return ` (run${where}: ${fixCommand(fix)})`;
-}
 
 export function hostDiagnostic(
   h: Pick<Host, "name" | "errorCode" | "error" | "status">,

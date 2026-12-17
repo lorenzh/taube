@@ -1,6 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { DispatchError } from "./dispatch-error.ts";
 import { isRecord } from "./shared/record.ts";
+import {
+  childGrants,
+  launcherFingerprint,
+  promptMode,
+  type WorkflowModes,
+  WorkflowPreflightFailure,
+} from "./workflow/modes.ts";
+import { resolveTargets } from "./workflow/targets.ts";
 import {
   dispatchTurn,
   TerminalFailure,
@@ -9,6 +18,7 @@ import {
 import { EmptyResult, WorkflowEvaluator } from "./workflow-evaluator.ts";
 import { lines } from "./workflow-expression.ts";
 import { type Fields, fields } from "./workflow-format.ts";
+import type { WriterRecordKind } from "./workflow-journal.ts";
 import { workflowEntries } from "./workflow-json.ts";
 import { RunLifecycle, WorkflowLimit } from "./workflow-lifecycle.ts";
 import type { Conversation, WorkflowReplay } from "./workflow-replay.ts";
@@ -39,7 +49,7 @@ type Scope = {
   conversations: Map<string, Conversation>;
   loopDepth: number;
   dynamicDepth: number;
-  grants: boolean;
+  grants: ReturnType<typeof promptMode>;
 };
 function bindings(...sources: Values[]): Values {
   return Object.assign(Object.create(null), ...sources);
@@ -58,11 +68,12 @@ type Options = {
   name?: string;
   worktree?: boolean;
   trees?: WorkflowTrees;
+  modes?: WorkflowModes;
   caller?: WorkflowTurn["caller"];
   stub?: Fields | WorkflowStubs;
   dispatch?: typeof dispatchTurn;
   runId?: string;
-  event?: (type: string, path: string | null, data: Fields) => void;
+  event?: (type: WriterRecordKind, path: string | null, data: Fields) => void;
   onReady?: (stop: () => void) => void;
 };
 function checkPrompt(prompt: string) {
@@ -90,6 +101,7 @@ class Run {
   id: string;
   totals = { dispatches: 0, retries: 0, schemaRetries: 0 };
   stubs?: WorkflowStubs;
+  modes?: WorkflowModes;
   executions = 0;
   nextRequest = 0;
   lifecycle: RunLifecycle;
@@ -134,7 +146,13 @@ class Run {
       for (const [path, saved] of this.options.replay.structures)
         this.stubs.register(path, saved);
   }
-  event(type: string, path: string | null, data: Fields) {
+  async prepareModes() {
+    if (!this.stubs)
+      this.modes =
+        this.options.modes ??
+        (await prepareWorkflowModes(this.program, this.options));
+  }
+  event(type: WriterRecordKind, path: string | null, data: Fields) {
     try {
       this.options.event?.(type, path, data);
     } catch (e) {
@@ -213,7 +231,7 @@ class Run {
         if (error instanceof ValueSizeError && error.limit === spreadBytes)
           this.lifecycle.limit("spreadBytes", at);
         this.lifecycle.check(at);
-        throw Error(`${at}: ${message(error)}`);
+        throw Error(`${at}: ${message(error)}`, { cause: error });
       }
     }
     return values;
@@ -235,14 +253,19 @@ class Run {
   async subworkflow(s: Fields, scope: Scope, path: string): Promise<Json> {
     if (scope.dynamicDepth >= 2) this.lifecycle.limit("dynamicDepth", path);
     const raw = await this.evaluate(s.workflow, "workflow", scope);
-    const grants = scope.grants && s.readOnly === false;
+    const grants = childGrants(scope.grants, s);
     const child = await validateSubworkflow(
       raw,
       this.program,
       new Set([...Object.keys(scope.values), ...scope.skipped]),
       scope.loopDepth,
       this.options.cwd,
-      { writes: grants, worktree: this.options.worktree },
+      {
+        writes: grants.edits || grants.callerPermissions,
+        grants,
+        checked: this.modes,
+        worktree: this.options.worktree,
+      },
     );
     const inner: Scope = {
       ...scope,
@@ -460,7 +483,11 @@ class Run {
       return value;
     }
     const effective =
-      scope.dynamicDepth && !scope.grants ? { ...s, readOnly: true } : s;
+      scope.dynamicDepth &&
+      !scope.grants.edits &&
+      !scope.grants.callerPermissions
+        ? { ...s, readOnly: true }
+        : s;
     return this.converse(
       id,
       effective,
@@ -599,10 +626,14 @@ class Run {
         sessionId: conv.sessionId,
         acpSessionId: conv.native,
       });
+    const { checkedMode: _, ...recordedTurn } = turn;
     this.event("dispatch_started", path, {
       readOnly: s.readOnly === true,
       schemaType: fields(s.schema).type,
-      ...turn,
+      ...recordedTurn,
+      ...(turn.checkedMode && {
+        launcherFingerprint: launcherFingerprint(turn.checkedMode),
+      }),
       retry,
       correction,
       promptDelivered: null,
@@ -715,7 +746,11 @@ class Run {
     conv?: Conversation,
   ): WorkflowTurn {
     const selection = this.program.effectiveSteps.get(s) ?? s;
+    const target = conv?.target ?? String(selection.agent);
+    const mode = promptMode(this.options, s.readOnly === true);
+    const checkedMode = this.modes?.get(target, mode, step);
     return {
+      checkedMode: checkedMode && { ...checkedMode, native: conv?.native },
       caller: this.options.caller,
       runId: this.id,
       step,
@@ -723,18 +758,31 @@ class Run {
       depth: this.depth,
       cwd: conv?.cwd ?? this.options.cwd,
       sessionId: conv?.sessionId,
-      target: conv?.target ?? String(selection.agent),
+      target,
       model: selection.model as string | undefined,
       effort: selection.effort as string | undefined,
       prompt,
-      callerPermissions: this.options.callerPermissions && s.readOnly !== true,
-      edits: this.options.edits && s.readOnly !== true,
+      ...mode,
     };
   }
 }
-function rootGrants(options: Options) {
-  return options.edits || !!options.callerPermissions;
+export async function prepareWorkflowModes(program: Program, options: Options) {
+  const { selections, resolvedSettings } = program;
+  const result = {
+    targets: [],
+    problems: [] as Program["result"]["problems"],
+    warnings: [],
+  };
+  const { modes } = await resolveTargets(selections, resolvedSettings, result, {
+    cwd: options.cwd,
+    grants: options,
+  });
+  const [problem, ...remaining] = result.problems;
+  if (problem) throw new WorkflowPreflightFailure([problem, ...remaining]);
+  await options.replay?.verifyLauncherModes(modes, fields(program.raw.steps));
+  return modes;
 }
+
 export async function runWorkflow(program: Program, options: Options) {
   const run = new Run(program, options);
   const base = { runId: run.id, totals: run.totals };
@@ -743,7 +791,7 @@ export async function runWorkflow(program: Program, options: Options) {
     if (!Number.isSafeInteger(run.depth) || run.depth < 1 || run.depth > 2)
       run.lifecycle.limit("dynamicDepth", "");
     const scope = {
-      grants: rootGrants(options),
+      grants: promptMode(options, false),
       loopDepth: 0,
       dynamicDepth: 0,
       conversations:
@@ -753,6 +801,7 @@ export async function runWorkflow(program: Program, options: Options) {
     };
     const steps = fields(program.raw.steps);
     run.prepareStubs(steps);
+    await run.prepareModes();
     const values = await run.level(steps, scope, "");
     run.stubs?.finish();
     output =
@@ -784,5 +833,20 @@ export async function runWorkflow(program: Program, options: Options) {
     status: run.lifecycle.interrupted ? "interrupted" : "failed",
     output: null,
     error: cause instanceof WorkflowLimit ? cause.toJSON() : message(cause),
+    ...workflowFailure(cause),
   };
+}
+
+function workflowFailure(cause: unknown): {
+  failure?: { code: string };
+  problems?: Program["result"]["problems"];
+} {
+  if (cause instanceof WorkflowPreflightFailure)
+    return { failure: cause.failure, problems: cause.problems };
+  if (cause instanceof DispatchError) return { failure: cause.failure };
+  if (cause instanceof TerminalFailure && typeof cause.code === "string")
+    return { failure: { code: cause.code } };
+  if (cause instanceof Error && cause.cause)
+    return workflowFailure(cause.cause);
+  return {};
 }

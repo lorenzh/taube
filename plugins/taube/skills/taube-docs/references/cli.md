@@ -23,7 +23,7 @@ This page is the reference for commands, flags, output and exit status. New to T
 | `npx @losoft/taube sessions compact [ID] [options]` | Queues the harness’s advertised context compaction command on a live session. |
 | `taube sessions permissions ID` | Lists pending permission requests for a live dispatch in caller mode. |
 | `taube sessions permission ID REQUEST_ID` | Accepts one decision with `--option OPTION_ID` or `--cancel`. |
-| `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible local session records and transcripts. Add `--apply` to remove them. |
+| `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible session records and transcripts. Add `--apply` to remove the selection. [**Experimental**](remote-hosts.md#remote-hosts). Use `--host NAME` to prune on a configured SSH host. |
 | `npx @losoft/taube sessions resume ID --prompt TEXT` | Starts a new Taube run in the completed run’s native ACP conversation. See [Resume a native session](resume.md). |
 | `npx @losoft/taube sessions continue ID` | Continues a failed or interrupted run in its native ACP conversation. Accepts a Taube ID or `--request-id NAME`. See [Continue a failed or interrupted run](resume.md#continue-a-failed-or-interrupted-run). |
 | `npx @losoft/taube sessions send [ID] [options]` | Queues a follow-up for a running dispatch selected by session ID, `--request-id NAME`, or `--alias NAME`. With `--interrupt`, it cancels the running turn and runs the message next in the same run. |
@@ -142,6 +142,10 @@ A running dispatch renews its lease every 15 seconds. If Taube can verify that t
 ### Read sessions by caller
 
 Use `taube sessions [list] --output text` or `taube sessions watch --output text` for a terminal view. List prints a header and one line per session. Watch prints one line per session in a snapshot, one per status update, and `(no sessions)` after the timestamp for an empty snapshot. The timestamp is the recorded start time for list and the UTC emission time for watch.
+
+For runs relayed over SSH, `taube sessions list` and `taube sessions watch` can include `origin.hostname`, the short name of the sending machine. In text output they append it to rows that have it. The list header includes `ORIGIN` when a displayed row has a hostname. Scope and permissions still use the dispatcher and caller.
+
+An empty scoped `taube sessions list` in JSON includes `outOfScope.sessions` and `outOfScope.remote`. The first counts other callers’ sessions matching the status filter. The second counts how many have a valid stored origin. Both counts can be zero. If any sessions match, Taube prints a hint to use `--all`. In JSON mode the hint goes to stderr.
 
 Each row shows the time, first eight characters of the session ID, request ID, target, status, model/effort and context usage (used/size). A dash marks a missing value. The model comes from `reportedModel` when available, then the confirmed adapter option (which can be an alias), then the requested model. Effort uses the confirmed value when available and otherwise the requested value. Text formatting is unstable. Programs should use JSON, the default for both commands.
 
@@ -266,14 +270,16 @@ taube sessions compact --dispatcher review --request-id implementation
 
 Use this when a long conversation needs room for another turn. The running harness must advertise the `compact` command for this session. Taube queues it on the existing session and lets the active turn finish first. A queue receipt confirms acceptance. Read the recorded turn and the next reported `contextWindow` to see the outcome. The local turn history stays available.
 
-## Prune local sessions and workflows
+## Prune sessions and workflows
 
 ```sh
 taube sessions prune --dispatcher review --older-than 30d
 taube sessions prune --dispatcher review --older-than 30d --apply
 ```
 
-The first command previews the finished sessions eligible for removal. The second removes the selected local session records and their recorded conversations. The default scope is the caller’s dispatcher. If Taube cannot identify it, supply `--dispatcher ID` or `--all`. Use `--all` to include other dispatchers. Age is measured from the recorded finish time. Sessions still running or without a reliable finish time are skipped. The working directories shown in Flugbuch are outside the scope of pruning.
+The first command previews the finished sessions eligible for removal. The second removes the selected session records and their recorded conversations. The default scope is the caller’s dispatcher. If Taube cannot identify it, supply `--dispatcher ID` or `--all`. Use `--all` to include other dispatchers. Age is measured from the recorded finish time. Sessions still running or without a reliable finish time are skipped. The working directories shown in Flugbuch are outside the scope of pruning.
+
+For [experimental remote hosts](remote-hosts.md#remote-hosts), add the run’s `--host NAME` to either age-based pruning or explicit worktree removal. The dispatcher scope selects records on that host. `--all` widens that scope while ownership, workflow claims and active sessions still protect their checkouts. Session pruning leaves the host’s bare repository and branches on `origin` intact. Whole-cache cleanup is a separate operation tracked in #296.
 
 For workflow journals, a recommended retention policy is 30 days and 1 GiB. Preview it with `taube sessions prune --older-than 30d --max-bytes 1073741824 --mine`. Age uses the terminal journal event. The byte limit applies to all workflow storage in the selected launching dispatcher scope. Taube selects the oldest eligible terminal runs first. With only `--max-bytes`, Taube considers only workflows. Add `--apply` to remove the selection.
 
@@ -289,12 +295,16 @@ With `--apply`, Taube also removes permission descriptors for workers it can con
 
 Ordinary age-based prune keeps a worktree and its records while it is in use, dirty, detached from its recorded branch, or its branch has moved beyond the base. It removes a clean, idle worktree still on its original branch and base commit. Preview the outcome before applying it.
 
+In both age-based preview and apply, `reason: "commits"` in `keptWorktrees` covers an advanced branch, uncommitted changes, or both. A dirty detached checkout reports `"commits"` because Taube checks dirty files first. A clean detached checkout reports `"detached"`.
+
 ```sh
 taube sessions prune --remove-worktree ID --dispatcher review
 taube sessions prune --remove-worktree ID --dispatcher review --apply
 ```
 
-This command targets one worktree and keeps the session record. Applying it discards uncommitted changes. A branch with new commits stays. To discard those commits too, preview with `--discard-commits`, inspect the commit list, then add `--apply`. This also permits removal of an otherwise unreachable detached HEAD. Unmerged commits discarded this way may be recoverable only through the reflog. Merging and opening pull requests are up to the caller.
+The first command previews changes in one worktree without deleting files or refs. The second removes the worktree and keeps the session record. You can apply directly. Applying it discards tracked and untracked changes, even without `--discard-commits`. Applying without that flag keeps the run branch and lists it in `keptBranches` as `"at-base"` if its tip equals the starting commit or `"moved"` if the tip has changed. A branch checked out elsewhere stays with reason `"checked-out"` even with `--discard-commits`.
+
+To delete the run branch too, preview with `--discard-commits`, inspect the commit list, then add `--apply`. This also permits discarding detached commits that no other branch or tag saves. Use `--discard-commits` only with `--remove-worktree`. Unmerged commits discarded this way may be recoverable only through the reflog. Merging and opening pull requests are up to the caller.
 
 A running session or an orphan whose adapter may still be alive blocks removal. Older runners cannot participate in the path lock. Avoid running one during removal. If Taube cannot verify an orphan’s adapter process, check that it has stopped before removing the worktree manually with Git.
 
@@ -304,7 +314,7 @@ The prune report lists retained worktrees and reasons in `keptWorktrees`. If ano
 
 Use `taube sessions wait ID --include-result` to collect the result. Use continuous `taube sessions watch --id ID` for live metadata. It exits when that run finishes.
 
-`taube sessions watch` watches your own dispatches by default. In JSON mode it first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. A continuous watch emits updates for changes to status, `acpSessionId`, `permissionPending`, context window, confirmed model, confirmed effort, or reported model. After records are pruned, the watch sends a replacement snapshot. List and wait derive the current status from the record and lease. Watch, stop, and prune also save detected owner losses under the session’s record lock.
+`taube sessions watch` watches your own dispatches by default. In JSON mode it first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. A continuous watch emits updates for changes to status, `acpSessionId`, `permissionPending`, context window, confirmed model, confirmed effort, reported model, or origin hostname. After records are pruned, the watch sends a replacement snapshot. List and wait derive the current status from the record and lease. Watch, stop, and prune also save detected owner losses under the session’s record lock.
 
 With Claude ACP 0.114.0, `/effort` changes the effort inside the running Claude session, but the adapter does not report that change over ACP. The watch and session record keep the last effort the adapter confirmed.
 
@@ -397,6 +407,8 @@ npx @losoft/taube-monitor
 Add `--demo` to try it with sample sessions. The monitor needs Bun 1.4.2 or later.
 
 ## Stream contract
+
+Since 0.9.0 each new workflow summary carries `summaryVersion: 1`. The top-level fields `maxDispatches`, `runTimeout` (seconds) and `concurrency` report the effective saved launch budgets. The `cwd` field identifies the invocation directory. The `observedHarnesses` array lists distinct harness names from dispatch receipts in first-seen order across epochs. The `journalEpoch` field identifies the committed journal epoch. Historical data can omit any unknown value. A summary without the version marker still uses the base v1 format.
 
 `@losoft/taube/contract` exports the types of the JSON that `taube sessions watch` and `taube sessions turns` print. A program that reads these streams can import the types instead of copying them.
 
@@ -713,7 +725,7 @@ Add `--permission-mode caller` to a detached run to answer step requests. From t
 
 `taube workflow watch [--once] [--mine | --dispatcher ID | --all]` emits version-1 NDJSON. The first `snapshot` lists matching runs, newest first. A changed run produces a `run` line and removal of its directory produces `removed`. Use `--once` to exit after the snapshot. The default and `--mine` select the launching dispatcher. Each run also identifies its own dispatcher (the run ID) and its caller.
 
-Add `--id RUN` to receive a `tree` of pending and executed steps with its `throughSeq` watermark. Subsequent `event` lines carry the journal discriminator in `event.type`. Display replayed events through the watermark in the journal. Apply only higher sequence numbers to the tree. Reconnect for a fresh tree. A terminal run emits `end` and exits.
+Add `--id RUN` to receive a `tree` of pending and executed steps with its `throughSeq` watermark, followed by a `run` summary since 0.9.0. The stream replays journal events in sequence order and then follows live events and summary changes. Each `event` line carries the public discriminator in `event.type`. An `opaque` event carries the original journal discriminator in `event.data.sourceType`. Display replayed events through the watermark in the journal. Apply only higher sequence numbers to the tree. Reconnect for a fresh tree. A terminal run emits its final `run` summary immediately before `end` and exits.
 
 `@losoft/taube/contract` exports `workflowStreamVersion` and `WorkflowStreamLine`. Check the version first. Treat unsupported major versions as incompatible and skip unknown line types and fields within version 1. Public events describe inputs, items and results by name, type, count or size where applicable. Read prompts and replies through scoped session turns. Workflow sessions carry optional `workflow: {runId, step}`. Engine turns name the step issuing the turn, and manual follow-ups retain their source binding.
 

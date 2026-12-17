@@ -1,9 +1,10 @@
-import { fixCommand, fixHint, hostDiagnostic } from "./commands/hosts-cli.ts";
+import { hostname } from "node:os";
+import { hostDiagnostic } from "./commands/hosts-cli.ts";
 import {
   type RemoteOptions as Parsed,
   parseRemoteOptions,
 } from "./commands/remote-options.ts";
-import type { DispatchDefaults } from "./contract.ts";
+import type { DispatchDefaults, SessionRecord } from "./contract.ts";
 import {
   type Defaults,
   effectiveDefaults,
@@ -22,12 +23,15 @@ import {
 import { configIdentity } from "./remote/control.ts";
 import { channelRefusalFix, SshProbeError } from "./remote/ssh-errors.ts";
 import { remoteResults } from "./remote-results.ts";
+import { parseOrigin } from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
+import { fixCommand, fixHint } from "./shared/host-fix.ts";
 import { bindSshHost, prepareRelay, type SshHostConfig } from "./ssh.ts";
 import { defaultsTarget } from "./targets.ts";
 
 export type RemoteRequest = {
   defaults: Defaults;
+  origin?: SessionRecord["origin"];
   relayResult?: boolean;
   singleResult?: boolean;
   resolved?: DispatchDefaults;
@@ -179,7 +183,7 @@ async function reportRemotePreflight(
 }
 
 function usesReceiverProject(p: Parsed) {
-  return ["repo", "cwd", "worktree", "session", "alias"].some((key) =>
+  return ["repo", "ref", "cwd", "worktree", "session", "alias"].some((key) =>
     p.values.has(key),
   );
 }
@@ -323,6 +327,7 @@ async function prepareForward(
     ...callerEnv(),
     TAUBE_REMOTE_REQUEST: JSON.stringify({
       ...req,
+      origin: parseOrigin({ hostname: hostname().split(".")[0] }),
       singleResult: command === "sessions" && p.values.has("result-file"),
       relayResult: results && command === "dispatch",
     }),

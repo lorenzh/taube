@@ -254,10 +254,11 @@ async function loadProgram(
     run,
     policy: {
       overrides: values.set,
-      live:
-        run && values.stub === undefined
-          ? { edits: !!values["accept-edits"] }
-          : undefined,
+      planAtRun: run,
+      live: {
+        edits: values["accept-edits"],
+        callerPermissions: values["permission-mode"] === "caller",
+      },
       worktree: !!values.worktree,
       writes:
         !!values["accept-edits"] || values["permission-mode"] === "caller",
@@ -272,8 +273,7 @@ async function readCommand(command: string, args: string[], help: string) {
   }
   if (command === "watch") {
     const { workflowWatch } = await import("./workflow-watch.ts");
-    await workflowWatch(args);
-    return 0;
+    return workflowWatch(args);
   }
   if (command === "wait") {
     if (args.length !== 1) throw Error("Supply one workflow run ID.");

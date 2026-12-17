@@ -10,12 +10,19 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { hostDiagnostic } from "../src/commands/hosts-cli.ts";
 import { hostFailure } from "../src/host-status.ts";
+import { currentOwner } from "../src/sessions.ts";
+import { fixHint } from "../src/shared/host-fix.ts";
 import { probeErrorCode } from "../src/ssh.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
+import {
+  ageSessionRecord,
+  sessionAgingEnv,
+  thirtyDaysMs,
+} from "./fixtures/session-aging.ts";
 import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
@@ -25,8 +32,12 @@ const adapter = ["node", join(root, "dist/taube-test-acp.js")];
 let dir: string, home: string;
 const json = (path: string, data: unknown) =>
   writeFile(path, JSON.stringify(data));
-async function invoke(args: string[], overrides: NodeJS.ProcessEnv = {}) {
-  const p = Bun.spawn([...command, ...args], {
+async function invoke(
+  args: string[],
+  overrides: NodeJS.ProcessEnv = {},
+  cli = command,
+) {
+  const p = Bun.spawn([...cli, ...args], {
     cwd: dir,
     env: {
       ...process.env,
@@ -51,8 +62,8 @@ async function invoke(args: string[], overrides: NodeJS.ProcessEnv = {}) {
   ]);
   return { out, err, code };
 }
-async function run(args: string[], ok = true) {
-  const { out, err, code } = await invoke(args);
+async function run(args: string[], ok = true, env?: NodeJS.ProcessEnv) {
+  const { out, err, code } = await invoke(args, env);
   expect(code, err + out).toBe(ok ? 0 : 1);
   return ok ? out : err + out;
 }
@@ -421,6 +432,11 @@ test("a lost explicit master cannot fall through to a fresh connection", async (
   expect(output).toContain("connection_lost");
   const calls = await readFile(join(dir, "calls"), "utf8");
   expect(calls).not.toContain("'sessions'");
+  const failure = await dispatchFailure("a");
+  expect(failure).toMatchObject({ errorCode: "connection_lost", fix: null });
+  expect(await readFile(join(dir, "calls"), "utf8")).not.toContain(
+    "'dispatch'",
+  );
 });
 
 test("an ambiguous SSH exit leaves the remote outcome open without retry", async () => {
@@ -510,6 +526,18 @@ test("parallel probes, protocol, authentication, cache, deadlines and private co
   ).toBe(true);
   expect(await readFile(join(dir, "calls"), "utf8")).toContain(
     "ControlMaster=no",
+  );
+});
+
+test("automatic placement names the fix command of a rejected host", async () => {
+  await localConfig({ denied: host("denied") });
+  const output = await run(
+    ["dispatch", "fixture", "--host", "auto", "--prompt", "x"],
+    false,
+  );
+  expect(output).toContain("No eligible host");
+  expect(output).toContain(
+    "denied: auth_required (run: taube hosts connect denied)",
   );
 });
 
@@ -686,6 +714,25 @@ test("confirmed launcher absence and reserved host errors use synthetic evidence
   expect(hostDiagnostic({ name: "local", ...local })).toContain(
     "preflight_failed: Check the local Taube configuration",
   );
+});
+
+test("the troubleshooting table quotes the host lines that the CLI prints", async () => {
+  const guide = await Bun.file(
+    join(root, "plugins/taube/skills/taube-docs/references/troubleshooting.md"),
+  ).text();
+  for (const [errorCode, error] of [
+    ["auth_required", "auth_required"],
+    ["host_key_unknown", "host_key_unknown"],
+    ["host_key_changed", "host_key_unknown"],
+    ["host_key_verification_failed", "host_key_unknown"],
+    ["incompatible_protocol", null],
+    ["max_sessions_mismatch", null],
+  ] as const) {
+    const failure = hostFailure("NAME", errorCode, error ?? "");
+    const host = { name: "NAME", ...failure, errorCode, error };
+    const line = `${hostDiagnostic(host)}${host.fix && "argv" in host.fix ? fixHint(host.fix, "NAME") : ""}`;
+    expect(guide, errorCode).toContain(`\`${line}\``);
+  }
 });
 
 test("remote dispatch serializes configuration, argument and fallback preflight codes once", async () => {
@@ -899,6 +946,171 @@ test("SSH relays answers, authoritative sessions, turn events and invoking defau
     "requires --permission-mode deny",
   );
 });
+test("SSH stores the sender origin for foreground, detached, group and follow-up runs", async () => {
+  await receiver("pi5", {
+    agents: {
+      fixture: {
+        argv: ["node", join(root, "fixtures/resume-agent.ts"), "unique"],
+      },
+    },
+  });
+  const origin = { hostname: hostname().split(".")[0] };
+  const initial = await dispatch();
+  const args = ["sessions", "list", "--host", "a"];
+  const hint =
+    "1 sessions of other callers; taube sessions list --all shows them.";
+  const scoped = await invoke([
+    ...args,
+    "--dispatcher",
+    "other",
+    "--output",
+    "json",
+  ]);
+  expect(scoped.code).toBe(0);
+  expect(JSON.parse(scoped.out)).toEqual({
+    sessions: [],
+    outOfScope: { sessions: 1, remote: 1 },
+  });
+  expect(scoped.err.trim()).toBe(hint);
+  const zero = await invoke([
+    ...args,
+    "--dispatcher",
+    "other",
+    "--status",
+    "failed",
+    "--output",
+    "json",
+  ]);
+  expect(zero).toMatchObject({ code: 0, err: "" });
+  expect(JSON.parse(zero.out)).toEqual({
+    sessions: [],
+    outOfScope: { sessions: 0, remote: 0 },
+  });
+  const scopeText = await run([
+    ...args,
+    "--dispatcher",
+    "other",
+    "--output",
+    "text",
+  ]);
+  expect(scopeText).toContain(hint);
+  expect(scopeText).not.toContain(initial.sessionId);
+
+  const preload = encodeURIComponent(
+    'import os from "node:os"; import { syncBuiltinESMExports } from "node:module"; ' +
+      'os.hostname = () => "another-machine.example.org"; syncBuiltinESMExports();',
+  );
+  const continued = await invoke(
+    [
+      "dispatch",
+      "--session",
+      initial.sessionId,
+      "--host",
+      "a",
+      "--prompt",
+      "next",
+      "--output",
+      "json",
+    ],
+    {},
+    [command[0], "--import", `data:text/javascript,${preload}`, command[1]],
+  );
+  expect(continued.code, continued.err + continued.out).toBe(0);
+  const followUp = JSON.parse(continued.out);
+  const detached = await dispatch("--detach", "--dispatcher", "different");
+  const group = await call(
+    "dispatch",
+    "--host",
+    "a",
+    "--detach",
+    "--group",
+    "origins",
+    "--target",
+    "fixture",
+    "--target",
+    "fixture",
+    "--prompt",
+    "group prompt",
+  );
+  const groupIds = group.participants.map(
+    (p: { sessionId: string }) => p.sessionId,
+  );
+  const ids = [detached.sessionId, ...groupIds];
+  await call("sessions", "wait", ...ids, "--host", "a", "--all");
+  const { sessions } = await call(...args, "--all");
+  expect(sessions).toHaveLength(5);
+  for (const id of [initial.sessionId, ...ids])
+    expect(sessions.find((s: { id: string }) => s.id === id)?.origin).toEqual(
+      origin,
+    );
+  expect(
+    sessions.find((s: { id: string }) => s.id === followUp.sessionId),
+  ).toMatchObject({
+    resumedFromSessionId: initial.sessionId,
+    origin: { hostname: "another-machine" },
+  });
+  const watch = [
+    "sessions",
+    "watch",
+    "--id",
+    initial.sessionId,
+    "--once",
+    "--host",
+    "a",
+  ];
+  expect((await call(...watch)).session.origin).toEqual(origin);
+  expect(await run([...watch, "--output", "text"])).toContain(origin.hostname);
+  expect(await run([...args, "--output", "text"])).toContain(origin.hostname);
+});
+
+test("receiver accepts old requests and omits invalid origin fields", async () => {
+  for (const origin of [
+    undefined,
+    null,
+    {},
+    { hostname: 12 },
+    { hostname: "user@machine/path" },
+    { hostname: "host\n" },
+    { hostname: "x".repeat(65) },
+  ]) {
+    const { code, out, err } = await invoke(
+      ["dispatch", "fixture", "--prompt", "once", "--output", "json"],
+      {
+        LOSOFT_TAUBE_HOME: join(dir, "pi5"),
+        TAUBE_REMOTE_REQUEST: JSON.stringify({ defaults: {}, origin }),
+      },
+    );
+    expect(code, err + out).toBe(0);
+    expect(JSON.parse(out).text).toBe("test-acp: once");
+  }
+  const { sessions } = await call("sessions", "list", "--all", "--host", "a");
+  expect(sessions).toHaveLength(7);
+  for (const session of sessions) expect(session).not.toHaveProperty("origin");
+});
+
+test("auto placement on local has no origin", async () => {
+  await receiver("local");
+  await localConfig({}, { agents: { fixture: { argv: adapter } } });
+  await json(join(home, "auth/fixture.json"), {
+    authenticated: true,
+    checkedAt: new Date().toISOString(),
+  });
+  const result = await call(
+    "dispatch",
+    "fixture",
+    "--host",
+    "auto",
+    "--prompt",
+    "local",
+    "--output",
+    "json",
+  );
+  const { sessions } = await call("sessions", "list");
+  expect(sessions).toHaveLength(1);
+  expect(sessions[0].id).toBe(result.sessionId);
+  expect(sessions[0]).not.toHaveProperty("origin");
+});
+
 async function git(cwd: string, ...args: string[]) {
   const p = Bun.spawnSync(["git", ...args], {
     cwd,
@@ -911,11 +1123,10 @@ async function git(cwd: string, ...args: string[]) {
   expect(p.exitCode, p.stderr.toString()).toBe(0);
   return p.stdout.toString().trim();
 }
-test("repository runs fetch into one bare repo, push fresh branches and report rejection", async () => {
-  await git(dir, "init", "-b", "main", "source");
-  const src = join(dir, "source");
+
+async function commit(cwd: string, message: string) {
   await git(
-    src,
+    cwd,
     "-c",
     "user.name=test",
     "-c",
@@ -923,8 +1134,383 @@ test("repository runs fetch into one bare repo, push fresh branches and report r
     "commit",
     "--allow-empty",
     "-m",
-    "base",
+    message,
   );
+  return git(cwd, "rev-parse", "HEAD");
+}
+
+async function pruneFixture() {
+  await receiver("vm");
+  await localConfig(
+    { a: host("pi5"), b: host("vm") },
+    { agents: { fixture: { argv: adapter } } },
+  );
+  await git(dir, "init", "-b", "main", "source");
+  const source = join(dir, "source");
+  await writeFile(join(source, "tracked.txt"), "base contents");
+  await git(source, "add", "tracked.txt");
+  await commit(source, "base");
+  await git(dir, "clone", "--bare", "source", "origin.git");
+  const origin = join(dir, "origin.git");
+  const repoArgs = ["--repo", origin, "--ref", "main"];
+  const { sessionId: id, worktree: tree } = await dispatch(
+    ...repoArgs,
+    "--dispatcher",
+    "owner",
+  );
+  const bare = resolve(tree.path, "../..");
+  const record = join(dir, "pi5", "sessions", `${id}.json`);
+  const file = join(tree.path, "uncommitted.txt");
+  const ref = `refs/heads/${tree.branch}`;
+  return { id, tree, bare, record, file, ref, origin, source, repoArgs };
+}
+
+const pruneOnA = (...args: string[]) => [
+  "sessions",
+  "prune",
+  "--host",
+  "a",
+  ...args,
+];
+
+const agePruneOnA = (...args: string[]) =>
+  pruneOnA("--older-than", "30d", "--dispatcher", "owner", ...args);
+const callAgePrune = async (...args: string[]) =>
+  JSON.parse(await run(agePruneOnA(...args), true, sessionAgingEnv()));
+
+test("remote age prune selects a clean session only past the finish-time threshold", async () => {
+  const { id, tree, bare, record, ref, origin } = await pruneFixture();
+  for (const age of [thirtyDaysMs - 1, thirtyDaysMs]) {
+    await ageSessionRecord(record, age);
+    expect(await callAgePrune()).toMatchObject({ selectedIds: [] });
+    expect(await callAgePrune("--apply")).toMatchObject({ deletedCount: 0 });
+    expect(await Bun.file(record).exists()).toBe(true);
+    expect(await git(tree.path, "rev-parse", "HEAD")).toBe(tree.base);
+  }
+  await ageSessionRecord(record, thirtyDaysMs + 1);
+  expect(await callAgePrune()).toMatchObject({
+    selectedIds: [id],
+    deletedCount: 0,
+  });
+  expect(await Bun.file(record).exists()).toBe(true);
+  expect(await git(bare, "rev-parse", ref)).toBe(tree.base);
+  expect(await readFile(join(tree.path, "tracked.txt"), "utf8")).toBe(
+    "base contents",
+  );
+  expect(await callAgePrune("--apply")).toMatchObject({
+    selectedIds: [id],
+    deletedCount: 1,
+  });
+  await expect(stat(tree.path)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await Bun.file(record).exists()).toBe(false);
+  expect(await git(bare, "for-each-ref", "--format=%(refname)", ref)).toBe("");
+  expect(await git(bare, "rev-parse", "--is-bare-repository")).toBe("true");
+  expect(await git(origin, "rev-parse", ref)).toBe(tree.base);
+});
+
+test.each([
+  ["commits only", true, false, false],
+  ["dirty only", false, true, false],
+  ["commits and dirt", true, true, false],
+  ["dirty detached HEAD", false, true, true],
+  ["clean detached HEAD", false, false, true],
+] as const)(
+  "remote age prune preserves %s in preview and apply",
+  async (_label, advanced, dirty, detached) => {
+    const { id, tree, bare, record, file, ref, origin } = await pruneFixture();
+    const tip = advanced ? await commit(tree.path, "unpublished") : tree.base;
+    if (detached) await git(tree.path, "checkout", "--detach");
+    if (dirty) await writeFile(file, "local edits");
+    const stored = await ageSessionRecord(record, thirtyDaysMs + 1);
+
+    for (const apply of [false, true]) {
+      expect(await callAgePrune(...(apply ? ["--apply"] : []))).toMatchObject({
+        mode: apply ? "applied" : "preview",
+        selectedIds: [],
+        deletedCount: 0,
+        keptWorktrees: [
+          {
+            sessionId: id,
+            path: tree.path,
+            branch: tree.branch,
+            reason: detached && !dirty ? "detached" : "commits",
+          },
+        ],
+      });
+      expect(await git(tree.path, "rev-parse", "HEAD")).toBe(tip);
+      expect(await git(bare, "rev-parse", ref)).toBe(tip);
+      expect(await git(origin, "rev-parse", ref)).toBe(tree.base);
+      expect(await readFile(join(tree.path, "tracked.txt"), "utf8")).toBe(
+        "base contents",
+      );
+      if (dirty) expect(await readFile(file, "utf8")).toBe("local edits");
+      expect(JSON.parse(await readFile(record, "utf8"))).toEqual(stored);
+    }
+  },
+);
+
+test.each([
+  ["at-base with preview", false, false, true],
+  ["advanced with preview", true, false, true],
+  ["at-base with direct apply", false, false, false],
+  ["advanced with direct apply", true, false, false],
+  ["at-base with discard", false, true, true],
+  ["advanced with discard", true, true, true],
+] as const)(
+  "remote explicit prune removes dirty worktree %s",
+  async (_label, advanced, discard, previewFirst) => {
+    const { id, tree, bare, record, file, ref, origin } = await pruneFixture();
+    const tip = advanced ? await commit(tree.path, "unpublished") : tree.base;
+    const tracked = join(tree.path, "tracked.txt");
+    const stored = await readFile(record, "utf8");
+    const merged = advanced ? null : false;
+    await writeFile(tracked, "tracked edits");
+    await writeFile(file, "local edits");
+    const args = pruneOnA(
+      "--remove-worktree",
+      id,
+      "--dispatcher",
+      "owner",
+      ...(discard ? ["--discard-commits"] : []),
+    );
+    if (previewFirst) {
+      const preview = await call(...args);
+      expect(preview).toMatchObject({
+        mode: "preview",
+        changes: {
+          commits: Number(advanced),
+          uncommitted: 2,
+          merged,
+        },
+      });
+      if (discard)
+        expect(preview.commits).toEqual(
+          advanced ? [expect.stringContaining("unpublished")] : [],
+        );
+      expect(await readFile(file, "utf8")).toBe("local edits");
+      expect(await readFile(tracked, "utf8")).toBe("tracked edits");
+      expect(await git(bare, "rev-parse", ref)).toBe(tip);
+      expect(await readFile(record, "utf8")).toBe(stored);
+    }
+
+    const applied = await call(...args, "--apply");
+    expect(applied.mode).toBe("applied");
+    await expect(stat(tree.path)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(tracked)).rejects.toMatchObject({ code: "ENOENT" });
+    if (discard) {
+      expect(applied.keptBranches).toBeUndefined();
+      expect(await git(bare, "for-each-ref", "--format=%(refname)", ref)).toBe(
+        "",
+      );
+    } else {
+      expect(applied.keptBranches).toEqual([
+        {
+          sessionId: id,
+          branch: tree.branch,
+          reason: advanced ? "moved" : "at-base",
+        },
+      ]);
+      expect(await git(bare, "rev-parse", ref)).toBe(tip);
+    }
+    expect(await git(bare, "rev-parse", "--is-bare-repository")).toBe("true");
+    expect(await git(origin, "rev-parse", ref)).toBe(tree.base);
+    expect(await readFile(record, "utf8")).toBe(stored);
+  },
+);
+
+test("remote explicit prune protects unsaved detached commits and a branch checked out elsewhere", async () => {
+  const { id, tree, bare, record, ref, origin } = await pruneFixture();
+  const stored = await readFile(record, "utf8");
+  await git(tree.path, "checkout", "--detach");
+  const detached = await commit(tree.path, "unsaved detached");
+  const args = pruneOnA("--remove-worktree", id, "--dispatcher", "owner");
+  for (const flags of [[], ["--apply"]]) {
+    expect(await run([...args, ...flags], false)).toContain(
+      "pass --discard-commits",
+    );
+    expect(await git(tree.path, "rev-parse", "HEAD")).toBe(detached);
+    expect(await git(bare, "rev-parse", ref)).toBe(tree.base);
+  }
+  const other = join(dir, "checked-out");
+  await git(bare, "worktree", "add", other, tree.branch);
+  expect(await call(...args, "--discard-commits")).toMatchObject({
+    mode: "preview",
+    commits: [expect.stringContaining("unsaved detached")],
+  });
+  expect(await git(tree.path, "rev-parse", "HEAD")).toBe(detached);
+  expect(await call(...args, "--discard-commits", "--apply")).toMatchObject({
+    mode: "applied",
+    keptBranches: [
+      { sessionId: id, branch: tree.branch, reason: "checked-out" },
+    ],
+  });
+  await expect(stat(tree.path)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await git(bare, "for-each-ref", "--contains", detached)).toBe("");
+  expect(await git(other, "symbolic-ref", "HEAD")).toBe(ref);
+  expect(await git(other, "rev-parse", "HEAD")).toBe(tree.base);
+  expect(await git(origin, "rev-parse", ref)).toBe(tree.base);
+  expect(await readFile(record, "utf8")).toBe(stored);
+});
+
+test("remote explicit prune respects host, dispatcher, ownership and active users", async () => {
+  const { id, tree, bare, record, file, origin, source, repoArgs } =
+    await pruneFixture();
+  const b = await call(
+    "dispatch",
+    "fixture",
+    "--host",
+    "b",
+    ...repoArgs,
+    "--prompt",
+    "b",
+    "--output",
+    "json",
+  );
+  const local = await call(
+    "dispatch",
+    "fixture",
+    "--cwd",
+    source,
+    "--worktree",
+    "local",
+    "--prompt",
+    "local",
+    "--output",
+    "json",
+  );
+  const stores = [
+    { home, run: local },
+    { home: join(dir, "vm"), run: b },
+  ];
+  const otherRecords = await Promise.all(
+    stores.map(async ({ home, run }) => {
+      const path = join(home, "sessions", `${run.sessionId}.json`);
+      const file = join(run.worktree.path, "keep.txt");
+      await writeFile(file, "other checkout");
+      return {
+        path,
+        file,
+        contents: await readFile(path, "utf8"),
+        tree: run.worktree,
+      };
+    }),
+  );
+  const originRefs = await git(origin, "show-ref");
+  const bareRefs = await git(bare, "show-ref");
+  const contents = await readFile(record, "utf8");
+  await writeFile(file, "local edits");
+  const remove = ["--remove-worktree", id, "--discard-commits", "--apply"];
+  const scoped = pruneOnA(...remove, "--dispatcher", "owner");
+  async function expectRefused(args: string[], error: string) {
+    expect(await run(args, false)).toContain(error);
+    expect(await readFile(file, "utf8")).toBe("local edits");
+    expect(await git(bare, "show-ref")).toBe(bareRefs);
+    expect(await git(bare, "rev-parse", "--is-bare-repository")).toBe("true");
+    expect(await readFile(record, "utf8")).toBe(contents);
+  }
+  await expectRefused(
+    ["sessions", "prune", "--host", "b", ...remove, "--all"],
+    "No worktree for the selected session",
+  );
+  await expectRefused(
+    pruneOnA(...remove, "--dispatcher", "other"),
+    "No worktree for the selected session",
+  );
+
+  const admin = await git(tree.path, "rev-parse", "--absolute-git-dir");
+  const marker = join(admin, "taube.json");
+  const original = JSON.parse(await readFile(marker, "utf8"));
+  await json(marker, { ...original, rootSessionId: crypto.randomUUID() });
+  await expectRefused(scoped, "belongs to another dispatch");
+  await expectRefused(
+    pruneOnA(...remove, "--all"),
+    "belongs to another dispatch",
+  );
+  await json(marker, original);
+
+  const runId = `wf-${crypto.randomUUID()}`;
+  const workflow = join(dir, "pi5", "workflows", runId);
+  await mkdir(workflow, { recursive: true });
+  const event = { v: 1, runId, epoch: 1, at: "2030-01-01T00:00:00.000Z" };
+  await writeFile(
+    join(workflow, "events.jsonl"),
+    [
+      { ...event, seq: 1, type: "run_started", path: null, data: {} },
+      {
+        ...event,
+        seq: 2,
+        type: "worktree_claimed",
+        path: "step",
+        data: { path: tree.path },
+      },
+    ]
+      .map((entry) => `${JSON.stringify(entry)}\n`)
+      .join(""),
+  );
+  await expectRefused(pruneOnA(...remove, "--all"), "claimed by a workflow");
+  await rm(workflow, { recursive: true });
+
+  // Use a live owner with a seeded record so the test needs no detached runner.
+  const { session } = JSON.parse(contents);
+  const activeId = crypto.randomUUID();
+  await json(join(dir, "pi5", "sessions", `${activeId}.json`), {
+    owner: await currentOwner(),
+    session: {
+      ...session,
+      id: activeId,
+      dispatcher: "other",
+      worktree: null,
+      status: "running",
+      finishedAt: null,
+      exitCode: null,
+    },
+  });
+  await expectRefused(scoped, `in use by session ${activeId}`);
+  await expectRefused(
+    pruneOnA(...remove, "--all"),
+    `in use by session ${activeId}`,
+  );
+  await json(join(dir, "pi5", "sessions", `${activeId}.json`), {
+    owner: { pid: process.pid, identity: null },
+    session: {
+      ...session,
+      id: activeId,
+      dispatcher: "other",
+      worktree: null,
+      status: "interrupted",
+      exitCode: 130,
+      failure: { code: "owner_lost" },
+      adapterProcess: "starting",
+    },
+  });
+  await expectRefused(
+    pruneOnA(...remove, "--all"),
+    `in use by session ${activeId}`,
+  );
+  expect(
+    await run(
+      pruneOnA("--older-than", "30d", "--discard-commits", "--apply"),
+      false,
+    ),
+  ).toContain("--discard-commits requires --remove-worktree");
+  for (const other of otherRecords) {
+    expect(await readFile(other.path, "utf8")).toBe(other.contents);
+    expect(await readFile(other.file, "utf8")).toBe("other checkout");
+    expect(await git(other.tree.path, "rev-parse", "HEAD")).toBe(
+      other.tree.base,
+    );
+    expect(await git(other.tree.path, "rev-parse", other.tree.branch)).toBe(
+      other.tree.base,
+    );
+  }
+  expect(await git(origin, "show-ref")).toBe(originRefs);
+});
+
+test("repository runs fetch into one bare repo, push fresh branches and report rejection", async () => {
+  await git(dir, "init", "-b", "main", "source");
+  const src = join(dir, "source");
+  await commit(src, "base");
   await git(dir, "clone", "--bare", "source", "origin.git");
   const repo = join(dir, "origin.git");
   const a = await dispatch("--repo", repo, "--ref", "main");
@@ -1307,6 +1893,59 @@ test("remote text dispatch streams the answer and reports local write failures",
   expect(log).not.toContain("--result-file");
   expect(log).not.toContain("--result-dir");
 });
+
+const preOriginCli = process.env.TAUBE_TEST_PRE_ORIGIN_CLI;
+test.skipIf(!preOriginCli)(
+  "mixed-version SSH dispatch registers once in both directions",
+  async () => {
+    const oldCommand = ["node", preOriginCli ?? ""];
+    await receiver("previous");
+    await localConfig({
+      a: host("pi5"),
+      old: { ...host("previous"), command: oldCommand },
+    });
+    const newSender = await dispatch("--host", "old");
+    expect(newSender.text).toBe("test-acp: a '$HOME'\nb");
+    const oldSender = await invoke(
+      [
+        "dispatch",
+        "fixture",
+        "--host",
+        "a",
+        "--prompt",
+        "once",
+        "--output",
+        "json",
+      ],
+      {},
+      oldCommand,
+    );
+    expect(oldSender.code, oldSender.err + oldSender.out).toBe(0);
+    expect(JSON.parse(oldSender.out).text).toBe("test-acp: once");
+    const destinations = (await readFile(join(dir, "calls"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as string[])
+      .filter((args) => args.at(-1)?.includes("'dispatch'"))
+      .map((args) => args.at(-2));
+    expect(destinations).toEqual(["previous", "pi5"]);
+    for (const [name, id] of [
+      ["a", JSON.parse(oldSender.out).sessionId],
+      ["old", newSender.sessionId],
+    ]) {
+      const { sessions } = await call(
+        "sessions",
+        "list",
+        "--host",
+        name,
+        "--all",
+      );
+      expect(sessions).toHaveLength(1);
+      expect(sessions[0].id).toBe(id);
+      expect(sessions[0]).not.toHaveProperty("origin");
+    }
+  },
+);
 
 test("protocol 1 inventory retains legacy flags but automatic placement needs launch evidence", async () => {
   const legacy = JSON.parse(
