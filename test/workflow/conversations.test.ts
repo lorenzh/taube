@@ -196,3 +196,76 @@ test("a generated invocation can use outer values but cannot continue an outer o
     checkChild({ steps: { generated: { ...firstReview, agent: "codex" } } }),
   ).rejects.toThrow("steps.generated.agent (target)");
 });
+
+test.each([
+  [
+    "missing continue",
+    { review: { ...firstReview, followUpPrompt: "Recheck." } },
+    "steps.rounds.steps.review.followUpPrompt",
+  ],
+  [
+    "non-string template",
+    {
+      review: firstReview,
+      again: {
+        ...secondReview,
+        continue: "review",
+        followUpPrompt: ["Recheck."],
+      },
+    },
+    "steps.rounds.steps.again.followUpPrompt",
+  ],
+  [
+    "unknown binding",
+    {
+      review: firstReview,
+      again: {
+        ...secondReview,
+        continue: "review",
+        followUpPrompt: `Recheck \${$missing}`,
+      },
+    },
+    "steps.rounds.steps.again.followUpPrompt",
+  ],
+  [
+    "wrong step kind",
+    { review: { transform: "1", followUpPrompt: "Recheck." } },
+    "steps.rounds.steps.review.followUpPrompt",
+  ],
+] as const)("rejects followUpPrompt with %s", async (_name, body, path) => {
+  const { result } = await validate(loop(body));
+  expect(result.problems).toContainEqual(expect.objectContaining({ path }));
+});
+
+test("rejects a focused self-continuation when a step can run only once", async () => {
+  const definition = loop({
+    review: { ...firstReview, continue: "review", followUpPrompt: "Recheck." },
+  });
+  definition.steps.rounds.repeat.max = 1;
+  const { result } = await validate(definition);
+  expect(result.problems).toEqual([
+    expect.objectContaining({
+      path: "steps.rounds.steps.review.followUpPrompt",
+      rule: "continue",
+    }),
+  ]);
+});
+
+test("generated prompts must establish local ownership to use followUpPrompt", async () => {
+  const outer = await validate({ version: 1, steps: { review: firstReview } });
+  for (const step of [
+    { ...firstReview, followUpPrompt: "Recheck." },
+    { ...secondReview, continue: "review", followUpPrompt: "Recheck." },
+  ]) {
+    await expect(
+      validateSubworkflow(
+        { steps: { generated: step } },
+        outer,
+        new Set(["review"]),
+        1,
+        ".",
+        {},
+      ),
+    ).rejects.toThrow("steps.generated.");
+  }
+});

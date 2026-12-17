@@ -5,11 +5,15 @@ import { listSessions } from "./sessions.ts";
 import { isRecord } from "./shared/record.ts";
 import { readAttemptTurn } from "./turn-history.ts";
 import type { CheckedMode } from "./workflow/modes.ts";
+import {
+  type PreparedConversation,
+  preparedConversation,
+} from "./workflow/preparation.ts";
 import type { WorktreeClaim } from "./workflow-claims.ts";
 import { type Fields, fields } from "./workflow-format.ts";
 import { DispatchChild, type RunLifecycle } from "./workflow-lifecycle.ts";
 import type { CheckoutIdentity } from "./worktree.ts";
-export type WorkflowTurn = {
+export type WorkflowAttempt = {
   checkedMode?: CheckedMode;
   expectedTree?: CheckoutIdentity;
   claim?: WorktreeClaim;
@@ -27,9 +31,9 @@ export type WorkflowTurn = {
   caller?: { host: string; conversationId: string };
   callerPermissions?: boolean;
   edits: boolean;
-  prompt: string;
 };
-function childArgs(turn: WorkflowTurn) {
+export type WorkflowTurn = WorkflowAttempt & { prompt: string };
+function childArgs(turn: WorkflowAttempt) {
   const selector = turn.sessionId
     ? ["--session", turn.sessionId]
     : [turn.target, "--cwd", turn.cwd];
@@ -62,14 +66,8 @@ function childArgs(turn: WorkflowTurn) {
     turn.edits ? "--accept-edits" : "--no-accept-edits",
   ];
 }
-export async function dispatchTurn(
-  turn: WorkflowTurn,
-  lifecycle: RunLifecycle,
-  signal: AbortSignal,
-  evidence?: (data: Record<string, unknown>) => void,
-  pending?: (requestId: string, sessionId?: string) => void,
-) {
-  const child = spawn(process.execPath, [process.argv[1], ...childArgs(turn)], {
+function spawnDispatch(turn: WorkflowAttempt) {
+  return spawn(process.execPath, [process.argv[1], ...childArgs(turn)], {
     cwd: turn.cwd,
     detached: process.platform !== "win32",
     stdio: ["pipe", "pipe", "pipe", "ipc"],
@@ -88,27 +86,69 @@ export async function dispatchTurn(
       TAUBE_WORKFLOW_PROCESS_OWNER: turn.runId,
     },
   }) as ChildProcessWithoutNullStreams;
+}
+export async function dispatchTurn(
+  turn: WorkflowAttempt,
+  lifecycle: RunLifecycle,
+  signal: AbortSignal,
+  evidence: ((data: Record<string, unknown>) => void) | undefined,
+  pending: (requestId: string, sessionId?: string) => void,
+  select: (
+    prepared: PreparedConversation,
+    signal: AbortSignal,
+  ) => Promise<string>,
+) {
+  const child = spawnDispatch(turn);
+  const childClosed = new AbortController();
+  const preparing = AbortSignal.any([signal, childClosed.signal]);
+  let prepared: PreparedConversation | undefined;
+  let selectionError: unknown;
+  // Wait for this child to confirm its live ACP session before writing stdin.
+  const prepare = async (message: unknown) => {
+    const ready = preparedConversation(message);
+    if (!ready) return;
+    if (
+      prepared ||
+      ready.requestId !== turn.requestId ||
+      ready.resumed !== (turn.sessionId !== undefined) ||
+      (ready.resumed && ready.native !== turn.checkedMode?.native)
+    )
+      throw Error("Workflow preparation returned an unexpected conversation.");
+    prepared = ready;
+    preparing.throwIfAborted();
+    const prompt = await select(ready, preparing);
+    preparing.throwIfAborted();
+    if (selectionError === undefined) child.stdin.end(prompt);
+  };
   child.on("message", (message) => {
+    void prepare(message).catch((error: unknown) => {
+      if (preparing.aborted) return;
+      selectionError = error;
+      child.stdin.end();
+    });
     if (!isRecord(message)) return;
     try {
       if (typeof message.permissionPending === "string")
-        pending?.(message.permissionPending);
+        pending(message.permissionPending);
       if (
         typeof message.questionPending === "string" &&
         typeof message.sessionId === "string"
       )
-        pending?.(message.questionPending, message.sessionId);
+        pending(message.questionPending, message.sessionId);
     } catch (error) {
       lifecycle.stop(error instanceof Error ? error : Error(String(error)));
     }
   });
   const closed = new Promise<number | null>((resolve, reject) => {
     child.once("error", reject);
-    child.once("close", resolve);
+    child.once("close", (code) => {
+      childClosed.abort();
+      resolve(code);
+    });
   });
   // An installed-only preflight can finish before reading stdin.
   child.stdin.on("error", () => {});
-  child.stdin.end(turn.prompt);
+
   const owned = new DispatchChild(
     child,
     `TAUBE_WORKFLOW_ATTEMPT_OWNER=${turn.runId}/${turn.requestId}`,
@@ -124,8 +164,10 @@ export async function dispatchTurn(
       text(child.stderr),
     ]);
     const receipt = receiptEvidence(code, out);
+    verifyPreparedReceipt(receipt, prepared, evidence);
     if (receipt.status !== "completed") evidence?.(receipt);
     signal.throwIfAborted();
+    if (selectionError !== undefined) throw selectionError;
     const reply = await checkedDispatchReply(turn, code, out, err).catch(
       (error) => {
         if (error instanceof TerminalFailure && receipt.status === "completed")
@@ -149,8 +191,34 @@ export async function dispatchTurn(
   }
 }
 
+function verifyPreparedReceipt(
+  receipt: ReturnType<typeof receiptEvidence>,
+  prepared: PreparedConversation | undefined,
+  evidence: ((data: Record<string, unknown>) => void) | undefined,
+) {
+  if (
+    receipt.status === "completed" &&
+    (!prepared ||
+      prepared.native !== receipt.acpSessionId ||
+      prepared.sessionId !== receipt.sessionId)
+  ) {
+    const problem = prepared
+      ? "Dispatch changed the prepared conversation."
+      : "Dispatch finished without acknowledging the prepared conversation.";
+    evidence?.({
+      ...receipt,
+      status: "failed",
+      reply: undefined,
+      failure: { code: "load_unsupported" },
+      preparationMismatch: true,
+      error: problem,
+    });
+    throw Error(problem);
+  }
+}
+
 async function checkedDispatchReply(
-  turn: WorkflowTurn,
+  turn: WorkflowAttempt,
   code: number | null,
   out: string,
   err: string,
@@ -166,7 +234,7 @@ async function checkedDispatchReply(
 }
 
 async function verifyCorrelatedReply(
-  turn: WorkflowTurn,
+  turn: WorkflowAttempt,
   result: ReturnType<typeof terminalReply>,
 ) {
   const session = (await listSessions()).find((s) => s.id === result.sessionId);
@@ -207,7 +275,7 @@ export class TerminalFailure extends Error {
     this.code = code;
     this.promptDelivered = promptDelivered;
   }
-  atStep(turn: WorkflowTurn, declaration: Fields) {
+  atStep(turn: WorkflowAttempt, declaration: Fields) {
     for (const field of ["model", "effort"] as const) {
       if (this.code !== `${field}_unavailable`) continue;
       const setting = fields(declaration[field]).$setting;
@@ -276,7 +344,7 @@ export function receiptEvidence(exitCode: number | null, out: string) {
   try {
     return projectReceipt(exitCode, JSON.parse(out));
   } catch {
-    return { status: "unknown", promptDelivered: null, exitCode };
+    return projectReceipt(exitCode, null);
   }
 }
 function projectReceipt(
@@ -306,7 +374,10 @@ function projectReceipt(
         ["failed", "interrupted"].includes(r.status ?? "");
   const reply = r?.finalResponse ?? r?.text;
   return {
-    status: r?.status ?? "unknown",
+    status:
+      !terminal && r?.status === "completed"
+        ? "unknown"
+        : (r?.status ?? "unknown"),
     harness: r?.target,
     ...(r?.messageId && { messageId: r.messageId }),
     exitCode,

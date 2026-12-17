@@ -40,6 +40,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `workflow/selections.ts` | Inspect step fields and resolve typed settings from overrides or a saved snapshot. |
 | `workflow/modes.ts` | Compute effective prompt permissions and carry checked launcher identities into dispatch. |
 | `workflow/targets.ts` | Check effective launcher eligibility and restrict dynamic children to outer targets. |
+| `workflow/preparation.ts` | Private dispatch acknowledgement for an established ACP conversation. |
 | `workflow-cli.ts` | Read a workflow file or stdin, parse validation flags, and print the report. |
 | `workflow-watch.ts`, `workflow-projection.ts`, `workflow-nodes.ts`, `workflow-public-event.ts` | Stream scoped summaries, step trees and public journal metadata. |
 | `workflow-journal.ts`, `workflow-store.ts`, `workflow-result.ts`, `workflow-commands.ts`, `workflow-trees.ts` (owned run checkouts and spread placement), `workflow-claims.ts`, `workflow-prune.ts` | Persist workflow events, bind worktree claims, publish epoch results and implement run inspection and stop. |

@@ -889,6 +889,28 @@ function checkWorkflowResume(
     );
 }
 
+// Queue behind a source that started another turn while stdin was read.
+async function settledFollowUpSource(
+  source: SessionRecord,
+  {
+    prompt,
+    options,
+    latest,
+    provenance,
+  }: {
+    prompt: string;
+    options: FollowUpOptions & { byAlias: boolean };
+    latest: (sourceId: string) => Promise<SessionRecord>;
+    provenance: DispatchProvenance;
+  },
+) {
+  if (source.status === "queued") throw queuedHint(source);
+  if (!isActive(source.status)) return source;
+  if (options.installedOnly && options.byAlias)
+    await confirmedProject(provenance, true);
+  return await queueFollowUp(source, prompt, options, latest);
+}
+
 export async function dispatchToSession(
   id: string,
   promptInput: ReturnType<typeof promptSource>,
@@ -916,7 +938,7 @@ export async function dispatchToSession(
       dispatcher,
       options.requestId,
     );
-    let source = await latest(id);
+    const source = await latest(id);
     checkWorkflowResume(source, id, checkedWorkflow);
     checkFollowUpTarget(source, target, aliases, id);
     checkRemoteMode(
@@ -924,20 +946,29 @@ export async function dispatchToSession(
       options.permissionMode ?? source.permissionMode,
     );
     if (source.status === "queued") throw queuedHint(source);
+    // A checked continuation keeps the prompt unread until the child confirms
+    // the resumed ACP conversation, so the workflow can still choose between
+    // its opening and its focused follow-up message.
+    if (checkedWorkflow)
+      return await runResumedSession(
+        source,
+        promptInput,
+        output,
+        dispatcher,
+        provenance,
+        options,
+      );
     const prompt = await readPrompt(promptInput);
     // The run can finish or be resumed while the caller writes to stdin.
-    source = await latest(source.id);
-    checkWorkflowResume(source, id, checkedWorkflow);
-    if (source.status === "queued") throw queuedHint(source);
-    if (isActive(source.status)) {
-      if (options.installedOnly && byAlias)
-        await confirmedProject(provenance, true);
-      const queued = await queueFollowUp(source, prompt, options, latest);
-      if (queued === 0) return 0;
-      source = queued;
-    }
+    const settled = await settledFollowUpSource(await latest(source.id), {
+      prompt,
+      options,
+      latest,
+      provenance,
+    });
+    if (settled === 0) return 0;
     return await runResumedSession(
-      source,
+      settled,
       { prompt },
       output,
       dispatcher,

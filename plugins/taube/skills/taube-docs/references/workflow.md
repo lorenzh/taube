@@ -43,6 +43,10 @@ Each dynamic invocation has its own conversation scope. It inherits outer values
 
 Pass findings in the receiving prompt, for example `${$verify}` in a follow-up to the implementer. Give an independent reviewer only the material needed for a blind review. For a recheck, continue the earlier reviewer and pass the changes to check. In a debate, self-continue each reviewer and the mediator separately, and pass their relevant outputs explicitly.
 
+With Taube 0.9.0+, add a string `followUpPrompt` on a prompt step with a reachable `continue`. Older validators reject the field. Use `prompt` for the complete brief, including any current state the author explicitly supplies. Use `followUpPrompt` for the new information and action, for example `"Address the verifier's findings: ${$verify.instruction}"`. Taube chooses after the dispatch child establishes the ACP conversation, confirms the launcher and permissions, and checks applicable selections. A confirmed inherited conversation can use the focused message in round one. A new conversation uses the opening prompt. A step with only `prompt` sends it every time.
+
+Taube validates every reply. For focused turns it can omit identical schema text already delivered in that conversation. Changed schemas and schema text with uncertain delivery are sent again. Schema corrections take precedence over both templates. A lost continuation fails. During `workflow continue`, Taube reconciles pending delivery before sending and resends schema text when earlier delivery is uncertain. Ambiguous delivery blocks replay of that prompt.
+
 To check continuity, capture the outgoing ACP messages and conversation IDs across at least two iterations. Resumed turns share an ACP conversation ID, fresh turns get distinct IDs, and separate debate roles keep separate IDs. A follow-up can get a new Taube session-record ID. Stub runs check control flow only.
 
 ## Discover definitions

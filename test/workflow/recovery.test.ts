@@ -152,6 +152,8 @@ test.skipIf(process.platform !== "linux")(
     const manifest = await Bun.file(join(root, id, "run.json")).json();
     expect(manifest.resolvedSettings).toEqual(resolvedSettings);
     expect(await readdir(cwd)).not.toContain("sessions");
+    const journal = await readFile(join(root, id, "events.jsonl"), "utf8");
+    expect(journal).not.toContain('"type":"prompt_selected"');
     await writeFile(file, "{}");
     const resumed = cli("continue", id);
     expect(resumed.code, resumed.err).toBe(0);
