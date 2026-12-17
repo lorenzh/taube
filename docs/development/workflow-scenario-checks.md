@@ -33,6 +33,8 @@ Record a separate pass, fail or pending result for routing, clarification and ou
 | Orchestration | Independent opinions | Independent positions and bounded mediation | Kept the two-round limit | Returned both choices to the owner |
 | Orchestration | Reuse | Reusable workflow with separate role settings | Preserved per-run model selection | Reported the direct fallback and the version requirement |
 
-Each entry started in a fresh Claude or Codex conversation with the candidate skill. A second turn in that conversation tested how the agent reported a supplied synthetic result. These exercises checked routing, clarification and reporting. They did not execute the fictional repository tasks.
+Each of the thirty recorded checks above passed: the observed behavior matched the expected routing, clarification and outcome for that row. No check failed and none stayed pending.
+
+Each entry started in a fresh Claude or Codex conversation with the candidate skill, launched from the working tree of this branch. A second turn in that conversation tested how the agent reported a supplied synthetic result. These exercises checked routing, clarification and reporting. They did not execute the fictional repository tasks.
 
 The candidate bundled discussion example also ran with live agents. The first role was overridden to Claude and the second to Codex. Both participants and the mediator kept their own conversations across two rounds. Six dispatches completed. The mediator returned open points and the repeat ended at its limit with `done: false`. Taube 0.8.0 rejected the newer definition. Both native plugin discovery checks passed.
