@@ -420,6 +420,11 @@ test("a lost explicit master cannot fall through to a fresh connection", async (
   expect(output).toContain("connection_lost");
   const calls = await readFile(join(dir, "calls"), "utf8");
   expect(calls).not.toContain("'sessions'");
+  const failure = await dispatchFailure("a");
+  expect(failure).toMatchObject({ errorCode: "connection_lost", fix: null });
+  expect(await readFile(join(dir, "calls"), "utf8")).not.toContain(
+    "'dispatch'",
+  );
 });
 
 test("an ambiguous SSH exit leaves the remote outcome open without retry", async () => {

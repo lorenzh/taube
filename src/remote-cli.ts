@@ -241,7 +241,7 @@ async function reportRemotePreflight(
 }
 
 function usesReceiverProject(p: Parsed) {
-  return ["repo", "cwd", "worktree", "session", "alias"].some((key) =>
+  return ["repo", "ref", "cwd", "worktree", "session", "alias"].some((key) =>
     p.values.has(key),
   );
 }
