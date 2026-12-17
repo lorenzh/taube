@@ -266,6 +266,10 @@ export function failureFix(
   if (code === "ssh_channel_refused") return channelRefusalFix;
   if (code === "auth_required" || code === "host_key_unknown")
     return { argv: ["taube", "hosts", "connect", name], runOn: "local" };
+  // An explicit check republishes a launch plan that automatic
+  // revalidation withheld, so no private state has to be removed by hand.
+  if (code === "inspection_unsupported" || code === "launch_state_failed")
+    return { argv: ["taube", "hosts", "check", name], runOn: "local" };
   return null;
 }
 

@@ -256,18 +256,31 @@ export function readFrame(reply: Probe, frame: string) {
   return fields;
 }
 
+// The proven entry identifies the shipped receiver before invoking it. A
+// verified older receiver has no such entry, so an expressly requested
+// inspection reuses the `host-info` that the explicit check accepted and
+// claims no read-only guarantee.
+const provenEntry = `
+identity=$1 proof=$2
+shift 2
+node -e "$proof" -- "$identity" "$@" >/dev/null 2>&1 || exit 78
+exec "$@" _inspect-host-v1
+`;
+const legacyEntry = `
+exec "$@" host-info --json
+`;
+
 export function checkedInspection(
   plan: import("./launch-state.ts").LaunchPlan,
   identity: string,
   tracking?: string[],
+  readOnly = true,
 ) {
   const body = `
 PATH=$1
 export PATH
-identity=$2 proof=$3
-shift 3
-node -e "$proof" -- "$identity" "$@" >/dev/null 2>&1 || exit 78
-exec "$@" _inspect-host-v1
+shift 1
+${(readOnly ? provenEntry : legacyEntry).trim()}
 `;
   return [
     ...(tracking
@@ -279,8 +292,7 @@ exec "$@" _inspect-host-v1
       body,
       "taube-inspect",
       plan.loginPath,
-      identity,
-      inspectionProof,
+      ...(readOnly ? [identity, inspectionProof] : []),
       ...plan.command,
     ].map(quote),
   ].join(" ");

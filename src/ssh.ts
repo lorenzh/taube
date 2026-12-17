@@ -167,15 +167,49 @@ export async function sshProbe(
   });
   if (tracking && generation)
     throw new SshProbeError("admission_unsupported", "admission_unsupported");
-  if (!state.readOnly)
+  // Automatic placement withholds a receiver without a proven read-only
+  // entry. An expressly requested inspection keeps the launcher the explicit
+  // check verified, so a check never makes a working listing worse.
+  if (!state.readOnly && tracking)
     throw new SshProbeError(
       "Read-only inspection could not be established",
       "inspection_unsupported",
     );
+  const plan = state.plan;
+  const run = await checkedProbe(config, {
+    host,
+    plan,
+    tracking,
+    deadline,
+    generation,
+    readOnly: state.readOnly,
+  });
+  if (run.code === 0 && validInspection(run.stdout)) return run.stdout;
+  if (!(await invalidatePlan(host, plan, deadline)))
+    throw new SshProbeError("Host plan changed", "check_superseded");
+  return revalidatedProbe(host, config, deadline, {
+    tracking,
+    generation: generation ?? undefined,
+  });
+}
+
+async function checkedProbe(
+  config: SshHostConfig,
+  route: {
+    host: string;
+    plan: LaunchPlan;
+    tracking?: string[];
+    deadline: number;
+    generation: string | null;
+    readOnly: boolean;
+  },
+) {
+  const { host, plan, tracking, deadline, generation, readOnly } = route;
   const command = checkedInspection(
-    state.plan,
+    plan,
     await inspectionIdentity(),
     tracking,
+    readOnly,
   );
   const bound = await bindLegacyProbe(config, generation);
   const run = await productionProbe(
@@ -188,13 +222,7 @@ export async function sshProbe(
       "Probe output exceeded its limit",
       "invalid_host_info",
     );
-  if (run.code === 0 && validInspection(run.stdout)) return run.stdout;
-  if (!(await invalidatePlan(host, state.plan, deadline)))
-    throw new SshProbeError("Host plan changed", "check_superseded");
-  return revalidatedProbe(host, config, deadline, {
-    tracking,
-    generation: generation ?? undefined,
-  });
+  return run;
 }
 
 async function revalidatedProbe(

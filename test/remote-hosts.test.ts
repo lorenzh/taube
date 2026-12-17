@@ -2732,6 +2732,53 @@ esac
   expect(await readFile(invocations, "utf8")).toBe(before);
 });
 
+test("a checked older receiver keeps active discovery and repairs an invalid plan", async () => {
+  const { env } = await loginFixture();
+  const launcher = join(dir, "older");
+  const info = JSON.parse(
+    await readFile(join(root, "test/fixtures/host-info-v1.json"), "utf8"),
+  );
+  Object.assign(info.status, {
+    slots: { used: 0, limit: null, free: null },
+    targetSlots: {},
+    targetPools: {},
+  });
+  await writeFile(
+    launcher,
+    `#!/bin/sh
+case "$1" in
+  --version) echo 0.7.9 ;;
+  host-info) printf '%s\\n' '${JSON.stringify(info)}' ;;
+  *) exit 2 ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+  await localConfig({ a: { ...host("pi5"), command: [launcher] } });
+  const row = async () => (await call("hosts", "--json")).hosts[1];
+  expect(await row()).toMatchObject({ probeStatus: "probed", errorCode: null });
+  const checked = JSON.parse(
+    (await invoke(["hosts", "check", "a", "--json"], env)).out,
+  );
+  expect(checked).toMatchObject({
+    errorCode: null,
+    taube: { status: "ready", version: "0.7.9", inspection: "legacy" },
+  });
+  // An explicit check must never leave a working listing worse than before.
+  expect(await row()).toMatchObject({ probeStatus: "probed", errorCode: null });
+  const plan = join(home, "hosts/a.json");
+  await json(plan, { schemaVersion: 1, invalid: true, generation: null });
+  expect(await row()).toMatchObject({
+    errorCode: "inspection_unsupported",
+    fix: { argv: ["taube", "hosts", "check", "a"], runOn: "local" },
+  });
+  expect(
+    JSON.parse((await invoke(["hosts", "check", "a", "--json"], env)).out).taube
+      .status,
+  ).toBe("ready");
+  expect(await row()).toMatchObject({ probeStatus: "probed", errorCode: null });
+});
+
 test("failed timeout is durable and bounded recovery validates the new destination in the caller's home", async () => {
   const { path, env } = await loginFixture();
   const executable = join(path, "taube");

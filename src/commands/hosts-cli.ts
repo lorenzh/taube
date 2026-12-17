@@ -40,6 +40,13 @@ async function disconnectHost(args: string[]) {
   );
   return 0;
 }
+// A verified older receiver has no proven read-only entry. Name that
+// limitation where the caller asked for the check.
+function inspectionMode(plan: unknown, readOnly?: boolean) {
+  if (!plan) return null;
+  return readOnly ? "read-only" : "legacy";
+}
+
 async function hostCheck(
   host: string,
   config: HostConfig,
@@ -59,6 +66,7 @@ async function hostCheck(
       version: result.version,
       protocolVersion: result.protocolVersion,
       source: result.plan?.source ?? null,
+      inspection: inspectionMode(result.plan, result.readOnly),
     },
     node: result.node,
     platform: result.platform,
@@ -71,8 +79,13 @@ async function hostCheck(
 }
 
 function checkLine(check: Awaited<ReturnType<typeof hostCheck>>) {
-  if (!check.errorCode)
-    return `${check.host}: taube ${check.taube.version} ready`;
+  if (!check.errorCode) {
+    const legacy =
+      check.taube.inspection === "legacy"
+        ? "; legacy inspection, so automatic placement withholds this host"
+        : "";
+    return `${check.host}: taube ${check.taube.version} ready${legacy}`;
+  }
   const line = `${check.host}: check failed (${check.errorCode})`;
   if (!check.fix) return line;
   return (
