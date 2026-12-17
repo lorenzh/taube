@@ -109,6 +109,16 @@ async function snapshot() {
     return history;
   throw new Error("Missing session history");
 }
+// The record becomes readable before the run publishes tool availability, so a
+// snapshot taken right after the first output can still precede that write.
+async function snapshotWithCallerTools() {
+  const deadline = Date.now() + 6000;
+  for (;;) {
+    const history = await snapshot();
+    if (history.callerTools || Date.now() >= deadline) return history;
+    await Bun.sleep(20);
+  }
+}
 async function waitForText(text: string) {
   const deadline = Date.now() + 6000;
   while (Date.now() < deadline) {
@@ -442,9 +452,12 @@ test(
     ]);
     const id = await waitForText("");
     const messageId = await sendTracked(id, "early follow-up");
-    expect(await snapshot()).toEqual({
+    expect(await snapshotWithCallerTools()).toEqual({
       sessionId: id,
       available: true,
+      // The run publishes availability before it opens the ACP session, so a
+      // queued follow-up already sees it.
+      callerTools: unavailableCallerTools("unverified_profile"),
       turns: [],
       messages: [
         {
