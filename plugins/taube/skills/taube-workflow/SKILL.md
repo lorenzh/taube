@@ -9,6 +9,16 @@ Use [taube-orchestrating](../taube-orchestrating/SKILL.md) for manually coordina
 
 Read the [workflow reference](../taube-docs/references/workflow.md). Choose inputs, an observable output, installed targets and the smallest grants the task needs. Use an absolute workflow filename when authoring outside the execution directory. Bound loops, spreads and dispatch attempts, including schema corrections.
 
+## Choose conversation ownership
+
+Before generating or starting a loop, summarize the user's explicit conversation choices by prompt step. Treat repeated appearances of a role as separate decisions, even within one round.
+
+For unresolved steps, determine which [conversation policies](../taube-docs/references/workflow.md#conversation-ownership) are legal. Apply a sole legal choice directly. If an explicit request is illegal, explain the constraint. Ask one concrete question naming every step that still needs a decision and offering only its legal options: start fresh each iteration, continue its own conversation, or continue a named earlier step. Use fully specified legal choices without asking again. Record each choice with the corresponding v1 prompt fields. Wait for the answer before drafting or launching the workflow. Preserve every explicitly required agent. For example, if a Codex step is asked to reuse a Claude conversation, explain that the conversation belongs to Claude and ask whether Codex should start fresh each round or continue its own earlier rounds.
+
+Keep a blind verifier fresh and pass its findings explicitly to the original implementer's follow-up. For two reviews, ask whether the second should give an independent opinion or recheck in the first review's conversation when that choice is unresolved. In a moderated debate, preserve separate reviewer and mediator conversations across rounds when requested and legal.
+
+## Validate and run
+
 1. Run `taube workflow validate FILE --cwd DIR` with the inputs and grants intended for execution. Resolve each reported problem.
 2. Run `taube workflow run FILE --cwd DIR --stub REPLIES.json`. Check the output, including empty inputs, joins and loop termination where applicable.
 3. Run the same command with the authorized grants and without the stub. Inspect the result and use the run ID for the journal or step values.
