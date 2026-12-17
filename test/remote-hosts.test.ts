@@ -10,7 +10,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { currentOwner } from "../src/sessions.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
@@ -28,8 +28,8 @@ const adapter = ["node", join(root, "dist/taube-test-acp.js")];
 let dir: string, home: string;
 const json = (path: string, data: unknown) =>
   writeFile(path, JSON.stringify(data));
-async function invoke(args: string[], env?: NodeJS.ProcessEnv) {
-  const p = Bun.spawn([...command, ...args], {
+async function invoke(args: string[], env?: NodeJS.ProcessEnv, cli = command) {
+  const p = Bun.spawn([...cli, ...args], {
     cwd: dir,
     env: {
       ...process.env,
@@ -570,6 +570,171 @@ test("SSH relays answers, authoritative sessions, turn events and invoking defau
     "requires --permission-mode deny",
   );
 });
+test("SSH stores the sender origin for foreground, detached, group and follow-up runs", async () => {
+  await receiver("pi5", {
+    agents: {
+      fixture: {
+        argv: ["node", join(root, "fixtures/resume-agent.ts"), "unique"],
+      },
+    },
+  });
+  const origin = { hostname: hostname().split(".")[0] };
+  const initial = await dispatch();
+  const args = ["sessions", "list", "--host", "a"];
+  const hint =
+    "1 sessions of other callers; taube sessions list --all shows them.";
+  const scoped = await invoke([
+    ...args,
+    "--dispatcher",
+    "other",
+    "--output",
+    "json",
+  ]);
+  expect(scoped.code).toBe(0);
+  expect(JSON.parse(scoped.out)).toEqual({
+    sessions: [],
+    outOfScope: { sessions: 1, remote: 1 },
+  });
+  expect(scoped.err.trim()).toBe(hint);
+  const zero = await invoke([
+    ...args,
+    "--dispatcher",
+    "other",
+    "--status",
+    "failed",
+    "--output",
+    "json",
+  ]);
+  expect(zero).toMatchObject({ code: 0, err: "" });
+  expect(JSON.parse(zero.out)).toEqual({
+    sessions: [],
+    outOfScope: { sessions: 0, remote: 0 },
+  });
+  const scopeText = await run([
+    ...args,
+    "--dispatcher",
+    "other",
+    "--output",
+    "text",
+  ]);
+  expect(scopeText).toContain(hint);
+  expect(scopeText).not.toContain(initial.sessionId);
+
+  const preload = encodeURIComponent(
+    'import os from "node:os"; import { syncBuiltinESMExports } from "node:module"; ' +
+      'os.hostname = () => "another-machine.example.org"; syncBuiltinESMExports();',
+  );
+  const continued = await invoke(
+    [
+      "dispatch",
+      "--session",
+      initial.sessionId,
+      "--host",
+      "a",
+      "--prompt",
+      "next",
+      "--output",
+      "json",
+    ],
+    {},
+    [command[0], "--import", `data:text/javascript,${preload}`, command[1]],
+  );
+  expect(continued.code, continued.err + continued.out).toBe(0);
+  const followUp = JSON.parse(continued.out);
+  const detached = await dispatch("--detach", "--dispatcher", "different");
+  const group = await call(
+    "dispatch",
+    "--host",
+    "a",
+    "--detach",
+    "--group",
+    "origins",
+    "--target",
+    "fixture",
+    "--target",
+    "fixture",
+    "--prompt",
+    "group prompt",
+  );
+  const groupIds = group.participants.map(
+    (p: { sessionId: string }) => p.sessionId,
+  );
+  const ids = [detached.sessionId, ...groupIds];
+  await call("sessions", "wait", ...ids, "--host", "a", "--all");
+  const { sessions } = await call(...args, "--all");
+  expect(sessions).toHaveLength(5);
+  for (const id of [initial.sessionId, ...ids])
+    expect(sessions.find((s: { id: string }) => s.id === id)?.origin).toEqual(
+      origin,
+    );
+  expect(
+    sessions.find((s: { id: string }) => s.id === followUp.sessionId),
+  ).toMatchObject({
+    resumedFromSessionId: initial.sessionId,
+    origin: { hostname: "another-machine" },
+  });
+  const watch = [
+    "sessions",
+    "watch",
+    "--id",
+    initial.sessionId,
+    "--once",
+    "--host",
+    "a",
+  ];
+  expect((await call(...watch)).session.origin).toEqual(origin);
+  expect(await run([...watch, "--output", "text"])).toContain(origin.hostname);
+  expect(await run([...args, "--output", "text"])).toContain(origin.hostname);
+});
+
+test("receiver accepts old requests and omits invalid origin fields", async () => {
+  for (const origin of [
+    undefined,
+    null,
+    {},
+    { hostname: 12 },
+    { hostname: "user@machine/path" },
+    { hostname: "host\n" },
+    { hostname: "x".repeat(65) },
+  ]) {
+    const { code, out, err } = await invoke(
+      ["dispatch", "fixture", "--prompt", "once", "--output", "json"],
+      {
+        LOSOFT_TAUBE_HOME: join(dir, "pi5"),
+        TAUBE_REMOTE_REQUEST: JSON.stringify({ defaults: {}, origin }),
+      },
+    );
+    expect(code, err + out).toBe(0);
+    expect(JSON.parse(out).text).toBe("test-acp: once");
+  }
+  const { sessions } = await call("sessions", "list", "--all", "--host", "a");
+  expect(sessions).toHaveLength(7);
+  for (const session of sessions) expect(session).not.toHaveProperty("origin");
+});
+
+test("auto placement on local has no origin", async () => {
+  await receiver("local");
+  await localConfig({}, { agents: { fixture: { argv: adapter } } });
+  await json(join(home, "auth/fixture.json"), {
+    authenticated: true,
+    checkedAt: new Date().toISOString(),
+  });
+  const result = await call(
+    "dispatch",
+    "fixture",
+    "--host",
+    "auto",
+    "--prompt",
+    "local",
+    "--output",
+    "json",
+  );
+  const { sessions } = await call("sessions", "list");
+  expect(sessions).toHaveLength(1);
+  expect(sessions[0].id).toBe(result.sessionId);
+  expect(sessions[0]).not.toHaveProperty("origin");
+});
+
 async function git(cwd: string, ...args: string[]) {
   const p = Bun.spawnSync(["git", ...args], {
     cwd,
@@ -1348,6 +1513,59 @@ test("remote text dispatch streams the answer and reports local write failures",
   expect(log).not.toContain("--result-file");
   expect(log).not.toContain("--result-dir");
 });
+
+const preOriginCli = process.env.TAUBE_TEST_PRE_ORIGIN_CLI;
+test.skipIf(!preOriginCli)(
+  "mixed-version SSH dispatch registers once in both directions",
+  async () => {
+    const oldCommand = ["node", preOriginCli ?? ""];
+    await receiver("previous");
+    await localConfig({
+      a: host("pi5"),
+      old: { ...host("previous"), command: oldCommand },
+    });
+    const newSender = await dispatch("--host", "old");
+    expect(newSender.text).toBe("test-acp: a '$HOME'\nb");
+    const oldSender = await invoke(
+      [
+        "dispatch",
+        "fixture",
+        "--host",
+        "a",
+        "--prompt",
+        "once",
+        "--output",
+        "json",
+      ],
+      {},
+      oldCommand,
+    );
+    expect(oldSender.code, oldSender.err + oldSender.out).toBe(0);
+    expect(JSON.parse(oldSender.out).text).toBe("test-acp: once");
+    const destinations = (await readFile(join(dir, "calls"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as string[])
+      .filter((args) => args.at(-1)?.includes("'dispatch'"))
+      .map((args) => args.at(-2));
+    expect(destinations).toEqual(["previous", "pi5"]);
+    for (const [name, id] of [
+      ["a", JSON.parse(oldSender.out).sessionId],
+      ["old", newSender.sessionId],
+    ]) {
+      const { sessions } = await call(
+        "sessions",
+        "list",
+        "--host",
+        name,
+        "--all",
+      );
+      expect(sessions).toHaveLength(1);
+      expect(sessions[0].id).toBe(id);
+      expect(sessions[0]).not.toHaveProperty("origin");
+    }
+  },
+);
 
 test("protocol 1 inventory retains legacy flags but automatic placement needs launch evidence", async () => {
   const legacy = JSON.parse(

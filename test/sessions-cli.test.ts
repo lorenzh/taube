@@ -717,3 +717,104 @@ test(
   },
   scaled(60_000),
 );
+
+test("restricted empty lists report only status-filtered aggregates", async () => {
+  const args = ["sessions", "list", "--dispatcher", "absent"];
+  const empty = await runCli(args);
+  expect(empty).toMatchObject({ status: 0, err: "" });
+  const zero = { sessions: [], outOfScope: { sessions: 0, remote: 0 } };
+  expect(JSON.parse(empty.out)).toEqual(zero);
+  const caller = await runCli([
+    "sessions",
+    "list",
+    "--caller-harness",
+    "claude",
+    "--caller-session-id",
+    "empty",
+  ]);
+  expect(caller).toMatchObject({ status: 0, err: "" });
+  expect(JSON.parse(caller.out)).toEqual(zero);
+  const unrestricted = await runCli(["sessions", "list", "--all"]);
+  expect(unrestricted).toMatchObject({ status: 0, err: "" });
+  expect(JSON.parse(unrestricted.out)).toEqual({ sessions: [] });
+
+  const records = [
+    {
+      id: "private-one",
+      dispatcher: "one",
+      status: "completed",
+      origin: { hostname: "machine-a" },
+    },
+    {
+      id: "private-two",
+      dispatcher: "two",
+      status: "failed",
+      origin: { hostname: "machine-a" },
+    },
+    {
+      id: "private-three",
+      dispatcher: "two",
+      status: "failed",
+      origin: { hostname: "machine-b" },
+    },
+    { id: "private-legacy", dispatcher: "three", status: "completed" },
+    {
+      id: "private-empty-origin",
+      dispatcher: "three",
+      status: "completed",
+      origin: {},
+    },
+    {
+      id: "private-invalid-origin",
+      dispatcher: "three",
+      status: "completed",
+      origin: { hostname: "user@machine" },
+    },
+  ];
+  const directory = join(stateHome, "sessions");
+  await mkdir(directory, { recursive: true });
+  for (const record of records)
+    await writeFile(
+      join(directory, `${record.id}.json`),
+      JSON.stringify({
+        session: {
+          startedAt: "2026-01-01T00:00:00Z",
+          finishedAt: "2026-01-01T00:00:01Z",
+          target: "fixture",
+          cwd: workspace,
+          ...record,
+        },
+      }),
+    );
+
+  for (const [status, sessions, remote] of [
+    ["finished", 6, 3],
+    ["completed", 4, 1],
+    ["failed", 2, 2],
+    ["running", 0, 0],
+  ] as const) {
+    const result = await runCli([...args, "--status", status]);
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.out)).toEqual({
+      sessions: [],
+      outOfScope: { sessions, remote },
+    });
+    expect(result.err.trim()).toBe(
+      sessions
+        ? `${sessions} sessions of other callers; taube sessions list --all shows them.`
+        : "",
+    );
+  }
+  const all = await runCli(["sessions", "list", "--all"]);
+  expect(all).toMatchObject({ status: 0, err: "" });
+  expect(JSON.parse(all.out)).toEqual({
+    sessions: expect.arrayContaining(
+      records.map((record) => expect.objectContaining(record)),
+    ),
+  });
+  const missing = await runCli(["sessions", "list"]);
+  expect(missing).toMatchObject({ status: 1, out: "" });
+  expect(missing.err).toBe(
+    "taube: Could not identify the current dispatcher. Use --dispatcher ID to select a dispatcher or --all to include every dispatcher.\n",
+  );
+});

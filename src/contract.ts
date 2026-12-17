@@ -217,6 +217,11 @@ export interface SessionRecord
   group?: Group;
   /** Since 0.7.0. */
   host?: string;
+  /** Since 0.9.0. Display name of the machine that relayed this run over SSH. */
+  origin?: {
+    /** Since 0.9.0. Short hostname reported by the SSH sender. */
+    hostname: string;
+  };
   /** Since 0.6.0. */
   worktree?: Worktree;
   /** Since 0.6.0. */

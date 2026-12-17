@@ -734,8 +734,7 @@ async function sessionsCommand(
     targetId && Object.hasOwn(commandHelp, `sessions ${targetId}`)
       ? renderHelp([commandHelp[`sessions ${targetId}`]])
       : help,
-    remoteRequest?.defaults,
-    remoteRequest?.singleResult,
+    remoteRequest,
   );
 }
 
@@ -955,6 +954,7 @@ async function dispatchGroupCommand(
       installedOnly: settings["installed-only"],
       repository: remoteRequest?.repository,
       remote: !!remoteRequest,
+      origin: remoteRequest?.origin,
       sshForwarded,
       ...provenance,
       dispatcher,
@@ -1007,6 +1007,7 @@ function followUpCommand(
       installedOnly: settings["installed-only"],
       target: request.target,
       remote: !!remoteRequest,
+      origin: remoteRequest?.origin,
       queueTimeoutMs: request.queueTimeoutMs,
       outputSource:
         request.output !== undefined
@@ -1077,6 +1078,7 @@ async function routeDispatch(context: DispatchContext) {
       `Alias ${alias} does not exist in this caller conversation and project. Supply a target to start it.`,
     );
   const dispatch: DirectOptions = {
+    origin: remoteRequest?.origin,
     installedOnly: settings["installed-only"],
     relayResult: remoteRequest?.relayResult,
     resultFile: request.resultFile,
@@ -1300,7 +1302,11 @@ async function main([command, targetId, ...args]: string[]): Promise<number> {
 if (import.meta.main ?? true) {
   try {
     if (process.env.TAUBE_REMOTE_REQUEST) {
-      remoteRequest = JSON.parse(process.env.TAUBE_REMOTE_REQUEST);
+      const { parseOrigin } = await import("./sessions.ts");
+      const request: RemoteRequest = JSON.parse(
+        process.env.TAUBE_REMOTE_REQUEST,
+      );
+      remoteRequest = { ...request, origin: parseOrigin(request.origin) };
       delete process.env.TAUBE_REMOTE_REQUEST;
     }
     process.exitCode = await main(process.argv.slice(2));

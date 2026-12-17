@@ -1,5 +1,6 @@
+import { hostname } from "node:os";
 import { parseArgs } from "node:util";
-import type { DispatchDefaults } from "./contract.ts";
+import type { DispatchDefaults, SessionRecord } from "./contract.ts";
 import {
   type Defaults,
   effectiveDefaults,
@@ -10,6 +11,7 @@ import { describe, hostInfo, hostList } from "./host-status.ts";
 import { parseAllowances, parsePermissionMode } from "./permission.ts";
 import { mismatch, place } from "./placement.ts";
 import { remoteResults } from "./remote-results.ts";
+import { parseOrigin } from "./sessions.ts";
 import {
   bindSshHost,
   channelRefusalFix,
@@ -23,6 +25,7 @@ import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
 export type RemoteRequest = {
   defaults: Defaults;
+  origin?: SessionRecord["origin"];
   relayResult?: boolean;
   singleResult?: boolean;
   resolved?: DispatchDefaults;
@@ -359,6 +362,7 @@ async function forwardRemote(
     ...callerEnv(),
     TAUBE_REMOTE_REQUEST: JSON.stringify({
       ...req,
+      origin: parseOrigin({ hostname: hostname().split(".")[0] }),
       singleResult: command === "sessions" && p.values.has("result-file"),
       relayResult: results && command === "dispatch",
     }),
