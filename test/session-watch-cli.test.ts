@@ -618,6 +618,42 @@ test("text list shows filtered rows, legacy records and model fallback order", a
   }
 });
 
+// Monitor reads only `sessions watch` and `sessions turns`, so the list-only
+// aggregate must stay out of every streamed and grouped result.
+test("the empty-scope aggregate stays out of watch and group output", async () => {
+  await saveRecord({
+    ...saved,
+    id: "foreign",
+    dispatcher: "other",
+    origin: { hostname: "machine-a" },
+  });
+  const list = await result(
+    await startCli(["sessions", "list", "--dispatcher", "absent"], "owner"),
+  );
+  expect(list.status).toBe(0);
+  expect(JSON.parse(list.out)).toEqual({
+    sessions: [],
+    outOfScope: { sessions: 1, remote: 1 },
+  });
+  const watching = await startCli(
+    [...watch, "--dispatcher", "absent"],
+    "owner",
+  );
+  const snapshot = await waitForOutput(watching, (value) =>
+    value.endsWith("\n"),
+  );
+  expect(JSON.parse(snapshot)).toEqual({ type: "snapshot", sessions: [] });
+  watching.child.kill("SIGTERM");
+  const group = await result(
+    await startCli(
+      ["sessions", "list", "--group", "missing", "--dispatcher", "absent"],
+      "owner",
+    ),
+  );
+  expect(group).toMatchObject({ status: 1, out: "" });
+  expect(group.err).toContain("Group missing was not found");
+});
+
 test("text list adds the origin header only for visible remote rows", async () => {
   await saveRecord(saved);
   await saveRecord({
