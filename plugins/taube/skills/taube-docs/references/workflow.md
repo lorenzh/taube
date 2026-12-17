@@ -4,7 +4,7 @@ Write a JSON object with `version: 1`, a `steps` object keyed by step ID, and op
 
 | Step | Fields and result |
 | --- | --- |
-| Prompt | `agent`, `prompt` and optional `model`, `effort`, `timeout`, `continue`, `schema`, `readOnly`. Returns text or schema-checked JSON. |
+| Prompt | `prompt`, `agent` for opening a conversation, and optional `model`, `effort`, `timeout`, `continue`, `schema`, `readOnly`. Returns text or schema-checked JSON. |
 | Transform | `transform` evaluates one expression and returns its JSON value. |
 | Loop | `repeat: {max, until?, state?}` with sibling `steps`. Returns `{count,done,last}` plus `state` when defined. |
 | Dynamic workflow | `workflow` evaluates to `{steps,output?}`. Returns the output or its top-level step values. |
@@ -25,7 +25,25 @@ Put `spread` on a prompt. The guard runs once before the spread. An empty sequen
 
 A repeat executes its body before testing `until`. In the loop body (including prompt placeholders), in `state.next` and in `until`, `$round` is the current one-based round. For example, `${$inputs.pages[$round - 1]}` inserts the corresponding page from an input array. Use `state: {"init":"{'seen': []}","next":"{'seen': $append($state.seen, $answer.id)}"}` inside `repeat`. A declared state requires both init and next, each returning an object. Each round and its next read the old object. New keys are allowed; keep every initial key. A step cannot read itself, a later step or values from a previous round. Carry history in state; use $exists on an earlier step that its guard may have skipped. The guard `until` sees the updated object. At exhaustion `done` is false unless the final guard succeeded. Outer steps read final body values through `$loop.last`. An inner loop without its own initializer inherits the enclosing state and returns it in its loop value.
 
-An ordinary prompt opens a fresh conversation. Inside a local loop, set both `continue` to the step's own ID and `agent` to open once and follow up on later rounds. To continue another earlier non-spread prompt, omit agent/model/effort. After a loop, continue may name an inner prompt and follow its latest conversation. A skipped source without a conversation cannot be continued. Spreads cannot continue or be continued. Dynamic invocations start fresh conversations, inherit outer values and defines, share run counters and can use only targets named by outer-file agent steps. With no such steps, generated prompts cannot dispatch. Child IDs must avoid outer names in scope and all defines. A dynamic child can start one further child; entering a third level fails with limit_reached. Continue cannot cross that boundary. Dynamic grants intersect at every level. The default is read-only and an inner false cannot widen an ancestor's grant.
+## Conversation ownership
+
+Choose a policy per prompt step. Two steps with the same role or agent can still have separate conversations.
+
+| Policy | v1 step fragment |
+| --- | --- |
+| Fresh on every execution | `{"agent":"claude","prompt":"Review the current change independently."}` |
+| Continue its own conversation | `{"agent":"claude","continue":"implement","prompt":"Implement the current requirements."}` |
+| Continue an earlier step | `{"continue":"implement","prompt":"Address the verifier's findings."}` |
+
+Place the self-continuing `implement` step inside a repeat. Its first execution opens a conversation and later executions retain its selections. Fresh and self-continuing prompts require `agent` and may set `model` and `effort`. Eligible outer prompts can use [typed settings](#configure-roles). An earlier-step continuation follows a reachable, compatible owner and must omit all three selection fields. To switch agents, open a fresh conversation and pass any needed context in the prompt.
+
+Choose an owner that will have run before the follow-up. After a loop, a follow-up can name an inner prompt to use its latest conversation. A skipped owner with no previous conversation is unavailable. Treat lost history on a later turn as a failed continuity check. Spreads always open fresh conversations and cannot serve as continuation sources.
+
+Each dynamic invocation has its own conversation scope. It inherits outer values and defines and shares run counters. Its prompts can open conversations only with targets declared by outer-file prompts. With no such steps, generated prompts cannot dispatch. Child IDs must avoid outer names in scope and all defines. A dynamic child can start one further child. Entering a third level fails with `limit_reached`. Continue cannot cross that boundary. Dynamic grants intersect at every level. The default is read-only and an inner false cannot widen an ancestor's grant. A stricter read-only follow-up requires the recorded adapter to confirm enforcement before delivery.
+
+Pass findings in the receiving prompt, for example `${$verify}` in a follow-up to the implementer. Give an independent reviewer only the material needed for a blind review. For a recheck, continue the earlier reviewer and pass the changes to check. In a debate, self-continue each reviewer and the mediator separately, and pass their relevant outputs explicitly.
+
+To check continuity, capture the outgoing ACP messages and conversation IDs across at least two iterations. Resumed turns share an ACP conversation ID, fresh turns get distinct IDs, and separate debate roles keep separate IDs. A follow-up can get a new Taube session-record ID. Stub runs check control flow only.
 
 ## Discover definitions
 
@@ -129,7 +147,7 @@ For writing spreads choose `worktree:true` with run-level `--worktree`, or expli
 
 The foreground result contains runId, status, output, error, problems, totals, ordered steps and journal. Step summaries nest children; paths use one-based rounds, zero-based elements and / for dynamic children, for example rounds#1.review, inspectDocs[0] and plan/check. An interrupted run has status interrupted; a step that throws records failed and its diagnostic. Use `workflow status RUN --values` for values and `workflow journal RUN --tail N` for events. Without RUN, status returns a JSON array, newest first, scoped to the launching dispatcher (default limit 50). A verified dead engine appears interrupted. Invalid runs return null runId/output/journal. Exit codes are 0 completed, 1 failed, 2 invalid and 130 interrupted.
 
-`workflow run FILE --detach` acknowledges durable registration with runId, running status and journal. `workflow wait RUN` returns the current epoch's foreground result. Caller permissions require detach. List with `workflow permissions RUN --wait`, then use `sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel` as the original caller with --dispatcher RUN. The run dispatcher is exactly runId. Use `workflow stop RUN` to interrupt and `workflow continue RUN` to recover failed or interrupted runs within remaining budgets. Recovering a killed engine requires verified ownership and reconciled delivery; unknown ownership blocks takeover. Stop can clean up a dead engine’s identified children. Completed runs are final.
+`workflow run FILE --detach` acknowledges durable registration with runId, running status and journal. `workflow wait RUN` returns the current epoch's foreground result. Caller permissions require detach. List with `workflow permissions RUN --wait`, then use `sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel` as the original caller with --dispatcher RUN. The run dispatcher is exactly runId. Use `workflow stop RUN` to interrupt and `workflow continue RUN` to recover failed or interrupted runs within remaining budgets. Recovering a killed engine requires verified ownership and reconciled delivery; unknown ownership blocks takeover. Stop can clean up a dead engine’s identified children. Add `workflow stop RUN --epoch N` to bind the stop to the observed epoch (`epoch` of status, `journalEpoch` of a watch summary): a run that reached another epoch refuses with `{"stopping":false,"stale":true,"epoch":N}` and keeps the successor and its sessions untouched, while an accepted stop reports `{"stopping":true}` and an already terminal epoch `{"stopping":false}`. Calls without `--epoch` keep their earlier behavior. Completed runs are final.
 
 Session records may carry `workflow:{runId,step}` for the executing step. Manual follow-ups retain the source binding. Use `workflow watch --once --mine` for the launching dispatcher’s snapshot and `workflow watch --id RUN` for detail. Workflow watch lines use version 1 independently of session contractVersion 1. List watch starts with `snapshot`. Detail starts with `tree` followed by a `run` summary, replays journal events in order, and follows live events and summary changes. Apply events beyond `throughSeq` to the tree. The final `run` summary immediately precedes `end`.
 
@@ -142,6 +160,7 @@ Watch emits allowlisted metadata. The private journal can contain rendered promp
 ## Executable examples
 
 - [Review and fix](examples/review-fix.json) keeps the reviewer conversation across rounds. Validate and run with --accept-edits for authorized repairs. To exercise repair followed by approval, stub review by step with ready false and an instruction, then override rounds#2.review as above.
+- [Implement, verify and repair](examples/review-ownership.json) keeps the implementer's conversation and sends it the findings from a fresh verifier. Validate and run with `--accept-edits` for authorized changes.
 - [Fan-out with verification](examples/verify-sections.json) checks README headings in independent conversations and joins verdicts to their original sections. Run with --stub for a local control-flow check.
 - [Pinned review](examples/pinned-review.json) reviews an exact implementation commit and checks its citations in a continued turn. Its canonical repository path is `plugins/taube/skills/taube-docs/references/examples/pinned-review.json`.
 

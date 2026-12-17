@@ -24,6 +24,7 @@ import { projection } from "../src/workflow-result.ts";
 import { runWorkflow } from "../src/workflow-run.ts";
 import { validateWorkflow } from "../src/workflow-validate.ts";
 import { watchDetail, watchList } from "../src/workflow-watch.ts";
+import { noCaller } from "./fixtures/caller-env.ts";
 import { useCliTestTimeout } from "./fixtures/timeouts.ts";
 import { installWorkflowAdapter } from "./fixtures/workflow-adapter.ts";
 
@@ -200,7 +201,7 @@ test.each([
         "watch-limits-test",
       ],
       {
-        env: { ...process.env, TAUBE_DISPATCHER: "shared" },
+        env: { ...process.env, ...noCaller, TAUBE_DISPATCHER: "shared" },
         stdin: new Blob([
           JSON.stringify({
             version: 1,
