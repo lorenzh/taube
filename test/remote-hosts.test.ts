@@ -12,7 +12,11 @@ import {
 } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { hostDiagnostic } from "../src/commands/hosts-cli.ts";
+import { hostFailure } from "../src/host-status.ts";
 import { currentOwner } from "../src/sessions.ts";
+import { fixHint } from "../src/shared/host-fix.ts";
+import { probeErrorCode } from "../src/ssh.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 import {
   ageSessionRecord,
@@ -325,20 +329,24 @@ test("shared SSH channel refusal stops relays and dispatch after one SSH request
     errorCode: "ssh_channel_refused",
     fix: { command: null },
   });
-  const dispatch = await run(
-    [
-      "dispatch",
-      "fixture",
-      "--host",
-      "a",
-      "--prompt",
-      "overflow",
-      "--output",
-      "json",
-    ],
-    false,
-  );
-  expect(dispatch).toContain('"errorCode":"ssh_channel_refused"');
+  const dispatch = await invoke([
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--prompt",
+    "overflow",
+    "--output",
+    "json",
+  ]);
+  expect(dispatch.code).toBe(1);
+  expect(dispatch.out.trim().split("\n")).toHaveLength(1);
+  expect(JSON.parse(dispatch.out)).toMatchObject({
+    sessionId: null,
+    status: "failed",
+    errorCode: "ssh_channel_refused",
+    fix: { message: expect.stringContaining("batch waits"), command: null },
+  });
   const placement = await run(
     [
       "dispatch",
@@ -420,6 +428,11 @@ test("a lost explicit master cannot fall through to a fresh connection", async (
   expect(output).toContain("connection_lost");
   const calls = await readFile(join(dir, "calls"), "utf8");
   expect(calls).not.toContain("'sessions'");
+  const failure = await dispatchFailure("a");
+  expect(failure).toMatchObject({ errorCode: "connection_lost", fix: null });
+  expect(await readFile(join(dir, "calls"), "utf8")).not.toContain(
+    "'dispatch'",
+  );
 });
 
 test("an ambiguous SSH exit leaves the remote outcome open without retry", async () => {
@@ -456,11 +469,15 @@ test("parallel probes, protocol, authentication, cache, deadlines and private co
   expect(hosts[2]).toMatchObject({
     reachable: false,
     error: "auth_required",
+    errorCode: "auth_required",
+    fix: { argv: ["taube", "hosts", "connect", "denied"], runOn: "local" },
     status: null,
   });
   expect(hosts[3].error).toContain("connection refused");
+  expect(hosts[3].errorCode).toBe("unreachable");
   expect(hosts[4].compatible).toBe(false);
   expect(hosts[5].error).toContain("timeout");
+  expect(hosts[5].errorCode).toBe("timeout");
   expect(await run(["hosts"])).toContain("run: taube hosts connect denied");
   const calls = (await readFile(join(dir, "calls"), "utf8"))
     .trim()
@@ -507,6 +524,354 @@ test("parallel probes, protocol, authentication, cache, deadlines and private co
     "ControlMaster=no",
   );
 });
+
+test("automatic placement names the fix command of a rejected host", async () => {
+  await localConfig({ denied: host("denied") });
+  const output = await run(
+    ["dispatch", "fixture", "--host", "auto", "--prompt", "x"],
+    false,
+  );
+  expect(output).toContain("No eligible host");
+  expect(output).toContain(
+    "denied: auth_required (run: taube hosts connect denied)",
+  );
+});
+
+async function dispatchFailure(
+  host: string,
+  target = "fixture",
+  extra: string[] = [],
+) {
+  const { out, err, code } = await invoke([
+    "dispatch",
+    target,
+    "--host",
+    host,
+    "--output",
+    "json",
+    "--prompt",
+    "x",
+    ...extra,
+  ]);
+  expect(code, `${host}: ${err}`).toBe(1);
+  expect(out.trim().split("\n"), host).toHaveLength(1);
+  const failure = JSON.parse(out);
+  expect(failure).toMatchObject({ sessionId: null, status: "failed" });
+  return failure;
+}
+
+test("host probes classify launcher, protocol and SSH failures", async () => {
+  const launcher = async (name: string, script?: string, mode = 0o755) => {
+    const path = join(dir, `launcher-${name}`);
+    await mkdir(path);
+    if (script)
+      await writeFile(join(path, "taube"), `#!/bin/sh\n${script}\n`, { mode });
+    return { ssh: `launcher-${name}` };
+  };
+  await localConfig({
+    missing: await launcher("missing"),
+    wrapper: {
+      ...(await launcher("wrapper", "exit 127")),
+      command: ["./taube"],
+    },
+    wrapper126: {
+      ...(await launcher("wrapper126", "exit 126")),
+      command: ["./taube"],
+    },
+    explicit: { ...(await launcher("explicit")), command: ["taube"] },
+    internal: await launcher(
+      "internal",
+      "echo 'taube: command not found' >&2; exit 127",
+    ),
+    nonexec: await launcher("nonexec", "exit 0", 0o644),
+    startup: await launcher("startup", "echo 'Node.js is too old' >&2; exit 1"),
+    legacy: await launcher(
+      "legacy",
+      `
+      if [ "$1" = "--version" ]; then echo 0.1.0; exit 0; fi
+      echo 'taube: Expected command. See taube --help' >&2; exit 1
+    `,
+    ),
+    banner: await launcher(
+      "banner",
+      `echo welcome; echo '{"protocolVersion":1}'`,
+    ),
+    malformed: host("malformed"),
+    badLimit: {
+      ...(await launcher(
+        "bad-limit",
+        `echo '{"protocolVersion":1,"status":{"slots":{"limit":"2","free":2,"used":0},"targetSlots":{},"targetPools":{},"adapters":[]}}'`,
+      )),
+      maxSessions: 2,
+    },
+    unknown: host("unknown"),
+    changed: host("changed"),
+    unverified: host("unverified"),
+    slow: host("slow"),
+  });
+  const expected = {
+    missing: "taube_failed",
+    explicit: "remote_command_failed",
+    wrapper126: "remote_command_failed",
+    wrapper: "remote_command_failed",
+    internal: "taube_failed",
+    nonexec: "taube_failed",
+    startup: "taube_failed",
+    legacy: "incompatible_protocol",
+    banner: "invalid_host_info",
+    malformed: "invalid_host_info",
+    badLimit: "invalid_host_info",
+    unknown: "host_key_unknown",
+    changed: "host_key_changed",
+    unverified: "host_key_verification_failed",
+    slow: "timeout",
+  };
+  const { hosts } = await call("hosts", "--json");
+  const byName = Object.fromEntries(
+    hosts.map((h: { name: string }) => [h.name, h]),
+  );
+  const destinations = (await readFile(join(dir, "calls"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => (JSON.parse(line) as string[]).at(-2));
+  for (const name of ["launcher-missing", "unknown", "changed", "unverified"])
+    expect(
+      destinations.filter((destination) => destination === name),
+    ).toHaveLength(1);
+  for (const [name, code] of Object.entries(expected)) {
+    expect(byName[name].errorCode, `${name}: ${byName[name].error}`).toBe(code);
+    if (name !== "unknown") expect(byName[name].fix).toBeNull();
+  }
+  expect(byName.legacy).toMatchObject({
+    taubeVersion: "0.1.0",
+    error: null,
+    fix: null,
+  });
+  expect(byName.unknown).toMatchObject({
+    error: "host_key_unknown",
+    fix: { argv: ["taube", "hosts", "connect", "unknown"], runOn: "local" },
+  });
+  expect(byName.changed.error).toBe("host_key_unknown");
+  const output = await run(["hosts"]);
+  expect(output).toContain("Use a compatible Taube receiver on legacy.");
+  expect(output).toContain(
+    "invalid_host_info: Check the receiver's host-info output",
+  );
+  expect(byName.malformed.error).toBe("Invalid host info status");
+  expect(byName.badLimit.error).toBe("Invalid host info status");
+  expect(output).toContain("verify the host fingerprint independently");
+  expect(output).toContain("hosts.wrapper.command");
+  await Promise.all(
+    Object.entries(expected).map(async ([name, code]) => {
+      expect((await dispatchFailure(name)).errorCode).toBe(code);
+    }),
+  );
+});
+
+test("confirmed launcher absence and reserved host errors use synthetic evidence", () => {
+  const name = "receiver";
+  const evidence = {
+    code: 127,
+    stderr: "taube: command not found",
+    timedOut: false,
+  };
+  const error = "unreachable: taube: command not found";
+  expect(probeErrorCode({ ssh: name }, evidence)).toBe("taube_failed");
+  const code = probeErrorCode(
+    { ssh: name },
+    { ...evidence, defaultLauncher: "absent" },
+  );
+  expect(code).toBe("taube_missing");
+  expect(
+    probeErrorCode(
+      { ssh: name, command: ["taube"] },
+      { ...evidence, defaultLauncher: "absent" },
+    ),
+  ).toBe("remote_command_failed");
+  const result = hostFailure(name, code, error);
+  expect(result).toMatchObject({
+    error,
+    errorCode: "taube_missing",
+    fix: null,
+  });
+  expect(hostDiagnostic({ name, ...result })).toBe(
+    "Taube was not found on receiver. Install a compatible Taube CLI on the host or configure hosts.receiver.command.",
+  );
+  for (const reserved of [
+    "connection_lost",
+    "admission_unsupported",
+  ] as const) {
+    expect(hostFailure(name, reserved, error)).toMatchObject({
+      errorCode: reserved,
+      fix: null,
+    });
+  }
+  const local = hostFailure("local", "preflight_failed", "inspection failed");
+  expect(hostDiagnostic({ name: "local", ...local })).toContain(
+    "preflight_failed: Check the local Taube configuration",
+  );
+});
+
+test("the troubleshooting table quotes the host lines that the CLI prints", async () => {
+  const guide = await Bun.file(
+    join(root, "plugins/taube/skills/taube-docs/references/troubleshooting.md"),
+  ).text();
+  for (const [errorCode, error] of [
+    ["auth_required", "auth_required"],
+    ["host_key_unknown", "host_key_unknown"],
+    ["host_key_changed", "host_key_unknown"],
+    ["host_key_verification_failed", "host_key_unknown"],
+    ["incompatible_protocol", null],
+    ["max_sessions_mismatch", null],
+  ] as const) {
+    const failure = hostFailure("NAME", errorCode, error ?? "");
+    const host = { name: "NAME", ...failure, errorCode, error };
+    const line = `${hostDiagnostic(host)}${host.fix && "argv" in host.fix ? fixHint(host.fix, "NAME") : ""}`;
+    expect(guide, errorCode).toContain(`\`${line}\``);
+  }
+});
+
+test("remote dispatch serializes configuration, argument and fallback preflight codes once", async () => {
+  expect((await dispatchFailure("unknown")).errorCode).toBe("unknown_host");
+  expect((await dispatchFailure("")).errorCode).toBe("invalid_arguments");
+  for (const args of [["--repo", "X"], ["--ref", "main"], ["--repo="]]) {
+    const failure = await dispatchFailure("local", "fixture", args);
+    expect(failure.errorCode).toBe("invalid_arguments");
+    expect(failure.error).toContain("Use --repo URL and --ref REF together");
+  }
+  expect(
+    (await dispatchFailure("a", "fixture", ["--prompt-file", "prompt.txt"]))
+      .errorCode,
+  ).toBe("invalid_arguments");
+  expect(
+    (await dispatchFailure("a", "fixture", ["--permission-mode", "caller"]))
+      .errorCode,
+  ).toBe("invalid_arguments");
+  expect(
+    (
+      await dispatchFailure("auto", "fixture", [
+        "--host-label",
+        "never-matches",
+      ])
+    ).errorCode,
+  ).toBe("preflight_failed");
+  const { out, code } = await invoke([
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--output",
+    "json",
+    "--prompt-file",
+    "no-such-prompt",
+  ]);
+  expect(code).toBe(1);
+  expect(out.trim().split("\n")).toHaveLength(1);
+  expect(JSON.parse(out)).toMatchObject({
+    errorCode: "preflight_failed",
+    sessionId: null,
+    status: "failed",
+  });
+  await writeFile(join(home, "config.json"), "{");
+  expect((await dispatchFailure("a")).errorCode).toBe("invalid_config");
+});
+
+test("dispatch reports an unknown target or invalid local arguments once", async () => {
+  const failure = await dispatchFailure("a", "not-a-known-target");
+  expect(failure.errorCode).toBe("target_unknown");
+  expect(failure.error).toContain("Unknown target not-a-known-target");
+
+  await localConfig(
+    { a: host("pi5") },
+    { agents: { fixture: { argv: adapter } } },
+  );
+  const local = await dispatchFailure("local", "fixture", [
+    "--prompt-file",
+    "also-a-prompt",
+  ]);
+  expect(local.errorCode).toBe("invalid_arguments");
+  expect(local.error).toContain("--prompt-file");
+});
+
+test("an unavailable adapter has a host-side fix and leaves other targets usable", async () => {
+  await localConfig({
+    partial: host("partial"),
+    legacy: host("partial-legacy"),
+  });
+  const { hosts } = await call("hosts", "--json");
+  expect(hosts[1]).toMatchObject({
+    errorCode: null,
+    fix: null,
+    status: {
+      adapters: [
+        {
+          id: "codex",
+          available: true,
+          availability: "installed",
+          launcherSource: "path",
+          installedOnlyEligible: true,
+        },
+        {
+          id: "claude",
+          available: false,
+          availability: "install-required",
+          launcherSource: "unavailable",
+          installedOnlyEligible: false,
+          errorCode: "adapter_missing",
+          fix: { argv: ["taube", "install", "claude", "npx"], runOn: "host" },
+        },
+        {
+          id: "pi-acp",
+          available: false,
+          errorCode: "adapter_missing",
+          fix: null,
+        },
+      ],
+    },
+  });
+  expect(hosts[1].status.adapters[0].errorCode).toBeUndefined();
+  expect(hosts[2]).toMatchObject({ errorCode: null, fix: null });
+  expect(hosts[2].status.adapters).toEqual([
+    { id: "codex", available: true, authenticated: true },
+    { id: "claude", available: false, authenticated: null },
+  ]);
+  expect((await call("hosts", "--json")).hosts).toEqual(hosts);
+  expect(
+    await call(
+      "dispatch",
+      "claude",
+      "--host",
+      "legacy",
+      "--output",
+      "json",
+      "--prompt",
+      "x",
+    ),
+  ).toMatchObject({
+    host: "legacy",
+    status: "completed",
+  });
+  expect((await dispatchFailure("partial", "claude")).errorCode).toBe(
+    "adapter_missing",
+  );
+  expect(await run(["hosts"])).toContain("taube install claude npx");
+  expect(
+    await call(
+      "dispatch",
+      "codex",
+      "--host",
+      "partial",
+      "--output",
+      "json",
+      "--prompt",
+      "x",
+    ),
+  ).toMatchObject({
+    host: "partial",
+    status: "completed",
+  });
+});
+
 const dispatch = (...args: string[]) =>
   call(
     "dispatch",
@@ -559,6 +924,13 @@ test("SSH relays answers, authoritative sessions, turn events and invoking defau
     (await call("sessions", "list", "--host", "b", "--all")).sessions[0],
   ).toMatchObject({ id, host: "b" });
   await localConfig({ a: { ...host("pi5"), maxSessions: 1 } });
+  const { hosts } = await call("hosts", "--json");
+  expect(hosts[1]).toMatchObject({
+    error: null,
+    errorCode: "max_sessions_mismatch",
+    fix: null,
+  });
+  expect((await dispatchFailure("a")).errorCode).toBe("max_sessions_mismatch");
   expect(await run(["dispatch", "fixture", "--host", "a"], false)).toContain(
     "maxSessions mismatch",
   );
@@ -1328,6 +1700,7 @@ test(
 );
 
 test("receiver selects latest and the advertised mode in its worktree", async () => {
+  await receiver("project-only");
   await git(dir, "init", "-b", "main", "project");
   const project = join(dir, "project");
   await json(join(project, ".acpxrc.json"), {
@@ -1355,7 +1728,7 @@ test("receiver selects latest and the advertised mode in its worktree", async ()
   );
   await git(dir, "clone", "--bare", "project", "fixture.git");
   await localConfig(
-    { a: host("pi5") },
+    { a: host("project-only") },
     {
       defaults: {
         targets: { claude: { model: "latest", mode: "act", output: "json" } },

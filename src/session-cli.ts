@@ -150,6 +150,9 @@ export function printPreflightFailure(
   errorCode?: string,
   fix?: { message: string; command: string | null } | null,
 ) {
+  let failure: { code: string } | undefined;
+  if (error instanceof CallerError) failure = { code: error.code };
+  if (error instanceof DispatchError) failure = error.failure;
   console.log(
     JSON.stringify({
       sessionId: null,
@@ -161,13 +164,8 @@ export function printPreflightFailure(
       exitCode: exitCodes.failure,
       error: error instanceof Error ? error.message : String(error),
       fix,
-      failure:
-        error instanceof CallerError
-          ? { code: error.code }
-          : error instanceof DispatchError
-            ? error.failure
-            : undefined,
-      errorCode: error instanceof CallerError ? error.code : errorCode,
+      failure,
+      errorCode: failure?.code ?? errorCode ?? "preflight_failed",
       text: "",
     }),
   );

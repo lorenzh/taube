@@ -1103,38 +1103,76 @@ async function routeDispatch(context: DispatchContext) {
 async function offlineDispatchTarget(
   values: DispatchArgs["values"],
   id: string | undefined,
-  defaults: Defaults | undefined,
-  sessionCli: SessionCli,
+  selected: (target: Target) => void,
 ) {
   const { installedAdapter, installedTarget } = await import(
     "./installed-target.ts"
   );
   const cwd = resolve(values.cwd ?? ".");
   let target: Target | undefined;
-  try {
-    if (id) {
-      target = await installedTarget(id, cwd);
-      if (
-        !values.alias &&
-        !workflowModeEnvelope(values.dispatcher, values["request-id"])
-      )
-        await installedAdapter(target, cwd);
-    }
-    for (const spec of values.target ?? []) {
-      const member = await installedTarget(spec.split(",")[0], cwd);
-      await installedAdapter(member, cwd);
-    }
-    return target;
-  } catch (error) {
+  if (id) {
+    target = await installedTarget(id, cwd);
+    selected(target);
     if (
-      effectiveDefaults(defaults, target, {
-        output:
-          values.output === "json" || values.output === "text"
-            ? values.output
-            : undefined,
-      }).values.output === "json"
+      !values.alias &&
+      !workflowModeEnvelope(values.dispatcher, values["request-id"])
     )
-      sessionCli.printPreflightFailure(error);
+      await installedAdapter(target, cwd);
+  }
+  for (const spec of values.target ?? []) {
+    const member = await installedTarget(spec.split(",")[0], cwd);
+    await installedAdapter(member, cwd);
+  }
+  return target;
+}
+
+async function prepareLocalDispatch(
+  targetArg: string | undefined,
+  args: string[],
+  sessionCli: SessionCli,
+) {
+  const { findTarget } = await import("./targets.ts");
+  const permission = await import("./permission.ts");
+  const { queueTimeout } = await import("./session-queue.ts");
+  const { promptSource } = await import("./prompt.ts");
+  let output: string | undefined;
+  let errorCode: string | undefined = "invalid_arguments";
+  try {
+    const parsed = parseDispatchArgs(args, permission.permissionModeOptions);
+    if (parsed.values.help) return;
+    const requested = parsed.values.output;
+    output = requested;
+    const cliOutput =
+      requested === "json" || requested === "text" ? requested : undefined;
+    errorCode = "invalid_config";
+    const defaults = remoteRequest?.defaults ?? (await readConfig()).defaults;
+    const selected = (target?: Target) => {
+      output = effectiveDefaults(defaults, target, { output: cliOutput }).values
+        .output;
+    };
+    selected();
+    errorCode = undefined;
+    const target = parsed.values["installed-only"]
+      ? await offlineDispatchTarget(parsed.values, targetArg, selected)
+      : await findTarget(targetArg, { required: true });
+    selected(target);
+    errorCode = "invalid_arguments";
+    const request = dispatchRequest(parsed, targetArg, target, {
+      permission,
+      queueTimeout,
+      promptSource,
+    });
+    return { parsed, defaults, request, target };
+  } catch (error) {
+    if (output === undefined) {
+      const requested = parseArgs({
+        args,
+        strict: false,
+        options: { output: { type: "string", multiple: true } },
+      }).values.output?.at(-1);
+      if (typeof requested === "string") output = requested;
+    }
+    if (output === "json") sessionCli.printPreflightFailure(error, errorCode);
     throw error;
   }
 }
@@ -1145,36 +1183,20 @@ async function dispatchCommand(
   args: string[],
   automaticGroup = false,
 ) {
-  const { findTarget } = await import("./targets.ts");
   const sessionCli = await import("./session-cli.ts");
-  const permission = await import("./permission.ts");
-  const { queueTimeout } = await import("./session-queue.ts");
-  const { promptSource } = await import("./prompt.ts");
   const targetArg = targetId?.startsWith("-") ? undefined : targetId;
-  const parsed = parseDispatchArgs(
+  const prepared = await prepareLocalDispatch(
+    targetArg,
     targetArg === undefined && targetId !== undefined
       ? [targetId, ...args]
       : args,
-    permission.permissionModeOptions,
+    sessionCli,
   );
-  if (parsed.values.help) {
+  if (!prepared) {
     console.log(renderHelp([commandHelp.dispatch]));
     return 0;
   }
-  const defaults = remoteRequest?.defaults ?? (await readConfig()).defaults;
-  const target = parsed.values["installed-only"]
-    ? await offlineDispatchTarget(
-        parsed.values,
-        targetArg,
-        defaults,
-        sessionCli,
-      )
-    : await findTarget(targetArg, { required: true });
-  const request = dispatchRequest(parsed, targetArg, target, {
-    permission,
-    queueTimeout,
-    promptSource,
-  });
+  const { parsed, defaults, request, target } = prepared;
   const dispatchDefaults =
     remoteRequest?.resolved ??
     effectiveDefaults(defaults, target, cliSettings(request));
@@ -1229,7 +1251,7 @@ const commands = new Map<string, Command>([
   ...(["hosts", "host-info"] as const).map((name): [string, Command] => [
     name,
     async (cmd, first, args) =>
-      (await import("./remote-cli.ts")).showHosts(
+      (await import("./commands/hosts-cli.ts")).showHosts(
         cmd,
         first === undefined ? [] : [first, ...args],
       ),

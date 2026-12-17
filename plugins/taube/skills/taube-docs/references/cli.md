@@ -648,7 +648,26 @@ If Taube reports an empty instruction, send a non-empty brief on stdin. If the a
 
 Configure SSH hosts under `hosts.NAME` in `config.json`, list them with `taube hosts` and dispatch with `--host NAME` or `--host auto`. For remote discovery and session commands, pass the named host with `--host NAME`. See the [remote-host guide](remote-hosts.md#remote-hosts) for setup and placement.
 
-On a master opened with `taube hosts connect`, a refused session channel reports `ssh_channel_refused`. A lost or replaced binding reports `connection_lost`. The operation ends on that transport failure. Host discovery JSON includes `errorCode` and a nullable `fix` with `message` and `command` for these diagnostics.
+`taube hosts --json` keeps the diagnostic `error` and adds a stable `errorCode` and a nullable `fix` to each host. A command fix contains an `argv` array and `runOn` set to `local` or `host`. The text listing prints the fix command when one is available. Remote dispatch preflight failures with `--output json` report `sessionId: null`, `status: "failed"` and an `errorCode`.
+
+| Code | Meaning and action |
+|---|---|
+| `auth_required`, `host_key_unknown` | Run `taube hosts connect NAME` locally in a terminal. |
+| `host_key_changed` | Verify the fingerprint independently before accepting a new host key. |
+| `host_key_verification_failed` | SSH rejected the host key without a confirmed cause. |
+| `taube_missing` | Probe evidence confirms the default launcher is absent. Install a compatible Taube CLI on the host or configure `hosts.NAME.command`. |
+| `remote_command_failed` | Check the configured launcher in `hosts.NAME.command`. |
+| `taube_failed` | The default launcher failed. Check the SSH diagnostic for startup errors. |
+| `invalid_host_info` | The reply is invalid. Check for output such as a shell startup banner. |
+| `incompatible_protocol` | Use a compatible Taube receiver. |
+| `max_sessions_mismatch` | The configured and reported global session limits disagree. |
+| `timeout`, `unreachable` | The SSH probe expired or could not reach the host. |
+
+Remote dispatch also uses `unknown_host` for an unconfigured name, `invalid_config` for a configuration read failure, `invalid_arguments` for rejected dispatch options, and `preflight_failed` for other preflight failures. The host error code `admission_unsupported` is reserved for a later remote-host feature.
+
+`adapter_missing` is reported on the affected entry in `status.adapters` when the receiver reports that its launcher is unavailable. The fix gives the receiver's install command when it has a known distribution. Older receivers may report only boolean availability, which is displayed as received. Other adapters on the same host can still run, and the receiver checks for project-local launchers in the requested worktree or directory.
+
+On a master opened with `taube hosts connect`, a refused session channel reports `ssh_channel_refused`. A lost or replaced binding reports `connection_lost`. The operation ends on that transport failure. For `ssh_channel_refused`, host discovery and dispatch preflight JSON include a `fix` with a guidance `message` and `command: null`. For `connection_lost`, the fix is null.
 
 [Installation](installation.md) · [Getting started](getting-started.md) · [Concepts](concepts.md) · [Troubleshooting](troubleshooting.md)
 

@@ -859,8 +859,14 @@ test(
       });
     }
     expect(conflicting.status).toBe(1);
-    expect(conflicting.out).toBe("");
     expect(conflicting.err).toContain("--prompt-file");
+    expect(JSON.parse(conflicting.out)).toMatchObject({
+      sessionId: null,
+      status: "failed",
+      promptDelivered: false,
+      errorCode: "invalid_arguments",
+      error: expect.stringContaining("--prompt-file"),
+    });
     const recorded = await sessions();
     expect(recorded).toHaveLength(1);
     await expectExchange(recorded[0], [prompt]);

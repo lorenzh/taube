@@ -1,6 +1,13 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdir, open, readFile, rm } from "node:fs/promises";
+import {
+  chmod,
+  type FileHandle,
+  mkdir,
+  open,
+  readFile,
+  rm,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
@@ -68,7 +75,7 @@ async function sshArgs(
     config.master === undefined ? await connectedMaster(config) : config.master;
   if (master) {
     if (!(await masterIsLive(config, master, deadline)))
-      throw new Error("connection_lost");
+      throw new SshProbeError("connection_lost", "connection_lost");
     // OpenSSH can fall back even with ControlMaster=no when a mux request fails.
     // Deny the new transport before it can connect or submit the command.
     options.push("ControlMaster=no", master.option, "ProxyCommand=false");
@@ -109,13 +116,44 @@ function sshError(code: number | null, stderr: string, master?: Master | null) {
     return "host_key_unknown";
   return `unreachable: ${stderr.trim() || `ssh exited ${code}`}`;
 }
+type ProbeErrorCode =
+  | "auth_required"
+  | "host_key_unknown"
+  | "host_key_changed"
+  | "host_key_verification_failed"
+  | "timeout"
+  | "unreachable"
+  | "taube_missing"
+  | "remote_command_failed"
+  | "taube_failed"
+  | "ssh_channel_refused"
+  | "connection_lost";
+
+export type HostErrorCode =
+  | ProbeErrorCode
+  | "invalid_host_info"
+  | "incompatible_protocol"
+  | "max_sessions_mismatch"
+  | "admission_unsupported"
+  | "preflight_failed";
+
+export class SshProbeError extends Error {
+  readonly errorCode: ProbeErrorCode;
+  constructor(message: string, errorCode: ProbeErrorCode) {
+    super(message);
+    this.errorCode = errorCode;
+  }
+}
+
 async function captureSsh(args: string[], deadline: number) {
   const child = spawn("ssh", args, {
     stdio: ["ignore", "pipe", "pipe"],
     detached: process.platform !== "win32",
   });
+  let timedOut = false;
   const timer = setTimeout(
     () => {
+      timedOut = true;
       if (child.pid && process.platform !== "win32") {
         try {
           process.kill(-child.pid, "SIGKILL");
@@ -132,7 +170,7 @@ async function captureSsh(args: string[], deadline: number) {
         child.once("error", reject).once("close", resolve),
       ),
     ]);
-    return { code, stderr, stdout };
+    return { code, stderr, stdout, timedOut };
   } finally {
     clearTimeout(timer);
   }
@@ -167,9 +205,50 @@ async function probeCommand(
     sshError(result.code, result.stderr, master) !== "ssh_channel_refused" &&
     !(await masterIsLive(config, master, deadline))
   )
-    throw new Error("connection_lost");
+    throw new SshProbeError("connection_lost", "connection_lost");
   return result;
 }
+type Probe = Awaited<ReturnType<typeof captureSsh>>;
+
+function hostKeyError(stderr: string) {
+  if (/REMOTE HOST IDENTIFICATION HAS CHANGED/.test(stderr))
+    return "host_key_changed";
+  if (
+    /No .* host key is known for .* and you have requested strict checking/.test(
+      stderr,
+    )
+  )
+    return "host_key_unknown";
+  if (/Host key verification failed/.test(stderr))
+    return "host_key_verification_failed";
+}
+
+function connectionErrorCode(stderr: string): ProbeErrorCode {
+  const keyError = hostKeyError(stderr);
+  if (keyError) return keyError;
+  if (/Permission denied \(|Too many authentication failures/i.test(stderr))
+    return "auth_required";
+  if (/(?:connection|operation) timed out/i.test(stderr)) return "timeout";
+  return "unreachable";
+}
+
+// The bounded POSIX probe in #263 will supply lookup evidence independent
+// of the exit status and diagnostic text from executing the launcher.
+export type ProbeEvidence = Pick<Probe, "code" | "stderr" | "timedOut"> & {
+  defaultLauncher?: "absent" | "present";
+};
+
+export function probeErrorCode(
+  config: HostConfig,
+  evidence: ProbeEvidence,
+): ProbeErrorCode {
+  if (evidence.timedOut) return "timeout";
+  if (evidence.code === 255) return connectionErrorCode(evidence.stderr);
+  if (config.command) return "remote_command_failed";
+  if (evidence.defaultLauncher === "absent") return "taube_missing";
+  return "taube_failed";
+}
+
 export async function sshProbe(config: SshHostConfig, tracking: string[]) {
   const bound =
     config.master === undefined ? await bindSshHost(config) : config;
@@ -190,7 +269,11 @@ export async function sshProbe(config: SshHostConfig, tracking: string[]) {
         taubeVersion: version.stdout.trim(),
       });
   }
-  throw new Error(sshError(r.code, r.stderr || "probe timeout", bound.master));
+  const message = sshError(r.code, r.stderr || "probe timeout", bound.master);
+  throw new SshProbeError(
+    message,
+    message === "ssh_channel_refused" ? message : probeErrorCode(bound, r),
+  );
 }
 function tag(value: unknown, host: string, turn: boolean): unknown {
   if (!value || typeof value !== "object") return value;
@@ -239,17 +322,42 @@ async function relayOutput(
       await emit(line);
 }
 
-export async function relay(
+type RelayOptions = {
+  host: string;
+  argv: string[];
+  env: Record<string, string>;
+  format: "raw" | "json" | "lines";
+  file?: string;
+  receive?: Receive;
+};
+
+export async function prepareRelay(
   config: SshHostConfig,
-  host: string,
-  argv: string[],
-  env: Record<string, string>,
-  format: "raw" | "json" | "lines",
-  file?: string,
-  receive?: Receive,
+  options: RelayOptions,
 ) {
-  const { args, master } = await sshArgs(config, argv, env, Date.now() + 3000);
-  const input = file === undefined ? undefined : await open(file);
+  const transport = await sshArgs(
+    config,
+    options.argv,
+    options.env,
+    Date.now() + 3000,
+  );
+  const input =
+    options.file === undefined ? undefined : await open(options.file);
+  return async () => {
+    try {
+      return await relay(config, transport, options, input);
+    } finally {
+      await input?.close();
+    }
+  };
+}
+
+async function relay(
+  config: SshHostConfig,
+  { args, master }: Awaited<ReturnType<typeof sshArgs>>,
+  { host, argv, format, receive }: RelayOptions,
+  input?: FileHandle,
+) {
   const child = spawn("ssh", args, {
     stdio: [input?.fd ?? "inherit", "pipe", "pipe"],
   });
@@ -276,14 +384,13 @@ export async function relay(
       if (error === "ssh_channel_refused")
         throw new Error(`${error}. ${channelRefusalFix.message}`);
       if (master && !(await masterIsLive(config, master, Date.now() + 3000)))
-        throw new Error("connection_lost");
+        throw new SshProbeError("connection_lost", "connection_lost");
       throw new Error(error);
     }
     return code ?? 1;
   } finally {
     process.stdout.off("close", stop);
     if (child.exitCode === null) child.kill();
-    await input?.close();
   }
 }
 
