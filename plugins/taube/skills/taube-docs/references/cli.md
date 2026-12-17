@@ -311,7 +311,7 @@ The prune report lists retained worktrees and reasons in `keptWorktrees`. If ano
 
 ## Answer a callee question
 
-Fresh local Codex ACP 2.15.0 sessions can expose `ask_caller` with `--installed-only`, caller permission mode, a qualified registry installation and a live answer channel. This profile uses the default model, effort and mode, and supports text and choice answers without attachments. Taube waits up to 15 seconds for a tool result, bounded by the question deadline, then uses a correlated follow-up. Native load sessions can expose `progress`. Native `brief` remains unavailable. `--require-caller-tool NAME` is also accepted as `--require-tool NAME`.
+Fresh local Codex ACP 2.15.0 sessions can expose `ask_caller` with `--installed-only`, caller permission mode, a qualified registry installation and a live answer channel. This profile uses the default model, effort and mode, and supports text and choice answers without attachments. Taube waits up to 15 seconds for a tool result, then uses a correlated follow-up. It does not shorten that wait to the remaining question deadline: a `--question-deadline` inside the wait applies the recommendation and returns it as the tool result. Native load sessions can expose `progress`. Native `brief` remains unavailable. `--require-caller-tool NAME` is also accepted as `--require-tool NAME`.
 
 An ACP target that registers Taube’s caller tools can use `progress` to report its current phase and `brief` to reread the dispatch instruction and question history after compaction. When the answer route is available, the target can also use `ask_caller`. Check the session’s `callerTools` in JSON. Use `--require-caller-tool NAME` on a new dispatch if it must fail before prompting when a tool is unavailable.
 
