@@ -15,7 +15,15 @@ import { type HostConfig, readConfig } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
 import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
-import { channelRefusalFix, type SshHostConfig, sshProbe } from "./ssh.ts";
+import { errorMessage } from "./shared/errors.ts";
+import { isRecord } from "./shared/record.ts";
+import {
+  channelRefusalFix,
+  type HostErrorCode,
+  type SshHostConfig,
+  SshProbeError,
+  sshProbe,
+} from "./ssh.ts";
 import {
   compactAdapter,
   type HostAdapter,
@@ -23,18 +31,6 @@ import {
 } from "./targets/availability.ts";
 import { sessionTargetAliases, surfaces } from "./targets.ts";
 import { optionalGit, repositoriesDirectory } from "./worktree.ts";
-
-// Host errors a user can act on carry their remedy wherever they surface.
-export const hostHint: Record<
-  string,
-  (h: { name: string; ssh?: string | null }) => string
-> = {
-  ssh_channel_refused: () =>
-    `ssh_channel_refused. ${channelRefusalFix.message}`,
-  auth_required: (h) => `auth_required (run: taube hosts connect ${h.name})`,
-  host_key_unknown: (h) =>
-    `host_key_unknown (run: taube hosts connect ${h.name} to confirm the host key)`,
-};
 
 function slots(limit: number | null, used: number) {
   return {
@@ -106,6 +102,15 @@ function poolStatus(
   }
   return { targetPools, targetSlots };
 }
+type Fix = { argv: string[]; runOn: "host" | "local" };
+const installMethods = ["npx", "binary"];
+
+function adapterFix(id: string, method?: string): Fix | null {
+  return method && installMethods.includes(method)
+    ? { argv: ["taube", "install", id, method], runOn: "host" }
+    : null;
+}
+
 // A cold home may have several missing ancestors on a different volume from cwd.
 async function homeDisk() {
   let directory = taubeHome();
@@ -183,7 +188,15 @@ export async function hostInfo(
     limits,
     running,
   );
-  const adapters = targets.map(compactAdapter);
+  const adapters = targets.map((target) => {
+    const adapter = compactAdapter(target);
+    return adapter.launcherSource === "unavailable"
+      ? {
+          ...adapter,
+          ...adapterFinding(adapterFix(adapter.id, target.installMethod)),
+        }
+      : adapter;
+  });
   return {
     ...(tracking.length && {
       missing: tracking.filter((id) => !sessions.some((s) => s.id === id)),
@@ -210,13 +223,163 @@ export async function hostInfo(
   };
 }
 type Inspection = Awaited<ReturnType<typeof hostInfo>>;
+type AdapterProjection = HostAdapter &
+  Partial<ReturnType<typeof adapterFinding>>;
 export type Info = Omit<Inspection, "status"> & {
-  status: Omit<Inspection["status"], "adapters"> & { adapters: HostAdapter[] };
+  status: Omit<Inspection["status"], "adapters"> & {
+    adapters: AdapterProjection[];
+  };
 };
 
-function readStatus(status: Info["status"]) {
-  return { ...status, adapters: status.adapters.map(readHostAdapter) };
+function adapterFinding(fix: Fix | null) {
+  return { errorCode: "adapter_missing" as const, fix };
 }
+
+function readAdapterFix(id: string, value: unknown): Fix | null {
+  if (!isRecord(value) || value.runOn !== "host" || !Array.isArray(value.argv))
+    return null;
+  const [taube, install, target, method] = value.argv;
+  if (
+    value.argv.length !== 4 ||
+    taube !== "taube" ||
+    install !== "install" ||
+    target !== id ||
+    typeof method !== "string" ||
+    !installMethods.includes(method)
+  )
+    return null;
+  return { argv: ["taube", "install", id, method], runOn: "host" };
+}
+
+function readStatus(status: Info["status"]) {
+  const adapters = status.adapters.map((input): AdapterProjection => {
+    const adapter = readHostAdapter(input);
+    return adapter.launcherSource === "unavailable"
+      ? { ...adapter, ...adapterFinding(readAdapterFix(adapter.id, input.fix)) }
+      : adapter;
+  });
+  return { ...status, adapters };
+}
+
+function describeInfo(info: Info, config?: HostConfig) {
+  const compatible = info.protocolVersion === 1;
+  const status = compatible ? readStatus(info.status) : null;
+  const limit = status?.slots.limit;
+  const mismatch =
+    config?.maxSessions != null &&
+    limit != null &&
+    limit !== config.maxSessions;
+  const capacityError = mismatch ? ("max_sessions_mismatch" as const) : null;
+  return {
+    reachable: true,
+    compatible,
+    taubeVersion: info.taubeVersion ?? null,
+    error: null,
+    errorCode: compatible ? capacityError : ("incompatible_protocol" as const),
+    fix: null,
+    status,
+  };
+}
+
+function slotCount(value: unknown): boolean {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function validSlots(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    (value.limit === null || slotCount(value.limit)) &&
+    (value.free === null || slotCount(value.free)) &&
+    slotCount(value.used)
+  );
+}
+
+function parseHostInfo(raw: string): Info {
+  const info: unknown = JSON.parse(raw);
+  if (!isRecord(info) || typeof info.protocolVersion !== "number")
+    throw new Error("Invalid host info");
+  if (info.protocolVersion === 1) {
+    const status = info.status;
+    if (
+      !isRecord(status) ||
+      !validSlots(status.slots) ||
+      !isRecord(status.targetSlots) ||
+      !Object.values(status.targetSlots).every(validSlots) ||
+      !isRecord(status.targetPools) ||
+      !Object.values(status.targetPools).every(
+        (pool) => typeof pool === "string",
+      ) ||
+      !Array.isArray(status.adapters) ||
+      !status.adapters.every(
+        (adapter) => isRecord(adapter) && typeof adapter.id === "string",
+      )
+    )
+      throw new Error("Invalid host info status");
+  }
+  return info as Info;
+}
+
+function failureFix(
+  name: string,
+  code: HostErrorCode,
+): Fix | typeof channelRefusalFix | null {
+  if (code === "ssh_channel_refused") return channelRefusalFix;
+  if (code === "auth_required" || code === "host_key_unknown")
+    return { argv: ["taube", "hosts", "connect", name], runOn: "local" };
+  return null;
+}
+
+export function hostFailure(
+  name: string,
+  errorCode: HostErrorCode,
+  error: string,
+) {
+  return {
+    reachable: false,
+    compatible: null,
+    taubeVersion: null,
+    error,
+    errorCode,
+    fix: failureFix(name, errorCode),
+    status: null,
+  };
+}
+
+export function hostDiagnostic(h: {
+  name: string;
+  errorCode: HostErrorCode | null;
+  error: string | null;
+  status: unknown;
+}) {
+  switch (h.errorCode) {
+    case "ssh_channel_refused":
+      return `ssh_channel_refused. ${channelRefusalFix.message}`;
+    case "connection_lost":
+      return "connection_lost: The shared SSH connection ended or was replaced. Check the connection before dispatching again.";
+    case "host_key_changed":
+      return "host_key_changed: verify the host fingerprint independently";
+    case "host_key_verification_failed":
+      return "host_key_verification_failed: check the SSH host key configuration";
+    case "taube_missing":
+      return `Taube was not found on ${h.name}. Install a compatible Taube CLI on the host or configure hosts.${h.name}.command.`;
+    case "incompatible_protocol":
+      return `incompatible_protocol: Use a compatible Taube receiver on ${h.name}.`;
+    case "invalid_host_info":
+      return "invalid_host_info: Check the receiver's host-info output for malformed data or shell startup banners.";
+    case "preflight_failed":
+      return `preflight_failed: Check the local Taube configuration and host inspection error (${h.error}).`;
+    case "max_sessions_mismatch":
+      return `max_sessions_mismatch: maxSessions mismatch for ${h.name}. Check the caller and receiver limits.`;
+    case "remote_command_failed":
+      return `remote_command_failed: check hosts.${h.name}.command (${h.error})`;
+    default:
+      if (!h.errorCode) return h.error ?? JSON.stringify(h.status);
+      if (h.error === h.errorCode || h.error?.startsWith(`${h.errorCode}: `))
+        return h.error;
+      return `${h.errorCode}: ${h.error?.replace(/^unreachable: /, "") ?? "Host check failed."}`;
+  }
+}
+
 export async function describe(
   name: string,
   config?: SshHostConfig,
@@ -229,10 +392,14 @@ export async function describe(
     labels: config?.labels ?? [],
     description: config?.description ?? null,
   };
+  let errorCode: HostErrorCode = config ? "unreachable" : "preflight_failed";
   try {
-    const info: Info = config
-      ? JSON.parse(await sshProbe(config, tracking, probeEnv))
-      : await hostInfo(tracking, !!probeEnv.TAUBE_REPLAY_BOOTSTRAP);
+    let info: Info;
+    if (config) {
+      const raw = await sshProbe(config, tracking, probeEnv);
+      errorCode = "invalid_host_info";
+      info = parseHostInfo(raw);
+    } else info = await hostInfo(tracking, !!probeEnv.TAUBE_REPLAY_BOOTSTRAP);
     return {
       ...common,
       ...(tracking.length && {
@@ -245,34 +412,19 @@ export async function describe(
       receiverHomeReason: info.receiverHomeReason,
       canInitializeReplay: info.canInitializeReplay,
       replayState: info.replayState,
-      reachable: true,
-      compatible: info.protocolVersion === 1,
-      taubeVersion: info.taubeVersion ?? null,
-      error: null,
-      errorCode: undefined,
-      fix: undefined,
-      status: info.protocolVersion === 1 ? readStatus(info.status) : null,
+      ...describeInfo(info, config),
     };
   } catch (e) {
-    const error = (e as Error).message;
+    const code = e instanceof SshProbeError ? e.errorCode : errorCode;
     return {
       ...common,
-      reachable: false,
       features: undefined,
       replayState: undefined,
       receiverHomeError: undefined,
       receiverHomeReason: undefined,
       receiverHomeId: undefined,
       canInitializeReplay: undefined,
-      compatible: null,
-      taubeVersion: null,
-      error,
-      ...(error === "ssh_channel_refused" && {
-        errorCode: error,
-        fix: channelRefusalFix,
-      }),
-      ...(error === "connection_lost" && { errorCode: error, fix: null }),
-      status: null,
+      ...hostFailure(name, code, errorMessage(e)),
     };
   }
 }
@@ -281,7 +433,7 @@ export async function hostList(
   cached: boolean,
 ) {
   const file = join(taubeHome(), "host-status.json");
-  const key = JSON.stringify(config);
+  const key = JSON.stringify([4, config]);
   if (cached) {
     try {
       const prior = JSON.parse(await readFile(file, "utf8"));

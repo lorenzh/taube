@@ -19,8 +19,8 @@ import { releaseReceiverRoute } from "../dispatch/route-release.ts";
 import type { HostConfig } from "../dispatch-defaults.ts";
 import { DispatchError, requestConflict } from "../dispatch-error.ts";
 import { taubeHome } from "../home.ts";
-import { describe, hostHint, hostInfo } from "../host-status.ts";
-import { mismatch, place } from "../placement.ts";
+import { describe, hostDiagnostic, hostInfo } from "../host-status.ts";
+import { place } from "../placement.ts";
 import { withFileLock } from "../session-lease.ts";
 import { currentOwner, type Owner, ownerState } from "../sessions.ts";
 import { sshProbe } from "../ssh.ts";
@@ -84,15 +84,12 @@ export function withReplayRoute<T>(
 
 async function reachableReceiver(host: string, config?: HostConfig) {
   const info = await describe(host, config);
-  if (!info.reachable) {
-    // Named replay dispatch keeps the hints every other host path gives.
-    const hint = info.error ? hostHint[info.error] : undefined;
-    throw new Error(hint?.(info) ?? info.error ?? "Receiver unavailable.");
-  }
+  // Named replay dispatch keeps the diagnostics every other host path gives.
+  if (!info.reachable) throw new Error(hostDiagnostic(info));
   if (!info.compatible) throw new Error("incompatible host protocol");
   if (!info.status?.slots || !Array.isArray(info.status.adapters))
     throw new Error("incompatible host protocol");
-  if (mismatch(info, config))
+  if (info.errorCode === "max_sessions_mismatch")
     throw new Error(`maxSessions mismatch for ${host}`);
   return info;
 }

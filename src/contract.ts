@@ -37,11 +37,7 @@ export type ToolKind =
   | "switch_mode"
   | "other";
 export type ToolCallStatus = "pending" | "in_progress" | "completed" | "failed";
-export type PermissionOptionKind =
-  | "allow_once"
-  | "allow_always"
-  | "reject_once"
-  | "reject_always";
+export type PermissionOptionKind = `${"allow" | "reject"}_${"once" | "always"}`;
 
 // Session record
 
@@ -63,13 +59,11 @@ export type Group = { id: string; index: number; label: string; size: number };
 
 export type WorktreeChanges = {
   exists: boolean;
-  commits: number | null;
   merged: boolean | null;
-  files: number | null;
-  added: number | null;
-  removed: number | null;
-  uncommitted: number | null;
-};
+} & Record<
+  "commits" | "files" | "added" | "removed" | "uncommitted",
+  number | null
+>;
 export type Worktree = {
   path: string;
   branch: string;
@@ -87,34 +81,25 @@ export type PermissionMode = "deny" | "caller";
 export type DefaultSource = "cli" | "target" | "defaults" | "builtin";
 export type DispatchDefaults = {
   target: string | null;
-  values: {
+  values: SelectionValues & {
     permissionMode: PermissionMode;
     output: "text" | "json";
     allow: string[];
-    model: string | null;
-    effort: string | null;
     mode: string | null;
     interruptNote: boolean;
   };
-  sources: {
-    permissionMode: DefaultSource;
-    output: DefaultSource;
-    model: DefaultSource;
-    effort: DefaultSource;
-    mode: DefaultSource;
-    interruptNote: DefaultSource;
-    allow: DefaultSource[];
-  };
+  sources: { allow: DefaultSource[] } & Record<
+    "permissionMode" | "output" | "interruptNote",
+    DefaultSource
+  > &
+    Record<keyof SelectionValues | "mode", DefaultSource>;
 };
 
 export type InterruptOutcome = "redirected" | "forced_stop";
-export type InterruptEntry = {
-  turn: number;
-  messageId: string;
-  dispatcher: string | null;
-  at: string;
-  outcome: InterruptOutcome;
-};
+export type InterruptEntry = { turn: number } & Pick<
+  InterruptedBy,
+  "messageId" | "dispatcher" | "at" | "outcome"
+>;
 
 export type SelectionValues = { model: string | null; effort: string | null };
 export type SelectionConfigIds = { model?: string; effort?: string };
@@ -151,19 +136,21 @@ export type ToolSummary = {
   toolTitle?: string;
   toolName?: string;
 };
+type CallerFailureCode =
+  `caller_${"required" | "ambiguous" | "conflict" | "invalid"}`;
+type CallerFailure = {
+  [Code in CallerFailureCode]: { code: Code };
+}[CallerFailureCode];
+
 export type DispatchFailure =
-  | { code: "prompt_empty" }
-  | { code: "request_id_conflict" }
-  | { code: "request_id_legacy" }
-  | { code: "request_start_uncertain" }
-  | { code: "receiver_home_unverified" }
-  | { code: "host_too_old" }
-  | { code: "target_unknown" }
-  | { code: "target_not_installed" }
-  | { code: "caller_required" }
-  | { code: "caller_ambiguous" }
-  | { code: "caller_conflict" }
-  | { code: "caller_invalid" }
+  | CallerFailure
+  | {
+      code: "required_tool_unavailable";
+      tools: Partial<Record<CallerTool, string>>;
+    }
+  | { code: "prompt_empty" | "request_id_conflict" | "request_id_legacy" }
+  | { code: "request_start_uncertain" | "receiver_home_unverified" }
+  | { code: "host_too_old" | "target_unknown" | "target_not_installed" }
   | { code: "auth_required"; acpErrorCode?: number }
   | { code: "model_unavailable"; model?: string; acpErrorCode?: number }
   | { code: "effort_unavailable"; effort?: string; acpErrorCode?: number }
@@ -207,10 +194,60 @@ export type DispatcherLocation = {
  * `resultFile`, `resultFileSource` and `resultFileError`: since 0.6.0.
  * `reportedModelSource` and `reportedModels`: since 0.6.0.
  */
+export type CallerTool = "ask_caller" | "progress" | "brief";
+/** Since 0.9.0. Legacy absence means the tool state is unknown. */
+export type CallerToolAvailability = Record<
+  CallerTool,
+  {
+    state: "candidate" | "available" | "unavailable" | "pending";
+    reason: string | null;
+  }
+>;
+export type SessionProgress = Record<"phase" | "at", string> & {
+  note?: string;
+} & Partial<Record<"step" | "total", number>>;
+
+/** Since 0.9.0. Public lifecycle summaries omit private question content. */
+type QuestionEvent = Record<"at" | "questionId", string> & {
+  /** Since 0.9.0. Omitted on entries without an admission kind. */
+  kind?: "text" | "single" | "multi";
+};
+
+/** Since 0.9.0. */
+export type CallerEvent = { seq?: number; originatingTurn?: number } & (
+  | ({ type: "question_asked" } & QuestionEvent)
+  | ({
+      type: "question_answered";
+      delivery: "tool_result" | "follow_up";
+      autoApplied: boolean;
+    } & QuestionEvent)
+  | ({
+      type: "question_closed";
+      reason: "cancelled" | "expired";
+    } & QuestionEvent)
+  | ({ type: "progress" } & SessionProgress)
+);
+
+type PendingRequests = {
+  permissionPending?: true;
+  /** Since 0.9.0. */
+  questionPending?: true;
+};
+
+/** Since 0.9.0. */
+type CallerToolProjection = {
+  callerTools?: CallerToolAvailability;
+  progress?: SessionProgress;
+  questionId?: string;
+  eventWatermark?: number;
+};
+
 export interface SessionRecord
   extends Partial<ResultFileOutcome>,
     Partial<DispatcherLocation>,
-    Partial<ModelReport> {
+    Partial<ModelReport>,
+    PendingRequests,
+    CallerToolProjection {
   /** Since 0.8.0. Execution that issued this workflow turn. */
   workflow?: { runId: string; step: string };
   caller?: Caller | (CallerIdentity & { source?: undefined }) | null;
@@ -222,6 +259,11 @@ export interface SessionRecord
   group?: Group;
   /** Since 0.7.0. */
   host?: string;
+  /** Since 0.9.0. Display name of the machine that relayed this run over SSH. */
+  origin?: {
+    /** Since 0.9.0. Short hostname reported by the SSH sender. */
+    hostname: string;
+  };
   /** Since 0.6.0. */
   worktree?: Worktree;
   /** Since 0.6.0. */
@@ -232,7 +274,6 @@ export interface SessionRecord
   allowances?: string[];
   /** Explicit edit-mode policy inherited by terminal follow-ups. */
   acceptEdits?: boolean;
-  permissionPending?: true;
   acpSessionId: string | null;
   /** Since 0.7.0. */
   dispatchDefaults?: DispatchDefaults;
@@ -277,56 +318,58 @@ export interface SessionRecord
 /** One line of `taube sessions watch` in JSON output. */
 export type SessionEvent =
   | { type: "snapshot"; sessions: SessionRecord[] }
-  | { type: "status"; session: SessionRecord };
+  | { type: "status"; session: SessionRecord }
+  | (CallerEvent & {
+      sessionId: string;
+      /** Since 0.9.0. The receiving host alias on relayed events. */
+      host?: string;
+    });
 
 /** Version of the separate workflow NDJSON protocol. */
 export const workflowStreamVersion = 1;
 export type WorkflowCheckout = { path: string; branch: string };
 export type WorkflowStatus = "running" | "completed" | "failed" | "interrupted";
 export type WorkflowNodeStatus = WorkflowStatus | "pending" | "skipped";
-export type WorkflowTotals = {
-  dispatches: number;
-  retries: number;
-  schemaRetries: number;
-  ms: number;
-};
-export type RunSummary = {
-  runId: string;
-  dispatcher: string;
-  ownerDispatcher: string | null;
-  caller: Caller;
-  workflow: { name: string | null; file: string | null };
-  status: WorkflowStatus;
-  stub: boolean;
-  startedAt: string;
-  finishedAt: string | null;
-  totals: WorkflowTotals;
-  current: {
-    path: string;
-    round: { n: number; max: number } | null;
-    spread: { done: number; total: number } | null;
-  } | null;
-  limit: string | null;
-  error: { path: string | null; code: string; message: string } | null;
-  worktree: WorkflowCheckout | null;
-};
-export type WorkflowNode = {
-  path: string;
-  staticPath: string;
-  parent: string | null;
-  kind: "agent" | "transform" | "loop" | "workflow" | "spread";
-  when: string | null;
-  continues: string | null;
-  reads: string[];
-  until: string | null;
-  max: number | null;
-  minOk: number | null;
-  itemCount: number | null;
-  status: WorkflowNodeStatus;
-  valueBytes: number | null;
-  worktree: WorkflowCheckout | null;
-  children: WorkflowNode[];
-};
+export type WorkflowTotals = Record<
+  "dispatches" | "retries" | "schemaRetries" | "ms",
+  number
+>;
+export type RunSummary = Record<"runId" | "dispatcher" | "startedAt", string> &
+  Record<"ownerDispatcher" | "finishedAt" | "limit", string | null> & {
+    caller: Caller;
+    workflow: { name: string | null; file: string | null };
+    /** Since 0.9.0. Marker for the additive workflow summary fields. */
+    summaryVersion?: 1;
+    /** Since 0.9.0. Effective saved launch budgets. runTimeout is in seconds. */
+    maxDispatches?: number;
+    runTimeout?: number;
+    concurrency?: number;
+    /** Since 0.9.0. Invocation directory, visible within the same scope as workflow.file. */
+    cwd?: string;
+    /** Since 0.9.0. Distinct harness names observed in dispatch receipts across the run. */
+    observedHarnesses?: string[];
+    /** Since 0.9.0. Latest observed journal epoch, starting at 1. */
+    journalEpoch?: number;
+    status: WorkflowStatus;
+    stub: boolean;
+    totals: WorkflowTotals;
+    current: {
+      path: string;
+      round: { n: number; max: number } | null;
+      spread: { done: number; total: number } | null;
+    } | null;
+    error: { path: string | null; code: string; message: string } | null;
+    worktree: WorkflowCheckout | null;
+  };
+export type WorkflowNode = Record<"path" | "staticPath", string> &
+  Record<"parent" | "when" | "continues" | "until", string | null> &
+  Record<"max" | "minOk" | "itemCount" | "valueBytes", number | null> & {
+    kind: "agent" | "transform" | "loop" | "workflow" | "spread";
+    reads: string[];
+    status: WorkflowNodeStatus;
+    worktree: WorkflowCheckout | null;
+    children: WorkflowNode[];
+  };
 export type WorkflowValueDescriptor = {
   type: string;
   bytes: number;
@@ -359,11 +402,7 @@ export type WorkflowEventData = {
     ms: number;
     reply: WorkflowValueDescriptor | null;
   };
-  follow_up: {
-    requestId: string | null;
-    sessionId: string | null;
-    acpSessionId: string | null;
-  };
+  follow_up: Record<"requestId" | "sessionId" | "acpSessionId", string | null>;
   retry: { requestId: string | null; retry: number };
   schema_retry: { requestId: string | null; correction: number };
   round_started: { round: number; max: number };
@@ -378,23 +417,24 @@ export type WorkflowEventData = {
   spread_element_finished: { index: number; done: number };
   spread_joined: { ok: number; errors: number };
   permission_pending: { requestId: string | null };
+  /** Since 0.9.0. */
+  question_pending: { questionId: string | null; sessionId: string | null };
   limit_reached: { limit: string | null };
   run_output: { result: WorkflowValueDescriptor | null };
   run_finished: { status: WorkflowStatus; totals: WorkflowTotals };
   worktree_bound: { worktree: WorkflowCheckout | null };
   run_worktree: { worktree: WorkflowCheckout | null };
+  /** Since 0.9.0. Identity of a journal record without a public payload mapping. */
+  opaque: { sourceType: string };
 };
 export type WorkflowPublicEvent = {
-  [K in keyof WorkflowEventData]: {
-    v: 1;
-    runId: string;
-    epoch: number;
-    seq: number;
-    at: string;
-    path: string | null;
-    type: K;
-    data: WorkflowEventData[K];
-  };
+  [K in keyof WorkflowEventData]: Record<"runId" | "at", string> &
+    Record<"epoch" | "seq", number> & {
+      v: 1;
+      path: string | null;
+      type: K;
+      data: WorkflowEventData[K];
+    };
 }[keyof WorkflowEventData];
 export type WorkflowStreamLine = { version: 1 } & (
   | { type: "snapshot"; runs: RunSummary[] }
@@ -408,14 +448,11 @@ export type WorkflowStreamLine = { version: 1 } & (
 // Turn events
 
 export type TextEvent = { type: "text"; at: string; text: string };
-export type ToolEvent = {
+export type ToolEvent = Record<"toolCallId" | "title" | "startedAt", string> & {
   type: "tool";
-  toolCallId: string;
   toolName?: string;
-  title: string;
   kind: ToolKind;
   status: ToolCallStatus;
-  startedAt: string;
   finishedAt: string | null;
 };
 export type SelectionChange = { from: string | null; to: string | null };
@@ -454,42 +491,41 @@ export type TurnEvent =
   | ToolEvent
   | TextEvent
   | SelectionEvent
-  | PermissionEvent;
+  | PermissionEvent
+  | CallerEvent;
 
 // `taube sessions turns`
 
 export type DiscardReason = "interrupt" | "forced_stop";
 /** Since 0.7.0. */
-export type InterruptedBy = {
-  messageId: string;
+export type InterruptedBy = Record<"messageId" | "at", string> & {
   dispatcher: string | null;
   caller?: CallerIdentity;
-  at: string;
   outcome: InterruptOutcome;
 };
 
-export type Turn = {
-  promptDelivered?: boolean | null;
-  firstOutputAt: string | null;
-  omittedEvents: number;
-  events?: TurnEvent[];
-  number: number;
-  messageId?: string;
-  startedAt: string;
-  finishedAt: string | null;
-  status: SessionStatus;
-  stopReason: string | null;
-  prompt: string;
-  response: string;
-  finalResponse?: string;
-  reportedModel?: string;
-  /** Since 0.7.0. */
-  interruptedBy?: InterruptedBy;
-};
+export type Turn = Record<"startedAt" | "prompt" | "response", string> &
+  Record<"number" | "omittedEvents", number> & {
+    /** Since 0.9.0. The question this prompt answers. */
+    answersQuestionId?: string;
+    promptDelivered?: boolean | null;
+    firstOutputAt: string | null;
+    events?: TurnEvent[];
+    messageId?: string;
+    finishedAt: string | null;
+    status: SessionStatus;
+    stopReason: string | null;
+    finalResponse?: string;
+    reportedModel?: string;
+    /** Since 0.7.0. */
+    interruptedBy?: InterruptedBy;
+  };
 
 export type MessageStatus = "queued" | "delivered" | "discarded" | "unknown";
 /** A prompt that was sent to a running session. */
 export type TurnMessage = {
+  /** Since 0.9.0. The question this prompt answers. */
+  answersQuestionId?: string;
   promptDelivered?: boolean | null;
   messageId: string;
   status: MessageStatus;
@@ -500,31 +536,24 @@ export type TurnMessage = {
 };
 
 /** The output of `taube sessions turns`, and one line with `--watch`. */
-export type TurnsSnapshot = {
-  /** The remote host the line was read from with `--host`. Since 0.7.0. */
-  host?: string;
-  sessionId: string;
-  permissionPending?: true;
-  available: boolean;
-  turns: Turn[];
-  /** Events of a run before its first turn. */
-  runEvents?: TurnEvent[];
-  messages?: TurnMessage[];
-};
+export type TurnsSnapshot = PendingRequests &
+  CallerToolProjection & {
+    /** The remote host the line was read from with `--host`. Since 0.7.0. */
+    host?: string;
+    sessionId: string;
+    available: boolean;
+    turns: Turn[];
+    /** Events recorded outside an active turn. */
+    runEvents?: TurnEvent[];
+    messages?: TurnMessage[];
+  };
 
 /** An incremental update to the snapshot that precedes it. */
 export type TurnChange =
   | {
       type: "turn";
-      turn: Pick<
-        Turn,
-        | "number"
-        | "startedAt"
-        | "prompt"
-        | "messageId"
-        | "status"
-        | "promptDelivered"
-      >;
+      turn: Pick<Turn, "number" | "startedAt" | "prompt" | "status"> &
+        Pick<Turn, "messageId" | "promptDelivered" | "answersQuestionId">;
     }
   | {
       type: "turn_update";
@@ -554,12 +583,12 @@ export type TurnChange =
     >)
   | { type: "message"; message: TurnMessage };
 
-export type TurnSessionState = {
-  type: "session";
-  status: SessionStatus;
-  available: boolean;
-  permissionPending?: true;
-};
+export type TurnSessionState = PendingRequests &
+  CallerToolProjection & {
+    type: "session";
+    status: SessionStatus;
+    available: boolean;
+  };
 
 /**
  * One line of `taube sessions turns --watch --deltas`. `seq` counts lines

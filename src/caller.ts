@@ -155,6 +155,24 @@ export function callerDispatcher(caller: CallerIdentity) {
   return `${caller.host}:${caller.conversationId}`;
 }
 
+export function currentDispatcher(
+  explicit?: string,
+  caller?: ResolvedCaller,
+): string | null {
+  if (explicit !== undefined) {
+    if (!explicit.trim())
+      throw new Error("--dispatcher needs a non-empty value");
+    return explicit;
+  }
+  if (process.env.TAUBE_DISPATCHER?.trim()) return process.env.TAUBE_DISPATCHER;
+  const codex = process.env.CODEX_THREAD_ID?.trim();
+  const claude = process.env.CLAUDE_CODE_SESSION_ID?.trim();
+  if (codex && !claude) return `codex:${codex}`;
+  if (claude && !codex) return `claude:${claude}`;
+  if (caller?.source === "provided") return callerDispatcher(caller);
+  return null;
+}
+
 export function callerEnv() {
   const env: Record<string, string> = {};
   for (const k of [

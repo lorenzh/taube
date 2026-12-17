@@ -1,4 +1,4 @@
-// Host inspection and connection commands keep discovery separate from dispatch.
+// Host inventory, inspection and interactive connection commands.
 import { parseArgs } from "node:util";
 import { resolveCaller } from "../caller.ts";
 import {
@@ -6,7 +6,17 @@ import {
   validReceiverHomeId,
 } from "../config/receiver-home.ts";
 import { readConfig } from "../dispatch-defaults.ts";
-import { describe, hostHint, hostInfo, hostList } from "../host-status.ts";
+import {
+  describe,
+  hostDiagnostic,
+  hostInfo,
+  hostList,
+} from "../host-status.ts";
+
+// Re-exported so host diagnostics keep their documented import path.
+export { hostDiagnostic };
+
+import { fixHint } from "../shared/host-fix.ts";
 import { sshConnect, sshDisconnect } from "../ssh.ts";
 
 const say = (json: boolean | undefined, value: object, line: string) =>
@@ -62,24 +72,31 @@ async function connectHost(args: string[]) {
     config,
     persist === "forever" ? "yes" : persist,
   );
-  const connected =
+  const lifetime =
     persist === "forever"
-      ? `${name}: connected; Taube reuses this SSH connection until it closes.`
-      : `${name}: connected; Taube reuses this SSH connection until it has been idle for ${persist}.`;
+      ? "until it closes"
+      : `until it has been idle for ${persist}`;
   say(
     values.json,
     { host: name, status, persist },
-    status === "connected" ? connected : `${name}: already connected`,
+    status === "connected"
+      ? `${name}: connected; Taube reuses this SSH connection ${lifetime}.`
+      : `${name}: already connected`,
   );
   return 0;
 }
 function printHosts(hosts: Awaited<ReturnType<typeof hostList>>["hosts"]) {
   for (const h of hosts) {
-    const hint = h.error ? hostHint[h.error] : undefined;
-    const state = hint ? hint(h) : (h.error ?? JSON.stringify(h.status));
+    const state = hostDiagnostic(h);
     console.log(
-      `${h.name} ${h.description ?? ""} ${h.labels.join(",")} ${state}`,
+      `${h.name} ${h.description ?? ""} ${h.labels.join(",")} ${state}${h.fix && "argv" in h.fix ? fixHint(h.fix, h.name) : ""}`,
     );
+    for (const adapter of h.status?.adapters ?? []) {
+      if (adapter.errorCode === "adapter_missing" && adapter.fix)
+        console.log(
+          `  ${adapter.id}: ${adapter.errorCode}${fixHint(adapter.fix, h.name)}`,
+        );
+    }
   }
 }
 export async function showHosts(command: string, args: string[]) {

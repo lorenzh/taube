@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+
 import { constants } from "node:os";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -8,6 +9,7 @@ import {
   type CallerFlags,
   callerDispatcher,
   callerOptions,
+  currentDispatcher,
   probeCaller,
   resolveCaller,
 } from "./caller.ts";
@@ -23,6 +25,8 @@ import {
 } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
 import type { RemoteRequest } from "./remote-cli.ts";
+import { questionDeadline } from "./sessions/question.ts";
+import { workflowModeEnvelope } from "./workflow/modes.ts";
 import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
 let remoteRequest: RemoteRequest | undefined;
@@ -55,9 +59,10 @@ export const commandHelp: Record<string, HelpEntry> = {
       "  taube workflow show (FILE | NAME | -) [--cwd DIR] [--output text|json | --json]",
       "  taube workflow watch [--once] [--dispatcher ID | --mine | --all] [--id RUN]",
       "  taube workflow status [RUN] [--values] [--mine | --all | --dispatcher ID] [--limit N]",
-      "  taube workflow stop RUN",
+      "  taube workflow stop RUN [--epoch N]",
       "  taube workflow wait RUN",
       "  taube workflow permissions RUN [--wait] [--dispatcher RUN]",
+      "  taube workflow questions RUN [--wait] [--dispatcher RUN]",
       "  taube workflow continue RUN",
       "  taube workflow journal RUN [--tail N]",
       "  taube workflow eval EXPRESSION [--values FILE]",
@@ -247,6 +252,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "result-dir",
     ],
     prose: [
+      "Use --until-question to return when an open question is ready. Add --include-attachments to include authorized files up to 256 KiB in total.",
       "sessions wait prints a single JSON result after all selected sessions finish by default.",
       "With --exact-turn N, the entry has exactTurn and result is null for an interrupted or failed turn.",
     ],
@@ -280,6 +286,27 @@ export const commandHelp: Record<string, HelpEntry> = {
     prose: [
       "sessions watch --id ID streams live metadata and exits when that run finishes. Use sessions wait --include-result to collect the result.",
     ],
+  },
+  "sessions questions": {
+    usage: ["  taube sessions questions ID [--host NAME] [--dispatcher ID]"],
+    flags: [],
+    prose: ["List the questions and answers recorded for a session."],
+  },
+  "sessions answer": {
+    usage: [
+      "  taube sessions answer ID --question-id QID (--choose ID[,ID] | --text TEXT | --other TEXT) [--comment TEXT] [--attach FILE] [--host NAME] [--dispatcher ID]",
+    ],
+    flags: [],
+    prose: [
+      "Answer the session's open question. Repeat --attach for multiple files.",
+    ],
+  },
+  "sessions attachment": {
+    usage: [
+      "  taube sessions attachment ID ATT -o DIR [--host NAME] [--dispatcher ID]",
+    ],
+    flags: [],
+    prose: ["Fetch an attachment by its recorded ID into a local directory."],
   },
   "sessions permissions": {
     usage: [
@@ -430,6 +457,8 @@ export const commandHelp: Record<string, HelpEntry> = {
       "allow",
       "queue-timeout-ms",
       "permission-mode",
+      "require-caller-tool",
+      "question-deadline",
       "target",
       "group",
       "shared-cwd",
@@ -754,8 +783,7 @@ async function sessionsCommand(
     targetId && Object.hasOwn(commandHelp, `sessions ${targetId}`)
       ? renderHelp([commandHelp[`sessions ${targetId}`]])
       : help,
-    remoteRequest?.defaults,
-    remoteRequest?.singleResult,
+    remoteRequest,
   );
 }
 
@@ -775,6 +803,9 @@ function parseDispatchArgs(
       "shared-cwd": { type: "boolean" },
       worktree: { type: "string" },
       "queue-timeout-ms": { type: "string" },
+      "question-deadline": { type: "string" },
+      "require-caller-tool": { type: "string", multiple: true },
+      "require-tool": { type: "string", multiple: true },
       "worktree-base": { type: "string" },
       session: { type: "string" },
       alias: { type: "string" },
@@ -844,6 +875,15 @@ function dispatchRequest(
     target,
     resultFile: settings["result-file"] && resolve(settings["result-file"]),
     queueTimeoutMs: modules.queueTimeout(settings["queue-timeout-ms"]),
+    questionDeadlineMs: questionDeadline(settings["question-deadline"]),
+    requiredCallerTools: [
+      ...new Set(
+        [
+          ...(settings["require-tool"] ?? []),
+          ...(settings["require-caller-tool"] ?? []),
+        ].map(requiredCallerTool),
+      ),
+    ],
     acceptEdits,
     allowances: modules.permission.parseAllowances(
       settings.allow,
@@ -855,6 +895,12 @@ function dispatchRequest(
   } as const;
   checkDispatchSelectors(request, tokens);
   return request;
+}
+
+function requiredCallerTool(name: string) {
+  if (name === "ask_caller" || name === "progress" || name === "brief")
+    return name;
+  throw new Error(`Unknown caller tool: ${name}.`);
 }
 
 function checkDispatchSelectors(
@@ -975,12 +1021,16 @@ async function dispatchGroupCommand(
       installedOnly: settings["installed-only"],
       repository: remoteRequest?.repository,
       remote: !!remoteRequest,
+      remoteAnswers: remoteRequest?.remoteAnswers,
+      origin: remoteRequest?.origin,
       sshForwarded,
       ...provenance,
       dispatcher,
       cwd: settings.cwd,
       acceptEdits: request.acceptEdits,
       queueTimeoutMs: request.queueTimeoutMs,
+      questionDeadlineMs: request.questionDeadlineMs,
+      requiredCallerTools: request.requiredCallerTools,
       worktree: settings.worktree,
       worktreeBase: settings["worktree-base"],
     },
@@ -998,6 +1048,11 @@ function followUpCommand(
   detachedEntry: string | undefined,
 ) {
   const { settings } = request;
+  if (
+    request.questionDeadlineMs !== undefined ||
+    request.requiredCallerTools?.length
+  )
+    throw new Error("Caller tool options apply only to a new dispatch.");
   if (settings.worktree !== undefined)
     throw new Error("--worktree applies only to a new conversation.");
   if (
@@ -1027,6 +1082,8 @@ function followUpCommand(
       installedOnly: settings["installed-only"],
       target: request.target,
       remote: !!remoteRequest,
+      remoteAnswers: remoteRequest?.remoteAnswers,
+      origin: remoteRequest?.origin,
       queueTimeoutMs: request.queueTimeoutMs,
       outputSource:
         request.output !== undefined
@@ -1101,10 +1158,15 @@ async function routeDispatch(context: DispatchContext) {
       `Alias ${alias} does not exist in this caller conversation and project. Supply a target to start it.`,
     );
   const dispatch: DirectOptions = {
+    origin: remoteRequest?.origin,
     installedOnly: settings["installed-only"],
     relayResult: remoteRequest?.relayResult,
     resultFile: request.resultFile,
     repository: remoteRequest?.repository,
+    remote: sshForwarded || !!remoteRequest,
+    remoteAnswers: remoteRequest?.remoteAnswers,
+    questionDeadlineMs: request.questionDeadlineMs,
+    requiredCallerTools: request.requiredCallerTools,
     sshForwarded,
     memberId: remoteRequest?.reservation,
     routeGeneration: remoteRequest?.routeGeneration,
@@ -1129,34 +1191,76 @@ async function routeDispatch(context: DispatchContext) {
 async function offlineDispatchTarget(
   values: DispatchArgs["values"],
   id: string | undefined,
-  defaults: Defaults | undefined,
-  sessionCli: SessionCli,
+  selected: (target: Target) => void,
 ) {
   const { installedAdapter, installedTarget } = await import(
     "./installed-target.ts"
   );
   const cwd = resolve(values.cwd ?? ".");
   let target: Target | undefined;
-  try {
-    if (id) {
-      target = await installedTarget(id, cwd);
-      if (!values.alias) await installedAdapter(target, cwd);
-    }
-    for (const spec of values.target ?? []) {
-      const member = await installedTarget(spec.split(",")[0], cwd);
-      await installedAdapter(member, cwd);
-    }
-    return target;
-  } catch (error) {
+  if (id) {
+    target = await installedTarget(id, cwd);
+    selected(target);
     if (
-      effectiveDefaults(defaults, target, {
-        output:
-          values.output === "json" || values.output === "text"
-            ? values.output
-            : undefined,
-      }).values.output === "json"
+      !values.alias &&
+      !workflowModeEnvelope(values.dispatcher, values["request-id"])
     )
-      sessionCli.printPreflightFailure(error);
+      await installedAdapter(target, cwd);
+  }
+  for (const spec of values.target ?? []) {
+    const member = await installedTarget(spec.split(",")[0], cwd);
+    await installedAdapter(member, cwd);
+  }
+  return target;
+}
+
+async function prepareLocalDispatch(
+  targetArg: string | undefined,
+  args: string[],
+  sessionCli: SessionCli,
+) {
+  const { findTarget } = await import("./targets.ts");
+  const permission = await import("./permission.ts");
+  const { queueTimeout } = await import("./session-queue.ts");
+  const { promptSource } = await import("./prompt.ts");
+  let output: string | undefined;
+  let errorCode: string | undefined = "invalid_arguments";
+  try {
+    const parsed = parseDispatchArgs(args, permission.permissionModeOptions);
+    if (parsed.values.help) return;
+    const requested = parsed.values.output;
+    output = requested;
+    const cliOutput =
+      requested === "json" || requested === "text" ? requested : undefined;
+    errorCode = "invalid_config";
+    const defaults = remoteRequest?.defaults ?? (await readConfig()).defaults;
+    const selected = (target?: Target) => {
+      output = effectiveDefaults(defaults, target, { output: cliOutput }).values
+        .output;
+    };
+    selected();
+    errorCode = undefined;
+    const target = parsed.values["installed-only"]
+      ? await offlineDispatchTarget(parsed.values, targetArg, selected)
+      : await findTarget(targetArg, { required: true });
+    selected(target);
+    errorCode = "invalid_arguments";
+    const request = dispatchRequest(parsed, targetArg, target, {
+      permission,
+      queueTimeout,
+      promptSource,
+    });
+    return { parsed, defaults, request, target };
+  } catch (error) {
+    if (output === undefined) {
+      const requested = parseArgs({
+        args,
+        strict: false,
+        options: { output: { type: "string", multiple: true } },
+      }).values.output?.at(-1);
+      if (typeof requested === "string") output = requested;
+    }
+    if (output === "json") sessionCli.printPreflightFailure(error, errorCode);
     throw error;
   }
 }
@@ -1246,36 +1350,20 @@ async function dispatchCommand(
   args: string[],
   automaticGroup = false,
 ) {
-  const { findTarget } = await import("./targets.ts");
   const sessionCli = await import("./session-cli.ts");
-  const permission = await import("./permission.ts");
-  const { queueTimeout } = await import("./session-queue.ts");
-  const { promptSource } = await import("./prompt.ts");
   const targetArg = targetId?.startsWith("-") ? undefined : targetId;
-  const parsed = parseDispatchArgs(
+  const prepared = await prepareLocalDispatch(
+    targetArg,
     targetArg === undefined && targetId !== undefined
       ? [targetId, ...args]
       : args,
-    permission.permissionModeOptions,
+    sessionCli,
   );
-  if (parsed.values.help) {
+  if (!prepared) {
     console.log(renderHelp([commandHelp.dispatch]));
     return 0;
   }
-  const defaults = remoteRequest?.defaults ?? (await readConfig()).defaults;
-  const target = parsed.values["installed-only"]
-    ? await offlineDispatchTarget(
-        parsed.values,
-        targetArg,
-        defaults,
-        sessionCli,
-      )
-    : await findTarget(targetArg, { required: true });
-  const request = dispatchRequest(parsed, targetArg, target, {
-    permission,
-    queueTimeout,
-    promptSource,
-  });
+  const { parsed, defaults, request, target } = prepared;
   const dispatchDefaults =
     remoteRequest?.resolved ??
     effectiveDefaults(defaults, target, cliSettings(request));
@@ -1286,7 +1374,7 @@ async function dispatchCommand(
     dispatchDefaults.values.output,
     sessionCli,
   );
-  const scopedDispatcher = sessionCli.currentDispatcher(
+  const scopedDispatcher = currentDispatcher(
     request.settings.dispatcher,
     caller,
   );
@@ -1421,7 +1509,11 @@ async function main([command, targetId, ...args]: string[]): Promise<number> {
 if (import.meta.main ?? true) {
   try {
     if (process.env.TAUBE_REMOTE_REQUEST) {
-      remoteRequest = JSON.parse(process.env.TAUBE_REMOTE_REQUEST);
+      const { parseOrigin } = await import("./sessions.ts");
+      const request: RemoteRequest = JSON.parse(
+        process.env.TAUBE_REMOTE_REQUEST,
+      );
+      remoteRequest = { ...request, origin: parseOrigin(request.origin) };
       delete process.env.TAUBE_REMOTE_REQUEST;
     }
     process.exitCode = await main(process.argv.slice(2));

@@ -43,9 +43,27 @@ import type { RequestRegistration } from "./dispatch/request-receipt.ts";
 import { DispatchError, requestConflict } from "./dispatch-error.ts";
 import { taubeHome } from "./home.ts";
 import { linuxHostId, recordedLocalBoot } from "./linux-boot.ts";
-
+import { removeQuestionEndpoint } from "./session-channel.ts";
 import { leasePath, withSessionLock } from "./session-lease.ts";
+import type {
+  CallerQuestion,
+  CallerQuestionAnswer,
+} from "./sessions/question.ts";
+import { recoverQuestion } from "./sessions/question-recovery.ts";
 import { exitCodes } from "./shared/exit-codes.ts";
+import { isRecord } from "./shared/record.ts";
+
+export function parseOrigin(value: unknown): SessionRecord["origin"] {
+  if (!isRecord(value)) return;
+  const { hostname } = value;
+  if (
+    typeof hostname === "string" &&
+    hostname.length > 0 &&
+    hostname.length <= 64 &&
+    !/[^A-Za-z0-9._-]/.test(hostname)
+  )
+    return { hostname };
+}
 
 export function isActive(
   status: SessionStatus,
@@ -85,11 +103,23 @@ export type Owner = {
   timeNamespace?: string;
 };
 type CancelledTurn = { number: number; finishedAt: string };
+export type SessionWithQuestions = SessionRecord & {
+  questions?: { question: CallerQuestion; answer?: CallerQuestionAnswer }[];
+};
+
+export function publicSession<T extends SessionRecord>(
+  session: T,
+): Omit<T, "questions"> {
+  const { questions: _private, ...record } = session as T &
+    SessionWithQuestions;
+  return record;
+}
+
 export type StoredSession = {
   owner?: Owner;
   requestRegistration?: RequestRegistration;
   replayBound?: true;
-  session: SessionRecord;
+  session: SessionWithQuestions;
   // Exact-turn readers can see an acknowledgement before the canonical end.
   cancelledTurns?: CancelledTurn[];
 };
@@ -418,6 +448,24 @@ async function reclaimSession(
     });
 }
 
+async function publishCommittedSession(path: string, value: StoredSession) {
+  await publishJson(path, value, async (temporary, destination) => {
+    const file = await open(temporary, "r+");
+    try {
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(temporary, destination);
+    const directory = await open(dirname(path), "r");
+    try {
+      await directory.sync();
+    } finally {
+      await directory.close();
+    }
+  });
+}
+
 export async function startSession(
   target: string,
   cwd: string,
@@ -439,6 +487,7 @@ export async function startSession(
     requestedMode,
     acceptEdits,
     caller = unknownCaller,
+    origin,
     dispatcherCwd,
     dispatcherProject,
     group,
@@ -453,6 +502,7 @@ export async function startSession(
     queued?: boolean;
     onFenced?: () => void;
     caller?: Caller;
+    origin?: SessionRecord["origin"];
     targetId?: string;
     launcher?: SessionLauncher;
     requestId?: string;
@@ -512,6 +562,7 @@ export async function startSession(
     cwd,
     dispatcher,
     caller,
+    origin,
     dispatcherCwd,
     dispatcherProject,
     status: queued ? "queued" : "running",
@@ -584,7 +635,7 @@ export async function startSession(
     }
   }, 15_000).unref();
   let cancelledTurns: CancelledTurn[] = [];
-  function update(changes: Partial<SessionRecord>) {
+  function update(changes: Partial<SessionWithQuestions>) {
     session = { ...session, ...changes };
     const snapshot = {
       owner,
@@ -593,7 +644,12 @@ export async function startSession(
       cancelledTurns: cancelledTurns.length ? cancelledTurns : undefined,
     };
     return checkedWrite(async () => {
-      await publishJson(path, snapshot);
+      if (
+        isTerminal(snapshot.session.status) ||
+        changes.eventWatermark !== undefined
+      )
+        await publishCommittedSession(path, snapshot);
+      else await publishJson(path, snapshot);
       if (isTerminal(snapshot.session.status)) {
         close();
         await rm(lease, { force: true });
@@ -641,6 +697,41 @@ export async function startSession(
           requested: mode ?? null,
           applied: session.sessionMode?.applied ?? null,
         },
+      });
+    },
+    requestId,
+    requestIdScope,
+    get callerTools() {
+      return session.callerTools;
+    },
+    setCallerTools(callerTools: NonNullable<SessionRecord["callerTools"]>) {
+      return update({ callerTools });
+    },
+    get eventWatermark() {
+      return session.eventWatermark;
+    },
+    initializeCallerState() {
+      return update({ eventWatermark: 0 });
+    },
+    get progress() {
+      return session.progress;
+    },
+    setProgress(
+      progress: NonNullable<SessionRecord["progress"]>,
+      eventWatermark: number,
+    ) {
+      return update({ progress, eventWatermark });
+    },
+    setQuestions(
+      questions: NonNullable<SessionWithQuestions["questions"]>,
+      pending: boolean,
+      eventWatermark: number,
+    ) {
+      return update({
+        eventWatermark,
+        questions: structuredClone(questions),
+        questionPending: pending || undefined,
+        questionId: pending ? questions.at(-1)?.question.id : undefined,
       });
     },
     get promptDelivered() {
@@ -887,6 +978,20 @@ async function recoverOpeningDelivery(session: SessionRecord) {
   return readOpeningDelivery(session.id);
 }
 
+async function sessionLeaseMtime(id: string) {
+  try {
+    return (await stat(leasePath(id))).mtimeMs;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+function leaseStillProtects(mtime: number | undefined, session: SessionRecord) {
+  return mtime === undefined
+    ? session.eventWatermark !== undefined
+    : Date.now() - mtime <= 90_000;
+}
+
 export async function deriveOrphan(
   { session, owner }: StoredSession,
   forceLegacy = false,
@@ -896,17 +1001,8 @@ export async function deriveOrphan(
   if (state === "alive") return;
   let mtime: number | undefined;
   if (owner?.lease === true) {
-    try {
-      mtime = (await stat(leasePath(session.id))).mtimeMs;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-    if (
-      state === "unknown" &&
-      mtime !== undefined &&
-      Date.now() - mtime <= 90_000
-    )
-      return;
+    mtime = await sessionLeaseMtime(session.id);
+    if (state === "unknown" && leaseStillProtects(mtime, session)) return;
   } else if (state === "unknown" && !forceLegacy) return;
   const finishedAt = new Date(
     Math.max(Date.parse(session.startedAt), mtime ?? Date.now()),
@@ -960,6 +1056,16 @@ async function readRecordFile(
   }
 }
 
+function recoveredQuestions(
+  session: SessionWithQuestions,
+  answer?: CallerQuestionAnswer,
+) {
+  if (!answer) return session.questions;
+  return session.questions?.map((entry) =>
+    entry.question.id === answer.questionId ? { ...entry, answer } : entry,
+  );
+}
+
 export async function persistOrphan(
   path: string,
   selectedId: string,
@@ -967,13 +1073,29 @@ export async function persistOrphan(
 ) {
   async function inspect(write: boolean) {
     const record = await readRecordFile(path);
-    if (!record) return;
-    if (record.session.id !== selectedId) return;
+    if (!record || record.session.id !== selectedId) return;
     const orphan = await deriveOrphan(record, forceLegacy && write);
     applyReadDefaults(orphan ?? record.session);
-    if (orphan && write)
-      await publishJson(path, { ...record, session: orphan });
-    return orphan ?? record.session;
+    const selected: SessionWithQuestions = orphan ?? record.session;
+    if (!write) return selected;
+    if (orphan) {
+      await publishCommittedSession(path, { ...record, session: orphan });
+      await removeQuestionEndpoint(selectedId).catch(() => undefined);
+    }
+    const recovered = await recoverQuestion(selected).catch(() => undefined);
+    if (!recovered) return selected;
+    const { eventWatermark, answer, admitted } = recovered;
+    const settled = {
+      ...selected,
+      eventWatermark,
+      questions: admitted
+        ? [...(selected.questions ?? []), { question: admitted }]
+        : recoveredQuestions(selected, answer),
+      questionPending: undefined,
+      questionId: undefined,
+    };
+    await publishCommittedSession(path, { ...record, session: settled });
+    return settled;
   }
   const locked = await withSessionLock(
     selectedId,
@@ -1023,6 +1145,18 @@ export async function readCurrentSession(
   return (await readCurrentSessionState(path, persist)).session;
 }
 
+function shouldPersist(session: SessionRecord, persist: PersistOrphans) {
+  return typeof persist === "function" ? persist(session) : persist;
+}
+
+function pendingRecovery(session: SessionRecord, persist: PersistOrphans) {
+  return (
+    isTerminal(session.status) &&
+    session.eventWatermark !== undefined &&
+    persist
+  );
+}
+
 export async function readCurrentSessionState(
   path: string,
   persist: PersistOrphans = false,
@@ -1032,13 +1166,14 @@ export async function readCurrentSessionState(
     const record: StoredSession = JSON.parse(contents);
     const orphan = await deriveOrphan(record);
     applyReadDefaults(orphan ?? record.session);
-    if (!orphan) return record;
-    if (typeof persist === "function" ? persist(record.session) : persist) {
+    if (!orphan && !pendingRecovery(record.session, persist)) return record;
+    if (shouldPersist(record.session, persist)) {
       const current = await persistCurrent(path, record.session.id);
       if (current) return { session: current };
     }
     const latest = await readFile(path, "utf8");
-    if (latest === contents) return { ...record, session: orphan };
+    if (latest === contents)
+      return { ...record, session: orphan ?? record.session };
     contents = latest;
   }
 }
@@ -1088,7 +1223,7 @@ export async function permissionWorkerIsGone(
 
 export async function listSessions(
   persist: PersistOrphans = false,
-): Promise<SessionRecord[]> {
+): Promise<SessionWithQuestions[]> {
   const directory = sessionsDirectory();
   let names: string[];
   try {

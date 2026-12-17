@@ -9,6 +9,7 @@ import { taubeHome } from "./home.ts";
 import { describe } from "./host-status.ts";
 import { withFileLock } from "./session-lease.ts";
 import { publishJson } from "./sessions.ts";
+import { fixSuffix } from "./shared/host-fix.ts";
 import { defaultsTarget } from "./targets.ts";
 
 type Reservation = {
@@ -36,12 +37,6 @@ function alive(r: Reservation) {
   }
 }
 type Host = Awaited<ReturnType<typeof describe>>;
-export function mismatch(host: Host, config?: HostConfig) {
-  const limit = host.status?.slots.limit;
-  return (
-    config?.maxSessions != null && limit != null && limit !== config.maxSessions
-  );
-}
 function candidate(
   host: Host,
   target: string,
@@ -50,7 +45,7 @@ function candidate(
   config?: HostConfig,
 ) {
   const s = host.status;
-  if (!host.compatible || !s || mismatch(host, config)) return;
+  if (!s || host.errorCode) return;
   const pool = s.targetPools[target];
   if (
     !pool ||
@@ -156,9 +151,7 @@ async function select(req: Request, adapter: string, path: string) {
   if (!best) {
     const diagnostics = hosts.flatMap((host) =>
       host.errorCode
-        ? [
-            `${host.name}: ${host.errorCode}${host.fix ? `. ${host.fix.message}` : ""}`,
-          ]
+        ? [`${host.name}: ${host.errorCode}${fixSuffix(host.fix, host.name)}`]
         : [],
     );
     return { diagnostics };

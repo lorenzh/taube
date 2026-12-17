@@ -74,7 +74,68 @@ function childResult(child, probeFixture, dropReceipt) {
   if (dropReceipt && child.status === 0 && child.stdout.length) return 255;
   return child.status ?? 1;
 }
-function refuseConfiguredChannel(destination, command, options) {
+function partialInventory(command, legacy) {
+  if (
+    command.includes("'dispatch' 'codex'") ||
+    (legacy && command.includes("'dispatch' 'claude'"))
+  ) {
+    console.log(
+      JSON.stringify({ sessionId: "fixture-session", status: "completed" }),
+    );
+    return;
+  }
+  console.log(
+    JSON.stringify({
+      protocolVersion: 1,
+      taubeVersion: "fixture",
+      status: {
+        slots: { limit: null, free: null, used: 0 },
+        targetSlots: {},
+        targetPools: {},
+        adapters: [
+          {
+            id: "codex",
+            available: true,
+            authenticated: true,
+            ...(!legacy && {
+              availability: "installed",
+              launcherSource: "path",
+              installedOnlyEligible: true,
+            }),
+          },
+          {
+            id: "claude",
+            available: false,
+            authenticated: null,
+            ...(!legacy && {
+              availability: "install-required",
+              launcherSource: "unavailable",
+              installedOnlyEligible: false,
+              fix: {
+                argv: ["taube", "install", "claude", "npx"],
+                runOn: "host",
+              },
+            }),
+          },
+          ...(!legacy
+            ? [
+                {
+                  id: "pi-acp",
+                  available: false,
+                  authenticated: null,
+                  availability: "install-required",
+                  launcherSource: "unavailable",
+                  installedOnlyEligible: false,
+                },
+              ]
+            : []),
+        ],
+      },
+    }),
+  );
+  return;
+}
+function refuseChannel(options, destination, command) {
   const refusal = join(process.env.FAKE_ROOT, `refuse-channel-${destination}`);
   if (
     fs.existsSync(refusal) &&
@@ -88,6 +149,45 @@ function refuseConfiguredChannel(destination, command, options) {
     if (options.includes("ProxyCommand=false")) process.exit(255);
   }
 }
+// Fixture destinations that answer without spawning a receiver command.
+function fixtureDestination(destination, command) {
+  const errors = {
+    denied: "Permission denied (password).",
+    down: "ssh: connection refused",
+    unverified: "Host key verification failed.",
+    unknown:
+      "No ED25519 host key is known for unknown and you have requested strict checking.\nHost key verification failed.",
+    changed:
+      "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.",
+  };
+  if (errors[destination]) {
+    console.error(errors[destination]);
+    process.exit(255);
+  }
+  if (destination === "slow") {
+    setTimeout(() => process.exit(1), 8000);
+    return true;
+  }
+  if (destination === "old") {
+    console.log(JSON.stringify({ protocolVersion: 2, taubeVersion: "older" }));
+    return true;
+  }
+  if (destination === "malformed") {
+    console.log(JSON.stringify({ protocolVersion: 1, status: { slots: {} } }));
+    return true;
+  }
+  const projectProbe =
+    destination === "project-only" && command.includes("'host-info'");
+  if (
+    destination === "partial" ||
+    destination === "partial-legacy" ||
+    projectProbe
+  ) {
+    partialInventory(command, destination === "partial-legacy");
+    return true;
+  }
+  return false;
+}
 function main() {
   const args = process.argv.slice(2);
   fs.appendFileSync(
@@ -99,30 +199,16 @@ function main() {
   if (flags.length) master(options, flags, args[0]);
   if (args.length !== 2) process.exit(2);
   const [destination, command] = args;
-  refuseConfiguredChannel(destination, command, options);
-  const errors = {
-    denied: "Permission denied (password).",
-    down: "ssh: connection refused",
-  };
-  if (errors[destination]) {
-    console.error(errors[destination]);
-    process.exit(255);
-  }
-  if (destination === "slow") {
-    setTimeout(() => process.exit(1), 8000);
-    return;
-  }
-  if (destination === "old") {
-    console.log(JSON.stringify({ protocolVersion: 2, taubeVersion: "older" }));
-    return;
-  }
+  refuseChannel(options, destination, command);
+  if (fixtureDestination(destination, command)) return;
   const dropReceipt = dispatchFault(command);
   const probeFixture =
     command.includes("'host-info'") &&
     (process.env.FAKE_REPLAY_PROBE ||
       (process.env.FAKE_SATURATE === destination ? "saturated" : undefined));
-  const child = spawnSync("sh", ["-c", command], {
-    cwd: join(process.env.FAKE_ROOT, destination),
+  const cwd = join(process.env.FAKE_ROOT, destination);
+  const child = spawnSync("/bin/sh", ["-c", command], {
+    cwd,
     stdio:
       dropReceipt || probeFixture ? ["inherit", "pipe", "inherit"] : "inherit",
     env: {
@@ -131,6 +217,7 @@ function main() {
         process.env.FAKE_ROOT,
         process.env.FAKE_EFFECTIVE_HOME ?? destination,
       ),
+      ...(destination.startsWith("launcher-") && { PATH: cwd }),
     },
   });
   process.exit(childResult(child, probeFixture, dropReceipt));
