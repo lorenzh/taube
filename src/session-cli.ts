@@ -196,7 +196,11 @@ type DispatcherFlags = {
   all?: boolean;
 };
 
-export function sessionScope(values: DispatcherFlags, caller?: ResolvedCaller) {
+export function sessionScope(
+  values: DispatcherFlags,
+  caller?: ResolvedCaller,
+  named = false,
+) {
   if (
     [values.mine, values.all, values.dispatcher !== undefined].filter(Boolean)
       .length > 1
@@ -207,9 +211,10 @@ export function sessionScope(values: DispatcherFlags, caller?: ResolvedCaller) {
     : currentDispatcher(values.dispatcher, caller);
   if (!values.all && dispatcher === null) {
     // A named dispatch scopes its request to the caller pair when the harness
-    // supplies no dispatcher. Readers must resolve that same scope, or the
-    // documented recovery path cannot find the run it just registered.
-    const pair = detectedCallerPair(caller);
+    // supplies no dispatcher. Lookup by request ID resolves that same scope,
+    // or the documented recovery path cannot find the run it registered.
+    // Session IDs stay on the stricter diagnostic, which names the remedy.
+    const pair = named ? detectedCallerPair(caller) : undefined;
     if (pair) return pair;
     throw new Error(
       "Could not identify the current dispatcher. Use --dispatcher ID to select a dispatcher or --all to include every dispatcher.",
@@ -232,9 +237,9 @@ function resolveDetectedCaller() {
   }
 }
 
-function readScope(values: DispatcherFlags & CallerFlags) {
+function readScope(values: DispatcherFlags & CallerFlags, named = false) {
   const identity = parseCallerFlags(values);
-  if (!identity) return { dispatcher: sessionScope(values) };
+  if (!identity) return { dispatcher: sessionScope(values, undefined, named) };
   if (values.mine || values.all || values.dispatcher !== undefined)
     throw new Error(
       "Choose one scope: the caller pair, --mine, --dispatcher ID or --all.",
@@ -1585,7 +1590,7 @@ async function showTurns(args: string[], help: string) {
     );
   const { dispatcher, matchesCaller } = aliases.length
     ? { dispatcher: null }
-    : readScope(values);
+    : readScope(values, requestIds.length > 0);
   const session = aliases.length
     ? (await resolveAliases(aliases, values))[0]
     : await resolveSession(
@@ -1739,7 +1744,7 @@ async function waitSelected(
   const { dispatcher, matchesCaller } =
     aliases.length && !positionals.length && !requestIds.length
       ? { dispatcher: null }
-      : readScope(values);
+      : readScope(values, requestIds.length > 0 && !positionals.length);
   const aliasSelection =
     aliases.length && !values.exact
       ? await aliasSources(aliases, values)

@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   receiverHomeId,
   validReceiverHomeId,
 } from "../../src/config/receiver-home.ts";
+import { useCliTestTimeout } from "../fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 const module = resolve(import.meta.dir, "../../src/config/receiver-home.ts");
 let home: string;
