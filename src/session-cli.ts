@@ -891,7 +891,7 @@ function checkWorkflowResume(
 
 // Queue behind a source that started another turn while stdin was read.
 async function settledFollowUpSource(
-  source: SessionRecord,
+  source: FollowUpSource,
   {
     prompt,
     options,
@@ -900,7 +900,7 @@ async function settledFollowUpSource(
   }: {
     prompt: string;
     options: FollowUpOptions & { byAlias: boolean };
-    latest: (sourceId: string) => Promise<SessionRecord>;
+    latest: (sourceId: string) => Promise<FollowUpSource>;
     provenance: DispatchProvenance;
   },
 ) {

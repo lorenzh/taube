@@ -1035,7 +1035,7 @@ async function replayOrRecover(
 
 async function openDispatch(
   run: Dispatch,
-  instruction: string,
+  instruction: string | undefined,
   originalCwd: string,
 ) {
   const { target, options, controller } = run;

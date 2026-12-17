@@ -184,17 +184,23 @@ function canonicalJson(value: unknown): string {
   );
 }
 
+// A workflow continuation reads its prompt after registration. The workflow
+// step in the fingerprint then identifies the request that prompt follows.
+function promptPrint(prompt: string | undefined) {
+  return prompt === undefined ? null : digest(prompt);
+}
+
 export function requestRegistration(
   target: Target,
   options: DirectOptions,
-  prompt: string,
+  prompt: string | undefined,
 ): RequestRegistration {
   return {
     version: 1,
     followUp: options.followUp,
     fingerprint: digest(
       canonicalJson({
-        prompt: digest(prompt),
+        prompt: promptPrint(prompt),
         target: target.registryId ?? target.id,
         model: options.model ?? null,
         effort: options.effort ?? null,
