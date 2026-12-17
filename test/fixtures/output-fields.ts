@@ -3,6 +3,8 @@
 // of src/contract.ts and tsc checks each path against it. A `cli-only` entry
 // lists fields that only the CLI prints, with the reason.
 import type {
+  CallerEvent,
+  SessionEvent,
   SessionRecord,
   Turn,
   TurnMessage,
@@ -65,6 +67,21 @@ const surfaceFields = cliOnly(
   "checkedAt",
 );
 
+const callerEvent = contract<CallerEvent>("CallerEvent");
+const callerState = record(
+  "callerTools",
+  "callerTools.ask_caller.state",
+  "callerTools.ask_caller.reason",
+  "callerTools.progress.state",
+  "callerTools.progress.reason",
+  "callerTools.brief.state",
+  "callerTools.brief.reason",
+  "questionPending",
+  "questionId",
+  "eventWatermark",
+  "progress.phase",
+);
+
 // The commands whose output the guides describe. A sentence that names one of
 // them may name only the fields listed here. Other commands are not checked.
 export const outputFields: OutputFields = {
@@ -87,10 +104,12 @@ export const outputFields: OutputFields = {
       "resumedFromSessionId",
       "worktree.dirtyAtStart",
     ),
+    callerState,
     cliOnly("the receipt of a detached dispatch", "sessionId", "requestId"),
     cliOnly("the legacy code of a failed JSON dispatch", "errorCode"),
   ],
   "sessions list": [
+    callerState,
     record(
       "caller.conversationId",
       "dispatcherCwd",
@@ -100,6 +119,13 @@ export const outputFields: OutputFields = {
       "origin.hostname",
       "selection.confirmed",
       "reportedModel",
+      "origin.hostname",
+      "worktree.dirtyAtStart",
+    ),
+    cliOnly(
+      "the list-only scope aggregate",
+      "outOfScope.sessions",
+      "outOfScope.remote",
     ),
     cliOnly(
       "aggregate counts in the ordinary sessions list response",
@@ -115,9 +141,32 @@ export const outputFields: OutputFields = {
       "failure.code",
       "origin",
       "origin.hostname",
+      "worktree.dirtyAtStart",
     ),
+    callerState,
+    callerEvent(
+      "type",
+      "seq",
+      "questionId",
+      "originatingTurn",
+      "kind",
+      "delivery",
+      "autoApplied",
+    ),
+    contract<SessionEvent>("SessionEvent")("host"),
   ],
   "sessions wait": [
+    callerState,
+    cliOnly(
+      "authorized question attachments in JSON waits",
+      "attachments",
+      "attachments.id",
+      "attachments.name",
+      "attachments.mimeType",
+      "attachments.size",
+      "attachments.dataBase64",
+      "attachmentsOmitted",
+    ),
     record(
       "failure.code",
       "reportedModel",
@@ -133,8 +182,23 @@ export const outputFields: OutputFields = {
   "sessions turns": [
     snapshot("sessionId", "messages", "permissionPending"),
     turn("promptDelivered", "interruptedBy", "reportedModel"),
-    message("messageId", "turnNumber"),
+    message("messageId", "turnNumber", "answersQuestionId"),
+    turn("answersQuestionId"),
+    callerEvent("type", "seq", "questionId", "kind", "delivery", "autoApplied"),
   ],
+  "sessions questions": [
+    cliOnly(
+      "authorized private question records",
+      "sessionId",
+      "questionPending",
+      "questions",
+      "recoveryPending",
+    ),
+  ],
+  "sessions answer": [
+    cliOnly("answer receipt", "sessionId", "questionId", "receiptId"),
+  ],
+  "sessions attachment": [cliOnly("download destination", "path")],
   "sessions send": [
     cliOnly("the receipt of sessions send", "sessionId", "messageId"),
     cliOnly(
@@ -146,6 +210,25 @@ export const outputFields: OutputFields = {
     cliOnly(
       "a pending permission request has no type in src/contract.ts",
       "expiresAt",
+    ),
+  ],
+  "workflow questions": [
+    cliOnly(
+      "authorized pending workflow questions",
+      "questions",
+      "questions.sessionId",
+      "questions.question",
+      "questions.step",
+    ),
+  ],
+  "workflow wait": [
+    cliOnly(
+      "terminal workflow result",
+      "runId",
+      "status",
+      "output",
+      "error",
+      "totals",
     ),
   ],
   "sessions compact": [record("contextWindow")],

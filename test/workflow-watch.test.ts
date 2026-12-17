@@ -119,6 +119,7 @@ test("every writer record kind has an explicit public projection", () => {
     retry: {},
     schema_retry: {},
     permission_pending: {},
+    question_pending: {},
     round_started: {},
     round_finished: {},
     state_changed: {},

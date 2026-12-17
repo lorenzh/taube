@@ -705,7 +705,14 @@ class Run {
         this.lifecycle,
         signal,
         evidence,
-        (requestId) => this.event("permission_pending", path, { requestId }),
+        (requestId, sessionId) => {
+          if (sessionId)
+            this.event("question_pending", path, {
+              questionId: requestId,
+              sessionId,
+            });
+          else this.event("permission_pending", path, { requestId });
+        },
       );
       if (!recorded)
         evidence({ status: "completed", promptDelivered: null, ...result });
