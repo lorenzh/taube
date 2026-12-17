@@ -17,6 +17,10 @@ For unresolved steps, determine which [conversation policies](../taube-docs/refe
 
 Keep a blind verifier fresh and pass its findings explicitly to the original implementer's follow-up. For two reviews, ask whether the second should give an independent opinion or recheck in the first review's conversation when that choice is unresolved. In a moderated debate, preserve separate reviewer and mediator conversations across rounds when requested and legal.
 
+With Taube 0.9.0+, use `followUpPrompt` for a step that can continue a conversation. Keep the opening brief and current task state in `prompt`. Write the new finding and requested action in `followUpPrompt`. A fresh blind verifier always receives its full brief. An earlier-step continuation can use the focused message in round one, while a self-continuing step uses its opening brief on its first execution. See the [implement, verify and repair example](../taube-docs/references/examples/review-ownership.json).
+
+Let the workflow confirm the ACP conversation and effective permissions before sending. If history is lost, surface the continuation failure. Resolve uncertain delivery before repeating work. Keep response schemas declared so the workflow validates every reply.
+
 ## Validate and run
 
 1. Run `taube workflow validate FILE --cwd DIR` with the inputs and grants intended for execution. Resolve each reported problem.
