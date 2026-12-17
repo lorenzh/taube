@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:os";
 import { resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import {
+  setTimeout as delay,
+  setImmediate as immediate,
+} from "node:timers/promises";
 import {
   type AgentCapabilities,
   type AnyMessage,
@@ -2008,9 +2011,34 @@ async function runAdapter(
   function confirmStart() {
     if (!finished) startDeferred(true);
   }
+  // The SDK's reader takes the next wire message without waiting for the
+  // handlers of the one before it. A text chunk and the prompt reply that share
+  // one pipe read therefore both reach this client while the chunk still waits
+  // for its handler. Count what the transport read and what the SDK dispatched,
+  // so the reply can wait for the updates that precede it in wire order.
+  let updatesRead = 0;
+  let updatesDispatched = 0;
+  function dispatchUpdate(notification: SessionNotification) {
+    try {
+      onSessionUpdate(notification);
+    } finally {
+      updatesDispatched += 1;
+    }
+  }
+  async function settleReadUpdates() {
+    // One turn of the event loop finishes the handler chains already in
+    // flight. The count can stay behind for good, because a notification the
+    // SDK rejects never reaches a handler, so stop once a turn made no
+    // progress instead of waiting for the counts to meet.
+    while (updatesDispatched < updatesRead) {
+      const dispatched = updatesDispatched;
+      await immediate();
+      if (updatesDispatched === dispatched) return;
+    }
+  }
   // The SDK resolves the request asynchronously. Close capture in wire
   // order so a notification after the reply cannot extend this turn.
-  function observePromptReply(message: AnyMessage) {
+  async function observePromptReply(message: AnyMessage) {
     if (
       !("id" in message) ||
       "method" in message ||
@@ -2018,6 +2046,7 @@ async function runAdapter(
       !("result" in message || "error" in message)
     )
       return;
+    await settleReadUpdates();
     confirmDelivery?.();
     confirmStart();
     promptRequestId = undefined;
@@ -2139,7 +2168,7 @@ async function runAdapter(
       });
       return response;
     })
-    .onNotification("session/update", ({ params }) => onSessionUpdate(params))
+    .onNotification("session/update", ({ params }) => dispatchUpdate(params))
     .onRequest(
       "session/request_permission",
       ({ params, signal: requestSignal }) =>
@@ -2149,7 +2178,9 @@ async function runAdapter(
       readable: transport.readable.pipeThrough(
         new TransformStream({
           async transform(message, controller) {
-            observePromptReply(message);
+            if ("method" in message && message.method === "session/update")
+              updatesRead += 1;
+            await observePromptReply(message);
             controller.enqueue(message);
             if ("result" in message && message.id === openRequestId) {
               openRequestId = undefined;

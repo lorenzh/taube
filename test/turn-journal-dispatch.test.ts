@@ -263,6 +263,23 @@ test(
   scaled(12000),
 );
 
+test(
+  "a chunk arriving with the prompt reply in one read still joins its turn",
+  async () => {
+    const [code, out, err] = await dispatch("burst", "json", barrierPeer);
+    expect(code, err).toBe(0);
+    const envelope = JSON.parse(out);
+    expect(envelope.text).toBe("burst 🌊\n");
+    expect(envelope.timing.firstOutputAt).toEqual(expect.any(String));
+    const [session] = await listSessions();
+    expect((await snapshot()).turns).toMatchObject([
+      { number: 1, response: "burst 🌊\n" },
+    ]);
+    expect(await journalText(session.id)).toContain("burst");
+  },
+  scaled(12000),
+);
+
 test.each(["text", "json"])(
   "%s dispatch records only delivered prompts and visible chunks before wait returns",
   async (output) => {
