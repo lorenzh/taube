@@ -394,7 +394,7 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   dispatch: {
     usage: [
-      "  taube dispatch --target SPEC --target SPEC ... --detach [--group NAME] [--worktree | --shared-cwd] [--result-dir DIR]",
+      "  taube dispatch --target SPEC --target SPEC ... --detach [--group NAME] [--host NAME] [--worktree | --shared-cwd] [--result-dir DIR]",
       `  taube dispatch --session ID [--detach] [--result-file PATH] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
       `  taube dispatch [<target>] --alias NAME [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
       `  taube dispatch <target> [--installed-only] [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--mode ID | --accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
@@ -734,8 +734,7 @@ async function sessionsCommand(
     targetId && Object.hasOwn(commandHelp, `sessions ${targetId}`)
       ? renderHelp([commandHelp[`sessions ${targetId}`]])
       : help,
-    remoteRequest?.defaults,
-    remoteRequest?.singleResult,
+    remoteRequest,
   );
 }
 
@@ -893,6 +892,7 @@ type DispatchRequestFields = {
 };
 
 type DispatchContext = {
+  automaticGroup: boolean;
   dispatchDefaults: DispatchDefaults;
   defaults?: Defaults;
   request: DispatchRequest;
@@ -901,10 +901,7 @@ type DispatchContext = {
   sessionCli: SessionCli;
 };
 
-async function dispatchGroupCommand(
-  { request, dispatcher, provenance, defaults }: DispatchContext,
-  targets: string[],
-) {
+function checkGroupOptions(request: DispatchRequest) {
   const { settings, resultFile } = request;
   if (
     !request.detach ||
@@ -921,6 +918,32 @@ async function dispatchGroupCommand(
   if (resultFile) throw new Error("Use --result-dir with several targets.");
   if (settings.worktree)
     throw new Error("Use --worktree without a name with several targets.");
+}
+
+async function dispatchGroupCommand(
+  {
+    request,
+    dispatcher,
+    provenance,
+    defaults,
+    automaticGroup,
+    dispatchDefaults,
+    sessionCli,
+  }: DispatchContext,
+  targets: string[],
+) {
+  checkGroupOptions(request);
+  const { settings } = request;
+  if (automaticGroup) {
+    const { planGroup } = await import("./groups.ts");
+    planGroup(targets, dispatcher, settings.group);
+    const error = new Error(
+      "Group dispatch does not support --host auto. Use --host NAME for the whole group, or dispatch each job separately with a positional target and --host auto.",
+    );
+    if (dispatchDefaults.values.output === "json")
+      sessionCli.printPreflightFailure(error, "group_auto_unsupported");
+    throw error;
+  }
   const { dispatchGroup } = await import("./detach.ts");
   return dispatchGroup(
     import.meta.url,
@@ -931,6 +954,7 @@ async function dispatchGroupCommand(
       installedOnly: settings["installed-only"],
       repository: remoteRequest?.repository,
       remote: !!remoteRequest,
+      origin: remoteRequest?.origin,
       sshForwarded,
       ...provenance,
       dispatcher,
@@ -983,6 +1007,7 @@ function followUpCommand(
       installedOnly: settings["installed-only"],
       target: request.target,
       remote: !!remoteRequest,
+      origin: remoteRequest?.origin,
       queueTimeoutMs: request.queueTimeoutMs,
       outputSource:
         request.output !== undefined
@@ -1053,6 +1078,7 @@ async function routeDispatch(context: DispatchContext) {
       `Alias ${alias} does not exist in this caller conversation and project. Supply a target to start it.`,
     );
   const dispatch: DirectOptions = {
+    origin: remoteRequest?.origin,
     installedOnly: settings["installed-only"],
     relayResult: remoteRequest?.relayResult,
     resultFile: request.resultFile,
@@ -1077,38 +1103,76 @@ async function routeDispatch(context: DispatchContext) {
 async function offlineDispatchTarget(
   values: DispatchArgs["values"],
   id: string | undefined,
-  defaults: Defaults | undefined,
-  sessionCli: SessionCli,
+  selected: (target: Target) => void,
 ) {
   const { installedAdapter, installedTarget } = await import(
     "./installed-target.ts"
   );
   const cwd = resolve(values.cwd ?? ".");
   let target: Target | undefined;
-  try {
-    if (id) {
-      target = await installedTarget(id, cwd);
-      if (
-        !values.alias &&
-        !workflowModeEnvelope(values.dispatcher, values["request-id"])
-      )
-        await installedAdapter(target, cwd);
-    }
-    for (const spec of values.target ?? []) {
-      const member = await installedTarget(spec.split(",")[0], cwd);
-      await installedAdapter(member, cwd);
-    }
-    return target;
-  } catch (error) {
+  if (id) {
+    target = await installedTarget(id, cwd);
+    selected(target);
     if (
-      effectiveDefaults(defaults, target, {
-        output:
-          values.output === "json" || values.output === "text"
-            ? values.output
-            : undefined,
-      }).values.output === "json"
+      !values.alias &&
+      !workflowModeEnvelope(values.dispatcher, values["request-id"])
     )
-      sessionCli.printPreflightFailure(error);
+      await installedAdapter(target, cwd);
+  }
+  for (const spec of values.target ?? []) {
+    const member = await installedTarget(spec.split(",")[0], cwd);
+    await installedAdapter(member, cwd);
+  }
+  return target;
+}
+
+async function prepareLocalDispatch(
+  targetArg: string | undefined,
+  args: string[],
+  sessionCli: SessionCli,
+) {
+  const { findTarget } = await import("./targets.ts");
+  const permission = await import("./permission.ts");
+  const { queueTimeout } = await import("./session-queue.ts");
+  const { promptSource } = await import("./prompt.ts");
+  let output: string | undefined;
+  let errorCode: string | undefined = "invalid_arguments";
+  try {
+    const parsed = parseDispatchArgs(args, permission.permissionModeOptions);
+    if (parsed.values.help) return;
+    const requested = parsed.values.output;
+    output = requested;
+    const cliOutput =
+      requested === "json" || requested === "text" ? requested : undefined;
+    errorCode = "invalid_config";
+    const defaults = remoteRequest?.defaults ?? (await readConfig()).defaults;
+    const selected = (target?: Target) => {
+      output = effectiveDefaults(defaults, target, { output: cliOutput }).values
+        .output;
+    };
+    selected();
+    errorCode = undefined;
+    const target = parsed.values["installed-only"]
+      ? await offlineDispatchTarget(parsed.values, targetArg, selected)
+      : await findTarget(targetArg, { required: true });
+    selected(target);
+    errorCode = "invalid_arguments";
+    const request = dispatchRequest(parsed, targetArg, target, {
+      permission,
+      queueTimeout,
+      promptSource,
+    });
+    return { parsed, defaults, request, target };
+  } catch (error) {
+    if (output === undefined) {
+      const requested = parseArgs({
+        args,
+        strict: false,
+        options: { output: { type: "string", multiple: true } },
+      }).values.output?.at(-1);
+      if (typeof requested === "string") output = requested;
+    }
+    if (output === "json") sessionCli.printPreflightFailure(error, errorCode);
     throw error;
   }
 }
@@ -1117,37 +1181,22 @@ async function dispatchCommand(
   _command: string,
   targetId: string | undefined,
   args: string[],
+  automaticGroup = false,
 ) {
-  const { findTarget } = await import("./targets.ts");
   const sessionCli = await import("./session-cli.ts");
-  const permission = await import("./permission.ts");
-  const { queueTimeout } = await import("./session-queue.ts");
-  const { promptSource } = await import("./prompt.ts");
   const targetArg = targetId?.startsWith("-") ? undefined : targetId;
-  const parsed = parseDispatchArgs(
+  const prepared = await prepareLocalDispatch(
+    targetArg,
     targetArg === undefined && targetId !== undefined
       ? [targetId, ...args]
       : args,
-    permission.permissionModeOptions,
+    sessionCli,
   );
-  if (parsed.values.help) {
+  if (!prepared) {
     console.log(renderHelp([commandHelp.dispatch]));
     return 0;
   }
-  const defaults = remoteRequest?.defaults ?? (await readConfig()).defaults;
-  const target = parsed.values["installed-only"]
-    ? await offlineDispatchTarget(
-        parsed.values,
-        targetArg,
-        defaults,
-        sessionCli,
-      )
-    : await findTarget(targetArg, { required: true });
-  const request = dispatchRequest(parsed, targetArg, target, {
-    permission,
-    queueTimeout,
-    promptSource,
-  });
+  const { parsed, defaults, request, target } = prepared;
   const dispatchDefaults =
     remoteRequest?.resolved ??
     effectiveDefaults(defaults, target, cliSettings(request));
@@ -1173,6 +1222,7 @@ async function dispatchCommand(
     parsed.values["installed-only"] && !!(request.session || request.alias),
   );
   return routeDispatch({
+    automaticGroup,
     dispatchDefaults,
     defaults,
     request,
@@ -1201,7 +1251,7 @@ const commands = new Map<string, Command>([
   ...(["hosts", "host-info"] as const).map((name): [string, Command] => [
     name,
     async (cmd, first, args) =>
-      (await import("./remote-cli.ts")).showHosts(
+      (await import("./commands/hosts-cli.ts")).showHosts(
         cmd,
         first === undefined ? [] : [first, ...args],
       ),
@@ -1234,7 +1284,11 @@ async function main([command, targetId, ...args]: string[]): Promise<number> {
     return (await import("./remote-cli.ts")).remoteCommand(
       command,
       targetId === undefined ? [] : [targetId, ...args],
-      async (argv, req) => {
+      async (argv, req, automaticGroup) => {
+        if (automaticGroup) {
+          const [cmd, first, ...rest] = argv;
+          return dispatchCommand(cmd, first, rest, automaticGroup);
+        }
         remoteRequest = req;
         return main(argv);
       },
@@ -1270,7 +1324,11 @@ async function main([command, targetId, ...args]: string[]): Promise<number> {
 if (import.meta.main ?? true) {
   try {
     if (process.env.TAUBE_REMOTE_REQUEST) {
-      remoteRequest = JSON.parse(process.env.TAUBE_REMOTE_REQUEST);
+      const { parseOrigin } = await import("./sessions.ts");
+      const request: RemoteRequest = JSON.parse(
+        process.env.TAUBE_REMOTE_REQUEST,
+      );
+      remoteRequest = { ...request, origin: parseOrigin(request.origin) };
       delete process.env.TAUBE_REMOTE_REQUEST;
     }
     process.exitCode = await main(process.argv.slice(2));

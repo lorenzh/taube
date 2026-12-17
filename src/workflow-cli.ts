@@ -273,8 +273,7 @@ async function readCommand(command: string, args: string[], help: string) {
   }
   if (command === "watch") {
     const { workflowWatch } = await import("./workflow-watch.ts");
-    await workflowWatch(args);
-    return 0;
+    return workflowWatch(args);
   }
   if (command === "wait") {
     if (args.length !== 1) throw Error("Supply one workflow run ID.");

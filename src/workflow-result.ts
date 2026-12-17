@@ -57,7 +57,7 @@ export function terminalResult(manifest: Manifest, events: WorkflowEvent[]) {
     output: last.data.status === "completed" ? output : null,
     error: last.data.error,
     ...(last.data.failure ? { failure: last.data.failure } : {}),
-    problems: [],
+    problems: Array.isArray(last.data.problems) ? last.data.problems : [],
     totals: last.data.totals as Totals,
     steps,
     journal: runDirectory(manifest.runId),

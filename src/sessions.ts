@@ -44,6 +44,19 @@ import { linuxHostId, recordedLocalBoot } from "./linux-boot.ts";
 
 import { leasePath, withSessionLock } from "./session-lease.ts";
 import { exitCodes } from "./shared/exit-codes.ts";
+import { isRecord } from "./shared/record.ts";
+
+export function parseOrigin(value: unknown): SessionRecord["origin"] {
+  if (!isRecord(value)) return;
+  const { hostname } = value;
+  if (
+    typeof hostname === "string" &&
+    hostname.length > 0 &&
+    hostname.length <= 64 &&
+    !/[^A-Za-z0-9._-]/.test(hostname)
+  )
+    return { hostname };
+}
 
 export function isActive(
   status: SessionStatus,
@@ -355,6 +368,7 @@ export async function startSession(
     requestedMode,
     acceptEdits,
     caller = unknownCaller,
+    origin,
     dispatcherCwd,
     dispatcherProject,
     group,
@@ -369,6 +383,7 @@ export async function startSession(
     queued?: boolean;
     onFenced?: () => void;
     caller?: Caller;
+    origin?: SessionRecord["origin"];
     targetId?: string;
     launcher?: SessionLauncher;
     requestId?: string;
@@ -426,6 +441,7 @@ export async function startSession(
     cwd,
     dispatcher,
     caller,
+    origin,
     dispatcherCwd,
     dispatcherProject,
     status: queued ? "queued" : "running",

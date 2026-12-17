@@ -115,6 +115,7 @@ function sameDetails(before: SessionRecord, session: SessionRecord) {
     before.selection?.confirmed?.effort ===
       session.selection?.confirmed?.effort &&
     before.reportedModel === session.reportedModel &&
+    before.origin?.hostname === session.origin?.hostname &&
     before.interrupted?.length === session.interrupted?.length
   );
 }

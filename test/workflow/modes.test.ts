@@ -69,7 +69,7 @@ test("ordinary Grok and explicit read-only fail before earlier Claude and Codex 
     );
     expect(validation.problems).toEqual([
       {
-        path: "steps.third.readOnly",
+        path: readOnly ? "steps.third.readOnly" : "steps.third.agent",
         rule: "readonly-mode-unavailable",
         message: expect.stringContaining(
           "steps.third (grok, edits-off, launcher provenance: registry-install)",
@@ -84,6 +84,7 @@ test("ordinary Grok and explicit read-only fail before earlier Claude and Codex 
       status: "failed",
       failure: { code: "mode_unavailable" },
       totals: { dispatches: 0 },
+      problems: validation.problems,
     });
     expect(result.error).toContain("no trusted safe off mapping");
     expect(turns).toEqual([]);

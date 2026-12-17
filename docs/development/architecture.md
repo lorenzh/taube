@@ -24,6 +24,7 @@ No daemon exists. All shared state is in the [Taube home](#taube-home).
 | `shared/errors.ts` | `errorMessage`, the message of a caught value: `Error.message`, the string `message` of a plain object, or the value as a string. |
 | `shared/record.ts` | `isRecord`, the guard for a plain object that is not an array. |
 | `shared/exit-codes.ts` | `exitCodes`, the process exit codes of the CLI keyed by the cause that sets them. `direct-acp.ts`, `sessions.ts`, `session-cli.ts` and `workflow-cli.ts` use it, and the table in the CLI guide names each cause. |
+| `shared/host-fix.ts` | Renders a host fix as text: `fixCommand` quotes its argv, `fixHint` adds the parenthesized run hint and `fixSuffix` appends whichever form a failure carries. `commands/hosts-cli.ts`, `remote-cli.ts` and `placement.ts` use it so that every surface names the same command. |
 
 ### Command line
 
@@ -54,7 +55,8 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `workflow-expression.ts`, `workflow-template.ts` | Compile JSONata and collect lexical reads from expressions and prompt placeholders. |
 | `workflow-evaluator.ts`, `workflow-worker.ts`, `workflow-value.ts` | Serialize evaluations per run, enforce worker deadlines and check JSON result boundaries. |
 | `config-cli.ts` | The `config` command. |
-| `remote-cli.ts` | The `hosts` and `host-info` commands and every command that carries `--host`, `--repo` or `--ref`. |
+| `remote-cli.ts` | Dispatch, discovery and session commands that carry `--host`, `--repo` or `--ref`. |
+| `commands/hosts-cli.ts` | Host inventory, diagnostic rendering and interactive SSH connection commands. |
 | `worktree-args.ts` | Rewrites a bare `--worktree` flag so that `parseArgs` accepts it. |
 | `prompt.ts` | Reads the prompt from `--prompt`, `--prompt-file` or stdin. |
 | `home.ts` | Resolves the Taube home and builds the environment for child processes. |
