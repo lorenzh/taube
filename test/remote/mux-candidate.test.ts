@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import {
   managedSshArgs,
   matchesCandidateImage,
+  muxDriverParts,
   muxSsh,
 } from "../../src/remote/admission.ts";
 import {
@@ -17,6 +18,20 @@ import {
 import { useCliTestTimeout } from "../fixtures/timeouts.ts";
 
 useCliTestTimeout();
+
+test("the composed driver program ends with its only entry point part", async () => {
+  const dir = resolve(import.meta.dir, "../../src/remote");
+  const guard = 'if __name__ == "__main__"';
+  const parts = await Promise.all(
+    muxDriverParts.map(async (part) => ({
+      part,
+      entry: (await readFile(join(dir, part), "utf8")).includes(guard),
+    })),
+  );
+  expect(parts.filter(({ entry }) => entry).map(({ part }) => part)).toEqual(
+    muxDriverParts.slice(-1),
+  );
+});
 
 test("the release policy matches the evidenced runtime exactly", () => {
   expect(matchesQualifiedPlatform(qualifiedMuxRuntime)).toBe(true);

@@ -158,8 +158,9 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `remote/mux.ts` | Starts the detached master driver and runs guarded probes and streaming relays. |
 | `remote/mux-receiver.ts` | Owns operation-scoped receiver input and cancellation over SSH channel EOF. |
 | `remote/mux-driver.d.ts` | Declares the embedded Python driver import. |
-| `remote/mux-driver-asset.ts` | Embeds the Python driver in the Bun bundle. |
-| `remote/mux-driver.py` | Verifies Linux peer identity on the command socket and supervises explicit masters. |
+| `remote/mux-driver-asset.ts` | Embeds the Python driver parts in the Bun bundle and joins them in order. |
+| `remote/mux-driver.py` | Verifies Linux peer identity on the command socket and runs generation-bound requests. |
+| `remote/mux-launch.py` | Starts, approves and supervises a detached master, and holds the driver entry point. |
 | `remote/ssh-errors.ts` | Shares typed SSH failures and channel refusal guidance between transports. |
 | `remote/connection.ts` | Opens and closes explicit SSH masters. |
 | `remote/relay-output.ts` | Streams receiver output and tags structured receipts with the host. |
