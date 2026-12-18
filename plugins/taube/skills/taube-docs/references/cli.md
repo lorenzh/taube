@@ -62,7 +62,7 @@ Taube records the unknown state before writing to the adapter, so a killed dispa
 
 ## Configure dispatch defaults
 
-Set a default model, effort, mode, permission mode, allowances and output globally or per target in `config.json` or with `taube config`. See [Configuration](configuration.md#configure-dispatch-defaults).
+Set a default model, effort, session mode, permission mode, allowances and output globally or per target in `config.json` or with `taube config`. See [Configuration](configuration.md#configure-dispatch-defaults).
 
 ## Limit concurrent sessions
 
@@ -87,8 +87,8 @@ With this flag, Taube skips adapter downloads, repairs, and background update ch
 | `--require-caller-tool NAME` | Unset | Fail before prompting if the adapter did not register the requested caller tool. Repeat to require multiple tools. |
 | `--question-deadline DURATION` | Wait for the caller | Apply the recommendation after the question has been pending for this duration, for example `30s`. |
 | `--allow KIND` or `--allow execute:GLOB` | Recorded allowances for follow-ups, otherwise the [configured](configuration.md#configure-dispatch-defaults) allowances | Repeat to grant multiple allowances on dispatch, resume or continue. On a new dispatch they add to the configured allowances. On a follow-up that starts a new run they replace the inherited list. A follow-up queued on a running session keeps its allowances; a different list fails. |
-| `--permission-mode deny\|caller` | Recorded mode for follow-ups, otherwise the configured mode or `deny` | Choose who answers ACP permission requests for the new run. Also available on `sessions resume` and `sessions continue`. |
-| `--accept-edits` or `--no-accept-edits` | Recorded request on resume, otherwise the configured or adapter mode | Require the adapter to confirm the corresponding mode before sending the prompt. See [Permissions](permissions.md). Running sessions reject both flags. |
+| `--permission-mode deny\|caller` | Recorded permission mode for follow-ups, otherwise the configured permission mode or `deny` | Choose who answers ACP permission requests for the new run. Also available on `sessions resume` and `sessions continue`. |
+| `--accept-edits` or `--no-accept-edits` | Recorded request on resume, otherwise the configured or adapter session mode | Require the adapter to confirm the corresponding session mode before sending the prompt. See [Permissions](permissions.md). Running sessions reject both flags. |
 | `--no-allow` | Omitted | Clear configured or inherited allowances. Conflicts with `--allow`. Running sessions reject this flag. |
 | `--detach` | Off | Return a JSON registration receipt and continue the dispatch in a local background worker. |
 | `--request-id NAME` | Unset | Give this dispatch a caller-chosen handle in its dispatcher scope. Choose a new name for each job. |
@@ -97,7 +97,7 @@ With this flag, Taube skips adapter downloads, repairs, and background update ch
 | `--model ID` | Configured target model, otherwise the target session default | A model ID advertised by the target adapter. |
 | `--effort LEVEL` | Configured target effort, otherwise the target session default | A value from the adapter’s `thought_level` setting. Taube also recognizes the uncategorized legacy IDs `reasoning_effort` and `effort`. |
 | `--dispatcher ID` | Dispatcher from the environment, when available | Group dispatches and scope request IDs and session lookups. |
-| `--mode ID` | Configured target mode, otherwise the adapter default | Request an advertised session mode. Choose one mode flag. |
+| `--session-mode ID` | Configured target `sessionMode`, otherwise the adapter default | Request an advertised session mode, independently of `--permission-mode`. See [Session mode and permission mode](permissions.md#session-mode-and-permission-mode). Choose one of `--session-mode`, `--accept-edits` and `--no-accept-edits`. The deprecated `--mode ID` is still accepted as an alias: it warns on stderr, and a different value next to `--session-mode` fails. |
 | `--result-file PATH` | Unset | Save the latest turn’s answer to PATH. See [Wait and collect results](parallel-jobs.md#wait-and-collect-results). |
 | `--worktree [NAME]` | Off | Run the new conversation in its own Git worktree. See [Dispatch in a git worktree](#dispatch-in-a-git-worktree). |
 | `--host NAME\|auto` | Local | [**Experimental**](remote-hosts.md#remote-hosts). Run on a configured SSH host. Use `auto` with a positional target to let Taube pick a host. |
@@ -317,7 +317,7 @@ The prune report lists retained worktrees and reasons in `keptWorktrees`. A work
 
 ## Answer a callee question
 
-Fresh local Codex ACP 2.15.0 sessions can expose `ask_caller` with `--installed-only`, caller permission mode, a qualified registry installation and a live answer channel. This profile uses the default model, effort and mode, and supports text and choice answers without attachments. Taube waits up to 15 seconds for a tool result, then uses a correlated follow-up. It does not shorten that wait to the remaining question deadline: a `--question-deadline` inside the wait applies the recommendation and returns it as the tool result. Native load sessions can expose `progress`. Native `brief` remains unavailable. `--require-caller-tool NAME` is also accepted as `--require-tool NAME`.
+Fresh local Codex ACP 2.15.0 sessions can expose `ask_caller` with `--installed-only`, caller permission mode, a qualified registry installation and a live answer channel. This profile uses the default model, effort and session mode, and supports text and choice answers without attachments. Taube waits up to 15 seconds for a tool result, then uses a correlated follow-up. It does not shorten that wait to the remaining question deadline: a `--question-deadline` inside the wait applies the recommendation and returns it as the tool result. Native load sessions can expose `progress`. Native `brief` remains unavailable. `--require-caller-tool NAME` is also accepted as `--require-tool NAME`.
 
 An ACP target that registers Taube’s caller tools can use `progress` to report its current phase and `brief` to reread the dispatch instruction and question history after compaction. When the answer route is available, the target can also use `ask_caller`. Check the session’s `callerTools` in JSON. Use `--require-caller-tool NAME` on a new dispatch if it must fail before prompting when a tool is unavailable.
 
@@ -567,7 +567,7 @@ Each target includes an `availability` value. After an update check, `lastUpdate
 
 `launcher.source` is `managed` for a materialized npm install, `registry-install` for an explicit install, `path` for a detected executable, `npx` or `uvx` for runner launches, `worktree-override` or `user-config` for configured commands, and `unavailable` when no launcher has resolved.
 
-For the effective launch method and native mode IDs, see [Surface discovery](discovery-notes.md). Each `surfaces` entry includes the target ID, launcher profile, and launcher command. `launcher.onPath` reports whether that executable is on `PATH`. With `--models`, `effortOption` names the discovered effort setting when available, and `effortIds` lists its advertised values. Taube checks model IDs and effort values against the options the adapter advertises for the session. Trust `reportedModel` in a `dispatch` result for the concrete ID that produced the last attempted turn. For example, Claude Agent ACP 0.115.0 confirmed the option `opus` and reported `claude-opus-5-5` in usage metadata. For display, use `reportedModel ?? selection.confirmed.model ?? selection.requested.model`. Effort has no reported counterpart.
+For the effective launch method and native session mode IDs, see [Surface discovery](discovery-notes.md). Each `surfaces` entry includes the target ID, launcher profile, and launcher command. `launcher.onPath` reports whether that executable is on `PATH`. With `--models`, `effortOption` names the discovered effort setting when available, and `effortIds` lists its advertised values. Taube checks model IDs and effort values against the options the adapter advertises for the session. Trust `reportedModel` in a `dispatch` result for the concrete ID that produced the last attempted turn. For example, Claude Agent ACP 0.115.0 confirmed the option `opus` and reported `claude-opus-5-5` in usage metadata. For display, use `reportedModel ?? selection.confirmed.model ?? selection.requested.model`. Effort has no reported counterpart.
 
 Foreground dispatch JSON, terminal session records and wait entries include `reportedModelSource`. A single distinct ID gives `adapter` and `reportedModel`. Missing evidence gives `unavailable`. Conflicting IDs give `ambiguous` and `reportedModels` with the first eight distinct IDs. Compare concrete models only when the source is `adapter`. Older terminal records derive their source from the presence of `reportedModel`. Running records omit the source. Failed and interrupted turns retain model evidence, so check `status` for success. `sessions turns` retains each turn’s single reported ID when available.
 
@@ -613,7 +613,7 @@ Each word after the executable is passed as one literal argument, including empt
 
 The first registry add or remove copies eligible `config.json` entries from `agents[ID].argv` into `registry.json`. Existing overlay entries take precedence. Legacy IDs that collide with aliases stay readable from `config.json`. Taube keeps `config.json` and `adapters/ID/active.json` where older versions expect them. Removing a migrated overlay entry exposes the original config entry as a fallback.
 
-`taube surfaces ID --models` queries the configured adapter and returns its model IDs, mode IDs, effort selector and values, session configuration options, initialization capabilities and command names from ACP session updates. When the initial response arrives before the command list, the probe waits up to another 250 ms for that notification. An empty array records an explicitly empty catalog. A missing or null field means the value was unavailable. ACP request errors include the adapter's error code and message.
+`taube surfaces ID --models` queries the configured adapter and returns its model IDs, session mode IDs (`modeIds`), effort selector and values, session configuration options, initialization capabilities and command names from ACP session updates. When the initial response arrives before the command list, the probe waits up to another 250 ms for that notification. An empty array records an explicitly empty catalog. A missing or null field means the value was unavailable. ACP request errors include the adapter's error code and message.
 
 A scoped resume uses the recorded launcher, even after an adapter update. For a record without a saved launcher, Taube resolves the target using the current configuration. The adapter loads the conversation through its advertised `session/load` or `session/resume` method.
 
@@ -661,7 +661,7 @@ A classified dispatch failure includes `failure.code`. Taube also keeps the huma
 | `transport_closed` | The ACP connection closed before the exchange finished. |
 | `stop_reason` | The adapter ended the prompt early. `stopReason` gives the native reason, such as `cancelled` or `max_tokens`. |
 | `permission_required`, `permission_rejected` | A tool request lacked permission or the caller rejected it. Tool details accompany the failure when available. |
-| `mode_unavailable`, `mode_unconfirmed` | The requested mode was unavailable or the adapter did not confirm it. |
+| `mode_unavailable`, `mode_unconfirmed` | The requested session mode was unavailable or the adapter did not confirm it. |
 | `queue_timeout`, `owner_lost`, `interrupt_timeout` | Queue admission timed out, the runner lost its record, or an interrupt required a forced stop. |
 
 Managed repository dispatch can report `git_missing`, `repo_url_invalid`, `repo_url_has_credentials`, `repo_transport_denied`, `repo_config_unsafe`, `repo_transfer_timeout`, `repo_prepare_failed` or `repo_generation_changed`. Repository failures carry a nullable structured `fix`.

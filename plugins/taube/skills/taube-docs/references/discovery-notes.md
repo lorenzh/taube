@@ -31,7 +31,7 @@ The output contains one entry in the usual `targets` array. Omit the target name
 
 `modelIds` lists the IDs the adapter advertised. An empty array means the adapter advertised an empty list. A null value comes with a `modelError` that explains why the list is unavailable. If the adapter exits before it opens a session, this field can show its exit status or signal. The probe still returns the other targets' results.
 
-When the adapter advertises native modes, `modeIds` lists their IDs. Discovery does not test which filesystem or process restrictions a mode enforces.
+When the adapter advertises native session modes, `modeIds` lists their IDs. Discovery does not test which filesystem or process restrictions a session mode enforces.
 
 For example, if you have OpenCode installed, run `taube surfaces opencode --models` to see which models it reports.
 

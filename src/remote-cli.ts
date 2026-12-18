@@ -198,7 +198,7 @@ async function prepareDispatch(
       allow: parseAllowances(p.values.get("allow"), p.values.has("no-allow")),
       model: p.get("model"),
       effort: p.get("effort"),
-      mode: p.get("mode"),
+      sessionMode: p.get("session-mode") ?? p.get("mode"),
       output: p.get("output") as "text" | "json" | undefined,
     })),
   );

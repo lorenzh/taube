@@ -85,6 +85,8 @@ export type DispatchDefaults = {
     permissionMode: PermissionMode;
     output: "text" | "json";
     allow: string[];
+    sessionMode: string | null;
+    /** Deprecated alias of `sessionMode`. Removed in a later release. */
     mode: string | null;
     interruptNote: boolean;
   };
@@ -92,7 +94,7 @@ export type DispatchDefaults = {
     "permissionMode" | "output" | "interruptNote",
     DefaultSource
   > &
-    Record<keyof SelectionValues | "mode", DefaultSource>;
+    Record<keyof SelectionValues | "sessionMode" | "mode", DefaultSource>;
 };
 
 export type InterruptOutcome = "redirected" | "forced_stop";
