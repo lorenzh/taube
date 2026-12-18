@@ -124,6 +124,31 @@ test("all shared skills declare discoverable names and descriptions", () => {
   }
 });
 
+const playbooks = [
+  ["taube-dispatch", "Investigate one question"],
+  ["taube-orchestrating", "Work in parallel"],
+  ["taube-orchestrating", "Implement and verify"],
+  ["taube-orchestrating", "Compare independent opinions"],
+  ["taube-workflow", "Save a reusable workflow"],
+] as const;
+
+test.each(["taube-dispatch", "taube-orchestrating"])(
+  "%s links all five playbooks to their owning skills",
+  (entry) => {
+    const skill = (name: string) =>
+      readFileSync(join(plugin, "skills", name, "SKILL.md"), "utf8");
+    const routes = skill(entry)
+      .split("## Find a playbook\n")[1]
+      ?.split("\n## ")[0];
+    for (const [owner, title] of playbooks) {
+      const anchor = title.toLowerCase().replaceAll(" ", "-");
+      const destination = owner === entry ? "" : `../${owner}/SKILL.md`;
+      expect(routes).toContain(`[${title}](${destination}#${anchor})`);
+      expect(skill(owner)).toContain(`## ${title}\n\n> “`);
+    }
+  },
+);
+
 test.each(workflows)(
   "%s coordinates runs exclusively through Taube",
   (name) => {

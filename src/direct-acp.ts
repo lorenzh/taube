@@ -672,7 +672,9 @@ function resolveEditMode({ target, options }: Dispatch, adapter: Adapter) {
     : mappedAdapter(target.registryId, adapter.launcher.source);
   options.mode = editModeId(eligible, options.acceptEdits);
   if (options.dispatchDefaults) {
+    options.dispatchDefaults.values.sessionMode = options.mode ?? null;
     options.dispatchDefaults.values.mode = options.mode ?? null;
+    options.dispatchDefaults.sources.sessionMode = "cli";
     options.dispatchDefaults.sources.mode = "cli";
   }
 }

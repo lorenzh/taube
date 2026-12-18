@@ -127,6 +127,33 @@ test("typed, target and registry ID precedence and CLI overrides", () => {
   ).toBe("registry");
 });
 
+test("sessionMode replaces the deprecated mode key in config and in --effective", async () => {
+  await config("set", "defaults.targets.codex", '{"sessionMode":"agent"}');
+  expect(
+    await config("list", "--effective", "--target", "codex"),
+  ).toMatchObject({
+    values: { sessionMode: "agent", mode: "agent" },
+    sources: { sessionMode: "target", mode: "target" },
+  });
+  const target = { typedId: "codex", id: "codex", registryId: "codex" };
+  // The deprecated key still reads, and the new key wins inside one layer.
+  expect(
+    effectiveDefaults({ targets: { codex: { mode: "old" } } }, target).values,
+  ).toMatchObject({ sessionMode: "old", mode: "old" });
+  expect(
+    effectiveDefaults(
+      { targets: { codex: { mode: "old", sessionMode: "new" } } },
+      target,
+    ).values.sessionMode,
+  ).toBe("new");
+  // A newer key in a later layer wins over an older key below it.
+  expect(
+    effectiveDefaults({ targets: { codex: { mode: "old" } } }, target, {
+      sessionMode: "cli",
+    }).values,
+  ).toMatchObject({ sessionMode: "cli", mode: "cli" });
+});
+
 test("interruptNote validates as a boolean and a target overrides the global value", async () => {
   expect(await config("set", "defaults.interruptNote", "false")).toEqual({
     key: "defaults.interruptNote",

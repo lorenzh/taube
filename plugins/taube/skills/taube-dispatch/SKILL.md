@@ -9,12 +9,32 @@ For existing jobs, go straight to [Collect existing jobs](#collect-existing-jobs
 
 **Before sending a prompt, check the installed Taube CLI and use the target or existing conversation the caller selected.**
 
+## Find a playbook
+
+| What the user wants | Start here |
+| --- | --- |
+| Get findings from one person | [Investigate one question](#investigate-one-question) |
+| Work on independent pieces at once | [Work in parallel](../taube-orchestrating/SKILL.md#work-in-parallel) |
+| Get a change and an independent check | [Implement and verify](../taube-orchestrating/SKILL.md#implement-and-verify) |
+| Compare opinions and make a decision | [Compare independent opinions](../taube-orchestrating/SKILL.md#compare-independent-opinions) |
+| Do the same job again later | [Save a reusable workflow](../taube-workflow/SKILL.md#save-a-reusable-workflow) |
+
+## Investigate one question
+
+> “Have someone investigate this and tell me what they find.”
+
+Start one read-only investigation. One agent can gather evidence and answer a focused question in a single conversation. Pick a compatible installed target, give it the scope and ask for evidence the caller can check. Ask only for a missing scope decision or authorization if the investigation needs an action outside the agreed access.
+
+Use the [first dispatch example](../taube-docs/references/getting-started.md#3-send-the-first-dispatch), [service permission requests as they arrive](#service-caller-permissions-from-launch), then check the terminal result and spot-check the evidence. Follow up in the same conversation when the question relies on its findings. Use a fresh conversation with a fresh brief when you need an independent second look.
+
+Return the findings, supporting evidence and gaps. If a separate authorized route recovered the answer, identify that route, the original failure and what remains unchecked.
+
 ## Choose a dispatch
 
 | What you need | How to run it |
 | --- | --- |
 | Start one agent | `taube dispatch TARGET` reads the brief from stdin. Use `--prompt TEXT` for a short instruction or `--prompt-file FILE` for a file. |
-| Select capabilities | Use `taube surfaces TARGET --models`, then choose advertised `--model ID`, `--effort LEVEL` and optionally `--mode ID`. Use `--installed-only` when downloads, repairs and background updates must be skipped. |
+| Select capabilities | Use `taube surfaces TARGET --models`, then choose advertised `--model ID`, `--effort LEVEL` and optionally `--session-mode ID`. Use `--installed-only` when downloads, repairs and background updates must be skipped. |
 | Isolate edits | Set the working directory with `--cwd DIR`. Add `--worktree [NAME]` for isolation and `--worktree-base REF` to start from a specific revision. |
 | Run on another machine | [**Experimental**](../taube-docs/references/remote-hosts.md#remote-hosts). Use `--host NAME` for a configured SSH host, or `--host auto` with a positional target and repeatable `--host-label LABEL` and `--host-wait-ms MS` for placement. Use `--repo URL --ref REF` to fetch committed code into a fresh remote worktree. Remote runs require `--permission-mode deny`. |
 | Set permissions | `--permission-mode caller` sends unmatched requests to the caller. Start the permission wait below on registration. `--allow KIND[:PATTERN]` grants scoped actions up front and `--no-allow` clears allowances. Use `--accept-edits` or `--no-accept-edits` to request the adapter's edit mode on or off. |
@@ -28,7 +48,7 @@ For existing jobs, go straight to [Collect existing jobs](#collect-existing-jobs
 
 ## 1. Discover the dispatch surface
 
-Before the first delegation, check which dispatch tool the user selected. If the user selected Taube, use Taube. If the tool is unspecified, check Taube availability and ask which tool to use before starting any jobs.
+Before the first delegation, honor any dispatch tool selected by the user or required by the host. When this skill is the entry point and the tool choice is open, check Taube availability and use it for the selected playbook. Ask about the tool only when the choice affects the outcome and remains unresolved.
 
 Use the same Taube home for discovery, dispatch, and follow-up commands. For a custom store, run `taube --print-home` with the selected CLI invocation and set `LOSOFT_TAUBE_HOME` to the reported absolute path for subsequent calls. The default is `~/.taube`.
 
@@ -138,9 +158,9 @@ taube sessions wait --dispatcher "$dispatcher" --request-id api-fix --request-id
 
 Wait follows the newest run from any run or request ID, including a failed follow-up superseded by a retry. Read the returned run's `id`, `turnNumber` and optional `followedFrom`. Use `--exact` to wait for the initially selected run.
 
-Use `--mode ID` to request an advertised session mode independently of `--permission-mode`.
+Use `--session-mode ID` to request an advertised session mode independently of `--permission-mode`, Taube’s own permission policy. The deprecated alias `--mode ID` still works, warns on stderr and stops working in a later release.
 
-Reserve `--mode`, `--model`, `--effort`, and `--cwd` for new conversations. A session follow-up keeps the recorded target. For an alias, omit `--request-id`. For a running adapter, omit `--request-id` as well. It queues the message in the current run even with `--detach`. Check its delivery with `taube sessions turns ID` before retrying.
+Reserve `--session-mode`, `--model`, `--effort`, and `--cwd` for new conversations. A session follow-up keeps the recorded target. For an alias, omit `--request-id`. For a running adapter, omit `--request-id` as well. It queues the message in the current run even with `--detach`. Check its delivery with `taube sessions turns ID` before retrying.
 
 To stop a running dispatch, use `taube sessions stop ID` or `taube sessions stop --request-id NAME` in the same dispatcher scope. An accepted stop prints `status: "stopping"`. The interrupted foreground dispatch exits 130.
 
@@ -162,7 +182,7 @@ Use `taube sessions wait ID --include-result` to collect the result. For live me
 
 For an authorized editing task in Claude, `--accept-edits` requests Claude’s native edit mode. Bash still requires permission. For a registered or managed Codex adapter, on selects `workspace-write`, including sandboxed shell commands. Taube can deny only ACP permission requests. Switch off with `--no-accept-edits` for Claude `default` or Codex `read-only`. Codex still permits sandboxed read commands. On terminal follow-ups either switch applies before the prompt. Running sessions reject both switches and `--no-allow`. PATH and custom launchers lack a trusted off mapping. If the job fails, inspect `failure.code`, `failure.toolKind`, `failure.toolName`, and `failure.toolTitle` where present.
 
-When the calling host’s policy permits delegated permission decisions, use `--permission-mode caller`. In a Claude Code terminal with the native Taube plugin, review a live request with `/taube-permissions SESSION_ID [DISPATCHER]`. Follow-ups inherit the source run’s mode. Use `--permission-mode caller` or `--permission-mode deny` to change it when starting a new run. Review any new requests using that run’s Taube ID.
+When the calling host’s policy permits delegated permission decisions, use `--permission-mode caller`. In a Claude Code terminal with the native Taube plugin, review a live request with `/taube-permissions SESSION_ID [DISPATCHER]`. Follow-ups inherit the source run’s permission mode. Use `--permission-mode caller` or `--permission-mode deny` to change it when starting a new run. Review any new requests using that run’s Taube ID.
 
 In Claude Code, the permission commands run through the Bash tool. Without an allow rule, Claude Code asks for approval on every 15-second poll. If the prompts repeat, tell the user to add both rules to the calling session’s Claude Code settings, for example `.claude/settings.json` in the project. Change settings only when the user asks.
 

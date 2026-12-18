@@ -435,7 +435,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "  taube dispatch --target SPEC --target SPEC ... --detach [--group NAME] [--host NAME] [--worktree | --shared-cwd] [--result-dir DIR]",
       `  taube dispatch --session ID [--detach] [--result-file PATH] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
       `  taube dispatch [<target>] --alias NAME [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
-      `  taube dispatch <target> [--installed-only] [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--mode ID | --accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
+      `  taube dispatch <target> [--installed-only] [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--session-mode ID | --accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
     ],
     flags: [
       "host",
@@ -467,7 +467,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "result-dir",
       "worktree",
       "worktree-base",
-      "mode",
+      "session-mode",
       "dispatcher",
       "caller-harness",
       "request-id",
@@ -824,6 +824,7 @@ function parseDispatchArgs(
       model: { type: "string" },
       effort: { type: "string" },
       ...permissionModeOptions,
+      "session-mode": { type: "string" },
       mode: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
@@ -833,6 +834,9 @@ function parseDispatchArgs(
 type DispatchArgs = ReturnType<typeof parseDispatchArgs>;
 
 type DispatchRequest = ReturnType<typeof dispatchRequest>;
+
+const legacyModeNotice =
+  "taube: --mode is deprecated. Use --session-mode; --mode stops working in a later release.";
 
 // Validates dispatch flags in the order the CLI has always reported them.
 function dispatchRequest(
@@ -868,8 +872,11 @@ function dispatchRequest(
     settings.worktree === undefined
   )
     throw new Error("--worktree-base requires --worktree.");
+  const { sessionMode, legacy } = modules.permission.parseSessionMode(settings);
+  if (legacy) console.error(legacyModeNotice);
   const request = {
     source,
+    sessionMode,
     output,
     detach,
     session,
@@ -1063,10 +1070,10 @@ function followUpCommand(
     settings.cwd !== undefined ||
     settings.model !== undefined ||
     settings.effort !== undefined ||
-    settings.mode
+    request.sessionMode
   )
     throw new Error(
-      "--cwd, --model, --effort and --mode apply only to a new conversation.",
+      "--cwd, --model, --effort and --session-mode apply only to a new conversation.",
     );
   if (
     known &&
@@ -1116,7 +1123,7 @@ function cliSettings(request: DispatchRequest) {
   return {
     model: settings.model,
     effort: settings.effort,
-    mode: settings.mode,
+    sessionMode: request.sessionMode,
     allow: request.allowances,
     permissionMode: request.permissionMode,
     output: request.output,
