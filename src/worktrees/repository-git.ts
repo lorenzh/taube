@@ -29,9 +29,23 @@ const unsafe = () =>
     "Managed repository Git configuration is unsafe or unsupported.",
   );
 const inertOrigin = /^remote\.origin\.(?:url|pushurl|fetch|push|mirror)$/;
-const identityConfig = /^user\.(?:name|email|useconfigonly)$/;
+// The managed cache carries only what Taube put there, so its own scope stays an
+// allowlist. An unexpected key there means the cache is not the one Taube made.
+const cacheConfig =
+  /^(?:core\.(?:filemode|logallrefupdates|ignorecase|precomposeunicode|symlinks)|fetch\.fsckobjects)$/;
+// The receiver's own configuration belongs to the operator, who keeps aliases,
+// colors, a pager and merge preferences there. Every managed run pins its hooks
+// path, fsmonitor, redirects, integrity checks, allowed protocols, terminal
+// prompt and ref format on the command line or in the environment, so ordinary
+// settings cannot reach the operation. Refused is what can still run a program
+// of its own, move the destination or redefine where the repository lives.
+const unsafeHostConfig =
+  /^(?:(?:filter|diff|merge)\..*\.(?:clean|smudge|process|textconv|command|driver)|diff\.external|core\.(?:gitproxy|alternaterefscommand|askpass|sshcommand|worktree|bare|repositoryformatversion|sharedrepository)|(?:uploadpack|receive|protocol|remote|gpg|extensions)\..*)$/;
 
 function allowedConfig(scope: string, key: string, value: string) {
+  // Includes are expanded, so an included key is checked under the scope of the
+  // file that pulled it in and the pointer itself needs no further judgement.
+  if (/^include(?:if)?\.(?:.*\.)?path$/.test(key)) return true;
   if (scope === "local") {
     if (["core.hookspath", "core.fsmonitor"].includes(key)) return true;
     if (inertOrigin.test(key)) return true;
@@ -39,23 +53,10 @@ function allowedConfig(scope: string, key: string, value: string) {
     if (key === "core.bare") return value === "true";
     if (key === "extensions.objectformat")
       return ["sha1", "sha256"].includes(value);
-    return (
-      /^(?:core\.(?:filemode|logallrefupdates|ignorecase|precomposeunicode|symlinks)|fetch\.fsckobjects)$/.test(
-        key,
-      ) && /^(?:true|false)$/.test(value)
-    );
+    return cacheConfig.test(key) && /^(?:true|false)$/.test(value);
   }
   if (scope !== "global" && scope !== "system") return false;
-  return (
-    identityConfig.test(key) ||
-    /^credential\.(?:.+\.)?(?:helper|username|usehttppath|interactive)$/.test(
-      key,
-    ) ||
-    /^init\.(?:templatedir|defaultbranch)$/.test(key) ||
-    /^(?:core\.(?:hookspath|fsmonitor)|safe\.directory|http\.(?:sslca(?:info|path)|sslcert|sslkey))$/.test(
-      key,
-    )
-  );
+  return !unsafeHostConfig.test(key);
 }
 
 async function regular(path: string) {
@@ -165,14 +166,7 @@ function checkRewrites(
 async function configEntries(cwd: string, gitDir: string) {
   const config = await repositoryProcess({
     cwd,
-    args: [
-      `--git-dir=${gitDir}`,
-      "config",
-      "--list",
-      "--show-scope",
-      "--null",
-      "--no-includes",
-    ],
+    args: [`--git-dir=${gitDir}`, "config", "--list", "--show-scope", "--null"],
   }).catch((error: unknown) => {
     if (
       error instanceof DispatchError &&
@@ -259,6 +253,10 @@ export async function repositoryGit(
       "fetch.fsckObjects=true",
       "-c",
       "http.followRedirects=false",
+      // Every layout check below expects the classic ref files, so the cache
+      // keeps that format even where the host defaults to reftable.
+      "-c",
+      "init.defaultRefFormat=files",
       ...args,
     ],
   });

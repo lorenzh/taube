@@ -532,6 +532,58 @@ test("managed paths and effective configuration fail closed on symlinks, partial
   });
 });
 
+test("an ordinary host configuration stays usable while program and hidden settings fail closed", async () => {
+  const included = join(dir, "included-config");
+  await writeFile(
+    included,
+    "[alias]\n co = checkout\n[color]\n ui = auto\n[pull]\n rebase = true\n",
+  );
+  const host = join(dir, "host-config");
+  await writeFile(
+    host,
+    `[include]\n path = ${included}\n[core]\n pager = less\n excludesFile = ${join(dir, "ignore")}\n[push]\n default = simple\n[user]\n name = Host\n`,
+  );
+  process.env.GIT_CONFIG_GLOBAL = host;
+  expect((await planRemoteWorktree(target, "two", "ordinary")).tree.base).toBe(
+    two,
+  );
+  const marker = join(dir, "host-config-executed");
+  for (const planted of [
+    `[filter "inject"]\n smudge = touch ${marker}\n`,
+    `[core]\n sshCommand = touch ${marker}\n`,
+    `[core]\n gitProxy = touch ${marker}\n`,
+  ]) {
+    await writeFile(included, planted);
+    await expect(
+      planRemoteWorktree(target, "one", "planted"),
+    ).rejects.toMatchObject({ failure: { code: "repo_config_unsafe" } });
+  }
+  await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("the receiver's own SSH command reaches managed transfers", async () => {
+  const script = join(dir, "operator-ssh");
+  await writeFile(
+    script,
+    `#!/bin/sh
+printf '%s\\n' "$@" >>"${dir}/operator-args"
+for last do :; done
+exec sh -c "$last"
+`,
+    { mode: 0o700 },
+  );
+  process.env.GIT_SSH_COMMAND = script;
+  const plan = await planRemoteWorktree(
+    `git@fixture:${target}`,
+    "two",
+    "operator-ssh",
+  );
+  expect(plan.tree.base).toBe(two);
+  expect(await readFile(join(dir, "operator-args"), "utf8")).toContain(
+    "git@fixture",
+  );
+});
+
 test("private state and replay binding follow the effective receiver home without provisioning during inspection", async () => {
   expect(await repositoryInventory()).toEqual([]);
   expect(await readdir(home)).toEqual([]);

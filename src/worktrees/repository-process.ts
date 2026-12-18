@@ -19,6 +19,7 @@ function environment() {
           "GIT_CONFIG_GLOBAL",
           "GIT_CONFIG_SYSTEM",
           "GIT_CONFIG_NOSYSTEM",
+          "GIT_SSH_COMMAND",
         ].includes(key),
     ),
   );
@@ -26,7 +27,12 @@ function environment() {
     ...env,
     GIT_ALLOW_PROTOCOL: "file:git:http:https:ssh",
     GIT_TERMINAL_PROMPT: "0",
-    GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes",
+    // The receiver's own environment is set before any agent runs, so an SSH
+    // command configured there is the operator's. Git configuration is not: the
+    // agent can write it, which is why core.sshCommand stays refused.
+    GIT_SSH_COMMAND:
+      env.GIT_SSH_COMMAND ||
+      "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes",
     GIT_NO_REPLACE_OBJECTS: "1",
     GIT_OPTIONAL_LOCKS: "0",
     LC_ALL: "C",
