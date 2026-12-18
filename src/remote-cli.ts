@@ -1,9 +1,19 @@
 import { hostname } from "node:os";
-import { callerEnv } from "./caller.ts";
+import { relayCallerEnv } from "./caller.ts";
+import {
+  admissionDeadline,
+  reportAdmission,
+  reportNamedSessionError,
+  requestedGeneration,
+} from "./commands/remote-admission.ts";
 import {
   type RemoteOptions as Parsed,
   parseRemoteOptions,
 } from "./commands/remote-options.ts";
+import {
+  remoteAttachmentRelay,
+  validateRemoteWait,
+} from "./commands/remote-relay.ts";
 import type { DispatchDefaults, SessionRecord } from "./contract.ts";
 import {
   type Defaults,
@@ -14,14 +24,10 @@ import {
 import { DispatchError } from "./dispatch-error.ts";
 import { describe } from "./host-status.ts";
 import { parseAllowances, parsePermissionMode } from "./permission.ts";
-import {
-  type AdmissionRequest,
-  admissionFailure,
-  generationPattern,
-  muxQualification,
-} from "./remote/admission.ts";
+import { type AdmissionRequest, muxQualification } from "./remote/admission.ts";
 import { configIdentity } from "./remote/control.ts";
 import { hostDiagnostic } from "./remote/host-diagnostic.ts";
+import { currentSessionGeneration } from "./remote/mux-probe.ts";
 import {
   confirmSelection,
   replayRequest,
@@ -199,6 +205,7 @@ async function remoteConfig() {
 }
 
 type Preflight = {
+  startedAt: number;
   output?: string;
   selection?: Selection;
 };
@@ -293,41 +300,64 @@ async function prepareDispatch(
   if (host === "local") return () => local([command, ...p.args], req);
   if (!Object.hasOwn(hosts, host))
     throw new RemotePreflightError(`Unknown host ${host}.`, "unknown_host");
-  return prepareForward(command, p, { config: hosts[host], host, req, d });
-}
-async function remoteAttachmentRelay(command: string, p: Parsed) {
-  if (command !== "sessions") return;
-  if (p.positionals[0] === "answer" && p.values.has("attach")) {
-    const { attachmentFiles } = await import("./commands/session-questions.ts");
-    const files = await attachmentFiles(p.values.get("attach") ?? []);
-    const { encodeAttachments } = await import(
-      "./sessions/attachment-frames.ts"
-    );
-    return {
-      flags: ["--relay-binary-attachments"],
-      input: encodeAttachments(files),
-    };
-  }
-}
-function validateRemoteWait(command: string, p: Parsed) {
-  if (
-    command === "sessions" &&
-    p.positionals[0] === "wait" &&
-    p.values.has("until-question") &&
-    [
-      "exact-turn",
-      "result-file",
-      "result-dir",
-      "include-result",
-      "include-response",
-      "include-final-response",
-    ].some((flag) => p.values.has(flag))
-  )
-    throw new Error(
-      "--until-question cannot be combined with exact turn or result options.",
-    );
+  return prepareNamed(
+    command,
+    p,
+    { config: hosts[host], host, req, d },
+    preflight.startedAt,
+  );
 }
 
+type HostContext = {
+  config: SshHostConfig;
+  host: string;
+  req: RemoteRequest;
+  d: DispatchDefaults;
+};
+
+// A managed destination reaches its receiver only through the approved
+// master, so an ordinary session command adopts its observed generation.
+async function prepareNamed(
+  command: string,
+  p: Parsed,
+  context: HostContext,
+  startedAt: number,
+) {
+  const { config, host } = context;
+  const generation = await currentSessionGeneration(config).catch((error) => {
+    if (command === "sessions") reportNamedSessionError(host, p, error);
+    throw error;
+  });
+  if (!generation) return prepareForward(command, p, context);
+  if (command !== "sessions")
+    throw new SshProbeError("admission_unsupported", "admission_unsupported");
+  return prepareNamedSession(p, context, generation, startedAt);
+}
+
+async function prepareNamedSession(
+  p: Parsed,
+  context: HostContext,
+  generation: string,
+  startedAt: number,
+) {
+  const { config, host } = context;
+  try {
+    const run = await prepareForward("sessions", p, {
+      ...context,
+      admission: {
+        host,
+        destination: config.ssh,
+        configIdentity: configIdentity(config),
+        generation,
+        deadline: admissionDeadline(p, startedAt),
+      },
+    });
+    return () =>
+      run().catch((error) => reportNamedSessionError(host, p, error));
+  } catch (error) {
+    reportNamedSessionError(host, p, error);
+  }
+}
 async function prepareForward(
   command: string,
   p: Parsed,
@@ -358,7 +388,7 @@ async function prepareForward(
   const attachment = await remoteAttachmentRelay(command, p);
   if (attachment) args.push(...attachment.flags);
   const env = {
-    ...callerEnv(),
+    ...relayCallerEnv(process.env),
     TAUBE_REMOTE_REQUEST: JSON.stringify({
       ...req,
       origin: parseOrigin({ hostname: hostname().split(".")[0] }),
@@ -397,53 +427,6 @@ async function prepareForward(
     const code = await run();
     return results ? results.exitCode(code) : code;
   };
-}
-
-async function requestedGeneration(command: string, p: Parsed, name: string) {
-  if (!p.values.has("connected-only") && !p.values.has("master-generation"))
-    return;
-  if (!["sessions", "dispatch"].includes(command))
-    throw new Error(
-      "Generation-bound options require sessions or dispatch --session",
-    );
-  const generation = p.get("master-generation") ?? "";
-  if (
-    p.values.get("connected-only")?.length !== 1 ||
-    p.values.get("master-generation")?.length !== 1 ||
-    !generationPattern.test(generation)
-  )
-    throw new Error("Use --connected-only with one valid --master-generation");
-  if (
-    !name ||
-    name === "local" ||
-    name === "auto" ||
-    p.values.get("host")?.length !== 1 ||
-    ["repo", "ref", "host-label", "host-wait-ms"].some((flag) =>
-      p.values.has(flag),
-    )
-  )
-    throw new Error(
-      "Generation-bound sessions require one explicit remote --host NAME",
-    );
-  if (command === "dispatch") return generation;
-  const { isSessionOperation } = await import("./session-cli.ts");
-  if (!isSessionOperation(p.positionals[0]))
-    throw new Error("Unsupported generation-bound sessions subcommand");
-  return generation;
-}
-
-function reportAdmission(host: string, p: Parsed, supported: boolean): never {
-  const failure = admissionFailure(host, supported);
-  if (p.get("output") === "json") console.log(JSON.stringify(failure));
-  throw new SshProbeError(failure.errorCode, failure.errorCode);
-}
-
-function admissionDeadline(p: Parsed, startedAt: number) {
-  const wait = p.positionals[0] === "wait" ? p.get("timeout-ms") : undefined;
-  const budget = wait === undefined ? 300_000 : Number(wait);
-  if (!Number.isSafeInteger(budget) || budget <= 0 || budget > 2_147_483_647)
-    throw new Error("Invalid admission timeout");
-  return startedAt + budget;
 }
 
 async function routeAdmitted(
@@ -498,7 +481,7 @@ export async function remoteCommand(
       generation,
       deadline: admissionDeadline(p, startedAt),
     });
-  const preflight: Preflight = { output: p.get("output") };
+  const preflight: Preflight = { output: p.get("output"), startedAt };
   let code = 1;
   try {
     let run: () => Promise<number>;

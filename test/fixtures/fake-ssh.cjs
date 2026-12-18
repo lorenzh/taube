@@ -106,8 +106,8 @@ function parse(args) {
     else return { options, flags };
   }
 }
-function printProbe(stdout, fixture) {
-  const info = JSON.parse(stdout.toString());
+function rewriteProbe(text, fixture) {
+  const info = JSON.parse(text);
   if (fixture === "saturated") {
     info.status.slots.free = 0;
   } else {
@@ -118,7 +118,20 @@ function printProbe(stdout, fixture) {
     delete info.receiverHomeId;
     if (fixture === "malformed") info.receiverHomeId = "bad-id";
   }
-  console.log(JSON.stringify(info));
+  return JSON.stringify(info);
+}
+function printProbe(stdout, fixture) {
+  const raw = stdout.toString();
+  // A framed environment probe carries the receiver's host-info as one of its
+  // NUL-separated fields. Rewrite that field and leave the frame intact.
+  if (raw.includes("\0")) {
+    const fields = raw.split("\0");
+    const index = fields.findIndex((field) => field.startsWith("{"));
+    if (index !== -1) fields[index] = rewriteProbe(fields[index], fixture);
+    process.stdout.write(fields.join("\0"));
+    return;
+  }
+  console.log(rewriteProbe(raw, fixture));
 }
 function dispatchFault(command) {
   if (command.includes("TAUBE_REPLAY_RELEASE="))
@@ -285,8 +298,12 @@ function runRemote(destination, command) {
   event("command", destination);
   if (fixtureDestination(destination, command)) return;
   const dropReceipt = dispatchFault(command);
+  // A checked host answers the inspection the launch plan verified, so the
+  // probe fixture applies to both inspection commands.
   const probeFixture =
-    command.includes("'host-info'") &&
+    (command.includes("'host-info'") ||
+      command.includes("_inspect-host-v1") ||
+      command.includes("'taube-check'")) &&
     (process.env.FAKE_REPLAY_PROBE ||
       (process.env.FAKE_SATURATE === destination ? "saturated" : undefined));
   const cwd = join(process.env.FAKE_ROOT, destination);
@@ -300,6 +317,8 @@ function runRemote(destination, command) {
         process.env.FAKE_ROOT,
         process.env.FAKE_EFFECTIVE_HOME ?? destination,
       ),
+      // The environment probe resolves a managed install under $HOME.
+      HOME: cwd,
       ...(destination.startsWith("launcher-") && { PATH: cwd }),
     },
   });

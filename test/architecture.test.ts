@@ -54,6 +54,7 @@ test("the architecture overview names only files that exist", () => {
     "update.json",
     "placement.json",
     "host-status.json",
+    "NAME.json",
   ]);
   expect([...named].filter((name) => !known.has(name))).toEqual([]);
 });

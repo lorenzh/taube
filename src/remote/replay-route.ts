@@ -117,7 +117,9 @@ export async function negotiateReplay(input: {
   if (expected || info.features?.includes(replayCapability))
     return requireReplayIdentity(info, expected);
   if (info.canInitializeReplay)
-    return requireReplayIdentity(await describe(host, config, undefined, env));
+    return requireReplayIdentity(
+      await describe(host, config, undefined, { env }),
+    );
   if (required)
     throw new DispatchError("The receiver does not support request replay.", {
       code: "host_too_old",
@@ -150,7 +152,7 @@ export async function routedState(
   const result =
     route.host === "local"
       ? await hostInfo([], false, { ...scope, binding: route.binding })
-      : await describe(route.host, config, undefined, env);
+      : await describe(route.host, config, undefined, { env });
   if (!result.replayState || result.replayState === "unverified")
     throw receiverHomeError();
   return result.replayState;
@@ -247,7 +249,11 @@ export async function proveRouteRelease(
   };
   const registered = requirePrune || !!route.registered;
   const proof = config
-    ? await remoteRelease(config, { ...expected, flags, registered })
+    ? await remoteRelease(config, route.host, {
+        ...expected,
+        flags,
+        registered,
+      })
     : await releaseReceiverRoute(expected, registered);
   if (
     proof?.generation !== route.generation ||
@@ -260,6 +266,7 @@ export async function proveRouteRelease(
 
 async function remoteRelease(
   config: HostConfig,
+  host: string,
   input: RouteScope & {
     binding: string;
     generation: string;
@@ -268,9 +275,11 @@ async function remoteRelease(
   },
 ) {
   const response = JSON.parse(
-    await sshProbe(config, undefined, undefined, {
-      ...callerEnv(),
-      TAUBE_REPLAY_RELEASE: JSON.stringify(input),
+    await sshProbe(config, host, {
+      env: {
+        ...callerEnv(),
+        TAUBE_REPLAY_RELEASE: JSON.stringify(input),
+      },
     }),
   );
   if (response.failure?.code === "request_start_uncertain")

@@ -100,16 +100,29 @@ export function muxQualification() {
 
 export const generationBoundSessions = muxQualification;
 
-export function managedSshArgs(destination: string) {
+export function isManagedDestination(destination: string) {
   const uri = URL.parse(destination);
-  if (
-    uri?.protocol !== "ssh:" ||
-    !uri.hostname ||
-    uri.password ||
-    (uri.pathname !== "" && uri.pathname !== "/") ||
-    uri.search ||
-    uri.hash
-  )
+  return (
+    uri?.protocol === "ssh:" &&
+    !!uri.hostname &&
+    !uri.password &&
+    (uri.pathname === "" || uri.pathname === "/") &&
+    !uri.search &&
+    !uri.hash
+  );
+}
+
+// A qualification artifact must fail closed even when its runtime is
+// unqualified. A normal release uses the managed path only when supported.
+export function usesManagedAdmission(destination: string) {
+  return (
+    isManagedDestination(destination) &&
+    (qualificationBuild() || muxQualification())
+  );
+}
+
+export function managedSshArgs(destination: string) {
+  if (!isManagedDestination(destination))
     throw new Error(
       "admission_unsupported: managed SSH requires an explicit ssh:// destination",
     );

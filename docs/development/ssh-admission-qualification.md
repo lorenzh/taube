@@ -27,6 +27,8 @@ The normal Node CLI enables generation-bound session operations on the runtime i
 
 The installed CLI matrix exercised wait with caller-side result paths, permission listing and decisions, send, resume, continue, compact and eligible prune. During a public disconnect and reconnect, the old generation was refused and a new authorized operation used the new connection. Dropping a receipt after the receiver accepted a send produced an uncertain outcome without submitting it again. A separate transport unit test uses two simulated peers to check ordering during rotation.
 
+On a managed destination, ordinary named sessions use the currently approved generation. An explicit generation pins an operation to that generation. Legacy destinations retain their ordinary SSH behavior.
+
 The isolated receiver check in #263 also exercised passive reads, an older receiver, loss of approval and the bounded observation deadline. The accepted read left receiver files unchanged.
 
 ## Reproduce the checks

@@ -89,12 +89,13 @@ export const commandHelp: Record<string, HelpEntry> = {
   hosts: {
     usage: [
       "  taube hosts [--passive] [--connected] [--json] (Experimental)",
-      "  taube hosts connect NAME [--persist DURATION|forever] [--json] (Experimental)",
+      "  taube hosts check NAME [--json] (Experimental)",
+      "  taube hosts connect NAME [--persist DURATION|forever] [--no-check] [--json] (Experimental)",
       "  taube hosts disconnect NAME [--force] [--json] (Experimental)",
     ],
     flags: [],
     prose: [
-      "connect opens an SSH connection in the terminal, so OpenSSH can ask for a key passphrase, a password or a host key. Later Taube calls reuse it until it has been idle for DURATION (default 8h), or until it closes with forever. disconnect lets running commands finish and then closes it; --force closes it at once.",
+      "check discovers and verifies the remote launch environment. connect opens an SSH connection in the terminal and runs check unless --no-check is set. DURATION defaults to 8h of idle time. Use forever to keep the connection until it closes. disconnect lets running commands finish, and --force closes it at once.",
     ],
   },
   "host-info": {
@@ -644,9 +645,11 @@ async function runEarly(
 ): Promise<number | undefined> {
   // Older receivers reject this entry before executing any host inspection.
   if (command === "_inspect-host-v1" && targetId === undefined) {
-    const { hostInfo } = await import("./host-status.ts");
-    console.log(JSON.stringify(await hostInfo()));
-    return 0;
+    // The read-only entry answers the same inspection as `host-info --json`,
+    // including the authorized replay requests the caller passes in the
+    // environment.
+    const { showHostInfo } = await import("./commands/hosts-cli.ts");
+    return showHostInfo();
   }
   if (command === "_workflow-worker" && process.send && targetId) {
     const { workflowCommand } = await import("./workflow-cli.ts");
@@ -1461,22 +1464,29 @@ async function receiverDispatch(targetId: string | undefined, args: string[]) {
   return dispatchCommand("dispatch", targetId, args);
 }
 
+// Only session commands, a session dispatch and an explicit host check may
+// bind a command to an observed master generation.
+function rejectsGenerationFlags(
+  command: string | undefined,
+  targetId: string | undefined,
+  args: string[],
+) {
+  if (!command || ["sessions", "dispatch"].includes(command)) return false;
+  if (command === "hosts" && targetId === "check") return false;
+  return [targetId, ...args].some(
+    (arg) => arg && /^--(?:connected-only|master-generation)(?:=|$)/.test(arg),
+  );
+}
+
 async function main([command, targetId, ...args]: string[]): Promise<number> {
   if (command === "_replay-dispatch") return receiverDispatch(targetId, args);
   if (command === "sessions" && targetId === "release-route")
     return (
       await import("./commands/release-route-cli.ts")
     ).releaseRouteCommand(args);
-  if (
-    command &&
-    !["sessions", "dispatch"].includes(command) &&
-    [targetId, ...args].some(
-      (arg) =>
-        arg && /^--(?:connected-only|master-generation)(?:=|$)/.test(arg),
-    )
-  )
+  if (rejectsGenerationFlags(command, targetId, args))
     throw new Error(
-      "Generation-bound options require sessions or dispatch --session",
+      "Generation-bound options require sessions, dispatch --session, or hosts check",
     );
   if (
     command &&

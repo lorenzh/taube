@@ -88,7 +88,12 @@ type Request = {
   replay?: boolean;
   selected?: string;
 };
-async function select(req: Request, adapter: string, path: string) {
+async function select(
+  req: Request,
+  adapter: string,
+  path: string,
+  deadline: number,
+) {
   let held = (await reservations(path)).filter(alive);
   const entries = Object.entries(req.hosts).filter(([, h]) =>
     req.labels.every((l) => h.labels?.includes(l)),
@@ -105,6 +110,7 @@ async function select(req: Request, adapter: string, path: string) {
           n,
           req.hosts[n],
           held.filter((r) => r.host === n).map((r) => r.id),
+          { deadline: Math.min(Date.now() + 3000, deadline) },
         ),
       ),
   );
@@ -181,7 +187,7 @@ export async function place(req: Request) {
   const deadline = Date.now() + req.wait;
   for (;;) {
     const selection = await withFileLock(`${path}.lock`, () =>
-      select(req, adapter, path),
+      select(req, adapter, path, req.wait ? deadline : Infinity),
     );
     const r = selection?.reservation;
     if (r)
