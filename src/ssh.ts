@@ -169,7 +169,7 @@ export async function sshProbe(
   if (!state.seen && !tracking && !selected)
     return legacyProbe(config, tracking, deadline, undefined, env);
   if (!state.plan)
-    return revalidatedProbe(host, config, deadline, {
+    return revalidatedRequest(host, config, deadline, {
       tracking,
       generation: selected ?? undefined,
       env,
@@ -198,13 +198,10 @@ export async function sshProbe(
     readOnly: state.readOnly,
     env,
   });
-  // A receiver operation such as a route release answers with its own reply,
-  // not with host info, so only an inspection is validated as one.
-  if (run.code === 0 && (operation(env) || validInspection(run.stdout)))
-    return run.stdout;
+  if (acceptedReply(run, env)) return run.stdout;
   if (!(await invalidatePlan(host, plan, deadline)))
     throw new SshProbeError("Host plan changed", "check_superseded");
-  return revalidatedProbe(host, config, deadline, {
+  return revalidatedRequest(host, config, deadline, {
     tracking,
     generation: generation ?? undefined,
     env,
@@ -243,15 +240,48 @@ async function checkedProbe(
   return run;
 }
 
-async function revalidatedProbe(
+// Implicit revalidation proves the launch environment and nothing else. A
+// requested operation waits for the republished plan, so the receiver never
+// acts while its environment is still unproven.
+async function revalidatedRequest(
   host: string,
-  config: HostConfig,
+  config: SshHostConfig,
   deadline: number,
   options: {
     tracking?: string[];
     generation?: string;
-    env?: Record<string, string>;
+    env: Record<string, string>;
   },
+) {
+  const { tracking, generation, env } = options;
+  const raw = await revalidatedProbe(host, config, deadline, {
+    tracking,
+    generation,
+  });
+  if (!requestsOperation(env)) return raw;
+  const state = await launchState(host, config);
+  // A revalidation that publishes no plan leaves the receiver's documented
+  // default launcher as the only route for the operation.
+  if (!state.plan)
+    return legacyProbe(config, tracking, deadline, undefined, env);
+  const run = await checkedProbe(config, {
+    host,
+    plan: state.plan,
+    tracking,
+    deadline,
+    generation: generation ?? null,
+    readOnly: state.readOnly,
+    env,
+  });
+  if (acceptedReply(run, env)) return run.stdout;
+  throw new SshProbeError("invalid_host_info", "invalid_host_info");
+}
+
+async function revalidatedProbe(
+  host: string,
+  config: HostConfig,
+  deadline: number,
+  options: { tracking?: string[]; generation?: string },
 ) {
   const { result } = await checkEnvironment(host, config, {
     implicit: true,
@@ -264,9 +294,22 @@ async function revalidatedProbe(
   throw new SshProbeError(code, code);
 }
 
-// The receiver answers a release request instead of an inspection.
-function operation(env: Record<string, string>) {
-  return !!env.TAUBE_REPLAY_RELEASE;
+// The receiver acts on these variables, so an inspection that only proves the
+// environment must never carry them.
+const operationVariables = [
+  "TAUBE_REPLAY_BOOTSTRAP",
+  "TAUBE_REPLAY_LOOKUP",
+  "TAUBE_REPLAY_RELEASE",
+];
+function requestsOperation(env: Record<string, string>) {
+  return operationVariables.some((name) => env[name] !== undefined);
+}
+
+// A route release answers with its own reply instead of host info, so only an
+// inspection is validated as one.
+function acceptedReply(run: Probe, env: Record<string, string>) {
+  if (run.code !== 0) return false;
+  return !!env.TAUBE_REPLAY_RELEASE || validInspection(run.stdout);
 }
 
 function validInspection(raw: string) {

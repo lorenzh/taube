@@ -3868,3 +3868,53 @@ test("a missing checked relay launcher invalidates the plan before any receiver 
       .code,
   ).toBe(0);
 });
+
+test("a stale launch plan keeps revalidation environment-only and still releases the route", async () => {
+  await json(join(dir, "pi5", "auth", "fixture.json"), {
+    authenticated: true,
+    checkedAt: new Date().toISOString(),
+  });
+  const request = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--detach",
+    "--request-id",
+    "release",
+    "--prompt",
+    "same prompt",
+  ];
+  expect(await run(request, false, { FAKE_SKIP_DISPATCH: "1" })).toContain(
+    "ssh exited 255",
+  );
+  expect(
+    JSON.parse(await run(["hosts", "check", "a", "--json"])),
+  ).toMatchObject({ errorCode: null, taube: { status: "ready" } });
+  // A configuration edit makes the published launch plan stale, so the next
+  // command revalidates the environment before it reaches the receiver.
+  await localConfig({ a: { ...host("pi5"), description: "Rebuilt" } });
+  await writeFile(join(dir, "calls"), "");
+  expect(
+    await call("sessions", "release-route", "--request-id", "release"),
+  ).toMatchObject({ requestId: "release", host: "a", status: "cancelled" });
+  const calls = (await readFile(join(dir, "calls"), "utf8"))
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => (JSON.parse(line) as string[]).at(-1) ?? "");
+  const probes = calls.filter((line) => line.includes("'taube-check'"));
+  const releases = calls.filter((line) =>
+    line.includes("TAUBE_REPLAY_RELEASE="),
+  );
+  expect(probes).toHaveLength(1);
+  // The implicit environment probe must not ask the receiver to act.
+  expect(probes[0]).not.toContain("TAUBE_REPLAY_RELEASE=");
+  expect(releases).toHaveLength(1);
+  expect(releases[0]).not.toContain("'taube-check'");
+  expect(
+    (await readdir(join(home, "request-routes"))).filter((file) =>
+      file.endsWith(".json"),
+    ),
+  ).toHaveLength(0);
+});

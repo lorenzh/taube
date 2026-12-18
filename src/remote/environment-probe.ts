@@ -210,11 +210,13 @@ function probeAssignments(options: {
   return Object.entries(vars).map(([key, value]) => `${key}=${quote(value)}`);
 }
 
+// The environment probe proves a launch environment. It carries session
+// tracking and nothing the receiver could act on.
 export function environmentCommand(
   config: HostConfig,
   implicit: boolean,
   identity: string,
-  options: { tracking?: string[]; env?: Record<string, string> } = {},
+  options: { tracking?: string[] } = {},
 ) {
   const frame = `taube-${randomBytes(18).toString("hex")}`;
   const prefix = probeAssignments(options)
