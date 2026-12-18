@@ -328,6 +328,17 @@ function poolChange(signal: AbortSignal, deadline: number) {
     if (signal.aborted) done();
   });
 }
+// A worker proved dead before start can leave its ticket without holding a slot.
+export async function removeUnstartedTickets(id: string) {
+  await mkdir(queue(), { recursive: true, mode: 0o700 });
+  await withFileLock(`${queue()}.lock`, async () => {
+    for (const name of await readdir(queue())) {
+      if (name.endsWith(`-${id}.json`))
+        await rm(join(queue(), name), { force: true });
+    }
+  });
+}
+
 export async function enterQueue(
   id: string,
   owner: Slot["owner"],

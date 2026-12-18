@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import {
   CallerError,
   type CallerFlags,
+  callerDispatcher,
   callerOptions,
   currentDispatcher,
   parseCallerFlags,
@@ -18,8 +19,13 @@ import type {
   SessionRecord,
 } from "./contract.ts";
 import type { DirectOptions } from "./direct-session.ts";
+import {
+  type FollowUpSource,
+  followUpSourceSnapshot,
+  readRequestRegistration,
+} from "./dispatch/request-receipt.ts";
 import { effectiveDefaults, readConfig } from "./dispatch-defaults.ts";
-import { DispatchError } from "./dispatch-error.ts";
+import { DispatchError, requestConflict } from "./dispatch-error.ts";
 import { loadGroup, selectMembers } from "./groups.ts";
 import { taubeChildEnv } from "./home.ts";
 import {
@@ -125,6 +131,15 @@ export async function confirmedProject(
   return actual;
 }
 
+// A replayable request is scoped to a dispatcher even when the harness
+// supplies none. Every producer and reader of that scope uses this helper.
+export function replayDispatcher(
+  explicit: string | undefined,
+  caller: ResolvedCaller,
+) {
+  return currentDispatcher(explicit, caller) ?? callerDispatcher(caller);
+}
+
 export function printPreflightFailure(
   error: unknown,
   errorCode?: string,
@@ -163,7 +178,11 @@ type DispatcherFlags = {
   all?: boolean;
 };
 
-export function sessionScope(values: DispatcherFlags, caller?: ResolvedCaller) {
+export function sessionScope(
+  values: DispatcherFlags,
+  caller?: ResolvedCaller,
+  named = false,
+) {
   if (
     [values.mine, values.all, values.dispatcher !== undefined].filter(Boolean)
       .length > 1
@@ -172,22 +191,46 @@ export function sessionScope(values: DispatcherFlags, caller?: ResolvedCaller) {
   const dispatcher = values.all
     ? null
     : currentDispatcher(values.dispatcher, caller);
-  if (!values.all && dispatcher === null)
+  if (!values.all && dispatcher === null) {
+    // A named dispatch scopes its request to the caller pair when the harness
+    // supplies no dispatcher. Lookup by request ID resolves that same scope,
+    // or the documented recovery path cannot find the run it registered.
+    // Lookup by session ID or alias stays on the stricter diagnostic, which
+    // names the remedy. Every command that accepts --request-id passes
+    // `named` so that send, stop, compact, interrupt, resume, continue,
+    // turns, watch and wait all reach the same registration.
+    const pair = named ? detectedCallerPair(caller) : undefined;
+    if (pair) return pair;
     throw new Error(
       "Could not identify the current dispatcher. Use --dispatcher ID to select a dispatcher or --all to include every dispatcher.",
     );
+  }
   return dispatcher;
 }
 
-function readScope(values: DispatcherFlags & CallerFlags) {
+function detectedCallerPair(caller?: ResolvedCaller) {
+  const detected = caller ?? resolveDetectedCaller();
+  return detected?.host ? callerDispatcher(detected) : undefined;
+}
+
+function resolveDetectedCaller() {
+  try {
+    return resolveCaller(process.env);
+  } catch {
+    // An unidentifiable caller leaves the dispatcher diagnostic in place.
+    return undefined;
+  }
+}
+
+function readScope(values: DispatcherFlags & CallerFlags, named = false) {
   const identity = parseCallerFlags(values);
-  if (!identity) return { dispatcher: sessionScope(values) };
+  if (!identity) return { dispatcher: sessionScope(values, undefined, named) };
   if (values.mine || values.all || values.dispatcher !== undefined)
     throw new Error(
       "Choose one scope: the caller pair, --mine, --dispatcher ID or --all.",
     );
   const { host, conversationId } = identity;
-  const legacyDispatcher = `${host}:${conversationId}`;
+  const legacyDispatcher = callerDispatcher(identity);
   return {
     dispatcher: null,
     matchesCaller(session: SessionRecord) {
@@ -240,10 +283,33 @@ export async function runDispatch(
 ) {
   if (detachedEntry) {
     const { dispatchDetached } = await import("./detach.ts");
-    return dispatchDetached(detachedEntry, target, options);
+    try {
+      return await dispatchDetached(detachedEntry, target, options);
+    } catch (error) {
+      if (!isRequestConflict(error)) throw error;
+      return printRequestConflict(error);
+    }
   }
   const { runDirectAcp } = await import("./direct-acp.ts");
   return runDirectAcp(target, options);
+}
+
+function printRequestConflict(error: DispatchError) {
+  printPreflightFailure(error);
+  console.error(`taube: ${error.message}`);
+  return exitCodes.failure;
+}
+
+function isRequestConflict(error: unknown): error is DispatchError {
+  return (
+    error instanceof DispatchError &&
+    [
+      "request_id_conflict",
+      "request_id_legacy",
+      "receiver_home_unverified",
+      "request_start_uncertain",
+    ].includes(error.failure.code)
+  );
 }
 
 type FollowUpOptions = {
@@ -262,11 +328,14 @@ type FollowUpOptions = {
   acceptEdits?: boolean;
   allowances?: string[];
   requestId?: string;
+  sourceSelector?: string;
+  replayBinding?: string;
+  routeGeneration?: string;
   detachedEntry?: string;
 };
 
 async function resumeTarget(
-  source: SessionRecord,
+  source: FollowUpSource,
   selectedTarget: Target | undefined,
   installedOnly?: boolean,
 ): Promise<Target> {
@@ -307,7 +376,7 @@ async function resumeTarget(
 }
 
 function inheritedDefaults(
-  source: SessionRecord,
+  source: FollowUpSource,
   target: Target,
   output: "text" | "json",
   { allowances, permissionMode, outputSource }: FollowUpOptions,
@@ -334,7 +403,7 @@ function inheritedDefaults(
   return dispatchDefaults;
 }
 async function installedResumeProvenance(
-  source: SessionRecord,
+  source: FollowUpSource,
   target: Target,
   {
     provenance,
@@ -354,7 +423,7 @@ async function installedResumeProvenance(
 }
 
 async function runResumedSession(
-  source: SessionRecord,
+  source: FollowUpSource,
   prompt: ReturnType<typeof promptSource>,
   output: "text" | "json",
   dispatcher: string | null,
@@ -374,6 +443,9 @@ async function runResumedSession(
     installedOnly,
     resultFile,
     requestId,
+    sourceSelector,
+    replayBinding,
+    routeGeneration,
     detachedEntry,
     exactRun,
   }: FollowUpOptions,
@@ -402,6 +474,15 @@ async function runResumedSession(
     {
       requestId,
       origin,
+      replayBinding,
+      routeGeneration,
+      followUp:
+        sourceSelector === undefined
+          ? undefined
+          : {
+              selector: sourceSelector,
+              source: followUpSourceSnapshot(source),
+            },
       installedOnly,
       queueTimeoutMs,
       ...prompt,
@@ -640,19 +721,27 @@ function rejectCallerOptions(flags: CallerFlags) {
 }
 
 function checkFollowUpTarget(
-  source: SessionRecord,
+  source: FollowUpSource,
   target: Target | undefined,
   aliases: ReadonlyMap<string, string>,
   id: string,
 ) {
-  if (
-    target !== undefined &&
-    (source.targetId ?? canonical(source.target, aliases)) !==
-      (target.registryId ?? target.id)
-  )
+  if (target && !matchesFollowUpTarget(source, target, aliases))
     throw new Error(
       `Session ${id} uses ${source.target}, expected ${target.id}.`,
     );
+}
+
+function matchesFollowUpTarget(
+  source: FollowUpSource,
+  target: Target | undefined,
+  aliases: ReadonlyMap<string, string>,
+) {
+  return (
+    target === undefined ||
+    (source.targetId ?? canonical(source.target, aliases)) ===
+      (target.registryId ?? target.id)
+  );
 }
 
 function checkRemoteMode(
@@ -663,7 +752,7 @@ function checkRemoteMode(
     throw new Error("Remote dispatch requires --permission-mode deny.");
 }
 function checkQueuedFollowUp(
-  source: SessionRecord,
+  source: FollowUpSource,
   {
     resultFile,
     relayResult,
@@ -699,11 +788,11 @@ function checkQueuedFollowUp(
 
 // Returns 0 once the running session queued the prompt, or the ended run to resume.
 async function queueFollowUp(
-  source: SessionRecord,
+  source: FollowUpSource,
   prompt: string,
   options: FollowUpOptions & { byAlias: boolean },
-  latest: (id: string) => Promise<SessionRecord>,
-): Promise<0 | SessionRecord> {
+  latest: (id: string) => Promise<FollowUpSource>,
+): Promise<0 | FollowUpSource> {
   checkQueuedFollowUp(source, options);
   try {
     const messageId = await sendSessionMessage(source.id, prompt);
@@ -729,8 +818,62 @@ function verifyReplyRun(source: SessionRecord, id: string, exactRun?: boolean) {
   return source;
 }
 
+async function retrySource(
+  id: string,
+  scope: DispatchProvenance & { dispatcher: string | null; requestId?: string },
+) {
+  const prior = await readRequestRegistration(scope);
+  if (!prior) return;
+  const followUp = prior.requestRegistration.followUp;
+  if (followUp?.selector !== id) throw requestConflict();
+  return followUp.source;
+}
+
+function followUpFinder(context: {
+  id: string;
+  aliases: ReadonlyMap<string, string>;
+  dispatcher: string | null;
+  provenance: DispatchProvenance;
+  options: FollowUpOptions;
+}) {
+  const { id, aliases, dispatcher, provenance, options } = context;
+  const aliasScope = options.byAlias ? provenance : undefined;
+  return async (sourceId: string) => {
+    const sessions = await listSessions();
+    if (
+      options.detachedEntry &&
+      options.requestId !== undefined &&
+      options.replayBinding !== "classic"
+    ) {
+      const pinned = await retrySource(id, {
+        ...provenance,
+        dispatcher,
+        requestId: options.requestId,
+      });
+      if (pinned) {
+        if (!matchesFollowUpTarget(pinned, options.target, aliases))
+          throw requestConflict();
+        // The registration pins one run, so --exact-run has nothing to check.
+        return pinned;
+      }
+    }
+    return verifyReplyRun(
+      latestFollowUpSource(
+        sessions,
+        aliases,
+        dispatcher,
+        sourceId,
+        aliasScope,
+        options.exactRun,
+      ),
+      id,
+      options.exactRun,
+    );
+  };
+}
+
 function checkWorkflowResume(
-  source: SessionRecord,
+  source: FollowUpSource,
   expected: string,
   checked: boolean,
 ) {
@@ -748,7 +891,7 @@ function checkWorkflowResume(
 
 // Queue behind a source that started another turn while stdin was read.
 async function settledFollowUpSource(
-  source: SessionRecord,
+  source: FollowUpSource,
   {
     prompt,
     options,
@@ -757,7 +900,7 @@ async function settledFollowUpSource(
   }: {
     prompt: string;
     options: FollowUpOptions & { byAlias: boolean };
-    latest: (sourceId: string) => Promise<SessionRecord>;
+    latest: (sourceId: string) => Promise<FollowUpSource>;
     provenance: DispatchProvenance;
   },
 ) {
@@ -782,22 +925,15 @@ export async function dispatchToSession(
       throw new Error(
         "Could not identify the current dispatcher. Use --dispatcher ID.",
       );
-    const aliasScope = byAlias ? provenance : undefined;
     const { sessionTargetAliases } = await import("./targets.ts");
     const aliases = await sessionTargetAliases();
-    const latest = async (sourceId: string) =>
-      verifyReplyRun(
-        latestFollowUpSource(
-          await listSessions(),
-          aliases,
-          dispatcher,
-          sourceId,
-          aliasScope,
-          options.exactRun,
-        ),
-        id,
-        options.exactRun,
-      );
+    const latest = followUpFinder({
+      id,
+      aliases,
+      dispatcher,
+      provenance,
+      options,
+    });
     const checkedWorkflow = !!workflowModeEnvelope(
       dispatcher,
       options.requestId,
@@ -837,11 +973,10 @@ export async function dispatchToSession(
       output,
       dispatcher,
       provenance,
-      options,
+      { ...options, sourceSelector: id },
     );
   } catch (error) {
-    if (output === "json") printPreflightFailure(error);
-    throw error;
+    return reportFollowUpFailure(error, output);
   }
 }
 
@@ -861,6 +996,12 @@ function checkResumeStatus(
       `Session ${source.id} is ${sourceStatus}. Use sessions ${command} with a ${expected} session.`,
     );
   }
+}
+
+function reportFollowUpFailure(error: unknown, output: "text" | "json") {
+  if (isRequestConflict(error)) return printRequestConflict(error);
+  if (output === "json") printPreflightFailure(error);
+  throw error;
 }
 
 function outputSource(flag?: string, configured?: string) {
@@ -909,7 +1050,9 @@ async function resumeSession(
     const caller = resolveCaller(process.env, values);
     if (values.mine && values.dispatcher !== undefined)
       throw new Error("Choose one of --mine or --dispatcher ID.");
-    const dispatcher = currentDispatcher(values.dispatcher, caller);
+    const dispatcher = ids.length
+      ? replayDispatcher(values.dispatcher, caller)
+      : currentDispatcher(values.dispatcher, caller);
     if (dispatcher === null)
       throw new Error(
         `Could not identify the current dispatcher. Use --dispatcher ID to ${command} a session.`,
@@ -960,7 +1103,7 @@ function commandOption(flag: string, value: string) {
   return `${flag}${value.startsWith("-") ? "=" : " "}${commandArg(value)}`;
 }
 
-function queuedHint(session: SessionRecord) {
+function queuedHint(session: Pick<SessionRecord, "id">) {
   return new Error(
     `Session ${session.id} is queued.\nNext: taube sessions wait ${session.id} or taube sessions stop ${session.id}.`,
   );
@@ -1083,7 +1226,7 @@ async function controlTarget(
   if (alias !== undefined)
     return (await resolveAliases(aliases, values, command !== "send"))[0];
   return resolveSession(
-    sessionScope(values),
+    sessionScope(values, undefined, requestId !== undefined),
     id,
     requestId,
     undefined,
@@ -1321,7 +1464,7 @@ async function interruptTarget(
       throw new Error(interruptUsage);
     if (selectors.alias === undefined) {
       rejectCallerOptions(values);
-      sessionScope(values);
+      sessionScope(values, undefined, requestId !== undefined);
     }
   });
   return step("not_found", () => controlTarget("send", values, selectors));
@@ -1540,7 +1683,7 @@ async function showTurns(args: string[], help: string) {
     );
   const { dispatcher, matchesCaller } = aliases.length
     ? { dispatcher: null }
-    : readScope(values);
+    : readScope(values, requestIds.length > 0);
   const session = aliases.length
     ? (await resolveAliases(aliases, values))[0]
     : await resolveSession(
@@ -1709,7 +1852,7 @@ async function waitSelected(
   const { dispatcher, matchesCaller } =
     aliases.length && !positionals.length && !requestIds.length
       ? { dispatcher: null }
-      : readScope(values);
+      : readScope(values, requestIds.length > 0);
   const aliasSelection =
     aliases.length && !values.exact
       ? await aliasSources(aliases, values)
@@ -1738,18 +1881,37 @@ async function waitSelected(
     includeResponse: values["include-response"],
     includeFinalResponse: values["include-final-response"],
   };
-  const result =
-    values.group === undefined
-      ? await waitForSessions(options)
-      : await waitForGroup(values.group, options);
-  console.log(
-    JSON.stringify(
-      values["include-attachments"]
-        ? await inlineWaitAttachments(result, values)
-        : result,
-    ),
-  );
-  return resultFileFailed(values, result.sessions) ? 1 : 0;
+  return printWaitResult(values, options, { waitForSessions, waitForGroup });
+}
+
+async function printWaitResult(
+  values: WaitValues,
+  options: WaitOptions,
+  {
+    waitForSessions,
+    waitForGroup,
+  }: Pick<
+    typeof import("./sessions-wait.ts"),
+    "waitForSessions" | "waitForGroup"
+  >,
+) {
+  try {
+    const result =
+      values.group === undefined
+        ? await waitForSessions(options)
+        : await waitForGroup(values.group, options);
+    console.log(
+      JSON.stringify(
+        values["include-attachments"]
+          ? await inlineWaitAttachments(result, values)
+          : result,
+      ),
+    );
+    return resultFileFailed(values, result.sessions) ? 1 : 0;
+  } catch (error) {
+    if (isRequestConflict(error)) return printRequestConflict(error);
+    throw error;
+  }
 }
 
 async function inlineWaitAttachments<T extends { sessions: object[] }>(
@@ -2254,7 +2416,9 @@ function listScope(
 ) {
   return watching
     ? {
-        dispatcher: aliases.length ? null : sessionScope(values),
+        dispatcher: aliases.length
+          ? null
+          : sessionScope(values, undefined, values["request-id"] !== undefined),
         matchesCaller: undefined,
       }
     : readScope(values);
