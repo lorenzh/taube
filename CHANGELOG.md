@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.8.1
+
+<!-- release-pr patch f7d40f00be7a2046e781ff12caf42fe3ee5cc647 380fcc5edc96836bf062717da662841746e63e64 -->
+
+## Features
+
+- **workflow**: discover and inspect named workflows (#366) (aaf6cecfad3d)
+- **workflow**: support kebab-case names for reusable workflows (#373) (bf79ea44562f)
+- **workflow**: publish effective run summaries for list and detail watches (#381) (79556c081ce7)
+- **sessions**: record the origin machine of a remote session (#389) (c90889743f62)
+- **hosts**: return stable error codes with a fix command (#390) (a7656d102516)
+- **callee**: give dispatched agents tools to ask the caller, report progress and reread the brief (#391) (db638742dba1)
+- **hosts**: show the connection state of each host (#396) (f2814237074e)
+- **workflow**: send a focused follow-up prompt when reusing a conversation (#397) (e1330099d285)
+- **dispatch**: return the original receipt on an identical request-id retry (#392) (8bf78500620e)
+- **skills**: guide first-time users with scenario playbooks (#400) (59e66e6ae611)
+- **hosts**: check a host and use its login PATH (#398) (0ac9efd4cbbe)
+- **hosts**: install Taube on a host after confirmation (#404) (f7d40f00be7a)
+
+## Fixes
+
+- **hosts**: report adapters Taube can install as available (#371) (9a046ed7cfb5)
+- **dispatch**: report dirtyAtStart only when the worktree inherits the checkout (#376) (a7f6bf6845af)
+- **skills**: show how to inspect pinned code in read-only workflows (#377) (618573d39dfa)
+- support or reject --host auto for group dispatches (#378) (709a70f7897b)
+- **ssh**: handle the sshd session limit on a shared connection (#380) (6334b12ac6d5)
+- **workflow**: detect unsupported Grok edit mode before dispatching steps (#388) (af4c424239d6)
+- **skills**: ask which workflow loop steps should reuse a conversation (#393) (0fcf972c39ab)
+- **workflow**: bind a confirmed stop to the observed epoch (#395) (bddebc02669b)
+- **skills**: collect detached workflow results and surface required decisions (#399) (094f1de3f905)
+
+## Documentation
+
+- **hosts**: mark remote execution as experimental (#368) (592c2a5efb0c)
+
+## Refactoring
+
+- **dispatch**: rename --mode to --session-mode and keep --mode as an alias (#401) (510255bf2496)
+
+## Tests
+
+- **sessions**: verify remote worktree pruning and document retention (#387) (7e68011088cf)
+- **workflow**: isolate CLI tests from the caller environment (#394) (d5f516c8cc58)
+
 ## 0.8.0
 
 <!-- release-pr minor d415ad9616df5eac759181c9d36257234702cbb4 fd82d675287218b9fbc74ce2eb1b59550091e578 -->
