@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import {
   chmod,
   cp,
@@ -14,7 +14,7 @@ import {
   watch,
   writeFile,
 } from "node:fs/promises";
-import { hostname, tmpdir } from "node:os";
+import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { hostDiagnostic } from "../src/commands/hosts-cli.ts";
 import { hostFailure } from "../src/host-status.ts";
@@ -32,6 +32,15 @@ import { currentOwner } from "../src/sessions.ts";
 import { fixHint } from "../src/shared/host-fix.ts";
 import { probeErrorCode } from "../src/ssh.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
+import { fixtureMuxTransport } from "./fixtures/mux-transport.ts";
+import {
+  adapter,
+  command,
+  host,
+  json,
+  remoteHostCli,
+  root,
+} from "./fixtures/remote-host-cli.ts";
 import {
   ageSessionRecord,
   sessionAgingEnv,
@@ -40,93 +49,25 @@ import {
 import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
-const root = resolve(import.meta.dir, "..");
-const command = ["node", join(root, "dist/cli.js")];
-const adapter = ["node", join(root, "dist/taube-test-acp.js")];
+const cli = remoteHostCli();
+const {
+  invoke,
+  run,
+  call,
+  localConfig,
+  receiver,
+  eligibleReceiver,
+  loginFixture,
+  npmFixture,
+  useHome,
+  fixtureEnv,
+} = cli;
+// The harness replaces its paths in its own hook, which runs first.
 let dir: string, home: string;
-const json = (path: string, data: unknown) =>
-  writeFile(path, JSON.stringify(data));
-function fixtureEnv(overrides: NodeJS.ProcessEnv) {
-  return {
-    ...process.env,
-    ...detectedCallerEnv,
-    TAUBE_DISPATCHER: "fixture",
-    TAUBE_TEST_CALLER_TOOLS: undefined,
-    LOSOFT_TAUBE_HOME: home,
-    FAKE_ROOT: dir,
-    FAKE_MASTER_PID: String(process.pid),
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_CONFIG_NOSYSTEM: "1",
-    HOME: dir,
-    SSH_AUTH_SOCK: join(dir, "agent"),
-    PATH: `${dir}:${process.env.PATH}`,
-    ...overrides,
-  };
-}
-async function invoke(
-  args: string[],
-  overrides: NodeJS.ProcessEnv = {},
-  executable = command,
-) {
-  const p = Bun.spawn([...executable, ...args], {
-    cwd: dir,
-    env: fixtureEnv(overrides),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [out, err, code] = await Promise.all([
-    new Response(p.stdout).text(),
-    new Response(p.stderr).text(),
-    p.exited,
-  ]);
-  return { out, err, code };
-}
-async function run(args: string[], ok = true, env?: NodeJS.ProcessEnv) {
-  const { out, err, code } = await invoke(args, env);
-  expect(code, err + out).toBe(ok ? 0 : 1);
-  return ok ? out : err + out;
-}
-const call = async (...args: string[]) => JSON.parse(await run(args));
-const host = (ssh: string) => ({
-  ssh,
-  command,
-  description: "Build",
-  labels: ["build", "unix"],
+beforeEach(() => {
+  ({ dir, home } = cli.paths);
 });
-async function localConfig(hosts: object, extra: object = {}) {
-  await json(join(home, "config.json"), { hosts, ...extra });
-}
-async function receiver(ssh: string, extra: object = {}) {
-  const path = join(dir, ssh);
-  await mkdir(join(path, "auth"), { recursive: true });
-  await json(join(path, "config.json"), {
-    agents: { fixture: { argv: adapter } },
-    ...extra,
-  });
-}
-async function eligibleReceiver() {
-  await receiver("pi5", {
-    maxSessions: 2,
-    maxSessionsPerTarget: { fixture: 2 },
-  });
-  await json(join(dir, "pi5/auth/fixture.json"), {
-    authenticated: true,
-    checkedAt: new Date().toISOString(),
-  });
-}
-beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), "tb-"));
-  home = join(dir, "local");
-  await mkdir(home);
-  await symlink(join(root, "test/fixtures/fake-ssh.cjs"), join(dir, "ssh"));
-  await symlink(
-    join(root, "test/fixtures/fake-ssh-add.cjs"),
-    join(dir, "ssh-add"),
-  );
-  await receiver("pi5");
-  await localConfig({ a: host("pi5") });
-});
-afterEach(() => rm(dir, { recursive: true, force: true }));
+
 test("SSH replays a lost receipt and collapses concurrent detached requests", async () => {
   const starts = join(dir, "starts");
   const preload = join(dir, "count-starts.mjs");
@@ -1733,7 +1674,7 @@ test("parallel probes, protocol, authentication, cache, deadlines and private co
   );
   expect(failure).toContain('"errorCode":"auth_required"');
   expect(failure).not.toContain('"failure":');
-  home = join(dir, "x".repeat(110));
+  home = useHome(join(dir, "x".repeat(110)));
   await mkdir(home);
   await localConfig({ a: host("pi5") });
   expect(
@@ -1910,14 +1851,19 @@ test("confirmed launcher absence and reserved host errors use synthetic evidence
     ),
   ).toBe("remote_command_failed");
   const result = hostFailure(name, code, error);
+  // Confirmed absence is the one failure that offers local setup.
   expect(result).toMatchObject({
     error,
     errorCode: "taube_missing",
-    fix: null,
+    fix: {
+      argv: ["taube", "hosts", "check", "receiver", "--install"],
+      runOn: "local",
+    },
   });
   expect(hostDiagnostic({ name, ...result })).toBe(
-    "Taube was not found on receiver. Install a compatible Taube CLI on the host or configure hosts.receiver.command.",
+    "Taube was not found on receiver. Install it from an explicit check, or configure hosts.receiver.command.",
   );
+  expect(hostFailure(name, "remote_command_failed", error).fix).toBeNull();
   for (const reserved of [
     "connection_lost",
     "admission_unsupported",
@@ -3721,7 +3667,7 @@ test("passive inventory rejects socket replacement, malformed mux replies and ch
 });
 
 test("overlong control paths are reported without creating a socket directory", async () => {
-  home = join(dir, "x".repeat(90));
+  home = useHome(join(dir, "x".repeat(90)));
   await mkdir(home);
   await localConfig({ a: host("pi5") });
   const result = await call("hosts", "--passive", "--json");
@@ -3796,18 +3742,336 @@ test("generation-bound flags fail closed on each remote sessions surface", async
   expect(await readFile(join(dir, "calls"), "utf8")).toBe("");
 });
 
-async function loginFixture() {
-  const path = join(dir, "it's a login bin");
-  await mkdir(path);
-  const shell = join(dir, "login-shell");
+test("host setup requires consent and persists the actual versioned npm launcher", async () => {
+  const { check, base, version, npmEnv } = await npmFixture();
+  for (const flags of [[], ["--no-install"]]) {
+    expect(await check(flags)).toMatchObject({
+      code: 1,
+      result: {
+        errorCode: "taube_missing",
+        fix: {
+          argv: ["taube", "hosts", "check", "a", "--install"],
+          runOn: "local",
+        },
+        setup: { method: null, status: "skipped", errorCode: null },
+      },
+    });
+  }
+  await expect(stat(base)).rejects.toMatchObject({ code: "ENOENT" });
+  await localConfig({ a: { ssh: "pi5", command: ["taube"] } });
+  expect(await check(["--install"])).toMatchObject({
+    code: 1,
+    result: {
+      errorCode: "remote_command_failed",
+      fix: null,
+      setup: { status: "skipped" },
+    },
+  });
+  await expect(stat(join(dir, "npm-calls"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  await localConfig({ a: { ssh: "pi5" } });
+  const result = await check(["--install"]);
+  const launcher = join(base, version, "node_modules/.bin/taube");
+  expect(result).toMatchObject({
+    code: 0,
+    result: {
+      errorCode: null,
+      taube: { command: [launcher], source: "versioned", version },
+      setup: { method: "npm", status: "installed", errorCode: null },
+    },
+  });
+  const call = JSON.parse(
+    (await readFile(join(dir, "npm-calls"), "utf8")).trim(),
+  );
+  expect(call).toEqual([
+    "install",
+    "--prefix",
+    expect.stringContaining(join(base, `.staging-${version}-`)),
+    "--ignore-scripts",
+    "--no-audit",
+    "--no-fund",
+    npmEnv.FAKE_NPM_SPEC,
+  ]);
+  const planPath = join(home, "hosts/a.json");
+  expect(JSON.parse(await readFile(planPath, "utf8"))).toMatchObject({
+    command: [launcher],
+    source: "versioned",
+    loginPath: npmEnv.CHECK_LOGIN_PATH,
+  });
+  expect((await stat(planPath)).mode & 0o777).toBe(0o600);
+  expect(await check(["--install"])).toMatchObject({
+    code: 0,
+    result: { setup: { status: "skipped" } },
+  });
+  expect(
+    (await readFile(join(dir, "npm-calls"), "utf8")).trim().split("\n"),
+  ).toHaveLength(1);
+  expect((await readdir(join(dir, "pi5"))).sort()).toEqual([
+    ".taube",
+    "auth",
+    "config.json",
+  ]);
+  expect((await invoke(["sessions", "list", "--host", "a"], npmEnv)).code).toBe(
+    0,
+  );
+});
+
+test("host setup checks Node and npm and validates both flag conflicts before SSH", async () => {
+  const { check, path, npmEnv, base } = await npmFixture();
+  const before = await stat(join(dir, "calls")).catch(() => undefined);
+  for (const args of [
+    ["check", "a", "--install", "--no-install"],
+    ["connect", "a", "--install", "--no-check"],
+  ]) {
+    const { err: error, code } = await invoke(["hosts", ...args], npmEnv);
+    expect(code).toBe(1);
+    expect(error).toContain("invalid_arguments");
+  }
+  expect(await stat(join(dir, "calls")).catch(() => undefined)).toEqual(before);
+  await unlink(join(path, "node"));
   await writeFile(
-    shell,
-    '#!/bin/sh\nprintf "banner before PATH\\n"\nexport PATH="$CHECK_LOGIN_PATH"\nshift\nexec /bin/sh -c "$@"\n',
+    join(path, "node"),
+    '#!/bin/sh\nprintf "v18.0.0\n"\n[ "$1" = --version ]\n',
     { mode: 0o700 },
   );
+  expect(await check(["--install"])).toMatchObject({
+    code: 1,
+    result: { setup: { status: "failed", errorCode: "node_too_old" } },
+  });
+  await unlink(join(path, "node"));
   await symlink(Bun.which("node") ?? process.execPath, join(path, "node"));
-  return { path, env: { SHELL: shell, CHECK_LOGIN_PATH: path } };
+  await unlink(join(path, "npm"));
+  expect(await check(["--install"])).toMatchObject({
+    code: 1,
+    result: { setup: { status: "failed", errorCode: "npm_missing" } },
+  });
+  await expect(stat(base)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(join(dir, "npm-calls"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+});
+
+test("host setup shows the exact npm command on the terminal and defaults to no", async () => {
+  const ssh = "pi5 night shift";
+  const { npmEnv, base, version } = await npmFixture(ssh);
+  const args = ["hosts", "check", "a", "--json"];
+  const {
+    out: refused,
+    err: prompt,
+    code: refusedCode,
+  } = await invoke(args, npmEnv, command, "");
+  expect(refusedCode).toBe(1);
+  expect(JSON.parse(refused).setup.status).toBe("skipped");
+  expect(prompt).toContain(
+    `Install Taube ${version} on "${ssh}" in '${join(base, version)}'?`,
+  );
+  await expect(stat(base)).rejects.toMatchObject({ code: "ENOENT" });
+  const { err: suppressed, code: suppressedCode } = await invoke(
+    [...args, "--no-install"],
+    npmEnv,
+    command,
+    "yes",
+  );
+  expect(suppressedCode).toBe(1);
+  expect(suppressed).toBe("");
+  const {
+    out: accepted,
+    err: confirmed,
+    code: acceptedCode,
+  } = await invoke(args, npmEnv, command, "yes");
+  expect(acceptedCode, confirmed).toBe(0);
+  expect(JSON.parse(accepted).setup.status).toBe("installed");
+  const argv = JSON.parse(
+    (await readFile(join(dir, "npm-calls"), "utf8")).trim(),
+  ) as string[];
+  const shown = confirmed
+    .split("\n")
+    .find((line) => line.startsWith("npm install "));
+  expect(shown).toBeDefined();
+  const displayed = Bun.spawnSync(["/bin/sh", "-c", `printf '%s\\0' ${shown}`]);
+  expect(displayed.stdout.toString().split("\0")).toEqual(["npm", ...argv, ""]);
+});
+
+test("host setup requires new interactive consent after a staging collision", async () => {
+  const { npmEnv } = await npmFixture();
+  const args = ["hosts", "check", "a", "--json"];
+  const {
+    out: collision,
+    err: prompt,
+    code,
+  } = await invoke(
+    args,
+    { ...npmEnv, FAKE_SETUP_COLLISION: "yes" },
+    command,
+    "y",
+  );
+  expect(code).toBe(1);
+  expect(JSON.parse(collision).setup).toMatchObject({
+    status: "failed",
+    errorCode: "install_failed",
+  });
+  const collided = await readFile(join(dir, "pi5/collision-once"), "utf8");
+  expect(prompt).toContain(collided);
+  expect(prompt.match(/Install\? /g)).toHaveLength(1);
+  await expect(stat(join(dir, "npm-calls"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  const {
+    out: retried,
+    err: nextPrompt,
+    code: nextCode,
+  } = await invoke(args, npmEnv, command, "y");
+  expect(nextCode, nextPrompt).toBe(0);
+  expect(JSON.parse(retried).setup.status).toBe("installed");
+  expect(nextPrompt).not.toContain(collided);
+});
+
+async function qualificationFixture(outdir: string) {
+  const shim = join(dir, "python3");
+  const source = await readFile(
+    join(root, "test/fixtures/fake-setup-mux.py"),
+    "utf8",
+  );
+  await writeFile(shim, `#!${Bun.which("python3")}\n${source}`, {
+    mode: 0o700,
+  });
+  const built = await Bun.build({
+    entrypoints: [join(root, "src/cli.ts")],
+    outdir,
+    target: "node",
+    packages: "external",
+    plugins: [fixtureMuxTransport(shim)],
+    define: { TAUBE_MUX_QUALIFICATION: "true" },
+  });
+  expect(built.success).toBe(true);
+  return {
+    FAKE_CANDIDATE_CLI: join(outdir, "cli.js"),
+    FAKE_NPM_DIST: outdir,
+    TAUBE_OBSERVED: "observed",
+  };
 }
+
+test.skipIf(process.platform !== "linux")(
+  "host setup opens a separate qualified operation and rejects a probe frame",
+  async () => {
+    const { npmEnv, base, version } = await npmFixture();
+    await localConfig({ a: { ssh: "ssh://pi5" } });
+    const outdir = await mkdtemp(join(root, "dist", "setup-mux-"));
+    const args = ["hosts", "check", "a", "--connected-only", "--json"];
+    const calls = join(dir, "mux-calls");
+    try {
+      const env = { ...npmEnv, ...(await qualificationFixture(outdir)) };
+      const { out: regular, code: unsupported } = await invoke(
+        [...args, "--master-generation", "observed", "--install"],
+        npmEnv,
+      );
+      expect(unsupported).toBe(1);
+      expect(JSON.parse(regular)).toMatchObject({
+        errorCode: "admission_unsupported",
+        setup: { status: "skipped" },
+      });
+      const { out: obsolete, code: obsoleteCode } = await invoke(
+        [...args, "--master-generation", "obsolete", "--install"],
+        env,
+      );
+      expect(obsoleteCode).toBe(1);
+      expect(JSON.parse(obsolete)).toMatchObject({
+        errorCode: "connection_lost",
+        setup: { status: "skipped" },
+      });
+      await expect(stat(calls)).rejects.toMatchObject({ code: "ENOENT" });
+      const approved = [...args, "--master-generation", "observed"];
+      const { out: missing, code: missingCode } = await invoke(
+        [...approved, "--no-install"],
+        env,
+      );
+      expect(missingCode).toBe(1);
+      expect(JSON.parse(missing)).toMatchObject({
+        errorCode: "taube_missing",
+        setup: { status: "skipped" },
+      });
+      const { out: badFrame, code: badFrameCode } = await invoke(
+        [...approved, "--install"],
+        { ...env, FAKE_SETUP_FRAME: "probe" },
+      );
+      expect(badFrameCode).toBe(1);
+      expect(JSON.parse(badFrame)).toMatchObject({
+        setup: { status: "failed" },
+      });
+      await expect(stat(base)).rejects.toMatchObject({ code: "ENOENT" });
+      const {
+        out: installed,
+        err,
+        code,
+      } = await invoke([...approved, "--install"], env);
+      expect(code, err + installed).toBe(0);
+      expect(JSON.parse(installed)).toMatchObject({
+        connection: "open",
+        masterGeneration: "observed",
+        setup: { status: "installed" },
+        taube: {
+          source: "versioned",
+          command: [join(base, version, "node_modules/.bin/taube")],
+        },
+      });
+      const {
+        out: reused,
+        err: reuseError,
+        code: reuseCode,
+      } = await invoke(["hosts", "connect", "a", "--install", "--json"], env);
+      expect(reuseCode, reuseError).toBe(0);
+      expect(JSON.parse(reused)).toMatchObject({
+        status: "already_connected",
+        check: {
+          masterGeneration: "observed",
+          setup: { status: "skipped" },
+        },
+      });
+      const operations = (await readFile(calls, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(operations).toEqual([
+        ["taube-probe", ""],
+        ["taube-probe", ""],
+        ["taube-setup-v1", expect.stringMatching(/^taube-setup-v1:/)],
+        ["taube-probe", ""],
+        ["taube-setup-v1", expect.stringMatching(/^taube-setup-v1:/)],
+        ["taube-probe", ""],
+        ["taube-probe", ""],
+      ]);
+      expect(operations[2][1]).not.toBe(operations[4][1]);
+      expect(
+        (await readFile(join(dir, "npm-calls"), "utf8")).trim().split("\n"),
+      ).toHaveLength(1);
+    } finally {
+      await rm(outdir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("host setup rejects standalone and conflicting admission flags before SSH", async () => {
+  for (const flags of [
+    ["--connected-only"],
+    ["--master-generation", "test"],
+    ["--connected-only=false"],
+    ["--connected-only", "--master-generation", "test", "--no-install"],
+  ]) {
+    const { err: error, code } = await invoke([
+      "hosts",
+      "check",
+      "a",
+      "--install",
+      ...flags,
+    ]);
+    expect(code).toBe(1);
+    expect(error).toMatch(/invalid_arguments|does not take an argument/);
+  }
+  await expect(stat(join(dir, "calls"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+});
 
 test("hosts check discovers a banner-framed login PATH and relays its exact command and environment", async () => {
   const { path, env } = await loginFixture();

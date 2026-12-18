@@ -19,7 +19,7 @@ export function hostDiagnostic(h: {
     case "host_key_verification_failed":
       return "host_key_verification_failed: check the SSH host key configuration";
     case "taube_missing":
-      return `Taube was not found on ${h.name}. Install a compatible Taube CLI on the host or configure hosts.${h.name}.command.`;
+      return `Taube was not found on ${h.name}. Install it from an explicit check, or configure hosts.${h.name}.command.`;
     case "incompatible_protocol":
       return `incompatible_protocol: Use a compatible Taube receiver on ${h.name}.`;
     case "invalid_host_info":

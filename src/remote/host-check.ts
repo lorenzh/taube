@@ -1,5 +1,9 @@
 // Validates a launch environment and publishes it only for the current check.
-import { type HostConfig, readConfig } from "../dispatch-defaults.ts";
+import {
+  type HostConfig,
+  managedHostVersion,
+  readConfig,
+} from "../dispatch-defaults.ts";
 import {
   type AdmissionRequest,
   muxQualification,
@@ -31,6 +35,14 @@ const environmentErrors = new Set([
 ]);
 
 type Connection = Awaited<ReturnType<typeof inspectConnection>>;
+export type MissingEnvironment = {
+  home: string;
+  loginPath: string;
+  nodePath: string;
+  npmPath: string;
+  supportedNode: boolean;
+};
+
 type Finding = {
   errorCode: ProbeErrorCode | null;
   platform: string | null;
@@ -39,7 +51,9 @@ type Finding = {
   version: string | null;
   plan?: LaunchPlan;
   raw?: string;
+  reportedVersion?: string | null;
   readOnly?: boolean;
+  missing?: MissingEnvironment;
 };
 const finding = (errorCode: ProbeErrorCode | null): Finding => ({
   errorCode,
@@ -61,22 +75,48 @@ function protocolFinding(
   version: string,
   raw: string,
 ): Finding {
-  const outcome = {
+  const outcome: Finding = {
     ...finding(null),
     platform,
     node: node.trim(),
     version: version.trim(),
   };
   try {
-    outcome.protocolVersion = parseHostInfo(raw).protocolVersion;
+    const info = parseHostInfo(raw);
+    outcome.protocolVersion = info.protocolVersion;
+    outcome.reportedVersion = info.taubeVersion ?? null;
   } catch {
     return { ...outcome, errorCode: "invalid_host_info" };
   }
   if (outcome.protocolVersion !== 1)
     return { ...outcome, errorCode: "incompatible_protocol" };
-  if (!/^v?\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(outcome.version))
+  if (!/^v?\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(outcome.version ?? ""))
     return { ...outcome, errorCode: "invalid_host_info" };
   return outcome;
+}
+
+function missingFinding(fields: string[]): Finding {
+  const [, platform, node, home, loginPath, nodePath, npmPath, supported] =
+    fields;
+  if (
+    !home.startsWith("/") ||
+    (nodePath && !nodePath.startsWith("/")) ||
+    (npmPath && !npmPath.startsWith("/")) ||
+    !["yes", "no"].includes(supported)
+  )
+    invalidFrame();
+  return {
+    ...finding("taube_missing"),
+    platform,
+    node: node.trim() || null,
+    missing: {
+      home,
+      loginPath,
+      nodePath,
+      npmPath,
+      supportedNode: supported === "yes",
+    },
+  };
 }
 
 function validateReply(config: HostConfig, fields: string[]): Finding {
@@ -85,6 +125,8 @@ function validateReply(config: HostConfig, fields: string[]): Finding {
     const outcome = protocolFinding(platform, fields[2], fields[3], fields[4]);
     return { ...outcome, errorCode: outcome.errorCode ?? "invalid_host_info" };
   }
+  if (status === "taube_missing" && fields.length === 8 && !config.command)
+    return missingFinding(fields);
   if (status !== "ready") {
     if (!environmentErrors.has(status) || fields.length > 3) invalidFrame();
     return {
@@ -137,6 +179,7 @@ type Options = {
   probe?: typeof productionProbe;
   connection?: typeof inspectConnection;
   tracking?: string[];
+  setupRecheck?: { generation: string | null; published?: string };
 };
 
 async function runProbe(
@@ -147,7 +190,7 @@ async function runProbe(
   try {
     const { frame, command } = environmentCommand(
       config,
-      !!opts.implicit || !!opts.readOnly,
+      !!opts.implicit || !!opts.readOnly || !!opts.setupRecheck,
       await inspectionIdentity(),
       { tracking: opts.tracking },
     );
@@ -217,12 +260,14 @@ export async function checkEnvironment(
     });
     if (typeof commit === "string")
       return { connection, result: finding(commit) };
-    const outcome = await checkRoute(
+    const checked = await checkRoute(
       { host, config, generation, deadline, signal: opts.signal },
       opts,
       prior.generation,
       connection,
     );
+    const published = opts.setupRecheck?.published;
+    const outcome = published ? confirmPublished(checked, published) : checked;
     const errorCode = await commit(async () => {
       if (!outcome.plan) return outcome.errorCode ?? "invalid_host_info";
       if (Date.now() >= deadline) return "timeout";
@@ -250,6 +295,20 @@ export async function checkEnvironment(
   }
 }
 
+function confirmPublished(checked: Finding, launcher: string): Finding {
+  if (
+    !checked.plan ||
+    (checked.readOnly &&
+      checked.plan.source === "versioned" &&
+      checked.plan.command.length === 1 &&
+      checked.plan.command[0] === launcher &&
+      checked.plan.taubeVersion === managedHostVersion &&
+      checked.reportedVersion === managedHostVersion)
+  )
+    return checked;
+  return { ...checked, plan: undefined, errorCode: "taube_failed" };
+}
+
 function unsupportedRoute(opts: Options, generation: string | null) {
   return (
     (!!opts.batchOnly && generation !== null) ||
@@ -271,6 +330,7 @@ function checkRoute(
     return finding("admission_unsupported");
   if (
     (opts.generation && opts.generation !== connection.masterGeneration) ||
+    (opts.setupRecheck && opts.setupRecheck.generation !== route.generation) ||
     (opts.requireMaster &&
       (!route.generation || connection.connectionErrorCode)) ||
     connection.connectionErrorCode === "connection_check_failed" ||

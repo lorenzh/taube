@@ -202,10 +202,12 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `ssh.ts` | Prepares SSH transports and runs remote probes and relays. |
 | `remote/environment-probe.ts` | Frames POSIX login environment discovery and candidate verification. |
 | `remote/host-check.ts` | Validates, publishes and revalidates remote launch environments. |
+| `remote/host-setup.ts` | Binds explicit setup consent to a destination transaction and revalidates the resulting launch plan. |
+| `remote/setup-transaction.ts` | Serializes, stages, verifies and publishes an exact-version remote npm installation. |
 | `remote/host-info-reader.ts` | Reads compatible receiver protocol replies. |
 | `remote/inspection.ts` | Establishes the shipped receiver's read-only inspection identity. |
 | `remote/launch-state.ts` | Stores private launch plans and orders check publication. |
-| `remote/mux-probe.ts` | Runs bounded shell probes and EOF cancellation on the admitted mux channel. |
+| `remote/mux-probe.ts` | Runs bounded discovery and separately framed setup operations with EOF cancellation on admitted mux channels. |
 | `remote/probe-route.ts` | Routes probes through batch SSH or proven master admission. |
 | `remote/connect-result.ts` | Defines the successful connect envelope and combined adjunct exit status. |
 | `remote/key-agent.ts` | Resolves destination SSH agent policy and evaluates retention evidence. |
