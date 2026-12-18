@@ -465,24 +465,43 @@ export async function ownsWorktree(tree: Worktree, requireBranch = false) {
 function records(value: string) {
   return value.split("\0").filter(Boolean);
 }
-async function branchHistory(tree: Worktree, root: string, ref: string) {
+async function branchHistory(
+  tree: Worktree,
+  root: string,
+  ref: string,
+  allowMissingBaseRef: boolean,
+) {
   const branchExists =
     (await optionalGit(root, 1, "show-ref", "--verify", "--quiet", ref)) !==
     undefined;
   const commits = branchExists
     ? Number(await git(root, "rev-list", "--count", `${tree.base}..${ref}`))
     : null;
+  if (commits === null || tree.baseRef === null)
+    return { commits, merged: null };
+  if (commits === 0) return { commits, merged: false };
+  const baseTip = allowMissingBaseRef
+    ? (
+        await optionalGit(
+          root,
+          1,
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          `${tree.baseRef}^{commit}`,
+        )
+      )?.trim()
+    : tree.baseRef;
   const merged =
-    commits === null || tree.baseRef === null
+    baseTip === undefined
       ? null
-      : commits > 0 &&
-        (await optionalGit(
+      : (await optionalGit(
           root,
           1,
           "merge-base",
           "--is-ancestor",
           ref,
-          tree.baseRef,
+          baseTip,
         )) !== undefined;
   return { commits, merged };
 }
@@ -540,13 +559,21 @@ async function diffChanges(tree: Worktree) {
   }
   return { files, added, removed };
 }
-export async function changes(tree: Worktree): Promise<WorktreeChanges> {
+export async function changes(
+  tree: Worktree,
+  { allowMissingBaseRef = false } = {},
+): Promise<WorktreeChanges> {
   const root = mainRoot(tree),
     ref = `refs/heads/${tree.branch}`;
   const exists =
     !!(await present(tree.path)) &&
     (await entries(root)).some((entry) => entry[0] === `worktree ${tree.path}`);
-  const { commits, merged } = await branchHistory(tree, root, ref);
+  const { commits, merged } = await branchHistory(
+    tree,
+    root,
+    ref,
+    allowMissingBaseRef,
+  );
   if (!exists)
     return {
       exists,

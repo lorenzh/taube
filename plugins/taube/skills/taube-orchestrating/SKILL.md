@@ -1,6 +1,6 @@
 ---
 name: taube-orchestrating
-description: Coordinate a task across several Taube agents. Use when asked to orchestrate agents, split implementation work into parallel jobs, or collect and verify their contributions to one deliverable.
+description: Coordinate a task across several Taube agents. Use when asked to work on independent pieces at once, implement and independently check a change, compare opinions to make a decision, or collect and verify several contributions.
 ---
 
 # Orchestrate agents with Taube
@@ -9,12 +9,52 @@ Use [taube-dispatch](../taube-dispatch/SKILL.md) for each job’s launch, permis
 
 Own dispatch, waits, fix rounds and integration. The user steers the work in chat.
 
+## Find a playbook
+
+| What the user wants | Start here |
+| --- | --- |
+| Get findings from one person | [Investigate one question](../taube-dispatch/SKILL.md#investigate-one-question) |
+| Work on independent pieces at once | [Work in parallel](#work-in-parallel) |
+| Get a change and an independent check | [Implement and verify](#implement-and-verify) |
+| Compare opinions and make a decision | [Compare independent opinions](#compare-independent-opinions) |
+| Do the same job again later | [Save a reusable workflow](../taube-workflow/SKILL.md#save-a-reusable-workflow) |
+
+Choose routine defaults from installed capabilities and reuse decisions already made. Share only the context each role needs. For a detached workflow, follow [Supervise detached workflows](../taube-workflow/SKILL.md#supervise-detached-workflows) and check the run result and its application output before reporting success.
+
+## Work in parallel
+
+> “Can these independent pieces proceed together?”
+
+Run independent jobs together so each can make progress while the others run. Give writers separate ownership and isolate overlapping edits in worktrees. If one piece needs another's output or the same edits must be applied in a particular order, run those jobs sequentially. Ask about edit authority or integration ownership only when it is unclear and changes what can be done.
+
+Use the [parallel jobs guide](../taube-docs/references/parallel-jobs.md) and the [fan-out verification example](../taube-docs/references/examples/verify-sections.json). Name who will integrate and run the combined checks before launch. Return the integrated result where authorized, with the combined checks and any remaining conflicts or unmerged work.
+
+## Implement and verify
+
+> “Implement this and have someone else check it.”
+
+Send the change to a fresh verifier with the acceptance criteria and the material needed for a blind check. This gives the user a second judgment without anchoring it to earlier findings. When the task is to verify known fixes, continue the earlier verifier with the changes to recheck. If both choices fit and the user has left the purpose open, ask which they want. Ask about edits only if the scope of authorization is unclear.
+
+Send concrete findings back to the original implementer's conversation. Follow the [conversation policy](../taube-workflow/SKILL.md#choose-conversation-ownership) for loops and see [implement, verify and repair](../taube-docs/references/examples/review-ownership.json). Return the checked change, checks actually run and any remaining findings. A repair made at the round limit still needs verification.
+
+## Compare independent opinions
+
+> “Get two independent opinions and help me decide.”
+
+Start with two fresh conversations using the same question and decision criteria. Compare the evidence after both replies. A single pass is usually enough when the evidence points to the same decision. Offer a bounded discussion when another exchange could resolve a material disagreement. Ask about extra rounds and model cost only when the user has yet to authorize a consequential expansion.
+
+Keep the two participants and mediator in separate conversations. Have the mediator identify the decision-bearing open points and send those points back to each participant for the next round. Agree on a stopping condition and a round cap before starting. Use the [conversation policy](../taube-workflow/SKILL.md#choose-conversation-ownership) and the [bounded discussion example](../taube-docs/references/examples/bounded-discussion.json).
+
+Check the recommendation against the evidence and criteria. Return the decision or recommendation, the reason discussion ended and the differences still open, even when the engine completed.
+
 ## Split the task
 
 Identify dependencies. Batch independent jobs and give each writer distinct files or an isolated worktree. Schedule dependent jobs after their inputs are ready.
 Write one self-contained brief per job. Name the Git ref to read, owned files, expected output and acceptance checks. For example, pin a base commit and ask the reader to inspect `git show COMMIT:path`.
 
 ## Start the batch
+
+For detached JSON workflows, use the [detached workflow supervision playbook](../taube-workflow/SKILL.md#supervise-detached-workflows).
 
 Use `taube surfaces --models --cwd DIR` to choose available targets, model IDs and supported efforts. Read `installedVersion` and `latestVersion` when comparing adapter versions. Missing values mean the version is unknown.
 [**Experimental**](../taube-docs/references/remote-hosts.md#remote-hosts). Choose remote execution only when the user explicitly requests it. Report failures as failures of the experimental remote-host feature. Use the receipt’s `host` for subsequent operations and keep follow-ups on that host.
@@ -31,6 +71,10 @@ taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --deta
 Set permissions at launch. Unmatched requests follow the permission mode: the configured default, otherwise `deny`. Check it with `taube config list --effective --target ID`. Use `--permission-mode caller` for authorized decisions.
 A bare `--allow KIND` grants the whole kind without a path check. Use a narrow `--allow execute:GLOB` for a known command. Follow-ups inherit allowances.
 For each caller-mode receipt, immediately start `taube sessions permissions ID --wait --include-action --report-finished` using its session ID, original Taube home, caller identity, and dispatcher. Keep one wait active per run and handle whichever returns first. Inspect each action, then answer immediately with `taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel` under the caller’s policy. Re-arm the wait immediately after each answer or empty list. On `{"finished":true}`, collect the result. See [Answer a live permission request](https://github.com/lorenzh/taube/blob/main/plugins/taube/skills/taube-docs/references/cli.md#answer-a-live-permission-request).
+
+For runs with caller tools, keep a separate `taube sessions wait ID --until-question` or `sessions watch` active alongside the permission wait. Service whichever request arrives first. Read `taube sessions questions ID` and answer the exact question ID under the original caller identity and dispatcher. An answer supplies no tool approval. If the callee needs both a decision and permission, answer each through its own command. Keep the final-result wait active and re-arm the question wait after settlement. For a workflow, use `taube workflow questions RUN --wait` to identify the step and session. Use the receipt’s host for remote session commands.
+
+A pending question occupies the callee’s execution slot. A confirmed interrupt of its originating turn closes an unanswered question. Check the question history and turn delivery before retrying an answer after an interrupt. If a reply receipt is lost, check question history and retry the identical answer and attachments under the same caller identity. A committed reply keeps its receipt. A closed question awaiting recovery cannot accept a new answer. With no explicit deadline a question expires after five minutes. An explicit deadline applies the recommendation only while the owning runner is alive. Brief and progress availability are reported per session.
 
 Collect the completed run or batch:
 

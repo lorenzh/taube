@@ -1,5 +1,6 @@
 import { stat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   BinaryInstallRequired,
   launcherExecutable,
@@ -24,16 +25,29 @@ export async function installedTarget(id: string, cwd: string) {
   throw new DispatchError(`Unknown target ${id}.`, { code: "target_unknown" });
 }
 
-function unavailable(target: Target, detail: string) {
+export class UnavailableLauncher extends DispatchError {
+  readonly source?: SessionLauncher["source"];
+  constructor(message: string, source?: SessionLauncher["source"]) {
+    super(message, { code: "target_not_installed" });
+    this.source = source;
+  }
+}
+
+function unavailable(
+  target: Target,
+  detail: string,
+  source?: SessionLauncher["source"],
+) {
   const id = target.registryId ?? target.id;
   const hint = target.manifest?.distribution.npx
     ? `Run taube install ${id} npx or configure executable argv.`
     : target.manifest?.distribution.binary
       ? `Run taube install ${id} binary or configure executable argv.`
       : "Install a matching adapter or configure executable argv.";
-  return new DispatchError(`${target.id}: ${detail}. ${hint}`, {
-    code: "target_not_installed",
-  });
+  return new UnavailableLauncher(
+    `${target.id}: ${detail.replace(/\.$/, "")}. ${hint}`,
+    source,
+  );
 }
 
 function checkedLauncher(
@@ -50,6 +64,7 @@ function checkedLauncher(
         throw unavailable(
           target,
           "PATH executable ownership could not be verified",
+          launcher.source,
         );
       break;
     case "worktree-override":
@@ -58,11 +73,19 @@ function checkedLauncher(
     case "registry-install":
       break;
     default:
-      throw unavailable(target, "launcher requires a package runner");
+      throw unavailable(
+        target,
+        "launcher requires a package runner",
+        launcher.source,
+      );
   }
   const command = launcherExecutable(launcher.command, cwd);
   if (!command)
-    throw unavailable(target, `missing executable ${launcher.command}`);
+    throw unavailable(
+      target,
+      `${launcher.source} launcher has missing executable ${launcher.command}`,
+      launcher.source,
+    );
   return { ...launcher, command };
 }
 
@@ -82,24 +105,94 @@ export async function recheckInstalledLauncher(
   checkedLauncher(target, cwd, launcher);
 }
 
+// A recorded launcher or override cannot create this identity. The caller must
+// already hold the ID selected by the installed resolver.
+export async function currentInstalledRegistryIdentity(
+  id: string | undefined,
+  launcher: SessionLauncher,
+) {
+  if (!id || (launcher.registryId !== undefined && launcher.registryId !== id))
+    return;
+  const { registrationForListing } = await import("./install.ts");
+  const receipt = await registrationForListing(id);
+  const installation = receipt?.installation;
+  if (!installation || receipt.configError) return;
+  const expected = {
+    source: installation.managed ? "managed" : "registry-install",
+    command: installation.command,
+    args: installation.args,
+    version: installation.version,
+    defaults: installation.env,
+    binDirectory: installation.binDirectory,
+  };
+  const { source, command, args, version, defaults, binDirectory } = launcher;
+  if (
+    isDeepStrictEqual(expected, {
+      source,
+      command,
+      args,
+      version,
+      defaults,
+      binDirectory,
+    })
+  )
+    return id;
+}
+
+export function isWorktreeRelative(launcher: SessionLauncher) {
+  return (
+    launcher.source === "worktree-override" &&
+    !isAbsolute(launcher.command) &&
+    /[/\\]/.test(launcher.command)
+  );
+}
+
+export async function workflowInstalledAdapter(
+  target: Target,
+  cwd: string,
+  futureCheckout: boolean,
+) {
+  const adapter = await resolveLocalAdapter(target, cwd);
+  if (futureCheckout && isWorktreeRelative(adapter.launcher))
+    return { deferred: adapter.launcher.source } as const;
+  return { launcher: checkedLauncher(target, cwd, adapter.launcher) };
+}
+
 export async function installedAdapter(
+  target: Target,
+  cwd: string,
+  recorded?: SessionLauncher,
+  sourceRegistryId?: string,
+) {
+  const adapter = await resolveLocalAdapter(target, cwd, recorded);
+  const launcher = checkedLauncher(target, cwd, adapter.launcher);
+  // Only the installed resolver's own choice can name the registry identity.
+  const authority =
+    target.installation && (!recorded || sourceRegistryId === target.registryId)
+      ? target.registryId
+      : undefined;
+  const installedRegistryId = await currentInstalledRegistryIdentity(
+    authority,
+    launcher,
+  );
+  return {
+    ...adapter,
+    command: launcher.command,
+    launcher,
+    installedRegistryId,
+  };
+}
+
+async function resolveLocalAdapter(
   target: Target,
   cwd: string,
   recorded?: SessionLauncher,
 ) {
   try {
-    const adapter = await resolveAdapter(target, cwd, {
-      localOnly: true,
-      recorded,
-    });
-    const launcher = checkedLauncher(target, cwd, adapter.launcher);
-    return { ...adapter, command: launcher.command, launcher };
+    return await resolveAdapter(target, cwd, { localOnly: true, recorded });
   } catch (error) {
     if (error instanceof DispatchError) throw error;
-    throw unavailable(
-      target,
-      error instanceof Error ? error.message : String(error),
-    );
+    throw unavailable(target, errorMessage(error));
   }
 }
 

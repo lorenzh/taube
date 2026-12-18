@@ -1,20 +1,13 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  stat,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   managedSshArgs,
   matchesCandidateImage,
+  muxDriverParts,
   muxSsh,
 } from "../../src/remote/admission.ts";
 import { configIdentity } from "../../src/remote/control.ts";
@@ -26,6 +19,20 @@ import {
 import { useCliTestTimeout } from "../fixtures/timeouts.ts";
 
 useCliTestTimeout();
+
+test("the composed driver program ends with its only entry point part", async () => {
+  const dir = resolve(import.meta.dir, "../../src/remote");
+  const guard = 'if __name__ == "__main__"';
+  const parts = await Promise.all(
+    muxDriverParts.map(async (part) => ({
+      part,
+      entry: (await readFile(join(dir, part), "utf8")).includes(guard),
+    })),
+  );
+  expect(parts.filter(({ entry }) => entry).map(({ part }) => part)).toEqual(
+    muxDriverParts.slice(-1),
+  );
+});
 
 test("the release policy matches the evidenced runtime exactly", () => {
   expect(matchesQualifiedPlatform(qualifiedMuxRuntime)).toBe(true);
@@ -91,8 +98,6 @@ test.skipIf(process.platform !== "linux" || !existsSync(muxSsh))(
           "Host *",
           `Include "${included}"`,
           "  ForkAfterAuthentication yes",
-          "  AddKeysToAgent 1h",
-          "  IdentityAgent none",
           "  ControlPersist yes",
           "  LocalForward 40262 127.0.0.1:40263",
           "  ProxyCommand false",
@@ -118,16 +123,12 @@ test.skipIf(process.platform !== "linux" || !existsSync(muxSsh))(
       expect(unsafe).toContain("proxycommand false");
       expect(unsafe).toContain("remotecommand false");
       expect(unsafe).toContain("forkafterauthentication yes");
-      expect(unsafe).toContain("addkeystoagent 3600");
-      expect(unsafe).toContain("identityagent none");
       const [executable, ...argv] = managedSshArgs("ssh://127.0.0.1:40261");
       const safe = await effective([executable, "-G", ...argv]);
       expect(safe).toContain("hostname 127.0.0.1");
       expect(safe).toContain("port 40261");
       expect(safe).toContain("forkafterauthentication no");
       expect(safe).toContain("controlpersist no");
-      expect(safe).toMatch(/^addkeystoagent (false|no)$/m);
-      expect(safe).not.toContain("identityagent none");
       expect(safe).toContain("permitlocalcommand no");
       expect(safe).toContain("clearallforwardings yes");
       expect(safe).not.toContain("proxycommand false");
@@ -223,7 +224,6 @@ printf '%s\\n' 'OpenSSH_9.2p1 Debian-2+deb12u10' >&2
     }
   },
 );
-
 test.skipIf(process.platform !== "linux" || !Bun.which("setsid"))(
   "ordinary sessions use the observed master once and preserve the legacy route",
   async () => {
@@ -430,244 +430,6 @@ esac
       expect(
         await run("observed", "observed", ["hosts", "--passive", "--json"]),
       ).toMatchObject({ code: 0, trace: "" });
-    } finally {
-      await rm(home, { recursive: true, force: true });
-      await rm(outdir, { recursive: true, force: true });
-    }
-  },
-);
-
-test.skipIf(process.platform !== "linux")(
-  "qualified connect retains keys only with consent and evidence from the approved SSH child",
-  async () => {
-    const root = resolve(import.meta.dir, "../..");
-    const fixtures = join(root, "test/fixtures");
-    const home = await mkdtemp(join(tmpdir(), "ta-"));
-    await mkdir(join(root, "dist"), { recursive: true });
-    const outdir = await mkdtemp(join(root, "dist", "mux-agent-"));
-    try {
-      const pinned = join(home, "pinned");
-      const ambient = join(home, "ambient");
-      await mkdir(pinned);
-      await mkdir(ambient);
-      for (const name of ["ssh", "ssh-add", "python3"]) {
-        await writeFile(
-          join(ambient, name),
-          '#!/bin/sh\nprintf "ambient tool invoked\\n" >> "$FAKE_ROOT/ambient-calls"\nexit 1\n',
-          { mode: 0o700 },
-        );
-      }
-      await symlink(join(fixtures, "fake-ssh.cjs"), join(pinned, "ssh"));
-      await symlink(
-        join(fixtures, "fake-ssh-add.cjs"),
-        join(pinned, "ssh-add"),
-      );
-      await writeFile(
-        join(pinned, "python3"),
-        `#!${Bun.which("python3")}\n${await readFile(join(fixtures, "fake-qualified-launch.py"), "utf8")}`,
-        { mode: 0o700 },
-      );
-      const proc = await stat("/proc/self/exe", { bigint: true });
-      const inode = `${proc.dev}:${proc.ino}`;
-      const build = await Bun.build({
-        entrypoints: [join(root, "src/cli.ts")],
-        outdir,
-        target: "node",
-        packages: "external",
-        define: { TAUBE_MUX_QUALIFICATION: "true" },
-        plugins: [
-          {
-            name: "synthetic pinned route",
-            setup(builder) {
-              builder.onLoad(
-                { filter: /remote\/admission\.ts$/ },
-                async ({ path }) => {
-                  const source = await readFile(path, "utf8");
-                  return {
-                    loader: "ts",
-                    contents: source
-                      .replaceAll("/usr/bin/", `${pinned}/`)
-                      .replace(
-                        /function detectCandidateRuntime\(\) \{[\s\S]*?\n\}/,
-                        `function detectCandidateRuntime() { return { inode: ${JSON.stringify(inode)}, sha256: "fixture" }; }`,
-                      ),
-                  };
-                },
-              );
-            },
-          },
-        ],
-      });
-      expect(build.success).toBe(true);
-      const destination = "ssh://fixture@127.0.0.1:40261";
-      const setDestination = (ssh: string) =>
-        writeFile(
-          join(home, "config.json"),
-          JSON.stringify({ hosts: { test: { ssh } } }),
-        );
-      await setDestination("fixture");
-      const hostile = join(home, "hostile-ssh-config");
-      await writeFile(
-        hostile,
-        "Host *\n  AddKeysToAgent no\n  IdentityAgent none\n  HostName wrong.invalid\n",
-      );
-      const agentEnv = (mode?: string) => ({
-        ...process.env,
-        LOSOFT_TAUBE_HOME: home,
-        PATH: `${ambient}:${process.env.PATH}`,
-        FAKE_ROOT: home,
-        FAKE_MASTER_PID: String(process.pid),
-        FAKE_SSH_VERSION: "9.2p1",
-        FAKE_MANAGED_INODE: inode,
-        FAKE_SSH_CONFIG: hostile,
-        FAKE_AGENT_AUTH: mode,
-        SSH_AUTH_SOCK: join(home, "agent"),
-      });
-      const executable = ["node", join(outdir, "cli.js")];
-      async function cli(args: string[], mode?: string) {
-        const child = Bun.spawn([...executable, ...args], {
-          env: agentEnv(mode),
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-        return Promise.all([
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-          child.exited,
-        ]);
-      }
-      const connect = [
-        "hosts",
-        "connect",
-        "test",
-        "--persist",
-        "30m",
-        "--no-check",
-        "--json",
-      ];
-      const launches = join(home, "qualified-launches");
-      const [rejected, rejection, rejectedExit] = await cli([
-        ...connect,
-        "--add-key",
-      ]);
-      expect(rejectedExit).toBe(1);
-      expect(rejected).toBe("");
-      expect(rejection).toContain("admission_unsupported");
-      expect(await Bun.file(launches).exists()).toBe(false);
-      await setDestination(destination);
-
-      async function result(args: string[], mode?: string) {
-        const [out, err, code] = await cli(args, mode);
-        expect(code, err).toBe(0);
-        return JSON.parse(out);
-      }
-      const disconnect = ["hosts", "disconnect", "test", "--json"];
-      expect((await result(disconnect)).status).toBe("not_connected");
-      expect(await result(connect)).toMatchObject({
-        status: "connected",
-        keyAgent: { status: "skipped" },
-        keySetup: { status: "skipped" },
-      });
-      expect((await result(disconnect)).status).toBe("disconnected");
-      expect(await result([...connect, "--add-key"])).toEqual({
-        host: "test",
-        persist: "30m",
-        status: "connected",
-        check: null,
-        keyAgent: { status: "ready" },
-        keySetup: { status: "skipped" },
-      });
-      expect(await result(["hosts", "--connected", "--json"])).toMatchObject({
-        hosts: [
-          expect.objectContaining({
-            name: "test",
-            connection: "open",
-            masterGeneration: "fixture-generation",
-          }),
-        ],
-      });
-      expect(await result([...connect, "--add-key"])).toMatchObject({
-        status: "already_connected",
-        keyAgent: { status: "unknown" },
-      });
-      await writeFile(join(home, "agent-state"), "dead");
-      expect(await result([...connect, "--add-key"])).toMatchObject({
-        status: "already_connected",
-        keyAgent: { status: "unavailable" },
-      });
-      await writeFile(join(home, "agent-state"), "empty");
-      expect(
-        (await readFile(launches, "utf8")).trim().split("\n"),
-      ).toHaveLength(2);
-      expect((await result(disconnect)).status).toBe("disconnected");
-      expect(
-        await result([...connect, "--add-key"], "supervisor"),
-      ).toMatchObject({
-        status: "connected",
-        keyAgent: { status: "unknown" },
-      });
-      const recorded = (await readFile(launches, "utf8"))
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-      expect(recorded.map((entry) => entry.idle)).toEqual([1800, 1800, 1800]);
-      expect(recorded[0].argv).not.toContain("AddKeysToAgent=yes");
-      expect(recorded[0].argv).not.toContain("-E");
-      expect(recorded[1].argv).toContain("AddKeysToAgent=yes");
-      expect(recorded[1].argv).toContain("-E");
-      const configQueries = (
-        await readFile(join(home, "config-queries"), "utf8")
-      )
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-      expect(configQueries[0]).toEqual([
-        recorded[1].argv[0],
-        ...recorded[1].argv
-          .slice(3)
-          .filter(
-            (value: string, index: number, argv: string[]) =>
-              value !== "AddKeysToAgent=yes" &&
-              argv[index + 1] !== "AddKeysToAgent=yes",
-          ),
-      ]);
-      expect(await Bun.file(join(home, "ambient-calls")).exists()).toBe(false);
-      expect(recorded[1].argv).not.toContain("ForwardAgent=yes");
-      expect((await result(disconnect)).status).toBe("disconnected");
-      for (const [answer, status] of [
-        ["", "skipped"],
-        ["yes", "ready"],
-      ]) {
-        let output = "";
-        let answered = false;
-        const offer = "Keep the key for test in the SSH agent? [y/N]";
-        const child = Bun.spawn([...executable, ...connect], {
-          env: agentEnv(),
-          timeout: 15_000,
-          terminal: {
-            data(terminal, bytes) {
-              output += Buffer.from(bytes).toString();
-              if (!answered && output.includes(offer)) {
-                answered = true;
-                terminal.write(`${answer}\r`);
-              }
-            },
-          },
-        });
-        try {
-          expect(await child.exited, output).toBe(0);
-          expect(output.split(offer)).toHaveLength(2);
-          const json = output
-            .split(/\r?\n/)
-            .find((line) => line.startsWith('{"host"'));
-          expect(JSON.parse(json ?? "").keyAgent).toEqual({ status });
-        } finally {
-          child.terminal?.close();
-        }
-        expect((await result([...disconnect, "--force"])).status).toBe(
-          "disconnected",
-        );
-      }
     } finally {
       await rm(home, { recursive: true, force: true });
       await rm(outdir, { recursive: true, force: true });

@@ -31,7 +31,7 @@ export class Selections {
   settings = new Map<string, Declaration>();
   steps: Step[] = [];
   prompts: Prompt[] = [];
-  dynamic = false;
+  dynamic: { path: string; step: Fields }[] = [];
   problems: Problem[];
   constructor(problems: Problem[]) {
     this.problems = problems;
@@ -64,7 +64,7 @@ export class Selections {
   }
 
   inspect(path: string, step: Fields) {
-    if (Object.hasOwn(step, "workflow")) this.dynamic = true;
+    if (Object.hasOwn(step, "workflow")) this.dynamic.push({ path, step });
     const id =
       path.slice(6).replaceAll(".steps.", "#*.") +
       (step.spread === undefined ? "" : "[*]");

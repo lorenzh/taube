@@ -198,13 +198,30 @@ try {
 } catch { process.exit(1); }
 `;
 
+// Session tracking and the caller's dispatch variables travel as leading
+// assignments of the remote command line.
+function probeAssignments(options: {
+  tracking?: string[];
+  env?: Record<string, string>;
+}) {
+  const vars = { ...options.env };
+  if (options.tracking)
+    vars.TAUBE_TRACK_SESSIONS = JSON.stringify(options.tracking);
+  return Object.entries(vars).map(([key, value]) => `${key}=${quote(value)}`);
+}
+
+// The environment probe proves a launch environment. It carries session
+// tracking and nothing the receiver could act on.
 export function environmentCommand(
   config: HostConfig,
   implicit: boolean,
   identity: string,
-  tracking?: string[],
+  options: { tracking?: string[] } = {},
 ) {
   const frame = `taube-${randomBytes(18).toString("hex")}`;
+  const prefix = probeAssignments(options)
+    .map((assignment) => `${assignment} `)
+    .join("");
   return {
     frame,
     command: [
@@ -222,12 +239,7 @@ export function environmentCommand(
     ]
       .map(quote)
       .join(" ")
-      .replace(
-        /^/,
-        tracking
-          ? `TAUBE_TRACK_SESSIONS=${quote(JSON.stringify(tracking))} `
-          : "",
-      ),
+      .replace(/^/, prefix),
   };
 }
 
@@ -256,31 +268,45 @@ export function readFrame(reply: Probe, frame: string) {
   return fields;
 }
 
-export function checkedInspection(
-  plan: import("./launch-state.ts").LaunchPlan,
-  identity: string,
-  tracking?: string[],
-) {
-  const body = `
-PATH=$1
-export PATH
-identity=$2 proof=$3
-shift 3
+// The proven entry identifies the shipped receiver before invoking it. A
+// verified older receiver has no such entry, so an expressly requested
+// inspection reuses the `host-info` that the explicit check accepted and
+// claims no read-only guarantee.
+const provenEntry = `
+identity=$1 proof=$2
+shift 2
 node -e "$proof" -- "$identity" "$@" >/dev/null 2>&1 || exit 78
 exec "$@" _inspect-host-v1
 `;
+const legacyEntry = `
+exec "$@" host-info --json
+`;
+
+export function checkedInspection(
+  plan: import("./launch-state.ts").LaunchPlan,
+  identity: string,
+  options: {
+    tracking?: string[];
+    readOnly?: boolean;
+    env?: Record<string, string>;
+  } = {},
+) {
+  const readOnly = options.readOnly ?? true;
+  const body = `
+PATH=$1
+export PATH
+shift 1
+${(readOnly ? provenEntry : legacyEntry).trim()}
+`;
   return [
-    ...(tracking
-      ? [`TAUBE_TRACK_SESSIONS=${quote(JSON.stringify(tracking))}`]
-      : []),
+    ...probeAssignments(options),
     ...[
       "/bin/sh",
       "-c",
       body,
       "taube-inspect",
       plan.loginPath,
-      identity,
-      inspectionProof,
+      ...(readOnly ? [identity, inspectionProof] : []),
       ...plan.command,
     ].map(quote),
   ].join(" ");

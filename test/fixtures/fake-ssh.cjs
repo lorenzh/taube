@@ -39,6 +39,33 @@ function bind(path, next) {
   server.listen(path, next);
 }
 
+function checkMaster(path, marker) {
+  if (!fs.existsSync(path) || !fs.existsSync(marker)) {
+    fs.writeSync(
+      2,
+      `Control socket connect(${path}): No such file or directory\n`,
+    );
+    process.exit(255);
+  }
+  const response = process.env.FAKE_MUX_RESPONSE;
+  if (response === "failed") {
+    fs.writeSync(2, "mux check failed\n");
+    process.exit(255);
+  }
+  if (process.env.FAKE_REPLACE_ON_CHECK) {
+    fs.renameSync(path, `${path}.previous`);
+    return bind(path, () => {
+      fs.writeSync(2, `Master running (pid=${process.env.FAKE_MASTER_PID})\n`);
+      process.exit(0);
+    });
+  }
+  fs.writeSync(
+    2,
+    `${response ?? `Master running (pid=${process.env.FAKE_MASTER_PID})`}\n`,
+  );
+  process.exit(0);
+}
+
 const fixtureFingerprint = `SHA256:${"A".repeat(43)}`;
 
 function agentEvidence(options, log) {
@@ -108,33 +135,6 @@ function dumpConfig() {
   if (process.env.FAKE_SSH_JUMP) console.log("proxyjump fixture-jump");
 }
 
-function checkMaster(path, marker) {
-  if (!fs.existsSync(path) || !fs.existsSync(marker)) {
-    fs.writeSync(
-      2,
-      `Control socket connect(${path}): No such file or directory\n`,
-    );
-    process.exit(255);
-  }
-  const response = process.env.FAKE_MUX_RESPONSE;
-  if (response === "failed") {
-    fs.writeSync(2, "mux check failed\n");
-    process.exit(255);
-  }
-  if (process.env.FAKE_REPLACE_ON_CHECK) {
-    fs.renameSync(path, `${path}.previous`);
-    return bind(path, () => {
-      fs.writeSync(2, `Master running (pid=${process.env.FAKE_MASTER_PID})\n`);
-      process.exit(0);
-    });
-  }
-  fs.writeSync(
-    2,
-    `${response ?? `Master running (pid=${process.env.FAKE_MASTER_PID})`}\n`,
-  );
-  process.exit(0);
-}
-
 function master(options, flags, destination, log) {
   const path = controlPath(options);
   const marker = join(
@@ -158,6 +158,7 @@ function master(options, flags, destination, log) {
   }
   event("fresh", destination);
   event("auth", destination);
+  // Only a retained identity can authenticate without a fresh passphrase.
   if (process.env.FAKE_AGENT_AUTH === "agent-only") {
     const state = join(process.env.FAKE_ROOT, "agent-state");
     if (!fs.existsSync(state) || fs.readFileSync(state, "utf8") !== "match") {
@@ -188,6 +189,50 @@ function parse(args) {
     else if (args[0] === "-O") flags.push(`-O ${args.splice(0, 2)[1]}`);
     else return { options, flags, log };
   }
+}
+function rewriteProbe(text, fixture) {
+  const info = JSON.parse(text);
+  if (fixture === "saturated") {
+    info.status.slots.free = 0;
+  } else {
+    delete info.canInitializeReplay;
+    delete info.receiverHomeError;
+    info.features =
+      fixture === "classic" ? ["launcher-consent-v1"] : ["request-replay-v1"];
+    delete info.receiverHomeId;
+    if (fixture === "malformed") info.receiverHomeId = "bad-id";
+  }
+  return JSON.stringify(info);
+}
+function printProbe(stdout, fixture) {
+  const raw = stdout.toString();
+  // A framed environment probe carries the receiver's host-info as one of its
+  // NUL-separated fields. Rewrite that field and leave the frame intact.
+  if (raw.includes("\0")) {
+    const fields = raw.split("\0");
+    const index = fields.findIndex((field) => field.startsWith("{"));
+    if (index !== -1) fields[index] = rewriteProbe(fields[index], fixture);
+    process.stdout.write(fields.join("\0"));
+    return;
+  }
+  console.log(rewriteProbe(raw, fixture));
+}
+function dispatchFault(command) {
+  if (command.includes("TAUBE_REPLAY_RELEASE="))
+    return process.env.FAKE_DROP_RELEASE === "1";
+  if (
+    !command.includes("'dispatch'") &&
+    !command.includes("'_replay-dispatch'")
+  )
+    return false;
+  if (process.env.FAKE_SKIP_DISPATCH === "1") process.exit(255);
+  return process.env.FAKE_DROP_RECEIPT === "1";
+}
+function childResult(child, probeFixture, dropReceipt) {
+  if (probeFixture && child.status === 0)
+    printProbe(child.stdout, probeFixture);
+  if (dropReceipt && child.status === 0 && child.stdout.length) return 255;
+  return child.status ?? 1;
 }
 function partialInventory(command, legacy) {
   if (
@@ -268,16 +313,51 @@ function refuseChannel(options, destination, command) {
     if (options.includes("ProxyCommand=false")) process.exit(255);
   }
 }
+// Fixture destinations that answer without spawning a receiver command.
+function fixtureDestination(destination, command) {
+  const errors = {
+    denied: "Permission denied (password).",
+    down: "ssh: connection refused",
+    unverified: "Host key verification failed.",
+    unknown:
+      "No ED25519 host key is known for unknown and you have requested strict checking.\nHost key verification failed.",
+    changed:
+      "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.",
+  };
+  if (errors[destination]) {
+    console.error(errors[destination]);
+    process.exit(255);
+  }
+  if (destination === "slow") {
+    setTimeout(() => process.exit(1), 8000);
+    return true;
+  }
+  if (destination === "old") {
+    console.log(JSON.stringify({ protocolVersion: 2, taubeVersion: "older" }));
+    return true;
+  }
+  if (destination === "malformed") {
+    console.log(JSON.stringify({ protocolVersion: 1, status: { slots: {} } }));
+    return true;
+  }
+  const projectProbe =
+    destination === "project-only" && command.includes("'host-info'");
+  if (
+    destination === "partial" ||
+    destination === "partial-legacy" ||
+    projectProbe
+  ) {
+    partialInventory(command, destination === "partial-legacy");
+    return true;
+  }
+  return false;
+}
 function main() {
   const args = process.argv.slice(2);
   fs.appendFileSync(
     join(process.env.FAKE_ROOT, "calls"),
     `${JSON.stringify(args)}\n`,
   );
-  if (args[0] === "-V" && process.env.FAKE_SSH_VERSION) {
-    console.error(`OpenSSH_${process.env.FAKE_SSH_VERSION} fixture`);
-    return;
-  }
   const { options, flags, log } = parse(args);
   if (args.shift() !== "--") process.exit(2);
   if (flags.includes("-G")) return dumpConfig();
@@ -301,51 +381,32 @@ function main() {
 }
 function runRemote(destination, command) {
   event("command", destination);
-  const errors = {
-    denied: "Permission denied (password).",
-    down: "ssh: connection refused",
-    unverified: "Host key verification failed.",
-    unknown:
-      "No ED25519 host key is known for unknown and you have requested strict checking.\nHost key verification failed.",
-    changed:
-      "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.",
-  };
-  if (errors[destination]) {
-    console.error(errors[destination]);
-    process.exit(255);
-  }
-  if (destination === "slow") {
-    setTimeout(() => process.exit(1), 8000);
-    return;
-  }
-  if (destination === "old") {
-    console.log(JSON.stringify({ protocolVersion: 2, taubeVersion: "older" }));
-    return;
-  }
-  if (destination === "malformed") {
-    console.log(JSON.stringify({ protocolVersion: 1, status: { slots: {} } }));
-    return;
-  }
-  const projectProbe =
-    destination === "project-only" && command.includes("'host-info'");
-  if (
-    destination === "partial" ||
-    destination === "partial-legacy" ||
-    projectProbe
-  ) {
-    return partialInventory(command, destination === "partial-legacy");
-  }
+  if (fixtureDestination(destination, command)) return;
+  const dropReceipt = dispatchFault(command);
+  // A checked host answers the inspection the launch plan verified, so the
+  // probe fixture applies to both inspection commands.
+  const probeFixture =
+    (command.includes("'host-info'") ||
+      command.includes("_inspect-host-v1") ||
+      command.includes("'taube-check'")) &&
+    (process.env.FAKE_REPLAY_PROBE ||
+      (process.env.FAKE_SATURATE === destination ? "saturated" : undefined));
   const cwd = join(process.env.FAKE_ROOT, destination);
   const child = spawnSync("/bin/sh", ["-c", command], {
     cwd,
-    stdio: "inherit",
+    stdio:
+      dropReceipt || probeFixture ? ["inherit", "pipe", "inherit"] : "inherit",
     env: {
       ...process.env,
-      LOSOFT_TAUBE_HOME: cwd,
+      LOSOFT_TAUBE_HOME: join(
+        process.env.FAKE_ROOT,
+        process.env.FAKE_EFFECTIVE_HOME ?? destination,
+      ),
+      // The environment probe resolves a managed install under $HOME.
       HOME: cwd,
       ...(destination.startsWith("launcher-") && { PATH: cwd }),
     },
   });
-  process.exit(child.status ?? 1);
+  process.exit(childResult(child, probeFixture, dropReceipt));
 }
 main();

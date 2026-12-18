@@ -618,6 +618,134 @@ test("text list shows filtered rows, legacy records and model fallback order", a
   }
 });
 
+// Monitor reads only `sessions watch` and `sessions turns`, so the list-only
+// aggregate must stay out of every streamed and grouped result.
+test("the empty-scope aggregate stays out of watch and group output", async () => {
+  await saveRecord({
+    ...saved,
+    id: "foreign",
+    dispatcher: "other",
+    origin: { hostname: "machine-a" },
+  });
+  const list = await result(
+    await startCli(["sessions", "list", "--dispatcher", "absent"], "owner"),
+  );
+  expect(list.status).toBe(0);
+  expect(JSON.parse(list.out)).toEqual({
+    sessions: [],
+    outOfScope: { sessions: 1, remote: 1 },
+  });
+  // `--mine` selects the detected dispatcher, so it reports the aggregate too.
+  const mine = await result(
+    await startCli(["sessions", "list", "--mine"], "owner"),
+  );
+  expect(mine.status).toBe(0);
+  expect(JSON.parse(mine.out)).toEqual({
+    sessions: [],
+    outOfScope: { sessions: 1, remote: 1 },
+  });
+  expect(mine.err.trim()).toBe(
+    "1 sessions of other callers; taube sessions list --all shows them.",
+  );
+  const watching = await startCli(
+    [...watch, "--dispatcher", "absent"],
+    "owner",
+  );
+  const snapshot = await waitForOutput(watching, (value) =>
+    value.endsWith("\n"),
+  );
+  expect(JSON.parse(snapshot)).toEqual({ type: "snapshot", sessions: [] });
+  watching.child.kill("SIGTERM");
+  const group = await result(
+    await startCli(
+      ["sessions", "list", "--group", "missing", "--dispatcher", "absent"],
+      "owner",
+    ),
+  );
+  expect(group).toMatchObject({ status: 1, out: "" });
+  expect(group.err).toContain("Group missing was not found");
+});
+
+test("text list adds the origin header only for visible remote rows", async () => {
+  await saveRecord(saved);
+  await saveRecord({
+    ...saved,
+    id: "remote",
+    status: "failed",
+    origin: { hostname: "build-laptop" },
+  });
+  await saveRecord({
+    ...saved,
+    id: "hidden-id",
+    requestId: "hidden-request",
+    dispatcher: "other",
+    origin: { hostname: "hidden-host" },
+  });
+  const args = ["sessions", "list", "--output", "text"];
+  const header = "TIME ID REQUEST TARGET STATUS MODEL/EFFORT CTX USED/SIZE";
+  const legacy = `${saved.startedAt} 12345678 review codex completed concrete/low ctx 0/128`;
+  const remote = `${saved.startedAt} remote review codex failed concrete/low ctx 0/128 build-laptop`;
+  expect(await result(await startCli(args, "owner"))).toEqual({
+    status: 0,
+    err: "",
+    out: `${header} ORIGIN\n${legacy}\n${remote}\n`,
+  });
+  expect(
+    await result(await startCli([...args, "--status", "completed"], "owner")),
+  ).toEqual({ status: 0, err: "", out: `${header}\n${legacy}\n` });
+  const watched = await result(
+    await startCli(
+      [...watch, "--output", "text", "--id", "remote", "--once"],
+      "owner",
+    ),
+  );
+  expect(watched).toEqual({
+    status: 0,
+    err: "",
+    out: `${watched.out.split(" ")[0]}${remote.slice(saved.startedAt.length)}\n`,
+  });
+});
+
+test("watch emits same-status origin changes and suppresses identical rereads", async () => {
+  await saveRecord(saved);
+  const watching = await startCli(watch, "owner");
+  async function readEvents(lastId: string, count: number) {
+    const out = await waitForOutput(
+      watching,
+      (value) => value.endsWith("\n") && lines(value).length >= count,
+    );
+    const events = lines(out).map((line) => JSON.parse(line));
+    expect(events.at(-1)?.session?.id).toBe(lastId);
+    return events;
+  }
+  const initial = await waitForOutput(watching, (value) =>
+    value.endsWith("\n"),
+  );
+  const projected = { ...saved, promptDelivered: null };
+  const expected: unknown[] = [{ type: "snapshot", sessions: [projected] }];
+  expect(JSON.parse(initial)).toEqual(expected[0]);
+
+  for (const hostname of ["first-laptop", "second-laptop", undefined]) {
+    const origin = hostname ? { hostname } : undefined;
+    await saveRecord({ ...saved, origin });
+    expected.push({
+      type: "status",
+      session: hostname ? { ...projected, origin } : projected,
+    });
+    expect(await readEvents(saved.id, expected.length)).toEqual(expected);
+
+    // The later-sorted record confirms that watch scanned the unchanged record.
+    const marker = { ...saved, id: `scan-${expected.length}` };
+    await saveRecord({ ...saved, origin });
+    await saveRecord(marker);
+    expected.push({
+      type: "status",
+      session: { ...marker, promptDelivered: null },
+    });
+    expect(await readEvents(marker.id, expected.length)).toEqual(expected);
+  }
+});
+
 test("text watch renders snapshot rows, status, empty replacement and once", async () => {
   const path = await saveRecord(saved);
   const second = await saveRecord({ ...saved, id: "b" });

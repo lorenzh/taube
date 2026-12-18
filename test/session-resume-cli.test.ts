@@ -111,6 +111,22 @@ function dispatch(...args: string[]) {
     ...args,
   ]);
 }
+// Like dispatch, but keeps the notices Taube writes to stderr.
+async function dispatchWithStderr(...args: string[]) {
+  const { code, out, err } = await start([
+    "dispatch",
+    "claude",
+    "--cwd",
+    workspace,
+    "--prompt",
+    "first",
+    "--output",
+    "json",
+    ...args,
+  ]).result;
+  if (!out) throw new Error(err || `Empty result for ${args}`);
+  return { code, err, result: JSON.parse(out) };
+}
 function resume(...args: string[]) {
   return ["sessions", "resume", "--output", "json", ...args];
 }
@@ -1920,6 +1936,61 @@ test(
   scaled(15000),
 );
 
+test("detached follow-up retries deliver one turn to the original conversation", async () => {
+  await configure("unique");
+  const source = await dispatch();
+  const args = [
+    "dispatch",
+    "--session",
+    source.sessionId,
+    "--detach",
+    "--request-id",
+    "follow-retry",
+    "--prompt",
+    "one follow-up",
+  ];
+  const retry = async () => {
+    const result = await start(args).result;
+    expect(result.code, result.err).toBe(0);
+    return JSON.parse(result.out);
+  };
+  const [first, second] = await Promise.all([retry(), retry()]);
+  expect(second).toEqual(first);
+  expect(first.resumedFromSessionId).toBe(source.sessionId);
+  const completed = await start(
+    ["sessions", "wait", "--request-id", "follow-retry", "--include-response"],
+    "",
+    cliEnv(true),
+  ).result;
+  expect(completed.code, completed.err).toBe(0);
+  expect(JSON.parse(completed.out).sessions).toMatchObject([
+    {
+      id: first.sessionId,
+      acpSessionId: source.acpSessionId,
+      status: "completed",
+      response: "one follow-up",
+    },
+  ]);
+  expect(await retry()).toEqual(first);
+  await rm(join(state, "sessions", `${source.sessionId}.json`));
+  expect(await retry()).toEqual(first);
+  const events = await trace();
+  expect(events.filter(({ method }) => method === "session/load")).toHaveLength(
+    1,
+  );
+  expect(
+    events.filter(({ method }) => method === "session/prompt"),
+  ).toHaveLength(2);
+  const reuse = await start(
+    args.map((arg) => (arg === source.sessionId ? first.sessionId : arg)),
+  ).result;
+  expect(reuse.code).toBe(1);
+  expect(JSON.parse(reuse.out)).toMatchObject({
+    sessionId: null,
+    failure: { code: "request_id_conflict" },
+  });
+});
+
 test.each(["--request-id", "--alias"])(
   "one wait collects two detached follow-ups by %s",
   async (selector) => {
@@ -2022,7 +2093,7 @@ test("follow-ups reject new-conversation options and alias with request ID", asy
       ["--cwd", "."],
       ["--model", "m"],
       ["--effort", "high"],
-      ["--mode", "act"],
+      ["--session-mode", "act"],
     ]) {
       const result = await start([
         "dispatch",
@@ -2033,7 +2104,7 @@ test("follow-ups reject new-conversation options and alias with request ID", asy
       ]).result;
       expect(result.code).toBe(1);
       expect(result.err.trim()).toBe(
-        "taube: --cwd, --model, --effort and --mode apply only to a new conversation.",
+        "taube: --cwd, --model, --effort and --session-mode apply only to a new conversation.",
       );
     }
   }
@@ -2259,7 +2330,7 @@ test("latest accepts a legacy alias and fails without a current model", async ()
 });
 test("unadvertised mode records the confirmed fallback and conflicts with accept-edits", async () => {
   await configure("selection-modes");
-  const result = await dispatch("--mode", "unknown");
+  const result = await dispatch("--session-mode", "unknown");
   expect(result.sessionMode).toEqual({ requested: "unknown", applied: "plan" });
   expect(result.warnings[0]).toContain("unknown");
   const rejected = await start([
@@ -2270,6 +2341,68 @@ test("unadvertised mode records the confirmed fallback and conflicts with accept
     "--accept-edits",
   ]).result;
   expect(rejected.err).toContain("cannot be combined");
+});
+
+test("--session-mode requests a session mode and --mode still works with a warning", async () => {
+  await configure("selection-modes");
+  const chosen = await dispatchWithStderr("--session-mode", "act");
+  expect(chosen.result.sessionMode).toEqual({
+    requested: "act",
+    applied: "act",
+  });
+  expect(chosen.err).not.toContain("deprecated");
+  const legacy = await dispatchWithStderr("--mode", "act");
+  expect(legacy.result.sessionMode).toEqual({
+    requested: "act",
+    applied: "act",
+  });
+  expect(legacy.err).toContain(
+    "--mode is deprecated. Use --session-mode; --mode stops working in a later release.",
+  );
+  const agreeing = await dispatchWithStderr(
+    "--mode",
+    "act",
+    "--session-mode",
+    "act",
+  );
+  expect(agreeing.result.sessionMode.requested).toBe("act");
+});
+
+test("--mode and --session-mode with different values fail", async () => {
+  const rejected = await start([
+    "dispatch",
+    "claude",
+    "--cwd",
+    workspace,
+    "--mode",
+    "act",
+    "--session-mode",
+    "plan",
+    "--prompt",
+    "first",
+  ]).result;
+  expect(rejected.code).toBe(1);
+  expect(rejected.err).toContain(
+    "--mode and --session-mode must name the same session mode. Use --session-mode.",
+  );
+});
+
+test("a follow-up with the deprecated --mode warns and reports the new name", async () => {
+  const source = await dispatch();
+  const rejected = await start([
+    "dispatch",
+    "--session",
+    source.sessionId,
+    "--mode",
+    "act",
+    "--prompt",
+    "again",
+  ]).result;
+  expect(rejected.code).toBe(1);
+  expect(rejected.err).toContain("--mode is deprecated");
+  expect(rejected.err).toContain(
+    "--cwd, --model, --effort and --session-mode apply only to a new conversation.",
+  );
 });
 
 async function registerModePeer(target: string, initialMode: string) {

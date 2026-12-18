@@ -149,7 +149,7 @@ async function runProbe(
       config,
       !!opts.implicit || !!opts.readOnly,
       await inspectionIdentity(),
-      opts.tracking,
+      { tracking: opts.tracking },
     );
     const bound =
       !route.generation && config.master === undefined

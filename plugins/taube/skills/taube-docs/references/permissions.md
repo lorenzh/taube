@@ -16,7 +16,7 @@ A completed dispatch turn also records `authenticated: true` and refreshes the t
 
 The resolved registry entry’s `x-taube.envFromPath` maps environment variable names to executable names. Before launching the adapter, Taube fills an unset variable if it finds the executable on `PATH`. The bundled Codex entry uses this hook to set `CODEX_PATH` from `codex`. The bundled Pi entry uses it to set `PI_ACP_PI_COMMAND` from `pi`.
 
-By default, Taube cancels ACP permission requests and fails the dispatch. For a tool permission failure, foreground JSON and the saved record include `failure.code: "permission_required"` and the available tool action or kind. When the adapter supplies a valid tool name, the failure also includes `failure.toolName` (for example, `Bash`). Taube never derives this name from the command or title. A detached worker exposes the same fields through `sessions wait`. Use `--accept-edits` or `--no-accept-edits` to request and verify the adapter mode before the prompt.
+By default, Taube cancels ACP permission requests and fails the dispatch. For a tool permission failure, foreground JSON and the saved record include `failure.code: "permission_required"` and the available tool action or kind. When the adapter supplies a valid tool name, the failure also includes `failure.toolName` (for example, `Bash`). Taube never derives this name from the command or title. A detached worker exposes the same fields through `sessions wait`. Use `--accept-edits` or `--no-accept-edits` to request and verify the adapter session mode before the prompt.
 
 | Recorded registry or managed launcher | On | Off |
 | --- | --- | --- |
@@ -25,7 +25,18 @@ By default, Taube cancels ACP permission requests and fails the dispatch. For a 
 
 Taube’s `deny` policy can cancel only requests the adapter sends. For other launcher sources, including PATH and custom argv, on requires the literal advertised and confirmed `acceptEdits` mode. Off fails because no safe mapping is known. Such launchers cannot serve a workflow step that requires read-only mode. A missing mapping or advertised mode yields `mode_unavailable`. Missing or conflicting confirmation yields `mode_unconfirmed`. Both failures precede the prompt.
 
-With `--detach`, the CLI can exit 0 with a registration receipt before the worker checks the mode. Use `sessions wait` to see the run’s outcome. The target controls permissions for its built-in tools. The calling host's Auto mode does not apply to the target. The calling host still controls access to the provider and local session files. Taube supplies no ACP file or terminal operations.
+With `--detach`, the CLI can exit 0 with a registration receipt before the worker checks the session mode. Use `sessions wait` to see the run’s outcome. The target controls permissions for its built-in tools. The calling host's Auto mode does not apply to the target. The calling host still controls access to the provider and local session files. Taube supplies no ACP file or terminal operations.
+
+## Session mode and permission mode
+
+The two settings sound alike, but they control different things.
+
+- `--permission-mode deny|caller` is Taube's own policy. It decides who answers an ACP permission request. For example, `--permission-mode caller` gives the calling agent up to 60 seconds to answer each request, while `deny` cancels it.
+- `--session-mode ID` selects a mode that the adapter advertises and applies inside its own session. For example, `--session-mode plan` asks Claude for its plan mode. Taube records `sessionMode.requested` and `sessionMode.applied`.
+
+A session mode is not a permission policy: an adapter mode that permits edits still leaves `deny` in force for the ACP permission requests the adapter sends. The configuration key is `sessionMode`; `taube config list --effective` reports it under that name.
+
+`--mode ID` is the deprecated alias of `--session-mode ID`. It applies the same session mode and prints one warning on stderr. It stops working in a later release. Both flags together with different values fail.
 
 ## Allow a tool or command up front
 
@@ -73,7 +84,7 @@ A successful decision prints `{"accepted":true}`. Each request accepts one decis
 
 If the caller selects a `reject_once` or `reject_always` option and the adapter ends that turn with `cancelled`, Taube records `failed` with exit code 1, `failure.code: "permission_rejected"`, and any available `failure.toolKind`, `failure.toolTitle`, and `failure.toolName`. If the adapter continues the turn, it can finish normally. An explicit `taube sessions stop` records `interrupted` with exit code 130.
 
-The runner keeps pending requests in memory. An aborted or finished dispatch cannot accept a decision. Older runners and dispatches in deny mode have no permission channel.
+The runner keeps pending requests in memory. An aborted or finished dispatch cannot accept a decision. Older runners and dispatches in the `deny` permission mode have no permission channel.
 
 If a permission descriptor remains after the worker stops, Taube reports that the worker is no longer running when it can confirm this.
 

@@ -17,7 +17,24 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-driver = runpy.run_path(str(Path(__file__).parents[2] / "src/remote/mux-driver.py"))
+def load_driver():
+    """Compose the driver parts the way mux.ts does, entry point part last."""
+    parts = sorted((Path(__file__).parents[2] / "src/remote").glob("mux-*.py"))
+    guard = 'if __name__ == "__main__"'
+    last = [part for part in parts if guard in part.read_text(encoding="utf-8")]
+    if len(last) != 1:
+        raise AssertionError("the mux driver needs exactly one entry point part")
+    ordered = [part for part in parts if part not in last] + last
+    program = "\n".join(part.read_text(encoding="utf-8") for part in ordered)
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as combined:
+        combined.write(program)
+    try:
+        return runpy.run_path(combined.name)
+    finally:
+        os.unlink(combined.name)
+
+
+driver = load_driver()
 words, send, receive = (driver[key] for key in ("words", "send", "receive"))
 
 

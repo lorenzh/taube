@@ -1,9 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { rm, stat } from "node:fs/promises";
 import { constants } from "node:os";
-import { resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { join, resolve } from "node:path";
 import {
+  setTimeout as delay,
+  setImmediate as immediate,
+} from "node:timers/promises";
+import {
+  type AgentCapabilities,
   type AnyMessage,
+  type ContentBlock,
   client,
   ndJsonStream,
   RequestError,
@@ -34,20 +40,50 @@ import {
   journalSubject,
   permissionAction,
 } from "./caller-permissions.ts";
+import { receiverHomeId, verifyReceiverHome } from "./config/receiver-home.ts";
 import type {
   DispatchFailure,
   PermissionEvent,
   ResultFileOutcome,
   Selection,
+  SessionRecord,
   Worktree,
 } from "./contract.ts";
 import {
+  type AcpRegistrationProfile,
   type DirectOptions,
   GenericAcpClient,
   sessionConfiguration,
   verifySelection,
 } from "./direct-session.ts";
-import { DispatchError } from "./dispatch-error.ts";
+import { callerMcp, readMcpRequest } from "./dispatch/caller-mcp.ts";
+import {
+  qualifiedBriefReason,
+  qualifiedCallerTools,
+  qualifiedQuestionBudget,
+} from "./dispatch/caller-profile.ts";
+import { CallerTools } from "./dispatch/caller-tools.ts";
+import {
+  authorizeRequestStart,
+  finishInterruptedRetirement,
+  type RegistrationReceipt,
+  type RequestRegistration,
+  readRequestRegistration,
+  registrationReceipt,
+  removeUnclaimedReservation,
+  replayableRequest,
+  requestRegistration,
+  saveRequestRegistration,
+  startUncertain,
+  unclaimedReservation,
+  withRequestRegistration,
+} from "./dispatch/request-receipt.ts";
+import {
+  assertRouteOpen,
+  proveUnclaimedOwner,
+} from "./dispatch/route-release.ts";
+import { readConfig } from "./dispatch-defaults.ts";
+import { DispatchError, requestConflict } from "./dispatch-error.ts";
 import { EarlyBuffer } from "./early-buffer.ts";
 import {
   FinalResponseCapture,
@@ -55,6 +91,7 @@ import {
   messageKey,
 } from "./final-response.ts";
 import { registerMember } from "./groups.ts";
+import { taubeHome } from "./home.ts";
 import { registration, withAdapterStateLock } from "./install.ts";
 import {
   InterruptControl,
@@ -78,19 +115,39 @@ import {
   type FollowUp,
   type InterruptRequest,
   openSessionChannel,
+  questionEndpointPath,
+  removeSessionEndpoint,
 } from "./session-channel.ts";
 import {
   enterQueue,
-  type QueuePosition,
   QueueTimeout,
+  removeUnstartedTickets,
   sessionLimits,
 } from "./session-queue.ts";
-import { initialSelection, startSession } from "./sessions.ts";
+import { sameAnswerActor } from "./sessions/answer-submission.ts";
+import { saveBrief } from "./sessions/brief-store.ts";
+import {
+  currentOwner,
+  initialSelection,
+  isActive,
+  ownerIsDead,
+  ownerState,
+  startSession,
+} from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
 import { exitCodes } from "./shared/exit-codes.ts";
+import { isRecord } from "./shared/record.ts";
 import type { Target } from "./targets.ts";
 import { readLatestTurnText } from "./turn-history.ts";
 import { openTurnJournal } from "./turn-journal.ts";
+import {
+  type CheckedMode,
+  modeFailure,
+  modeProblem,
+  sameLauncher,
+  supportsMode,
+} from "./workflow/modes.ts";
+import { acknowledgePreparation } from "./workflow/preparation.ts";
 
 import {
   createWorktree,
@@ -104,6 +161,10 @@ import {
   withCwdAdmission,
   withWorktreeLock,
 } from "./worktree.ts";
+import {
+  checkoutStore,
+  recoverCheckout,
+} from "./worktrees/recover-checkout.ts";
 
 type SessionHandle = Awaited<ReturnType<typeof startSession>>;
 type TurnJournal = Awaited<ReturnType<typeof openTurnJournal>>;
@@ -122,6 +183,7 @@ import {
 
 class FollowUpQueue {
   compactAvailable = false;
+  private change = Promise.withResolvers<void>();
   private pending:
     | {
         request: FollowUp;
@@ -131,25 +193,61 @@ class FollowUpQueue {
       }[]
     | null = [];
 
-  async accept(request: FollowUp, messageId: string, journal: TurnJournal) {
-    if (!this.pending || this.pending.length >= 16) return false;
+  private reservedAnswer?: string;
+
+  reserveAnswer(id: string) {
+    if (!this.pending || this.reservedAnswer) return false;
+    this.reservedAnswer = id;
+    return true;
+  }
+
+  releaseAnswer(id: string) {
+    if (this.reservedAnswer === id) this.reservedAnswer = undefined;
+  }
+
+  async accept(
+    request: FollowUp,
+    messageId: string,
+    journal: TurnJournal,
+    commit?: (queuedAt: string) => Promise<void>,
+  ) {
+    if (!this.pending) return false;
+    const answerId = request.type === "message" && request.answersQuestionId;
+    if (answerId && this.reservedAnswer !== answerId) return false;
+    if (
+      !answerId &&
+      this.pending.filter(
+        ({ request }) =>
+          request.type !== "message" || !request.answersQuestionId,
+      ).length >= 16
+    )
+      return false;
     if (request.type === "compact" && !this.compactAvailable)
       return "unsupported" as const;
     // Reserve the slot before yielding. Concurrent sends keep their arrival
     // order even when their journal writes share a flush.
     const queuedAt = new Date().toISOString();
-    const ready = journal.queue(
-      messageId,
-      request.type === "message" ? request.text : "/compact",
-      queuedAt,
-    );
+    const ready =
+      commit?.(queuedAt) ??
+      journal.queue(
+        messageId,
+        answerId ? "Caller answer" : followUpText(request),
+        queuedAt,
+        request.type === "message" ? request.answersQuestionId : undefined,
+      );
     this.pending.push({ request, messageId, ready, queuedAt });
+    this.change.resolve();
+    this.change = Promise.withResolvers<void>();
     await ready;
     return true;
   }
 
   get closed() {
     return this.pending === null;
+  }
+
+  changed() {
+    return this.change.promise;
   }
 
   next() {
@@ -181,6 +279,7 @@ class FollowUpQueue {
 
   close() {
     this.pending = null;
+    this.change.resolve();
   }
 }
 
@@ -214,11 +313,7 @@ async function rememberAuth(target: Target, authenticated: boolean) {
   }
 }
 
-type OnRegistered = (
-  sessionId: string,
-  worktree?: Worktree,
-  queue?: QueuePosition,
-) => Promise<void>;
+type OnRegistered = (receipt: RegistrationReceipt) => Promise<void>;
 type Queue = Awaited<ReturnType<typeof enterQueue>>;
 type Limits = Awaited<ReturnType<typeof sessionLimits>>;
 type WorktreePlan = Awaited<ReturnType<typeof planWorktree>>;
@@ -227,6 +322,7 @@ type WorktreePlan = Awaited<ReturnType<typeof planWorktree>>;
 type Dispatch = {
   target: Target;
   options: DirectOptions;
+  preparePrompt: boolean;
   onRegistered?: OnRegistered;
   controller: AbortController;
   requestedStop: Error;
@@ -237,7 +333,9 @@ type Dispatch = {
   selection: Selection;
   permissions?: CallerPermissions;
   chunks?: string[];
+  answer?: CallerTools["acceptManual"];
   channel?: Awaited<ReturnType<typeof openSessionChannel>>;
+  questionChannel?: Awaited<ReturnType<typeof openSessionChannel>>;
   permissionChannel?: Awaited<ReturnType<typeof openPermissionChannel>>;
   record?: SessionHandle;
   journal?: TurnJournal;
@@ -245,6 +343,7 @@ type Dispatch = {
   queue?: Queue;
   admitted: boolean;
   registered: boolean;
+  requestRegistration?: RequestRegistration;
 };
 
 // Where and how the dispatch registers its session.
@@ -253,6 +352,7 @@ type Placement = {
   cwd: string;
   originalCwd: string;
   plan?: WorktreePlan;
+  remotePlan?: WorktreePlan;
   tree?: Worktree;
   limits: Limits;
 };
@@ -295,6 +395,19 @@ async function acceptInterrupt(
   );
 }
 
+function acceptsAnswer({ options }: Dispatch, actor: unknown) {
+  const caller = options.caller;
+  if (!caller) return false;
+  return sameAnswerActor(
+    {
+      host: caller.host,
+      conversationId: caller.conversationId,
+      dispatcher: options.dispatcher ?? null,
+    },
+    actor,
+  );
+}
+
 async function acceptFollowUp(
   run: Dispatch,
   request: SessionRequest,
@@ -311,6 +424,7 @@ async function acceptFollowUp(
     return true;
   }
   if (run.queue && !run.admitted) return false;
+  if (request.type === "answer") return false;
   return run.followUps.accept(request, messageId, writer);
 }
 
@@ -323,6 +437,33 @@ async function openFollowUps(run: Dispatch, id: string) {
     // The ACP connection can still serve the initial prompt without local IPC.
     console.error(
       "taube: local IPC unavailable. This dispatch cannot accept follow-up messages.",
+    );
+  }
+  if (process.env.TAUBE_TEST_CALLER_TOOLS === "1")
+    await openQuestionEndpoint(run, id);
+}
+
+async function openQuestionEndpoint(run: Dispatch, id: string) {
+  if (!run.options.caller || run.questionChannel) return;
+  try {
+    run.questionChannel = await openSessionChannel(
+      id,
+      (request, messageId) => {
+        if (request.type !== "answer" || !acceptsAnswer(run, request.actor))
+          return { answerRejection: "forbidden" };
+        if (run.controller.signal.aborted || run.followUps.closed)
+          return { answerRejection: "not_pending" };
+        return (
+          run.answer?.(request, messageId) ?? { answerRejection: "not_pending" }
+        );
+      },
+      questionEndpointPath(id),
+      true,
+    );
+  } catch (error) {
+    console.error(
+      "taube: could not open the question channel:",
+      errorMessage(error),
     );
   }
 }
@@ -347,16 +488,10 @@ async function lockResume(run: Dispatch, { cwd, tree }: Placement) {
 async function dispatchAdapter(
   { target, options, controller }: Dispatch,
   { originalCwd }: Placement,
+  recorded = options.resume?.launcher,
 ) {
-  if (options.installedOnly) {
-    const { installedAdapter, installedTarget } = await import(
-      "./installed-target.ts"
-    );
-    const current = options.resume?.launcher
-      ? target
-      : await installedTarget(target.typedId ?? target.id, originalCwd);
-    return installedAdapter(current, originalCwd, options.resume?.launcher);
-  }
+  if (options.installedOnly)
+    return localDispatchAdapter(target, options, originalCwd, recorded);
   const current =
     target.registryId && !options.resume
       ? await registration(target.registryId)
@@ -366,52 +501,167 @@ async function dispatchAdapter(
     originalCwd,
     {
       signal: controller.signal,
-      recorded: options.resume?.launcher,
+      recorded,
       // Registry dispatch already owns the adapter state lock here.
       lock: target.registryId ? (_id, operation) => operation() : undefined,
     },
   );
 }
 
+async function localDispatchAdapter(
+  target: Target,
+  options: DirectOptions,
+  originalCwd: string,
+  // A reclaim resolves the launcher recorded on the session, not the one a
+  // resume carries, so the caller decides which launcher counts as recorded.
+  recorded = options.resume?.launcher,
+) {
+  const { installedAdapter, installedTarget } = await import(
+    "./installed-target.ts"
+  );
+  const expected = process.env.TAUBE_WORKFLOW_MODE;
+  delete process.env.TAUBE_WORKFLOW_MODE;
+  if (
+    options.workflow &&
+    process.env.TAUBE_WORKFLOW_ATTEMPT_OWNER ===
+      `${options.dispatcher}/${options.requestId}`
+  ) {
+    if (!expected)
+      throw modeFailure(
+        `No checked launcher for workflow step ${options.workflow.step} on ${target.id}.`,
+      );
+    const checked: CheckedMode = JSON.parse(expected);
+    checkWorkflowMode(target, options, checked);
+    try {
+      return await installedAdapter(target, originalCwd, checked.launcher);
+    } catch (error) {
+      throw workflowModeError(options, checked, errorMessage(error));
+    }
+  }
+  const current = recorded
+    ? target
+    : await installedTarget(target.typedId ?? target.id, originalCwd);
+  return installedAdapter(
+    current,
+    originalCwd,
+    recorded,
+    options.resume?.sourceTargetId,
+  );
+}
+
+function workflowModeError(
+  options: DirectOptions,
+  checked: CheckedMode,
+  detail: string,
+) {
+  return modeFailure(
+    modeProblem(
+      options.workflow?.step ?? "workflow",
+      checked.target,
+      { ...checked, source: checked.launcher.source },
+      detail,
+    ),
+  );
+}
+
+function checkWorkflowMode(
+  target: Target,
+  options: DirectOptions,
+  checked: CheckedMode,
+) {
+  const { resume } = options;
+  const matches = resume
+    ? resume.acpSessionId === checked.native &&
+      sameLauncher(checked, resume.launcher, resume.sourceTargetId)
+    : (target.typedId ?? target.id) === checked.target &&
+      target.registryId === checked.registryId;
+  if (!matches)
+    throw workflowModeError(
+      options,
+      checked,
+      `launcher identity changed (recorded provenance: ${resume?.launcher?.source ?? "unresolved"})`,
+    );
+  if (
+    options.acceptEdits !== checked.edits ||
+    options.permissionMode !==
+      (checked.callerPermissions ? "caller" : "deny") ||
+    options.allowances?.length ||
+    !supportsMode(checked, checked)
+  )
+    throw workflowModeError(
+      options,
+      checked,
+      "checked permissions or mode no longer match dispatch",
+    );
+}
+
 // A legacy record can gain a normalized targetId when resumed. Keep that
 // migration independent of the identity available for its recorded launcher.
 function recordedLauncher(
-  { resume }: DirectOptions,
+  options: DirectOptions,
   adapter: Adapter,
   target: Target,
 ) {
+  const { resume } = options;
+  if (resume?.launcher && options.workflow) return resume.launcher;
   if (resume?.launcher && resume.sourceTargetId !== target.registryId)
     return { ...adapter.launcher, registryId: resume.sourceTargetId ?? null };
   return adapter.launcher;
 }
 
-function publishSession(
-  { target, options, controller, ownerLost, selection }: Dispatch,
+async function publishSession(
+  run: Dispatch,
   { id, cwd, tree, limits }: Placement,
-  adapter: Adapter,
+  adapter?: Adapter,
+  reclaim?: SessionRecord,
 ) {
-  return startSession(target.id, cwd, options.dispatcher ?? null, id, {
-    workflow: options.workflow,
-    group: options.group,
-    queued: !!limits,
-    worktree: tree,
-    launcher: recordedLauncher(options, adapter, target),
-    targetId: target.registryId,
-    requestId: options.requestId,
-    requestIdScope: options.requestIdScope,
-    resumedFromSessionId: options.resume?.sourceId,
-    permissionMode: options.permissionMode,
-    allowances: options.allowances,
-    dispatchDefaults: options.dispatchDefaults,
-    interruptNote: options.interruptNote,
-    requestedMode: options.mode,
-    acceptEdits: options.acceptEdits,
+  const {
+    target,
+    options,
+    controller,
+    ownerLost,
     selection,
-    caller: options.caller,
-    dispatcherCwd: options.dispatcherCwd,
-    dispatcherProject: options.dispatcherProject,
-    onFenced: () => controller.abort(ownerLost),
-  });
+    requestRegistration,
+  } = run;
+  const handle = await startSession(
+    target.id,
+    cwd,
+    options.dispatcher ?? null,
+    id,
+    {
+      workflow: options.workflow,
+      group: options.group,
+      queued: !!limits,
+      worktree: tree,
+      launcher: adapter && recordedLauncher(options, adapter, target),
+      requestRegistration,
+      reclaim,
+      targetId:
+        options.workflow && options.resume
+          ? options.resume.sourceTargetId
+          : target.registryId,
+      requestId: options.requestId,
+      requestIdScope: options.requestIdScope,
+      resumedFromSessionId: options.resume?.sourceId,
+      permissionMode: options.permissionMode,
+      allowances: options.allowances,
+      dispatchDefaults: options.dispatchDefaults,
+      interruptNote: options.interruptNote,
+      requestedMode: options.mode,
+      acceptEdits: options.acceptEdits,
+      selection,
+      caller: options.caller,
+      origin: options.origin,
+      dispatcherCwd: options.dispatcherCwd,
+      dispatcherProject: options.dispatcherProject,
+      onFenced: () => controller.abort(ownerLost),
+    },
+  );
+  if (requestRegistration) {
+    run.record = handle;
+    await saveRequestRegistration(options, requestRegistration);
+  }
+  return handle;
 }
 
 function resolveEditMode({ target, options }: Dispatch, adapter: Adapter) {
@@ -422,9 +672,40 @@ function resolveEditMode({ target, options }: Dispatch, adapter: Adapter) {
     : mappedAdapter(target.registryId, adapter.launcher.source);
   options.mode = editModeId(eligible, options.acceptEdits);
   if (options.dispatchDefaults) {
+    options.dispatchDefaults.values.sessionMode = options.mode ?? null;
     options.dispatchDefaults.values.mode = options.mode ?? null;
+    options.dispatchDefaults.sources.sessionMode = "cli";
     options.dispatchDefaults.sources.mode = "cli";
   }
+}
+
+async function markCheckoutStarted(
+  options: DirectOptions,
+  registration?: RequestRegistration,
+) {
+  if (!registration) return;
+  registration.checkoutStarted = true;
+  await saveRequestRegistration(options, registration);
+}
+
+async function prepareRemote(
+  run: Dispatch,
+  placement: Placement,
+  plan: WorktreePlan,
+) {
+  const handle = await publishSession(run, placement);
+  run.record = handle;
+  await markCheckoutStarted(run.options, run.requestRegistration);
+  await createWorktree(plan.tree, plan.common);
+  const adapter = await dispatchAdapter(run, placement);
+  run.controller.signal.throwIfAborted();
+  resolveEditMode(run, adapter);
+  await handle.configureLauncher(
+    recordedLauncher(run.options, adapter, run.target),
+    run.options.mode,
+    run.options.dispatchDefaults,
+  );
+  return { adapter, handle };
 }
 
 async function prepare(run: Dispatch, placement: Placement) {
@@ -460,7 +741,10 @@ async function prepare(run: Dispatch, placement: Placement) {
       : await publish();
   run.record = handle;
   const { plan } = placement;
-  if (plan) await createWorktree(plan.tree, plan.common);
+  if (plan) {
+    await markCheckoutStarted(options, run.requestRegistration);
+    await createWorktree(plan.tree, plan.common);
+  }
   return { adapter, handle };
 }
 
@@ -493,7 +777,10 @@ async function registerInCheckout(run: Dispatch, placement: Placement) {
   }
 }
 async function register(run: Dispatch, placement: Placement) {
-  const prepared = () => registerInCheckout(run, placement);
+  const prepared = () =>
+    placement.remotePlan
+      ? prepareRemote(run, placement, placement.remotePlan)
+      : registerInCheckout(run, placement);
   return run.target.registryId
     ? await withAdapterStateLock(
         run.target.registryId,
@@ -524,13 +811,13 @@ async function waitInQueue(
   controller.signal.throwIfAborted();
 }
 
-async function admit(
+async function initializeTurn(
   run: Dispatch,
   id: string,
   handle: SessionHandle,
   limits: Limits,
 ) {
-  const { options, onRegistered, controller } = run;
+  const { options } = run;
   if (limits)
     run.queue = await enterQueue(
       id,
@@ -542,13 +829,6 @@ async function admit(
   run.journal = journal;
   await journal.delivery(false);
   run.journalReady.resolve(journal);
-  if (onRegistered) {
-    controller.signal.throwIfAborted();
-    await onRegistered(id, handle.worktree, run.queue?.position);
-    run.registered = true;
-  }
-  if (run.queue) await waitInQueue(run, id, run.queue, handle);
-  run.admitted = true;
   return journal;
 }
 
@@ -578,16 +858,23 @@ async function registerDispatch(
             sshForwarded: options.sshForwarded,
           },
         );
+  if (plan && run.requestRegistration) {
+    run.requestRegistration.checkoutIdentity = await checkoutStore(plan.common);
+    await saveRequestRegistration(options, run.requestRegistration);
+  }
   const tree =
     plan?.tree ??
     (options.resume?.worktree && freshWorktree(options.resume.worktree));
   const cwd = plan ? plan.cwd : originalCwd;
-  if (options.repository && plan) await createWorktree(plan.tree, plan.common);
+  const deferredCheckout = options.repository && run.requestRegistration;
+  if (options.repository && plan && !deferredCheckout)
+    await createWorktree(plan.tree, plan.common);
   const placement = {
     id,
     cwd,
     originalCwd: options.repository ? cwd : originalCwd,
     plan: options.repository ? undefined : plan,
+    remotePlan: deferredCheckout ? plan : undefined,
     tree,
     limits,
   };
@@ -595,16 +882,241 @@ async function registerDispatch(
   return { adapter, handle, cwd: placement.cwd };
 }
 
+async function recoverUnstarted(
+  run: Dispatch,
+  session: SessionRecord,
+  registration: RequestRegistration,
+  originalCwd: string,
+  receipt?: RegistrationReceipt,
+) {
+  const { id, cwd, worktree: tree } = session;
+  const { options, target, controller } = run;
+  const limits = await sessionLimits(target, options.queueTimeoutMs);
+  const placement = {
+    id,
+    cwd,
+    tree,
+    limits,
+    originalCwd: options.repository ? cwd : originalCwd,
+  };
+  await lockResume(run, placement);
+  if (tree && !options.resume?.worktree) {
+    const canBegin =
+      registration.phase === "reserved" && !registration.checkoutStarted;
+    const begin = canBegin
+      ? () => markCheckoutStarted(options, registration)
+      : undefined;
+    if (
+      !(await recoverCheckout(tree, registration.checkoutIdentity, begin).catch(
+        () => false,
+      ))
+    )
+      throw startUncertain();
+  }
+  const adapter = await dispatchAdapter(
+    run,
+    placement,
+    session.launcher ?? run.options.resume?.launcher,
+  );
+  controller.signal.throwIfAborted();
+  resolveEditMode(run, adapter);
+
+  // The request lock and the verified dead owner fence the original worker.
+  await removeUnstartedTickets(id);
+  await removeSessionEndpoint(id);
+  await rm(join(taubeHome(), "turns", `${id}.ndjson`), { force: true });
+  await openFollowUps(run, id);
+  run.requestRegistration = { ...registration, owner: process.pid };
+  const handle = await publishSession(run, placement, adapter, session);
+  if (!session.launcher)
+    await handle.configureLauncher(
+      recordedLauncher(options, adapter, target),
+      options.mode,
+      options.dispatchDefaults,
+    );
+  const journal = await initializeTurn(run, id, handle, limits);
+  const recoveredReceipt =
+    receipt ??
+    registrationReceipt(target, options, {
+      sessionId: id,
+      worktree: tree,
+      queue: run.queue?.position,
+    });
+  run.requestRegistration = {
+    ...run.requestRegistration,
+    receipt: recoveredReceipt,
+    phase: "registered",
+  };
+  await saveRequestRegistration(options, run.requestRegistration);
+  return { run: { adapter, handle, cwd, journal }, receipt: recoveredReceipt };
+}
+
+async function bindNewRequest(
+  options: DirectOptions,
+  proposed: RequestRegistration,
+) {
+  if (
+    !options.resume?.worktree &&
+    options.cwd &&
+    !(await stat(options.cwd)).isDirectory()
+  )
+    throw new Error("--cwd must be a directory.");
+  if (options.replayBinding) await verifyReceiverHome(options.replayBinding);
+  return {
+    ...proposed,
+    routeGeneration: options.routeGeneration,
+    receiverHomeId: options.replayBinding ?? (await receiverHomeId(true)),
+  };
+}
+
+async function recoverReservation(
+  options: DirectOptions,
+  pending: RequestRegistration,
+  proposed: RequestRegistration,
+) {
+  if (pending.fingerprint !== proposed.fingerprint)
+    throw requestConflict(options.requestId);
+  await removeSessionEndpoint(await proveUnclaimedOwner(pending));
+  return pending;
+}
+
+async function openNewRegistration<T>(
+  run: Dispatch,
+  proposed: RequestRegistration,
+  open: () => Promise<T>,
+) {
+  run.requestRegistration = await bindNewRequest(run.options, proposed);
+  try {
+    return await open();
+  } catch (error) {
+    const id = run.requestRegistration.sessionId;
+    // Cleanup diagnoses the reservation again. Its verdict must not replace
+    // the failure that brought us here.
+    if (id && !run.record)
+      await removeUnclaimedReservation(run.options, id).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function replayOrRecover(
+  run: Dispatch,
+  existing: NonNullable<Awaited<ReturnType<typeof readRequestRegistration>>>,
+  originalCwd: string,
+  proposed: RequestRegistration,
+) {
+  const { requestRegistration: registration, session, record } = existing;
+  if (registration.fingerprint !== proposed.fingerprint)
+    throw requestConflict(run.options.requestId);
+  if (registration.phase === "started" && registration.receipt) {
+    if (
+      (isActive(session.status) || session.failure?.code === "owner_lost") &&
+      (session.adapterProcess === null ||
+        session.adapterProcess === "starting") &&
+      (await ownerIsDead(record.owner))
+    )
+      throw startUncertain();
+    return { receipt: registration.receipt };
+  }
+  const state = await ownerState(record.owner);
+  if (state === "alive" && registration.receipt)
+    return { receipt: registration.receipt };
+  if (
+    state !== "dead" ||
+    !isActive(session.status) ||
+    registration.phase === "started"
+  )
+    throw startUncertain();
+  return recoverUnstarted(
+    run,
+    session,
+    registration,
+    originalCwd,
+    registration.receipt,
+  );
+}
+
+async function openDispatch(
+  run: Dispatch,
+  instruction: string | undefined,
+  originalCwd: string,
+) {
+  const { target, options, controller } = run;
+  const open = async () => {
+    const limits = await sessionLimits(target, options.queueTimeoutMs);
+    const id =
+      run.requestRegistration?.sessionId ?? options.memberId ?? randomUUID();
+    if (run.requestRegistration) {
+      Object.assign(run.requestRegistration, {
+        sessionId: id,
+        owner: process.pid,
+        provisionalOwner: await currentOwner(),
+        caller: options.caller,
+        phase: "reserved",
+      });
+      await saveRequestRegistration(options, run.requestRegistration);
+    }
+    await openFollowUps(run, id);
+    controller.signal.throwIfAborted();
+    const { adapter, handle, cwd } = await registerDispatch(
+      run,
+      id,
+      originalCwd,
+      limits,
+    );
+    const journal = await initializeTurn(run, id, handle, limits);
+    const receipt = registrationReceipt(target, options, {
+      sessionId: id,
+      worktree: handle.worktree,
+      queue: run.queue?.position,
+    });
+    if (run.requestRegistration) {
+      Object.assign(run.requestRegistration, { receipt, phase: "registered" });
+      await saveRequestRegistration(options, run.requestRegistration);
+    }
+    return { run: { adapter, handle, cwd, journal }, receipt };
+  };
+  if (!run.onRegistered || !replayableRequest(options)) return open();
+
+  const proposed = requestRegistration(target, options, instruction);
+  type Opening =
+    | Awaited<ReturnType<typeof open>>
+    | { receipt: RegistrationReceipt; run?: undefined };
+  const opening = await withRequestRegistration<Opening>(options, async () => {
+    await assertRouteOpen(
+      options,
+      options.replayBinding,
+      options.routeGeneration,
+    );
+    await finishInterruptedRetirement(options);
+    const pending = await unclaimedReservation(options);
+    if (pending) {
+      run.requestRegistration = await recoverReservation(
+        options,
+        pending,
+        proposed,
+      );
+      return open();
+    }
+    const existing = await readRequestRegistration(options);
+    if (!existing) return openNewRegistration(run, proposed, open);
+    return replayOrRecover(run, existing, originalCwd, proposed);
+  });
+  if (!opening) throw new Error("Could not lock the dispatch request ID.");
+  return opening;
+}
+
 async function dispatch(run: Dispatch): Promise<Outcome> {
   const { target, options, onRegistered, controller } = run;
   const originalCwd = resolve(options.cwd ?? ".");
-  const instruction = await readPrompt(
-    options,
-    controller.signal,
-    options.resume && options.resume.sourceStatus !== "completed"
-      ? "Check the previous attempt for partial work and verify what is already complete. Continue the original task from the current state without repeating completed actions."
-      : undefined,
-  );
+  const instruction = run.preparePrompt
+    ? undefined
+    : await readPrompt(
+        options,
+        controller.signal,
+        options.resume && options.resume.sourceStatus !== "completed"
+          ? "Check the previous attempt for partial work and verify what is already complete. Continue the original task from the current state without repeating completed actions."
+          : undefined,
+      );
   controller.signal.throwIfAborted();
   if (target.registryId && !onRegistered)
     await showUpdateHint(target.registryId).catch((error) =>
@@ -612,18 +1124,22 @@ async function dispatch(run: Dispatch): Promise<Outcome> {
         `taube: update ${target.registryId}: ${(error as Error).message}`,
       ),
     );
-  const limits = await sessionLimits(target, options.queueTimeoutMs);
-  const id = options.memberId ?? randomUUID();
-  await openFollowUps(run, id);
+  const opening = await openDispatch(run, instruction, originalCwd);
+  if (onRegistered) {
+    controller.signal.throwIfAborted();
+    await onRegistered(opening.receipt);
+    run.registered = true;
+  }
+  if (!opening.run) return { status: "completed", exitCode: 0, error: null };
+  const { adapter, handle, cwd, journal } = opening.run;
+  const id = handle.id;
   controller.signal.throwIfAborted();
-  const { adapter, handle, cwd } = await registerDispatch(
-    run,
-    id,
-    originalCwd,
-    limits,
-  );
-  run.record = handle;
-  const journal = await admit(run, id, handle, limits);
+  if (run.queue) await waitInQueue(run, id, run.queue, handle);
+  run.admitted = true;
+  // Start authorization has to be durable before the adapter runs, and no
+  // earlier: a worker killed while queued must stay recoverable.
+  if (onRegistered && run.requestRegistration)
+    await authorizeRequestStart(options, run.requestRegistration);
   if (run.permissions)
     run.permissionChannel = await openPermissionChannel(
       id,
@@ -646,12 +1162,21 @@ async function dispatch(run: Dispatch): Promise<Outcome> {
     run.queue,
     run.permissions,
     run.interrupts,
+    run,
   );
 }
 
-async function closeChannels({ permissionChannel, channel }: Dispatch) {
+async function closeChannels({
+  permissionChannel,
+  channel,
+  questionChannel,
+}: Dispatch) {
   try {
-    await Promise.all([permissionChannel?.close(), channel?.close()]);
+    await Promise.all([
+      permissionChannel?.close(),
+      channel?.close(),
+      questionChannel?.close(),
+    ]);
   } catch (error) {
     console.error(
       "taube: could not close the session channel:",
@@ -796,6 +1321,9 @@ function printJson(
       sessionMode: record?.sessionMode,
       warnings: record?.warnings,
       worktree: record?.worktree,
+      callerTools: record?.callerTools,
+      progress: record?.progress,
+      eventWatermark: record?.eventWatermark,
       ...record?.times,
       interrupted: record?.interrupted,
       ...outcome,
@@ -816,8 +1344,11 @@ async function finish(run: Dispatch, result: Outcome) {
   outcome = await finishRecord(run, outcome, models, file);
   // The final write can itself discover that a reader closed the record.
   if (run.controller.signal.reason === run.ownerLost) outcome = run.ownerLost;
-  if (run.onRegistered && !run.registered)
-    throw new Error(outcome.error ?? "Dispatch registration failed.");
+  if (run.onRegistered && !run.registered) {
+    const message = outcome.error ?? "Dispatch registration failed.";
+    if (outcome.failure) throw new DispatchError(message, outcome.failure);
+    throw new Error(message);
+  }
   if (outcome.error) reportError(run, outcome);
   if (file.resultFileError && (run.onRegistered || outcome.exitCode === 0))
     outcome = { ...outcome, exitCode: exitCodes.failure };
@@ -832,14 +1363,12 @@ export async function runDirectAcp(
 ): Promise<number> {
   const step = process.env.TAUBE_WORKFLOW_STEP;
   delete process.env.TAUBE_WORKFLOW_STEP;
-  if (
-    step &&
-    options.dispatcher &&
+  const preparePrompt =
+    !!(step && options.dispatcher && options.requestId) &&
     process.env.TAUBE_WORKFLOW_ATTEMPT_OWNER ===
-      `${options.dispatcher}/${options.requestId}`
-  ) {
+      `${options.dispatcher}/${options.requestId}`;
+  if (preparePrompt && step && options.dispatcher)
     options.workflow = { runId: options.dispatcher, step };
-  }
   const controller = new AbortController();
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   const onSignal = (signal: NodeJS.Signals) => controller.abort(signal);
@@ -847,6 +1376,7 @@ export async function runDirectAcp(
   const run: Dispatch = {
     target,
     options,
+    preparePrompt,
     onRegistered,
     controller,
     requestedStop: new Error("Interrupted by session stop request."),
@@ -882,7 +1412,7 @@ export async function runDirectAcp(
     closing = closeChannels(run);
   }
   try {
-    outcome = await finish(run, outcome);
+    if (!run.registered || run.record) outcome = await finish(run, outcome);
   } finally {
     run.interrupts.release();
     await closing;
@@ -918,7 +1448,13 @@ type Decide = (
 // Either the run ends with a stop reason or it sends the next prompt.
 type TurnStep =
   | { end: true; stopReason: StopReason | undefined }
-  | { end: false; text: string; messageId: string; handoff?: Reservation };
+  | {
+      end: false;
+      text: string;
+      messageId: string;
+      handoff?: Reservation;
+      answersQuestionId?: string;
+    };
 
 function launchFailure(error: unknown) {
   return new DispatchError(errorMessage(error), {
@@ -979,10 +1515,13 @@ async function startAdapter(
     await record.checkedWrite(async () => {
       await queue?.mark("starting");
       if (installedOnly) {
-        const { recheckInstalledLauncher } = await import(
-          "./installed-target.ts"
-        );
+        const { recheckInstalledLauncher, currentInstalledRegistryIdentity } =
+          await import("./installed-target.ts");
         await recheckInstalledLauncher(target, cwd, adapter.launcher);
+        adapter.installedRegistryId = await currentInstalledRegistryIdentity(
+          adapter.installedRegistryId,
+          adapter.launcher,
+        );
       }
       signal.throwIfAborted();
       spawned = launchAdapter(adapter, cwd, record, fail);
@@ -1087,7 +1626,7 @@ function restoreError(error: unknown, restore: boolean) {
   );
 }
 
-function followUpText(request: QueuedFollowUp["request"]) {
+function followUpText(request: FollowUp) {
   return request.type === "message" ? request.text : "/compact";
 }
 
@@ -1201,10 +1740,80 @@ async function turnOutcome(
   return stopOutcome(stopReason);
 }
 
+function callerProbeReport(evidence: object) {
+  if (
+    process.env.TAUBE_TEST_CALLER_TOOLS === "1" ||
+    process.env.TAUBE_CALLER_TOOL_DIAGNOSTICS === "1" ||
+    process.env.TAUBE_ENABLE_QUALIFIED_CALLER_TOOLS === "1"
+  )
+    console.error(`taube caller-tool probe ${JSON.stringify(evidence)}`);
+}
+
+function fixtureBlockingBudget() {
+  const ms = Number(process.env.TAUBE_TEST_CALLER_BLOCKING_MS ?? 500);
+  return Number.isSafeInteger(ms) && ms > 0 && ms <= 15_000 ? ms : 500;
+}
+
+function scriptedBlockingBudget(
+  adapter: Adapter,
+  name?: string,
+  remote?: boolean,
+) {
+  if (remote || name !== "taube-test-acp-caller-tools") return 0;
+  return adapter.args.some((arg) =>
+    /(?:^|[/\\])taube-test-acp\.(?:js|ts)$/.test(arg),
+  )
+    ? fixtureBlockingBudget()
+    : 0;
+}
+
+function admissionReason(capacity: number) {
+  return capacity > 0 ? undefined : "question_admission_disabled";
+}
+
+function canAnswerQuestion(
+  { questionChannel, options }: Dispatch,
+  capacity: number,
+) {
+  // A forwarded dispatch needs a sender that can relay a later answer.
+  return (
+    capacity > 0 &&
+    !!questionChannel &&
+    (!options.remote || options.remoteAnswers === true)
+  );
+}
+
+// A workflow step reads its prompt after preparation and never qualifies for
+// caller tools, so its brief and question context stay empty.
+const briefOf = (instruction?: string) => instruction ?? "";
+
+// A workflow child confirms its live conversation and effective permissions
+// before the run writes the chosen message to its standard input.
+async function preparedPrompt({
+  requestId,
+  sessionId,
+  native,
+  resumed,
+  verifyMode,
+  signal,
+}: {
+  requestId: string | undefined;
+  sessionId: string;
+  native: string;
+  resumed: boolean;
+  verifyMode: () => void;
+  signal: AbortSignal;
+}) {
+  if (!requestId) throw Error("Missing workflow request identity.");
+  verifyMode();
+  await acknowledgePreparation({ requestId, sessionId, native, resumed });
+  return await readPrompt({}, signal);
+}
+
 async function runAdapter(
   target: Target,
   adapter: Adapter,
-  instruction: string,
+  instruction: string | undefined,
   cwd: string,
   record: SessionHandle,
   signal: AbortSignal,
@@ -1214,6 +1823,7 @@ async function runAdapter(
   {
     installedOnly,
     workflow,
+    requestId,
     model: requestedModel,
     acceptEdits,
     mode,
@@ -1225,6 +1835,7 @@ async function runAdapter(
     DirectOptions,
     | "installedOnly"
     | "workflow"
+    | "requestId"
     | "acceptEdits"
     | "model"
     | "mode"
@@ -1237,12 +1848,51 @@ async function runAdapter(
   queue: Queue | undefined,
   permissions: CallerPermissions | undefined,
   interrupts: InterruptControl,
+  dispatchState: Dispatch,
 ): Promise<Outcome> {
   signal.throwIfAborted();
   await record.adapterProcess("starting");
   signal.throwIfAborted();
   const { promise: failed, reject: fail } = Promise.withResolvers<never>();
   void failed.catch(() => {});
+  const capacity = (await readConfig()).maxPendingQuestions ?? 8;
+  const briefText = briefOf(instruction);
+  const caller = new CallerTools({
+    record,
+    journal,
+    instruction: briefText,
+    cwd,
+    signal,
+    deadlineMs: dispatchState.options.questionDeadlineMs,
+    questionCapacity: capacity,
+    reserve: (id) => followUps.reserveAnswer(id),
+    release: (id) => followUps.releaseAnswer(id),
+    enqueue: (request, id, commit) =>
+      followUps.accept(request, id, journal, commit),
+    onQuestion(question) {
+      if (workflow && process.connected)
+        process.send?.({ questionPending: question.id, sessionId: record.id });
+      if (foreground)
+        console.error(
+          `taube: question pending. Run: taube sessions questions ${record.id}`,
+        );
+    },
+    fail,
+  });
+  dispatchState.answer = (request, messageId) =>
+    caller.acceptManual(request, messageId);
+  const mcp = callerMcp({
+    ask: () => canAnswerQuestion(dispatchState, capacity),
+    askUnavailableReason: admissionReason(capacity),
+    sessionId: () => sessionId,
+    onRegistered: record.setCallerTools,
+    call(name, args) {
+      if (!capture || stopped() || interruption)
+        throw new Error("Caller tools require an active prompt.");
+      confirmStart();
+      return caller.call(name, args);
+    },
+  });
   const { child, finishStderr, exited } = await startAdapter(
     adapter,
     cwd,
@@ -1341,6 +1991,7 @@ async function runAdapter(
         messageId?: string;
         capture: FinalResponseCapture;
         handoff?: Reservation;
+        answersQuestionId?: string;
       }
     | undefined;
   // The interrupt that cancelled the running turn and waits for its end.
@@ -1719,9 +2370,34 @@ async function runAdapter(
   function confirmStart() {
     if (!finished) startDeferred(true);
   }
+  // The SDK's reader takes the next wire message without waiting for the
+  // handlers of the one before it. A text chunk and the prompt reply that share
+  // one pipe read therefore both reach this client while the chunk still waits
+  // for its handler. Count what the transport read and what the SDK dispatched,
+  // so the reply can wait for the updates that precede it in wire order.
+  let updatesRead = 0;
+  let updatesDispatched = 0;
+  function dispatchUpdate(notification: SessionNotification) {
+    try {
+      onSessionUpdate(notification);
+    } finally {
+      updatesDispatched += 1;
+    }
+  }
+  async function settleReadUpdates() {
+    // One turn of the event loop finishes the handler chains already in
+    // flight. The count can stay behind for good, because a notification the
+    // SDK rejects never reaches a handler, so stop once a turn made no
+    // progress instead of waiting for the counts to meet.
+    while (updatesDispatched < updatesRead) {
+      const dispatched = updatesDispatched;
+      await immediate();
+      if (updatesDispatched === dispatched) return;
+    }
+  }
   // The SDK resolves the request asynchronously. Close capture in wire
   // order so a notification after the reply cannot extend this turn.
-  function observePromptReply(message: AnyMessage) {
+  async function observePromptReply(message: AnyMessage) {
     if (
       !("id" in message) ||
       "method" in message ||
@@ -1729,9 +2405,11 @@ async function runAdapter(
       !("result" in message || "error" in message)
     )
       return;
+    await settleReadUpdates();
     confirmDelivery?.();
     confirmStart();
     promptRequestId = undefined;
+    caller.endPrompt();
     capture = undefined;
   }
   function startDeferred(confirmed: boolean) {
@@ -1740,7 +2418,12 @@ async function runAdapter(
     start?.(confirmed);
   }
   function startTurn(prompt: NonNullable<typeof pendingPrompt>, at: string) {
-    const started = journal.start(prompt.text, prompt.messageId, at);
+    const started = journal.start(
+      prompt.answersQuestionId ? "Caller answer" : prompt.text,
+      prompt.messageId,
+      at,
+      prompt.answersQuestionId,
+    );
     persist(started);
     if (queuedAt)
       persist(
@@ -1781,6 +2464,10 @@ async function runAdapter(
   }
   let confirmDelivery: (() => Promise<void>) | undefined;
   let deliveryPublication: Promise<void> | undefined;
+  function verifyPromptConfiguration() {
+    if (acceptEdits !== undefined) configuration?.verifyMode(mode);
+    if (instruction === undefined && !hasSentPrompt) verifyOpeningSelection();
+  }
   // Open the capture when the SDK sends the prompt. A fast adapter can
   // respond before the pipe reports a successful write.
   async function sendPrompt(
@@ -1794,9 +2481,9 @@ async function runAdapter(
     await publishDelivery(null, prompt.messageId);
     if (stopped())
       throw new Error("Dispatch stopped before issuing the prompt.");
-    // Mode updates can arrive while the delivery barrier is syncing.
+    // Configuration updates can arrive while the delivery barrier is syncing.
     try {
-      if (acceptEdits !== undefined) configuration?.verifyMode(mode);
+      verifyPromptConfiguration();
     } catch (error) {
       await publishDelivery(false, prompt.messageId);
       throw error;
@@ -1827,7 +2514,24 @@ async function runAdapter(
   }
 
   const connection = client()
-    .onNotification("session/update", ({ params }) => onSessionUpdate(params))
+    .onRequest("mcp/message", readMcpRequest, async ({ params, signal }) => {
+      const response = await mcp.handle(params, signal);
+      callerProbeReport({
+        method: params.method,
+        serverId: params.serverId,
+        requestId: params.requestId,
+        sessionId: params.sessionId,
+        toolCallId: params.toolCallId,
+        tool: params.method === "tools/call" ? params.params?.name : undefined,
+        outcome:
+          "error" in response ||
+          (isRecord(response.result) && response.result.isError)
+            ? "error"
+            : "result",
+      });
+      return response;
+    })
+    .onNotification("session/update", ({ params }) => dispatchUpdate(params))
     .onRequest(
       "session/request_permission",
       ({ params, signal: requestSignal }) =>
@@ -1837,7 +2541,9 @@ async function runAdapter(
       readable: transport.readable.pipeThrough(
         new TransformStream({
           async transform(message, controller) {
-            observePromptReply(message);
+            if ("method" in message && message.method === "session/update")
+              updatesRead += 1;
+            await observePromptReply(message);
             controller.enqueue(message);
             if ("result" in message && message.id === openRequestId) {
               openRequestId = undefined;
@@ -1996,6 +2702,7 @@ async function runAdapter(
       permissions?.reserve() ?? [],
     );
     interruption = reservation;
+    caller.reserveInterrupt(turn);
     // One deadline for the cancel and the handoff. The sender's socket allows
     // the same grace period plus time for cleanup, so the runner settles first.
     reservation.timer = setTimeout(
@@ -2068,7 +2775,10 @@ async function runAdapter(
       return { done: false, stopReason, redirect: reservation };
     interruption = undefined;
     await reservation.cancelled;
-    if (stopReason !== "end_turn") return { done: true, stopReason };
+    if (stopReason !== "end_turn") {
+      await caller.settleInterrupt(reservation.turn, true);
+      return { done: true, stopReason };
+    }
     await rememberAuth(target, true);
     // end_turn won: the message becomes an ordinary follow-up.
     const accepted = await followUps.accept(
@@ -2076,6 +2786,7 @@ async function runAdapter(
       reservation.messageId,
       journal,
     );
+    await caller.settleInterrupt(reservation.turn, false);
     interrupts.settle(
       reservation,
       accepted === true
@@ -2089,17 +2800,27 @@ async function runAdapter(
     config: Configuration,
     text: string,
     messageId: string | undefined,
-    handoff?: Reservation,
+    followUp: { handoff?: Reservation; answersQuestionId?: string },
   ): Promise<TurnResult> {
+    const { handoff, answersQuestionId } = followUp;
     if (acceptEdits !== undefined) config.verifyMode(mode);
     const turnCapture = new FinalResponseCapture();
     journal.usageModels.clear();
     cancelSent = false;
-    pendingPrompt = { text, messageId, capture: turnCapture, handoff };
+    pendingPrompt = {
+      text,
+      messageId,
+      capture: turnCapture,
+      handoff,
+      answersQuestionId,
+    };
+    const prompt: ContentBlock[] = [{ type: "text", text }];
+    if (answersQuestionId)
+      prompt.push(...(await caller.promptContent(answersQuestionId)));
     const result = await promptResult(
       agent.request("session/prompt", {
         sessionId: id,
-        prompt: [{ type: "text", text }],
+        prompt,
       }),
     );
     // A peer can finish its turn while a permission callback is outstanding.
@@ -2167,6 +2888,7 @@ async function runAdapter(
     interruption = undefined;
     await reservation.cancelled;
     const { turn, request } = reservation;
+    await caller.settleInterrupt(turn, true);
     await record.acknowledgeCancellation(journal.hold());
     await record.sample(turn, "running");
     if (stopped()) return { end: true, stopReason: undefined };
@@ -2180,38 +2902,92 @@ async function runAdapter(
       handoff: reservation,
     };
   }
-  // Skips queued commands that the adapter no longer offers.
-  async function sendable(
-    queued: QueuedFollowUp | undefined,
-    stopReason: StopReason,
-  ): Promise<TurnStep> {
-    let next = queued;
-    while (next !== undefined) {
-      await next.ready;
-      if (stopped()) return { end: true, stopReason: undefined };
-      await journal.sending(next.messageId);
-      if (stopped()) return { end: true, stopReason: undefined };
-      if (next.request.type === "message" || followUps.compactAvailable) {
-        queuedAt = next.queuedAt;
-        return {
-          end: false,
-          text: followUpText(next.request),
-          messageId: next.messageId,
-        };
-      }
-      // A command can disappear while this item waits behind another turn.
-      await journal.discard(next.messageId);
-      next = followUps.next();
-    }
-    return { end: true, stopReason };
+  async function selectedFollowUp(next: QueuedFollowUp): Promise<TurnStep> {
+    await next.ready;
+    const answersQuestionId =
+      next.request.type === "message"
+        ? next.request.answersQuestionId
+        : undefined;
+    if (answersQuestionId) await caller.wait();
+    if (stopped()) return { end: true, stopReason: undefined };
+    await journal.sending(next.messageId);
+    if (stopped()) return { end: true, stopReason: undefined };
+    queuedAt = next.queuedAt;
+    return {
+      end: false,
+      text: followUpText(next.request),
+      messageId: next.messageId,
+      answersQuestionId,
+    };
   }
+
+  async function discardUnavailable(candidate: QueuedFollowUp) {
+    await candidate.ready;
+    if (stopped()) return;
+    await journal.sending(candidate.messageId);
+    if (!stopped()) await journal.discard(candidate.messageId);
+  }
+
+  async function actionableFollowUp(next?: QueuedFollowUp) {
+    let candidate = next;
+    while (!stopped()) {
+      candidate ??= followUps.next();
+      if (candidate) {
+        if (candidate.request.type === "message" || followUps.compactAvailable)
+          return candidate;
+        await discardUnavailable(candidate);
+        candidate = undefined;
+        continue;
+      }
+      const waiting = caller.wait();
+      if (!waiting) return;
+      await Promise.race([waiting, followUps.changed(), failed]);
+    }
+  }
+
   async function nextFollowUp(stopReason: StopReason): Promise<TurnStep> {
     const next = followUps.next();
-    if (next === undefined) return { end: true, stopReason };
+    if (!next && !caller.wait()) return { end: true, stopReason };
     const turn = journal.activeTurn;
-    await journal.end("completed");
-    if (turn !== null) await record.sample(turn, "running");
-    return sendable(next, stopReason);
+    if (turn !== null) {
+      await journal.end("completed");
+      await record.sample(turn, "running");
+    }
+    const actionable = await actionableFollowUp(next);
+    if (actionable) return selectedFollowUp(actionable);
+    return { end: true, stopReason: stopped() ? undefined : stopReason };
+  }
+  async function openingPrompt(id: string) {
+    if (instruction !== undefined) return instruction;
+    if (stopped()) return;
+    const text = await preparedPrompt({
+      requestId,
+      sessionId: record.id,
+      native: id,
+      resumed: resume !== undefined,
+      verifyMode: verifyPromptConfiguration,
+      signal,
+    });
+    if (!stopped()) return text;
+  }
+  function verifyOpeningSelection() {
+    verifySelection(
+      record.selection,
+      resume !== undefined,
+      workflow && target.id,
+    );
+  }
+  async function confirmSelection(restoringSelection: boolean) {
+    record.restoringSelection = restoringSelection;
+    // Workflow selections must be confirmed even on the opening turn.
+    verifyOpeningSelection();
+    record.restoringSelection = false;
+    if (restoringSelection) {
+      // Later selections of this run are confirmed ones, so the prompt
+      // waits until the stored record no longer marks a pending restore.
+      saving = record.restored(resume?.sourceSelection);
+      await saving;
+    }
   }
   async function promptTurns(
     id: string,
@@ -2219,32 +2995,22 @@ async function runAdapter(
     restoringSelection: boolean,
   ) {
     try {
-      record.restoringSelection = restoringSelection;
-      // Workflow selections must be confirmed even on the opening turn.
-      verifySelection(
-        record.selection,
-        resume !== undefined,
-        workflow && target.id,
-      );
-      record.restoringSelection = false;
-      if (restoringSelection) {
-        // Later selections of this run are confirmed ones, so the prompt
-        // waits until the stored record no longer marks a pending restore.
-        saving = record.restored(resume?.sourceSelection);
-        await saving;
-      }
-      let text = instruction;
+      await confirmSelection(restoringSelection);
+      const opening = await openingPrompt(id);
+      if (opening === undefined) return;
+      let text = opening;
       let messageId: string | undefined;
-      let handoff: Reservation | undefined;
+      let followUp: { handoff?: Reservation; answersQuestionId?: string } = {};
       interrupts.handler = startInterrupt;
       for (;;) {
-        const turn = await sendTurn(id, config, text, messageId, handoff);
+        const turn = await sendTurn(id, config, text, messageId, followUp);
         if (turn.done) return turn.stopReason;
         const next = turn.redirect
           ? await redirect(turn.redirect)
           : await nextFollowUp(turn.stopReason);
         if (next.end) return next.stopReason;
-        ({ text, messageId, handoff } = next);
+        ({ text, messageId } = next);
+        followUp = next;
         writeText("\n");
       }
     } finally {
@@ -2255,8 +3021,74 @@ async function runAdapter(
       await flushed;
     }
   }
+  const advertiseCallerTools = (...args: Parameters<typeof mcp.advertise>) => {
+    const servers = mcp.advertise(...args);
+    void record.setCallerTools(mcp.availability()).catch(fail);
+    return servers;
+  };
+  async function advertiseNative(
+    capabilities: AgentCapabilities,
+    profile: AcpRegistrationProfile,
+  ) {
+    const callerProfile = {
+      ...dispatchState.options,
+      ...profile,
+      launcher: adapter.launcher,
+      installedRegistryId: adapter.installedRegistryId,
+      workflow: !!workflow,
+      mcpCapabilities: capabilities.mcpCapabilities,
+    };
+    const selected = qualifiedCallerTools(callerProfile, briefText);
+    if (selected.includes("ask_caller") && capacity > 0 && permissions)
+      await openQuestionEndpoint(dispatchState, record.id);
+    const blockingMs = canAnswerQuestion(dispatchState, capacity)
+      ? qualifiedQuestionBudget(callerProfile)
+      : 0;
+    caller.configure(capabilities.promptCapabilities, blockingMs, false);
+    return advertiseCallerTools(
+      selected,
+      true,
+      qualifiedBriefReason(callerProfile, briefText),
+    );
+  }
   const run = async () => {
-    const session = await acp.openSession(cwd, resume?.acpSessionId);
+    await record.setCallerTools(mcp.availability());
+    const session = await acp.openSession(
+      cwd,
+      resume?.acpSessionId,
+      (capabilities, profile) => {
+        callerProbeReport({
+          ...profile,
+          mcpCapabilities: capabilities?.mcpCapabilities,
+          installedRegistryId: adapter.installedRegistryId,
+          launcherSource: adapter.launcher.source,
+          launcherVersion: adapter.launcher.version,
+          launcherArgumentCount: adapter.launcher.args.length,
+          launcherDefaultCount: Object.keys(adapter.launcher.defaults ?? {})
+            .length,
+          permissionMode: dispatchState.options.permissionMode ?? "deny",
+          remote: !!dispatchState.options.remote,
+        });
+        if (capabilities?.mcpCapabilities?.acp !== true)
+          return mcp.unsupported("unsupported_transport");
+        if (process.env.TAUBE_TEST_CALLER_TOOLS !== "1")
+          return advertiseNative(capabilities, profile);
+        caller.configure(
+          capabilities.promptCapabilities,
+          scriptedBlockingBudget(
+            adapter,
+            profile.name,
+            dispatchState.options.remote,
+          ),
+        );
+        return advertiseCallerTools();
+      },
+      (code) => {
+        callerProbeReport({ registrationRejected: code });
+        mcp.unsupported("registration_failed");
+      },
+      instruction === undefined,
+    );
     if (finished) return;
     const id = session.sessionId;
     sessionId = id;
@@ -2264,6 +3096,16 @@ async function runAdapter(
     if (stopped()) return;
     await configureSession(config, restoringSelection);
     if (stopped()) return;
+    await mcp.finishRegistration(signal);
+    mcp.require(dispatchState.options.requiredCallerTools ?? []);
+    if (
+      Object.values(mcp.availability()).some(
+        ({ state }) => state === "available",
+      )
+    )
+      await record.initializeCallerState();
+    if (record.callerTools?.brief.state === "available")
+      await saveBrief(record.id, briefText);
     return promptTurns(id, config, restoringSelection);
   };
   async function closeAdapter(
@@ -2271,6 +3113,8 @@ async function runAdapter(
     stopReason: StopReason | undefined,
   ): Promise<AdapterExit> {
     finished = true;
+    dispatchState.answer = undefined;
+    await caller.close(signal.reason !== dispatchState.ownerLost).catch(fail);
     if (!(failure instanceof InterruptTimeout)) deferredStart = undefined;
     sessionOpened.resolve();
     permissions?.close();

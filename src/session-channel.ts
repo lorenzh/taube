@@ -8,6 +8,14 @@ import { link, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { type AddressInfo, connect, createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { taubeHome } from "./home.ts";
+import {
+  answerHeaderBytes,
+  frameWithAnswerHeader,
+  isAnswerHeader,
+  openAnswerHeader,
+} from "./sessions/answer-header.ts";
+import type { AnswerActor } from "./sessions/answer-submission.ts";
+import type { QuestionAnswerInput } from "./sessions/question.ts";
 
 const maxTextBytes = 1024 * 1024;
 const nonceBytes = 12;
@@ -25,7 +33,9 @@ const interruptHeaderOverhead = 1 + 4;
 export const interruptCleanupMs = 15_000;
 export const defaultInterruptTimeoutMs = 10_000;
 
-export type FollowUp = { type: "message"; text: string } | { type: "compact" };
+export type FollowUp =
+  | { type: "message"; text: string; answersQuestionId?: string }
+  | { type: "compact" };
 export type InterruptActor = {
   dispatcher: string | null;
   caller?: { host: string; conversationId: string };
@@ -37,10 +47,20 @@ export type InterruptRequest = {
   timeoutMs: number;
   actor: InterruptActor;
 };
-type SessionRequest = FollowUp | { type: "stop" } | InterruptRequest;
+export type AnswerRequest = {
+  type: "answer";
+  questionId: string;
+  input: QuestionAnswerInput;
+  answerer: string;
+  actor?: AnswerActor;
+  submissionId?: string;
+};
+type SimpleRequest = FollowUp | { type: "stop" } | AnswerRequest;
+type SessionRequest = SimpleRequest | InterruptRequest;
 // Invalid UTF-8 keeps these control frames distinct from every text prompt.
 const stopPayload = Buffer.from([0xff]);
 const interruptMarker = 0xfe;
+const answerMarker = 0xfd;
 const interruptReplyByte = 4;
 
 export type InterruptReply =
@@ -58,11 +78,30 @@ export type InterruptReply =
       message?: string;
     };
 
-type Acceptance = boolean | "unsupported" | InterruptReply;
+const answerRejections = {
+  forbidden: 4,
+  conflict: 5,
+  invalid_answer: 6,
+  not_pending: 7,
+  too_large: 8,
+} as const;
+type AnswerRejection = keyof typeof answerRejections;
+
+type Acceptance =
+  | boolean
+  | "unsupported"
+  | InterruptReply
+  | { answerReceiptId: string }
+  | { answerRejection: AnswerRejection };
 
 function endpointPath(id: string) {
   if (!uuidPattern.test(id)) throw new Error("Expected a Taube session ID.");
   return join(taubeHome(), "channels", `${id}.json`);
+}
+
+export function questionEndpointPath(id: string) {
+  if (!uuidPattern.test(id)) throw new Error("Expected a Taube session ID.");
+  return join(taubeHome(), "questions", `${id}.json`);
 }
 
 async function checkDirectory(directory: string) {
@@ -75,6 +114,16 @@ async function checkDirectory(directory: string) {
     throw new Error(
       "The session channel directory must be private to the current user.",
     );
+}
+
+export async function removeQuestionEndpoint(id: string) {
+  const path = questionEndpointPath(id);
+  try {
+    await checkDirectory(dirname(path));
+    if ((await lstat(path)).isFile()) await rm(path, { force: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
 }
 
 export async function removeSessionEndpoint(id: string) {
@@ -141,6 +190,11 @@ function decodeRequest(payload: Buffer): SessionRequest {
   if (!payload.length) return { type: "compact" };
   if (payload[0] === interruptMarker && payload.length >= 5)
     return decodeInterrupt(payload);
+  if (payload[0] === answerMarker) {
+    if (payload.length > 65_537)
+      throw new Error("Answer control frame is too large.");
+    return { ...JSON.parse(decodeText(payload.subarray(1))), type: "answer" };
+  }
   return { type: "message", text: decodeText(payload) };
 }
 
@@ -161,6 +215,13 @@ function encodeInterrupt({ text, ...header }: InterruptRequest) {
 }
 
 function replyBody(accepted: Acceptance) {
+  if (typeof accepted === "object" && "answerRejection" in accepted)
+    return [
+      Buffer.from([answerRejections[accepted.answerRejection]]),
+      Buffer.alloc(0),
+    ];
+  if (typeof accepted === "object" && "answerReceiptId" in accepted)
+    return replyBody(true);
   if (typeof accepted === "object")
     return [
       Buffer.from([interruptReplyByte]),
@@ -172,28 +233,62 @@ function replyBody(accepted: Acceptance) {
   ];
 }
 
+function acceptanceFrame(
+  accepted: Acceptance,
+  receipt: Buffer,
+  messageId: string,
+) {
+  const [status, body] = replyBody(accepted);
+  const id =
+    typeof accepted === "object" && "answerReceiptId" in accepted
+      ? accepted.answerReceiptId
+      : messageId;
+  return Buffer.concat([status, receipt, Buffer.from(id), body]);
+}
+
 // Reads one length-prefixed frame; "wait" asks for more data.
+type IncomingFrame = {
+  length?: number;
+  answerPrefix?: Buffer;
+  receipt?: Buffer;
+};
+
+function readFrameLength(
+  socket: Socket,
+  frame: IncomingFrame,
+  answerKey?: Buffer,
+) {
+  if (frame.length !== undefined) return true;
+  if (!frame.answerPrefix) {
+    const header: Buffer | null = socket.read(4);
+    if (!header) return false;
+    const length = header.length === 4 ? header.readUInt32BE() : 0;
+    if (answerKey && isAnswerHeader(length)) frame.answerPrefix = header;
+    else frame.length = length;
+  }
+  if (answerKey && frame.answerPrefix) {
+    const header: Buffer | null = socket.read(answerHeaderBytes);
+    if (!header) return false;
+    const decoded = openAnswerHeader(answerKey, frame.answerPrefix, header);
+    frame.length = decoded.length;
+    frame.receipt = decoded.receipt;
+  }
+  return true;
+}
+
 function readFrame(
   socket: Socket,
-  frame: { length?: number },
-): Buffer | "wait" | "invalid" {
-  if (frame.length === undefined) {
-    const header: Buffer | null = socket.read(4);
-    if (!header) return "wait";
-    frame.length = header.length === 4 ? header.readUInt32BE() : 0;
-    if (
-      frame.length < overhead ||
-      frame.length >
-        maxTextBytes +
-          overhead +
-          maxInterruptHeaderBytes +
-          interruptHeaderOverhead
-    )
-      return "invalid";
-  }
-  const bytes: Buffer | null = socket.read(frame.length);
+  frame: IncomingFrame,
+  maximum: number,
+  answerKey?: Buffer,
+): Buffer | "wait" | "invalid" | { tooLarge: Buffer } {
+  if (!readFrameLength(socket, frame, answerKey)) return "wait";
+  const length = frame.length ?? 0;
+  if (length > maximum && frame.receipt) return { tooLarge: frame.receipt };
+  if (length < overhead || length > maximum) return "invalid";
+  const bytes: Buffer | null = socket.read(length);
   if (!bytes) return "wait";
-  return bytes.length === frame.length ? bytes : "invalid";
+  return bytes.length === length ? bytes : "invalid";
 }
 
 function decryptFrame(key: Buffer, bytes: Buffer) {
@@ -209,6 +304,13 @@ function decryptFrame(key: Buffer, bytes: Buffer) {
   ]);
 }
 
+function decodeChannelRequest(payload: Buffer, answerOnly: boolean) {
+  const request = decodeRequest(payload);
+  if ((request.type === "answer") !== answerOnly)
+    throw new Error("Unexpected request type for session channel.");
+  return request;
+}
+
 export async function openSessionChannel(
   id: string,
   accept: (
@@ -216,7 +318,14 @@ export async function openSessionChannel(
     messageId: string,
   ) => Acceptance | Promise<Acceptance>,
   path = endpointPath(id),
+  answerOnly = false,
 ) {
+  const maximum = answerOnly
+    ? 65_536 + 1 + overhead
+    : maxTextBytes +
+      overhead +
+      maxInterruptHeaderBytes +
+      interruptHeaderOverhead;
   const directory = dirname(path);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await checkDirectory(directory);
@@ -235,40 +344,59 @@ export async function openSessionChannel(
       clearTimeout(deadline);
       incoming.delete(socket);
     });
-    const frame: { length?: number } = {};
-    async function readMessage() {
-      const bytes = readFrame(socket, frame);
-      if (bytes === "wait") return;
-      if (bytes === "invalid") {
-        socket.destroy();
-        return;
-      }
-      socket.off("readable", readMessage);
-      try {
-        const plain = decryptFrame(key, bytes);
-        const request = decodeRequest(plain.subarray(receiptBytes));
-        // Once accept runs, shutdown must allow this response to flush.
-        incoming.delete(socket);
-        if (request.type === "interrupt") {
-          // The reply follows the grace period and a possible forced stop.
-          clearTimeout(deadline);
-          deadline = setTimeout(
-            () => socket.destroy(),
-            request.timeoutMs + interruptCleanupMs,
-          );
-        }
-        const messageId = randomUUID();
-        const accepted = !closing && (await accept(request, messageId));
-        const [status, body] = replyBody(accepted);
-        socket.end(
-          Buffer.concat([
-            status,
-            plain.subarray(0, receiptBytes),
-            Buffer.from(messageId),
-            body,
-          ]),
+    const frame: IncomingFrame = {};
+    async function respond(bytes: Buffer) {
+      const plain = decryptFrame(key, bytes);
+      const receipt = plain.subarray(0, receiptBytes);
+      if (frame.receipt && !frame.receipt.equals(receipt))
+        throw new Error("Answer header and body receipts differ.");
+      const request = decodeChannelRequest(
+        plain.subarray(receiptBytes),
+        answerOnly,
+      );
+      // Once accept runs, shutdown must allow this response to flush.
+      incoming.delete(socket);
+      if (request.type === "interrupt") {
+        // The reply follows the grace period and a possible forced stop.
+        clearTimeout(deadline);
+        deadline = setTimeout(
           () => socket.destroy(),
+          request.timeoutMs + interruptCleanupMs,
         );
+      }
+      const messageId = randomUUID();
+      const accepted = !closing && (await accept(request, messageId));
+      socket.end(acceptanceFrame(accepted, receipt, messageId), () =>
+        socket.destroy(),
+      );
+    }
+
+    async function readMessage() {
+      try {
+        const bytes = readFrame(
+          socket,
+          frame,
+          maximum,
+          answerOnly ? key : undefined,
+        );
+        if (bytes === "wait") return;
+        if (bytes === "invalid") {
+          socket.destroy();
+          return;
+        }
+        socket.off("readable", readMessage);
+        if (!Buffer.isBuffer(bytes)) {
+          socket.end(
+            acceptanceFrame(
+              { answerRejection: "too_large" },
+              bytes.tooLarge,
+              randomUUID(),
+            ),
+            () => socket.destroy(),
+          );
+          return;
+        }
+        await respond(bytes);
       } catch {
         socket.destroy();
       }
@@ -307,6 +435,7 @@ export async function openSessionChannel(
           compactRequests: true,
           stopRequests: true,
           interruptRequests: true,
+          ...(answerOnly && { answerHeader: true }),
         }),
         { mode: 0o600, flag: "wx" },
       );
@@ -336,6 +465,14 @@ export class FollowUpReceiptUnknown extends Error {}
 // These failures prove that the follow-up never entered the receiver's queue.
 export class FollowUpNotAccepted extends Error {}
 
+export class QuestionAnswerRejected extends FollowUpNotAccepted {
+  readonly code: AnswerRejection;
+  constructor(code: AnswerRejection) {
+    super(`Question answer rejected (${code}).`);
+    this.code = code;
+  }
+}
+
 export class SessionChannelUnreachable extends FollowUpNotAccepted {}
 
 export function sendSessionMessage(id: string, text: string) {
@@ -359,7 +496,7 @@ function replyOutcome(
   reply: Buffer,
   receipt: Buffer,
   tracked: boolean,
-  request: FollowUp | { type: "stop" },
+  request: SimpleRequest,
 ): ReplyOutcome | undefined {
   const length = 1 + receiptBytes + (tracked ? uuidBytes : 0);
   if (
@@ -375,6 +512,13 @@ function replyOutcome(
     (messageId === undefined || uuidPattern.test(messageId))
   )
     return { accepted: true, messageId };
+  if (request.type === "answer") {
+    const code = (Object.keys(answerRejections) as AnswerRejection[]).find(
+      (name) => answerRejections[name] === reply[0],
+    );
+    if (code)
+      return { accepted: false, error: new QuestionAnswerRejected(code) };
+  }
   if (reply[0] === 0)
     return {
       accepted: false,
@@ -400,6 +544,7 @@ type Endpoint = {
   compactRequests: boolean;
   stopRequests: boolean;
   interruptRequests: boolean;
+  answerHeader: boolean;
 };
 
 async function readEndpoint(
@@ -426,6 +571,7 @@ async function readEndpoint(
       stopRequests: endpoint.stopRequests === true && tracked,
       compactRequests: endpoint.compactRequests === true && tracked,
       interruptRequests: endpoint.interruptRequests === true && tracked,
+      answerHeader: endpoint.answerHeader === true && tracked,
     } satisfies Endpoint;
   } catch {
     throw new SessionChannelUnreachable(closedMessage);
@@ -450,9 +596,30 @@ function sealRequest(key: Buffer, payload: Buffer) {
   return { frame: Buffer.concat([length, body]), receipt };
 }
 
+export function sendQuestionAnswer(id: string, request: AnswerRequest) {
+  return sendFollowUp(id, request, questionEndpointPath(id));
+}
+
+function requestPayload(request: SimpleRequest) {
+  switch (request.type) {
+    case "answer": {
+      const json = JSON.stringify(request);
+      if (Buffer.byteLength(json) > 65_536)
+        throw new QuestionAnswerRejected("too_large");
+      return Buffer.concat([Buffer.from([answerMarker]), Buffer.from(json)]);
+    }
+    case "message":
+      return Buffer.from(request.text);
+    case "stop":
+      return stopPayload;
+    case "compact":
+      return Buffer.alloc(0);
+  }
+}
+
 async function sendFollowUp(
   id: string,
-  request: FollowUp | { type: "stop" },
+  request: SimpleRequest,
   path = endpointPath(id),
 ) {
   const closedMessage =
@@ -464,7 +631,7 @@ async function sendFollowUp(
       ? "No stop receipt was received; acceptance is unknown."
       : "No queue receipt was received; delivery is unknown.";
   if (request.type === "message") validateText(request.text);
-  const { port, key, tracked, compactRequests, stopRequests } =
+  const { port, key, tracked, compactRequests, stopRequests, answerHeader } =
     await readEndpoint(id, closedMessage, path);
   if (request.type === "compact" && !compactRequests)
     throw new Error("This session runner does not support compact requests.");
@@ -472,20 +639,19 @@ async function sendFollowUp(
   if (request.type === "stop" && !stopRequests)
     throw new Error("This session runner does not support stop requests.");
 
-  const payload =
-    request.type === "message"
-      ? Buffer.from(request.text)
-      : request.type === "stop"
-        ? stopPayload
-        : Buffer.alloc(0);
+  const payload = requestPayload(request);
   const { frame, receipt } = sealRequest(key, payload);
+  const outgoing =
+    request.type === "answer" && answerHeader
+      ? frameWithAnswerHeader(key, frame, receipt)
+      : frame;
   return new Promise<string | undefined>((resolve, reject) => {
     const socket = connect(port, "127.0.0.1");
     const deadline = setTimeout(() => socket.destroy(), deadlineMs);
     let connected = false;
     socket.once("connect", () => {
       connected = true;
-      socket.write(frame);
+      socket.write(outgoing);
     });
     socket.on("readable", () => {
       // Older senders can still consume the original authenticated prefix.

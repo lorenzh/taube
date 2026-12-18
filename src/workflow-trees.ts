@@ -16,7 +16,7 @@ import {
   verifiedCreator,
   type WorktreeClaim,
 } from "./workflow-claims.ts";
-import type { WorkflowTurn } from "./workflow-dispatch.ts";
+import type { WorkflowAttempt } from "./workflow-dispatch.ts";
 import { replay, type WorkflowJournal } from "./workflow-journal.ts";
 import {
   createCheckout,
@@ -164,7 +164,7 @@ export class WorkflowTrees {
       await this.place(path, { sessionId: action.conv?.sessionId }, true);
     }
   }
-  async place(step: string, turn: Partial<WorkflowTurn>, inspect = false) {
+  async place(step: string, turn: Partial<WorkflowAttempt>, inspect = false) {
     const p = this.placements.get(step);
     if (!p) {
       turn.expectedTree = this.runIdentity();
@@ -233,7 +233,7 @@ export class WorkflowTrees {
   }
   private async newPlacement(
     p: Placement,
-    turn: Partial<WorkflowTurn>,
+    turn: Partial<WorkflowAttempt>,
     inspect: boolean,
   ) {
     // #152 rejects every existing path, Git registration or branch.
@@ -255,7 +255,7 @@ export class WorkflowTrees {
     turn.worktree = basename(p.path);
     turn.base = p.base;
   }
-  async confirm(step: string, turn: WorkflowTurn, required: boolean) {
+  async confirm(step: string, turn: WorkflowAttempt, required: boolean) {
     const p = this.placements.get(step);
     if (!p || !turn.worktree) return;
     const bound = await withWorktreeLock(p.path, async () =>

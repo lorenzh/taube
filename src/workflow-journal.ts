@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { mkdir, open, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Caller } from "./contract.ts";
+import type { Caller, WorkflowEventData } from "./contract.ts";
 import { taubeHome } from "./home.ts";
 import { withFileLock } from "./session-lease.ts";
 import { currentOwner, publishJson } from "./sessions.ts";
@@ -55,6 +55,28 @@ export type Manifest = Launch & {
   lastSeq: number;
   result?: { epoch: number; terminalSeq: number; file: string };
 };
+export const internalRecordKinds = [
+  "execution",
+  "prompt_selected",
+  "request_reserved",
+  "spread_snapshot",
+  "worktree_planned",
+  "worktree_claimed",
+] as const;
+export type WriterRecordKind =
+  | Exclude<keyof WorkflowEventData, "opaque">
+  | (typeof internalRecordKinds)[number];
+
+export class InvalidWorkflowJournal extends Error {}
+
+function journalJson(source: string) {
+  try {
+    return JSON.parse(source);
+  } catch {
+    throw new InvalidWorkflowJournal("Invalid workflow journal JSON.");
+  }
+}
+
 export type WorkflowEvent = {
   v: 1;
   runId: string;
@@ -76,6 +98,8 @@ function validRecord(e: WorkflowEvent, id: string) {
     (e.path === null ||
       (typeof e.path === "string" && !e.path.includes("*"))) &&
     isRecord(e.data) &&
+    typeof e.at === "string" &&
+    Number.isFinite(Date.parse(e.at)) &&
     new Date(e.at).toISOString() === e.at
   );
 }
@@ -127,9 +151,13 @@ function parseHistory(buffer: Buffer, runId: string, previous?: WorkflowEvent) {
     .toString("utf8")
     .split("\n")
     .slice(0, -1)) {
-    const e: WorkflowEvent = JSON.parse(line);
+    const e: WorkflowEvent = journalJson(line);
+    if (e && typeof e.v === "number" && e.v !== 1)
+      throw new InvalidWorkflowJournal(
+        "Incompatible workflow journal version.",
+      );
     if (!validRecord(e, runId) || !follows(events.at(-1) ?? previous, e))
-      throw Error("Invalid workflow journal sequence.");
+      throw new InvalidWorkflowJournal("Invalid workflow journal sequence.");
     events.push(e);
   }
   return { events, bytes, torn: bytes !== buffer.length };
@@ -185,7 +213,7 @@ class JournalWriter {
     this.bytes = history.bytes;
     this.last = history.events.at(-1);
   }
-  append(type: string, path: string | null, data: Fields) {
+  append(type: WriterRecordKind, path: string | null, data: Fields) {
     if (this.fd === null) throw Error("Workflow journal is closed.");
     if (this.failure) throw this.failure;
     const event: WorkflowEvent = {
@@ -245,12 +273,12 @@ export function historyTotals(
   return totals;
 }
 export async function readManifest(id: string): Promise<Manifest> {
-  const m = JSON.parse(
+  const m = journalJson(
     await readFile(join(runDirectory(id), "run.json"), "utf8"),
   );
-  if (m.version !== 1 || m.runId !== id || m.dispatcher !== id)
-    throw Error("Invalid workflow manifest.");
-  return m;
+  if (!isRecord(m) || m.version !== 1 || m.runId !== id || m.dispatcher !== id)
+    throw new InvalidWorkflowJournal("Invalid workflow manifest.");
+  return m as Manifest;
 }
 export function checkedHistory(manifest: Manifest) {
   const history = replay(manifest.runId);

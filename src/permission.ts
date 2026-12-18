@@ -16,18 +16,39 @@ export const permissionModeOptions = {
   "permission-mode": { type: "string", multiple: true },
 } as const;
 
-export function parseEditMode(flags: {
-  "accept-edits"?: boolean;
-  "no-accept-edits"?: boolean;
-  mode?: string;
-}) {
+// The flags that request an advertised session mode. `--mode` is the
+// deprecated alias of `--session-mode`; the caller warns when it is used.
+export type SessionModeFlags = { mode?: string; "session-mode"?: string };
+
+export function sessionModeFlag(flags: SessionModeFlags) {
+  return flags["session-mode"] ?? flags.mode;
+}
+
+export function parseSessionMode(flags: SessionModeFlags) {
+  const legacy = flags.mode;
+  const current = flags["session-mode"];
+  if (legacy !== undefined && current !== undefined && legacy !== current)
+    throw new Error(
+      "--mode and --session-mode must name the same session mode. Use --session-mode.",
+    );
+  return { sessionMode: current ?? legacy, legacy: legacy !== undefined };
+}
+
+export function parseEditMode(
+  flags: {
+    "accept-edits"?: boolean;
+    "no-accept-edits"?: boolean;
+  } & SessionModeFlags,
+) {
   if (flags["accept-edits"] && flags["no-accept-edits"])
     throw new Error(
       "--accept-edits cannot be combined with --no-accept-edits.",
     );
   const value = flags["no-accept-edits"] ? false : flags["accept-edits"];
-  if (value !== undefined && flags.mode !== undefined)
-    throw new Error("--mode cannot be combined with an accept-edits flag.");
+  if (value !== undefined && sessionModeFlag(flags) !== undefined)
+    throw new Error(
+      `--${flags["session-mode"] !== undefined ? "session-mode" : "mode"} cannot be combined with an accept-edits flag.`,
+    );
   return value;
 }
 

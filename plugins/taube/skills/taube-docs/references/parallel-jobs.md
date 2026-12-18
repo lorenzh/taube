@@ -58,6 +58,26 @@ The first qualifying snapshot returns all selected terminal jobs in `sessions`, 
 
 In a dispatcher scope, the wait can start before a named job registers. Use `--timeout-ms` to bound the time spent waiting for registration and completion. A wait by session UUID requires an existing session. To wait for the latest run linked to an alias, pass `--alias NAME` instead of or next to `--request-id`, and repeat it for several aliases. The same caller and project rules apply as for dispatch, and an explicit `--dispatcher ID` must match the alias's dispatcher. The wait resolves an alias when it starts, so the alias must already exist. The wait also returns jobs that finished before it started. Read each record’s `status` and `exitCode` for the outcome. Add `--include-response` to receive the last turn’s answer as `response` on each record. Interrupted turns may contain partial text. An empty recorded reply is `""`. A session without a recorded turn returns `null`. Use `sessions turns` for the complete conversation. A detached `dispatch` prints one JSON receipt with `status: "registered"`, `sessionId`, `requestId`, `target`, and `dispatcher` after the session is registered. For a detached follow-up, it also includes `resumedFromSessionId`, the source run's ID. Inspect its outcome with `sessions wait` and its replies with `sessions turns`. A foreground dispatch writes the answer to its stdout. To send a follow-up to the running implementation job, use `taube sessions send --request-id implementation --prompt 'Include the migration check.'`.
 
+If you lose a detached receipt for an explicit request ID, repeat the dispatch on the same receiver with the same dispatcher and caller identity. The receiver returns the original receipt and session ID, even after the run finishes or the CLI restarts. Concurrent identical requests share one run. For SSH, reuse the named host. For a detached follow-up, reuse the original `--session` argument.
+
+```bash
+taube dispatch codex --detach --request-id review --prompt 'Review the migration.'
+taube dispatch codex --detach --request-id review --prompt 'Review the migration.'
+taube sessions wait --request-id review --exact --include-result
+```
+
+Changing the effective prompt, target, model, execution context, permission settings, or follow-up source under the same ID produces a JSON failure with `failure.code: "request_id_conflict"` and exits 1. Use a fresh request ID for a different job.
+
+```bash
+taube dispatch codex --detach --request-id review --prompt 'Write a migration.'
+```
+
+The guarantee lasts while the receiver retains the original session record. Applying `sessions prune` to that record frees the ID. Records created before receipt replay lack the metadata needed to match a retry and still reserve the ID. If initial setup failed before a receipt was saved, use `sessions wait --request-id` to inspect the recorded failure. Replaying a receipt never restarts a failed or interrupted run.
+
+Named single-target detached dispatches and named detached follow-ups that start a new runner use receipt replay. This includes URL-backed jobs and jobs placed automatically. Foreground dispatches, unnamed detached dispatches, aliases, group member names, and follow-ups queued on a running session use their existing behavior. A queued follow-up cannot claim an explicit request ID.
+
+An authorized retry can resume an unstarted registration when Taube proves the previous worker is dead and still holds a verifiable registration. Once start authorization is durable, a lost connection cannot authorize a second adapter. If Taube cannot verify the original attempt, it returns `request_start_uncertain`. Use the session record to inspect what happened before choosing a new request ID.
+
 On each update, wait follows the selected ID, request ID or alias to the newest run in its conversation, including retries. If that run is outside the selected scope, use a wider scope or pass `--exact` to stay on the initially resolved run. Wait includes queued messages before reporting completion. Each record gives the returned run’s `id` and the run-local `turnNumber` of its latest recorded turn, or `null` before the first turn. When wait follows a continuation, `followedFrom` gives the original session ID.
 
 Use `--include-result` with either wait mode for a single `result` object containing `text`, `source` and `turnNumber`. A `final` source identifies the final assistant message. A `transcript` source contains the latest completed turn’s streamed response and can include progress messages. Failed or interrupted sessions, missing journals, and unfinished turns return `result: null`.

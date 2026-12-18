@@ -5,6 +5,7 @@ import { addAbortSignal, type Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import {
   type AdmissionRequest,
+  muxDriverParts,
   muxExecutable,
   muxPython,
   muxQualification,
@@ -15,7 +16,11 @@ import { ttyName } from "./tty.ts";
 
 // Node can run the source entry point directly. Bun embeds the bundled asset.
 const driver = import.meta.url.endsWith(".ts")
-  ? readFileSync(new URL("./mux-driver.py", import.meta.url), "utf8")
+  ? muxDriverParts
+      .map((part) =>
+        readFileSync(new URL(`./${part}`, import.meta.url), "utf8"),
+      )
+      .join("\n")
   : (await import("./mux-driver-asset.ts")).default;
 
 type Streams = "ignore" | "pipe";
@@ -197,6 +202,8 @@ export async function launchMux(
         child.once("error", reject).once("spawn", resolve),
       ),
     ]);
+    // The driver reports the approved SSH child, so authentication evidence
+    // can be tied to the process that actually logged in.
     const pid = Number(/^ready ([1-9][0-9]*)\s*$/.exec(ready)?.[1]);
     if (!Number.isSafeInteger(pid) || pid === child.pid)
       throw new Error(diagnostic.trim() || "Detached SSH startup failed");
