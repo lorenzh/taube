@@ -60,6 +60,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `remote-cli.ts` | Routes remote operations and handles caller-side dispatch preflight. |
 | `commands/remote-options.ts` | Parses and separates transport, caller-file and forwarded command arguments. |
 | `commands/remote-admission.ts` | Reads the generation-bound options of a remote command and reports admission refusals. |
+| `commands/remote-relay.ts` | Frames session attachments for the receiver and rejects flag combinations it cannot serve. |
 | `commands/hosts-cli.ts` | Renders active and passive host inventory and diagnostics, and handles `host-info`, connect and disconnect. |
 | `worktree-args.ts` | Rewrites a bare `--worktree` flag so that `parseArgs` accepts it. |
 | `prompt.ts` | Reads the prompt from `--prompt`, `--prompt-file` or stdin. |
@@ -111,6 +112,15 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `direct-acp.ts` | The runner. `runDirectAcp` registers the session, waits for a slot, starts the adapter, runs turns, answers permission requests, accepts follow-ups and interrupts, and finishes the record. |
 | `direct-session.ts` | The `DirectOptions` type of a dispatch and the ACP client steps before the first prompt: initialize, open or load a session, set model, effort and mode and verify them. |
 | `acp-process.ts` | Starts and stops the adapter process and keeps the tail of its stderr. |
+| `commands/release-route-cli.ts` | Request receiver evidence before releasing a caller-side route. |
+| `dispatch/route-release.ts` | Persist receiver-side fences for released route generations. |
+| `worktrees/recover-checkout.ts` | Verify a winning checkout or create it from its recorded Git store after an interruption. |
+| `config/receiver-home.ts` | Durable receiver-home identity, bootstrap history and verification. |
+| `remote/replay-route.ts` | Caller-side replay routes and receiver negotiation. |
+| `remote/replay-inventory.ts` | Replay capability and registration state for host-info. |
+| `remote/host-diagnostic.ts` | One line of guidance per host failure code. |
+| `remote/replay-select.ts` | Host selection, reservation and confirmation for a replayable dispatch. |
+| `dispatch/request-receipt.ts` | Fingerprint explicit detached requests and look up their registration receipts in the dispatcher scope. |
 | `detach.ts` | Detached dispatch: forks the runner, exchanges the registration over IPC and prints the receipt. Also group dispatch with several targets. |
 | `groups.ts` | Plans and registers the members of a dispatch group and loads a group for the session commands. |
 | `interrupt.ts` | The runner's interrupt state: one reserved interrupt at a time, its timeout and its journal entry. |
@@ -229,7 +239,9 @@ A new dispatch always opens a fresh ACP session.
 2. It reads the prompt and forks the CLI entry as a detached child with the argument `_dispatch-worker` and an IPC channel. It sends the target and the options over IPC.
 3. In the child, `runEarly` in `cli.ts` sees `_dispatch-worker` and calls `runDetachedWorker`, which calls `runDirectAcp` with a registration callback.
 4. The runner registers the session as in a foreground dispatch. When the record, the queue position and the journal exist, it sends the session ID, the worktree and the queue position to the parent.
-5. The parent prints the JSON receipt with `status: "registered"`, sends `start` and exits. The runner disconnects from IPC and continues alone.
+5. The parent prints the JSON receipt with `status: "registered"`. For an explicit request ID, the runner saves the receipt in a private registration associated with the session and continues even if the parent disconnects. Other detached runs wait for the parent's `start` acknowledgement.
+
+Explicit request IDs serialize registration in the receiver's dispatcher scope. The session record claims the ID before worktree creation and adapter launch. A matching retry reads the saved receipt and leaves execution to the original worker.
 
 A group dispatch (`--target` several times) follows the same steps once per member. `groups.ts` claims the group first, and all members register before the parent prints one receipt.
 
@@ -273,6 +285,10 @@ The session record, the journal and the worktree of a remote run live in the Tau
 | `config.json` | Defaults, hosts and session limits. | `dispatch-defaults.ts` |
 | `workflows/` | Personal definition files and private run journals in separate `wf-<uuid>/` directories. | `workflow/definitions.ts`, `workflow-journal.ts` |
 | `sessions/` | One JSON file per run: the session record with its owner. The name is `ID.json`, or `request-HASH.json` for a run with a request ID or alias. | `sessions.ts` |
+| `receiver-identity/` | Private intent, identity and completed bootstrap history. | `config/receiver-home.ts` |
+| `request-registrations/` | Private fingerprints, immutable receipts and start authorization associated with session records. | `dispatch/request-receipt.ts` |
+| `request-routes/` | Caller-side receiver bindings retained independently of placement slots. | `remote/replay-route.ts` |
+| `request-locks/` | Bounded set of SQLite lock files for detached request registration. Receipts stay in `request-registrations/`. | `dispatch/request-receipt.ts` |
 | `leases/` | Per run a lease file that the runner touches every 15 seconds, and its lock file. | `sessions.ts`, `session-lease.ts` |
 | `attachments/ID/` | Stores question and answer attachments under their SHA-256 IDs. | `sessions/attachments.ts` |
 | `submissions/ID/` | Stages private answer manifests and binary payloads until the broker reads them. | `sessions/answer-submission.ts` |

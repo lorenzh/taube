@@ -198,13 +198,28 @@ try {
 } catch { process.exit(1); }
 `;
 
+// Session tracking and the caller's dispatch variables travel as leading
+// assignments of the remote command line.
+function probeAssignments(options: {
+  tracking?: string[];
+  env?: Record<string, string>;
+}) {
+  const vars = { ...options.env };
+  if (options.tracking)
+    vars.TAUBE_TRACK_SESSIONS = JSON.stringify(options.tracking);
+  return Object.entries(vars).map(([key, value]) => `${key}=${quote(value)}`);
+}
+
 export function environmentCommand(
   config: HostConfig,
   implicit: boolean,
   identity: string,
-  tracking?: string[],
+  options: { tracking?: string[]; env?: Record<string, string> } = {},
 ) {
   const frame = `taube-${randomBytes(18).toString("hex")}`;
+  const prefix = probeAssignments(options)
+    .map((assignment) => `${assignment} `)
+    .join("");
   return {
     frame,
     command: [
@@ -222,12 +237,7 @@ export function environmentCommand(
     ]
       .map(quote)
       .join(" ")
-      .replace(
-        /^/,
-        tracking
-          ? `TAUBE_TRACK_SESSIONS=${quote(JSON.stringify(tracking))} `
-          : "",
-      ),
+      .replace(/^/, prefix),
   };
 }
 
@@ -273,9 +283,13 @@ exec "$@" host-info --json
 export function checkedInspection(
   plan: import("./launch-state.ts").LaunchPlan,
   identity: string,
-  tracking?: string[],
-  readOnly = true,
+  options: {
+    tracking?: string[];
+    readOnly?: boolean;
+    env?: Record<string, string>;
+  } = {},
 ) {
+  const readOnly = options.readOnly ?? true;
   const body = `
 PATH=$1
 export PATH
@@ -283,9 +297,7 @@ shift 1
 ${(readOnly ? provenEntry : legacyEntry).trim()}
 `;
   return [
-    ...(tracking
-      ? [`TAUBE_TRACK_SESSIONS=${quote(JSON.stringify(tracking))}`]
-      : []),
+    ...probeAssignments(options),
     ...[
       "/bin/sh",
       "-c",

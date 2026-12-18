@@ -148,9 +148,9 @@ export type DispatchFailure =
       code: "required_tool_unavailable";
       tools: Partial<Record<CallerTool, string>>;
     }
-  | { code: "prompt_empty" }
-  | { code: "target_unknown" }
-  | { code: "target_not_installed" }
+  | { code: "prompt_empty" | "request_id_conflict" | "request_id_legacy" }
+  | { code: "request_start_uncertain" | "receiver_home_unverified" }
+  | { code: "host_too_old" | "target_unknown" | "target_not_installed" }
   | { code: "auth_required"; acpErrorCode?: number }
   | { code: "model_unavailable"; model?: string; acpErrorCode?: number }
   | { code: "effort_unavailable"; effort?: string; acpErrorCode?: number }

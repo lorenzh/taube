@@ -1,6 +1,5 @@
 import { hostname } from "node:os";
 import { relayCallerEnv } from "./caller.ts";
-import { hostDiagnostic } from "./commands/hosts-cli.ts";
 import {
   admissionDeadline,
   reportAdmission,
@@ -11,6 +10,10 @@ import {
   type RemoteOptions as Parsed,
   parseRemoteOptions,
 } from "./commands/remote-options.ts";
+import {
+  remoteAttachmentRelay,
+  validateRemoteWait,
+} from "./commands/remote-relay.ts";
 import type { DispatchDefaults, SessionRecord } from "./contract.ts";
 import {
   type Defaults,
@@ -18,13 +21,20 @@ import {
   type HostConfig,
   readConfig,
 } from "./dispatch-defaults.ts";
+import { DispatchError } from "./dispatch-error.ts";
 import { describe } from "./host-status.ts";
 import { parseAllowances, parsePermissionMode } from "./permission.ts";
-import { place } from "./placement.ts";
-import type { AdmissionRequest } from "./remote/admission.ts";
-import { muxQualification } from "./remote/admission.ts";
+import { type AdmissionRequest, muxQualification } from "./remote/admission.ts";
 import { configIdentity } from "./remote/control.ts";
+import { hostDiagnostic } from "./remote/host-diagnostic.ts";
 import { currentSessionGeneration } from "./remote/mux-probe.ts";
+import {
+  confirmSelection,
+  replayRequest,
+  replayUnsupportedNotice,
+  type Selection,
+  selectHost,
+} from "./remote/replay-select.ts";
 import { channelRefusalFix, SshProbeError } from "./remote/ssh-errors.ts";
 import { remoteResults } from "./remote-results.ts";
 import { parseOrigin } from "./sessions.ts";
@@ -42,6 +52,8 @@ export type RemoteRequest = {
   resolved?: DispatchDefaults;
   reservation?: string;
   repository?: { url: string; ref: string };
+  replayBinding?: string;
+  routeGeneration?: string;
 };
 function repository(parsed: Parsed) {
   const url = parsed.get("repo"),
@@ -155,8 +167,10 @@ async function reportRemotePreflight(
   output: string | undefined,
   error: unknown,
 ) {
-  if (command !== "dispatch" || output !== "json") return;
   const { printPreflightFailure } = await import("./session-cli.ts");
+  // A replay failure carries a machine-readable code on every command.
+  if (error instanceof DispatchError) return printPreflightFailure(error);
+  if (command !== "dispatch" || output !== "json") return;
   if (error instanceof RemotePreflightError)
     printPreflightFailure(error, error.errorCode, error.fix);
   else if (error instanceof SshProbeError)
@@ -193,7 +207,7 @@ async function remoteConfig() {
 type Preflight = {
   startedAt: number;
   output?: string;
-  reservation?: Awaited<ReturnType<typeof place>>;
+  selection?: Selection;
 };
 
 type LocalCommand = (
@@ -265,23 +279,23 @@ async function prepareDispatch(
     remoteOptions(command, p, name, d),
   );
   const hosts = await bindHosts(configured, name, placement.labels);
-  if (name !== "auto" && name !== "local" && command === "dispatch") {
-    // The receiver checks project-specific launchers in the requested directory.
-    await checkHost(name, hosts, usesReceiverProject(p) ? undefined : target);
-  }
-  if (name === "auto")
-    preflight.reservation = await place({
-      hosts,
-      target: id ?? "",
-      ...placement,
-    });
-  const host = preflight.reservation?.host ?? name;
+  const selected = await selectHost(command, p, name, {
+    hosts,
+    placement,
+    repo,
+    target: id,
+    checkNamedHost: (host) =>
+      checkHost(host, hosts, usesReceiverProject(p) ? undefined : target),
+  });
+  preflight.selection = selected;
+  const { host, binding } = selected;
+  if (binding === "classic") console.error(replayUnsupportedNotice);
   const req: RemoteRequest = {
     defaults,
     remoteAnswers: true,
     resolved: id ? d : undefined,
     repository: repo,
-    reservation: preflight.reservation?.id,
+    ...replayRequest(selected),
   };
   if (host === "local") return () => local([command, ...p.args], req);
   if (!Object.hasOwn(hosts, host))
@@ -344,39 +358,6 @@ async function prepareNamedSession(
     reportNamedSessionError(host, p, error);
   }
 }
-async function remoteAttachmentRelay(command: string, p: Parsed) {
-  if (command !== "sessions") return;
-  if (p.positionals[0] === "answer" && p.values.has("attach")) {
-    const { attachmentFiles } = await import("./commands/session-questions.ts");
-    const files = await attachmentFiles(p.values.get("attach") ?? []);
-    const { encodeAttachments } = await import(
-      "./sessions/attachment-frames.ts"
-    );
-    return {
-      flags: ["--relay-binary-attachments"],
-      input: encodeAttachments(files),
-    };
-  }
-}
-function validateRemoteWait(command: string, p: Parsed) {
-  if (
-    command === "sessions" &&
-    p.positionals[0] === "wait" &&
-    p.values.has("until-question") &&
-    [
-      "exact-turn",
-      "result-file",
-      "result-dir",
-      "include-result",
-      "include-response",
-      "include-final-response",
-    ].some((flag) => p.values.has(flag))
-  )
-    throw new Error(
-      "--until-question cannot be combined with exact turn or result options.",
-    );
-}
-
 async function prepareForward(
   command: string,
   p: Parsed,
@@ -401,6 +382,8 @@ async function prepareForward(
       results: remoteResults(command, p.positionals, p.values),
     };
   });
+  if (command === "dispatch" && req.routeGeneration)
+    args[0] = "_replay-dispatch";
   args.push(...(results?.flags ?? []));
   const attachment = await remoteAttachmentRelay(command, p);
   if (attachment) args.push(...attachment.flags);
@@ -506,12 +489,16 @@ export async function remoteCommand(
       run = await prepareDispatch(command, p, local, preflight);
     } catch (error) {
       await reportRemotePreflight(command, preflight.output, error);
-      throw error;
+      if (!(error instanceof DispatchError)) throw error;
+      console.error(`taube: ${error.message}`);
+      return code;
     }
     // The local command or SSH receiver owns receipts after the handoff.
     code = await run();
+    await confirmSelection(code, preflight.selection);
     return code;
   } finally {
-    await preflight.reservation?.finish(code === 0 && p.values.has("detach"));
+    const reservation = preflight.selection?.reservation;
+    await reservation?.finish(code === 0 && p.values.has("detach"));
   }
 }

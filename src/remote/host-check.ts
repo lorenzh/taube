@@ -137,6 +137,7 @@ type Options = {
   probe?: typeof productionProbe;
   connection?: typeof inspectConnection;
   tracking?: string[];
+  env?: Record<string, string>;
 };
 
 async function runProbe(
@@ -149,7 +150,7 @@ async function runProbe(
       config,
       !!opts.implicit || !!opts.readOnly,
       await inspectionIdentity(),
-      opts.tracking,
+      { tracking: opts.tracking, env: opts.env },
     );
     const bound =
       !route.generation && config.master === undefined

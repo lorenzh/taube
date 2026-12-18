@@ -94,6 +94,10 @@ function hideExtraText(
   if (!options.has("include-response")) delete item.response;
   if (!options.has("include-final-response")) delete item.finalResponse;
 }
+// A failed dispatch envelope carries no records to write.
+function failureEnvelope(value: unknown) {
+  return isRecord(value) && value.status === "failed" && "failure" in value;
+}
 function waitWriter(
   path: string,
   directory: boolean,
@@ -101,6 +105,7 @@ function waitWriter(
 ) {
   let failed = false;
   async function receive(value: unknown) {
+    if (failureEnvelope(value)) return value;
     const records = waitRecords(value);
     if (!directory && records.length > 1)
       throw new Error("Use --result-dir with several sessions.");

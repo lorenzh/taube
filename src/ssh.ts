@@ -92,11 +92,14 @@ async function legacyProbe(
   tracking: string[] | undefined,
   deadline: number,
   admission?: AdmissionRequest,
+  env: Record<string, string> = {},
 ) {
+  const vars = { ...env };
+  if (tracking) vars.TAUBE_TRACK_SESSIONS = JSON.stringify(tracking);
   const command = remoteCommand(
     config,
     [...(admission ? [muxReceiverEntry] : []), "host-info", "--json"],
-    tracking ? { TAUBE_TRACK_SESSIONS: JSON.stringify(tracking) } : {},
+    vars,
   );
   if (admission) {
     const { child, done } = openMux(
@@ -147,19 +150,29 @@ function bindLegacyProbe(config: SshHostConfig, generation?: string | null) {
 export async function sshProbe(
   config: SshHostConfig,
   host: string,
-  tracking?: string[],
-  deadline = Date.now() + 3000,
-  admission?: AdmissionRequest,
+  options: {
+    tracking?: string[];
+    deadline?: number;
+    admission?: AdmissionRequest;
+    env?: Record<string, string>;
+  } = {},
 ) {
-  if (admission) return legacyProbe(config, tracking, deadline, admission);
+  const {
+    tracking,
+    admission,
+    deadline = Date.now() + 3000,
+    env = {},
+  } = options;
+  if (admission) return legacyProbe(config, tracking, deadline, admission, env);
   const state = await launchState(host, config);
   const selected = await currentSessionGeneration(config);
   if (!state.seen && !tracking && !selected)
-    return legacyProbe(config, tracking, deadline);
+    return legacyProbe(config, tracking, deadline, undefined, env);
   if (!state.plan)
     return revalidatedProbe(host, config, deadline, {
       tracking,
       generation: selected ?? undefined,
+      env,
     });
   const generation = await inspectionGeneration(host, config, state.plan, {
     stored: state.generation,
@@ -183,13 +196,18 @@ export async function sshProbe(
     deadline,
     generation,
     readOnly: state.readOnly,
+    env,
   });
-  if (run.code === 0 && validInspection(run.stdout)) return run.stdout;
+  // A receiver operation such as a route release answers with its own reply,
+  // not with host info, so only an inspection is validated as one.
+  if (run.code === 0 && (operation(env) || validInspection(run.stdout)))
+    return run.stdout;
   if (!(await invalidatePlan(host, plan, deadline)))
     throw new SshProbeError("Host plan changed", "check_superseded");
   return revalidatedProbe(host, config, deadline, {
     tracking,
     generation: generation ?? undefined,
+    env,
   });
 }
 
@@ -202,15 +220,15 @@ async function checkedProbe(
     deadline: number;
     generation: string | null;
     readOnly: boolean;
+    env: Record<string, string>;
   },
 ) {
-  const { host, plan, tracking, deadline, generation, readOnly } = route;
-  const command = checkedInspection(
-    plan,
-    await inspectionIdentity(),
+  const { host, plan, tracking, deadline, generation, readOnly, env } = route;
+  const command = checkedInspection(plan, await inspectionIdentity(), {
     tracking,
     readOnly,
-  );
+    env,
+  });
   const bound = await bindLegacyProbe(config, generation);
   const run = await productionProbe(
     { host, config: bound, deadline, generation },
@@ -229,7 +247,11 @@ async function revalidatedProbe(
   host: string,
   config: HostConfig,
   deadline: number,
-  options: { tracking?: string[]; generation?: string },
+  options: {
+    tracking?: string[];
+    generation?: string;
+    env?: Record<string, string>;
+  },
 ) {
   const { result } = await checkEnvironment(host, config, {
     implicit: true,
@@ -240,6 +262,11 @@ async function revalidatedProbe(
   if (result.raw) return result.raw;
   const code = result.errorCode ?? "invalid_host_info";
   throw new SshProbeError(code, code);
+}
+
+// The receiver answers a release request instead of an inspection.
+function operation(env: Record<string, string>) {
+  return !!env.TAUBE_REPLAY_RELEASE;
 }
 
 function validInspection(raw: string) {

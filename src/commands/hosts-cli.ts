@@ -1,12 +1,21 @@
 // Formats host inventory and handles explicit SSH connect and disconnect.
 import { parseArgs } from "node:util";
+import { resolveCaller } from "../caller.ts";
+import {
+  receiverHomeError,
+  validReceiverHomeId,
+} from "../config/receiver-home.ts";
 import { type HostConfig, readConfig } from "../dispatch-defaults.ts";
-import { failureFix, hostInfo, hostList } from "../host-status.ts";
+import { describe, failureFix, hostInfo, hostList } from "../host-status.ts";
 import { admissionFailure, generationPattern } from "../remote/admission.ts";
 import { sshConnect, sshDisconnect } from "../remote/connection.ts";
 import { checkEnvironment } from "../remote/host-check.ts";
-import { channelRefusalFix } from "../remote/ssh-errors.ts";
+import { hostDiagnostic } from "../remote/host-diagnostic.ts";
+import { parseHostInfo } from "../remote/host-info-reader.ts";
 import { fixHint } from "../shared/host-fix.ts";
+
+// Re-exported so host diagnostics keep their documented import path.
+export { hostDiagnostic };
 
 const say = (json: boolean | undefined, value: object, line: string) =>
   console.log(json ? JSON.stringify(value) : line);
@@ -47,6 +56,25 @@ function inspectionMode(plan: unknown, readOnly?: boolean) {
   return readOnly ? "read-only" : "legacy";
 }
 
+// An explicit check still answers what the receiver reports about replay, so
+// those fields stay where `taube hosts check` has always published them.
+function receiverFacts(raw?: string) {
+  if (!raw) return {};
+  try {
+    const info = parseHostInfo(raw);
+    return {
+      features: info.features,
+      receiverHomeId: info.receiverHomeId,
+      receiverHomeError: info.receiverHomeError,
+      receiverHomeReason: info.receiverHomeReason,
+      canInitializeReplay: info.canInitializeReplay,
+      replayState: info.replayState,
+    };
+  } catch {
+    return {};
+  }
+}
+
 async function hostCheck(
   host: string,
   config: HostConfig,
@@ -60,6 +88,7 @@ async function hostCheck(
   return {
     host,
     ...connection,
+    ...receiverFacts(result.raw),
     taube: {
       status: result.plan ? "ready" : "failed",
       command: result.plan?.command ?? null,
@@ -169,38 +198,6 @@ async function connectHost(args: string[]) {
 }
 type Host = Awaited<ReturnType<typeof hostList>>["hosts"][number];
 
-export function hostDiagnostic(
-  h: Pick<Host, "name" | "errorCode" | "error" | "status">,
-) {
-  switch (h.errorCode) {
-    case "ssh_channel_refused":
-      return `ssh_channel_refused. ${channelRefusalFix.message}`;
-    case "connection_lost":
-      return "connection_lost: The shared SSH connection ended or was replaced. Check the connection before dispatching again.";
-    case "host_key_changed":
-      return "host_key_changed: verify the host fingerprint independently";
-    case "host_key_verification_failed":
-      return "host_key_verification_failed: check the SSH host key configuration";
-    case "taube_missing":
-      return `Taube was not found on ${h.name}. Install a compatible Taube CLI on the host or configure hosts.${h.name}.command.`;
-    case "incompatible_protocol":
-      return `incompatible_protocol: Use a compatible Taube receiver on ${h.name}.`;
-    case "invalid_host_info":
-      return "invalid_host_info: Check the receiver's host-info output for malformed data or shell startup banners.";
-    case "preflight_failed":
-      return `preflight_failed: Check the local Taube configuration and host inspection error (${h.error}).`;
-    case "max_sessions_mismatch":
-      return `max_sessions_mismatch: maxSessions mismatch for ${h.name}. Check the caller and receiver limits.`;
-    case "remote_command_failed":
-      return `remote_command_failed: check hosts.${h.name}.command (${h.error})`;
-    default:
-      if (!h.errorCode) return h.error ?? JSON.stringify(h.status);
-      if (h.error === h.errorCode || h.error?.startsWith(`${h.errorCode}: `))
-        return h.error;
-      return `${h.errorCode}: ${h.error?.replace(/^unreachable: /, "") ?? "Host check failed."}`;
-  }
-}
-
 function hostSummary(h: Host) {
   if (h.probeStatus === "not_probed") return "not probed";
   if (h.errorCode || !h.status) return hostDiagnostic(h).replace(/\s+/g, " ");
@@ -235,6 +232,16 @@ function printHosts(hosts: Host[]) {
     );
   }
 }
+async function checkHostCommand(args: string[]) {
+  const { name, config } = await hostConfig(
+    "check",
+    args.filter((arg) => arg !== "--json"),
+  );
+  const result = await describe(name, config);
+  console.log(JSON.stringify(result));
+  return result.reachable && result.compatible ? 0 : 1;
+}
+
 export async function showHosts(command: string, args: string[]) {
   if (command === "hosts" && args[0] === "check")
     return checkHost(args.slice(1));
@@ -242,6 +249,8 @@ export async function showHosts(command: string, args: string[]) {
     return connectHost(args.slice(1));
   if (command === "hosts" && args[0] === "disconnect")
     return disconnectHost(args.slice(1));
+  if (command === "hosts" && args[0] === "check")
+    return checkHostCommand(args.slice(1));
   const { values } = parseArgs({
     args,
     options: {
@@ -252,18 +261,91 @@ export async function showHosts(command: string, args: string[]) {
       }),
     },
   });
-  if (command === "host-info") {
-    const tracking = process.env.TAUBE_TRACK_SESSIONS;
-    console.log(
-      JSON.stringify(await hostInfo(tracking && JSON.parse(tracking))),
-    );
-    return 0;
-  }
+  if (command === "host-info") return showHostInfo();
   let mode: "active" | "passive" | "connected" = "active";
   if (values.connected) mode = "connected";
   else if (values.passive) mode = "passive";
   const result = await hostList((await readConfig()).hosts ?? {}, mode);
   if (values.json) console.log(JSON.stringify(result));
   else printHosts(result.hosts);
+  return 0;
+}
+
+export async function showHostInfo() {
+  const release = process.env.TAUBE_REPLAY_RELEASE;
+  if (release) return reportRouteRelease(release);
+  const tracking = process.env.TAUBE_TRACK_SESSIONS;
+  console.log(
+    JSON.stringify(
+      await hostInfo(
+        tracking && JSON.parse(tracking),
+        authorizedBootstrap(),
+        authorizedLookup(),
+      ),
+    ),
+  );
+  return 0;
+}
+function authorizedBootstrap() {
+  const raw = process.env.TAUBE_REPLAY_BOOTSTRAP;
+  if (!raw) return false;
+  const { flags, dispatcher } = JSON.parse(raw) as {
+    flags?: Record<string, string[]>;
+    dispatcher?: unknown;
+  };
+  resolveCaller(process.env, flags);
+  if (typeof dispatcher !== "string" || !dispatcher.trim())
+    throw new Error("Missing authorized dispatcher.");
+  return true;
+}
+
+function authorizedLookup() {
+  const raw = process.env.TAUBE_REPLAY_LOOKUP;
+  if (!raw) return;
+  return authorizedReplayScope(JSON.parse(raw));
+}
+
+function authorizedReplayScope(request: {
+  flags?: Record<string, string[]>;
+  requestId?: unknown;
+  dispatcher?: unknown;
+  binding?: unknown;
+  generation?: unknown;
+}) {
+  const { flags, requestId, dispatcher, binding, generation } = request;
+  if (
+    typeof dispatcher !== "string" ||
+    !dispatcher.trim() ||
+    typeof requestId !== "string" ||
+    !requestId.trim() ||
+    typeof binding !== "string" ||
+    !binding.trim()
+  )
+    throw new Error("Missing authorized dispatch scope.");
+  return {
+    caller: resolveCaller(process.env, flags),
+    requestId,
+    dispatcher,
+    binding,
+    generation: typeof generation === "string" ? generation : undefined,
+  };
+}
+
+async function reportRouteRelease(raw: string) {
+  const request = JSON.parse(raw);
+  const scope = authorizedReplayScope(request);
+  const { releaseReceiverRoute } = await import("../dispatch/route-release.ts");
+  try {
+    if (!validReceiverHomeId(scope.generation))
+      throw receiverHomeError("identity_malformed");
+    const proof = await releaseReceiverRoute(
+      { ...scope, generation: scope.generation },
+      request.registered === true,
+    );
+    console.log(JSON.stringify({ replayRelease: proof }));
+  } catch (error) {
+    const { printPreflightFailure } = await import("../session-cli.ts");
+    printPreflightFailure(error);
+  }
   return 0;
 }
