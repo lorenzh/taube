@@ -209,6 +209,8 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `remote/launch-state.ts` | Stores private launch plans and orders check publication. |
 | `remote/mux-probe.ts` | Runs bounded discovery and separately framed setup operations with EOF cancellation on admitted mux channels. |
 | `remote/probe-route.ts` | Routes probes through batch SSH or proven master admission. |
+| `remote/connect-result.ts` | Defines the successful connect envelope and combined adjunct exit status. |
+| `remote/key-agent.ts` | Resolves destination SSH agent policy and evaluates retention evidence. |
 | `remote/ssh-probe.ts` | Runs bounded SSH subprocesses for remote probes. |
 | `host-status.ts` | The status of a host: slots, adapters, repositories and disk. `host-info` and the internal read-only entry `_inspect-host-v1` print it for the local machine; `describe` reads it from a remote host. |
 | `placement.ts` | `--host auto`: chooses a host and holds a reservation for it. |

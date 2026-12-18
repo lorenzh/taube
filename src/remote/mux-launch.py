@@ -224,7 +224,8 @@ def launch(args, deadline):
             }
             publish(args["marker"], approval)
         # Close the readiness pipe so the CLI can exit while the supervisor lives.
-        print("ready", flush=True)
+        # wait_for_master matched the published socket peer to this SSH child.
+        print(f"ready {child.pid}", flush=True)
         with open(os.devnull, "wb") as sink:
             os.dup2(sink.fileno(), 1)
             os.dup2(sink.fileno(), 2)
@@ -238,12 +239,30 @@ def launch(args, deadline):
                     os.close(alias_fd)
 
 
+def dump_config(args):
+    # Use the same image check as launch. exec keeps the query under the
+    # caller's output bound and deadline without spawning a second process.
+    fd = os.open("/usr/bin/ssh", os.O_RDONLY)
+    try:
+        candidate_executable(args, fd)
+        argv = args["argv"]
+        os.execve(fd, [argv[0], "-G", *argv[1:]], os.environ)
+    finally:
+        os.close(fd)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("launch", "relay", "stop"))
+    parser.add_argument("action", choices=("launch", "relay", "stop", "config"))
     parser.add_argument("request")
     parsed = parser.parse_args()
     args = json.loads(parsed.request)
+    if parsed.action == "config":
+        try:
+            dump_config(args)
+        except OSError as error:
+            print(str(error), file=sys.stderr)
+            return 1
     deadline = time.monotonic() + max(0, (args["deadline"] - time.time() * 1000) / 1000)
     # A private result fd keeps transport failures separate from remote stderr
     # and preserves every remote exit status without reserving one as a sentinel.

@@ -28,6 +28,25 @@ export type HarnessPaths = { dir: string; home: string };
 
 export function remoteHostCli() {
   const paths: HarnessPaths = { dir: "", home: "" };
+  // `SSH_AUTH_SOCK` points at the fake agent's path whether or not a test
+  // creates it, so no test reaches the caller's own agent.
+  function fixtureEnv(overrides: NodeJS.ProcessEnv = {}) {
+    return {
+      ...process.env,
+      ...detectedCallerEnv,
+      TAUBE_DISPATCHER: "fixture",
+      TAUBE_TEST_CALLER_TOOLS: undefined,
+      LOSOFT_TAUBE_HOME: paths.home,
+      FAKE_ROOT: paths.dir,
+      FAKE_MASTER_PID: String(process.pid),
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      HOME: paths.dir,
+      SSH_AUTH_SOCK: join(paths.dir, "agent"),
+      PATH: `${paths.dir}:${process.env.PATH}`,
+      ...overrides,
+    };
+  }
   async function invoke(
     args: string[],
     overrides: NodeJS.ProcessEnv = {},
@@ -45,20 +64,7 @@ export function remoteHostCli() {
         : cli;
     const p = Bun.spawn([...tty, ...launcher, ...args], {
       cwd: paths.dir,
-      env: {
-        ...process.env,
-        ...detectedCallerEnv,
-        TAUBE_DISPATCHER: "fixture",
-        TAUBE_TEST_CALLER_TOOLS: undefined,
-        LOSOFT_TAUBE_HOME: paths.home,
-        FAKE_ROOT: paths.dir,
-        FAKE_MASTER_PID: String(process.pid),
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1",
-        HOME: paths.dir,
-        PATH: `${paths.dir}:${process.env.PATH}`,
-        ...overrides,
-      },
+      env: fixtureEnv(overrides),
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -147,12 +153,17 @@ export function remoteHostCli() {
       join(root, "test/fixtures/fake-ssh.cjs"),
       join(paths.dir, "ssh"),
     );
+    await symlink(
+      join(root, "test/fixtures/fake-ssh-add.cjs"),
+      join(paths.dir, "ssh-add"),
+    );
     await receiver("pi5");
     await localConfig({ a: host("pi5") });
   });
   afterEach(() => rm(paths.dir, { recursive: true, force: true }));
   return {
     paths,
+    fixtureEnv,
     invoke,
     run,
     call,

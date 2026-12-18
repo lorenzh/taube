@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -114,6 +115,17 @@ class DriverTests(unittest.TestCase):
             self.assertEqual(data, b"\0")
             for _, _, raw in rights:
                 yield from array.array("i", raw)
+
+    def test_startup_returns_only_the_launched_ssh_child_binding(self):
+        child = SimpleNamespace(pid=os.getpid(), poll=lambda: None)
+        with self.fixture(self.unexpected):
+            binding = driver["wait_for_master"](self.args, child, self.deadline())
+        self.assertEqual(binding["peer"], self.approval["peer"])
+
+        supervisor = SimpleNamespace(pid=os.getppid(), poll=lambda: None)
+        with self.fixture(self.unexpected):
+            with self.assertRaisesRegex(OSError, "not the launched SSH child"):
+                driver["wait_for_master"](self.args, supervisor, self.deadline())
 
     def test_bound_session_streams_before_exit_and_passes_exact_exit_status(self):
         read_fd, write_fd = os.pipe()

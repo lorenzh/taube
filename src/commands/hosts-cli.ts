@@ -9,11 +9,13 @@ import {
 import { type HostConfig, readConfig } from "../dispatch-defaults.ts";
 import { describe, failureFix, hostInfo, hostList } from "../host-status.ts";
 import { admissionFailure, generationPattern } from "../remote/admission.ts";
+import { type ConnectResult, connectExit } from "../remote/connect-result.ts";
 import { sshConnect, sshDisconnect } from "../remote/connection.ts";
 import { checkEnvironment } from "../remote/host-check.ts";
 import { hostDiagnostic } from "../remote/host-diagnostic.ts";
 import { parseHostInfo } from "../remote/host-info-reader.ts";
 import { setupHost } from "../remote/host-setup.ts";
+import type { KeyAgentResult } from "../remote/key-agent.ts";
 import { quote } from "../remote/ssh-probe.ts";
 import { fixCommand, fixHint } from "../shared/host-fix.ts";
 
@@ -224,6 +226,81 @@ async function checkHost(args: string[]) {
   say(values.json, check, checkLine(check));
   return check.errorCode || check.setup.status === "failed" ? 1 : 0;
 }
+async function offerKey(name: string) {
+  const prompt = createInterface({
+    input: process.stdin,
+    output: process.stderr,
+  });
+  const abort = new AbortController();
+  prompt.once("close", () => abort.abort());
+  prompt.once("SIGINT", () => abort.abort());
+  try {
+    const answer = await prompt.question(
+      `Keep the key for ${name} in the SSH agent? [y/N] `,
+      { signal: abort.signal },
+    );
+    return /^(y|yes)$/i.test(answer.trim());
+  } catch {
+    return false;
+  } finally {
+    prompt.close();
+  }
+}
+
+function agentLine(
+  name: string,
+  status: ConnectResult<unknown>["status"],
+  keyAgent: KeyAgentResult,
+) {
+  if (keyAgent.status === "skipped") return;
+  if (keyAgent.status === "ready") return "SSH agent: ready.";
+  const failure = keyAgent.errorCode ? " (key_add_failed)" : "";
+  const prefix = `SSH agent: ${keyAgent.status}${failure}. The SSH connection remains available.`;
+  // Only a new master authenticates, so repeating the command helps just
+  // when this one reused an existing connection.
+  if (keyAgent.status === "unknown")
+    return status === "already_connected"
+      ? `${prefix} Reusing this connection performs no fresh authentication. To try retaining the key again, run taube hosts disconnect ${name} and taube hosts connect ${name} --add-key.`
+      : `${prefix} The SSH retention policy or the identity match was inconclusive.`;
+  const platformHint: Record<string, string> = {
+    linux: "On Linux or WSL, keychain can manage an agent.",
+    darwin: "On macOS, see UseKeychain in the system ssh_config manual.",
+    win32: "On Windows, start the OpenSSH Authentication Agent service.",
+  };
+  return `${prefix} ${platformHint[process.platform] ?? "Start a local SSH agent."}`;
+}
+
+function connectionPersistence(raw?: string) {
+  const persist = raw ?? "8h";
+  if (
+    persist !== "forever" &&
+    (!/^(?:\d+[smhdw]?)+$/i.test(persist) || !/[1-9]/.test(persist))
+  )
+    throw new Error(
+      "--persist expects a nonzero OpenSSH time such as 30m, 8h or 1d, or forever",
+    );
+  return persist;
+}
+
+function printConnect(
+  json: boolean | undefined,
+  result: ConnectResult<Awaited<ReturnType<typeof hostCheck>> | null>,
+) {
+  const { host, status, persist, check, keyAgent } = result;
+  const until =
+    persist === "forever" ? "it closes" : `it has been idle for ${persist}`;
+  say(
+    json,
+    result,
+    status === "connected"
+      ? `${host}: connected; Taube reuses this SSH connection until ${until}.`
+      : `${host}: already connected`,
+  );
+  if (json) return;
+  if (check) console.log(checkLine(check));
+  const agent = agentLine(host, status, keyAgent);
+  if (agent) console.log(agent);
+}
 
 async function connectHost(args: string[]) {
   const { values, positionals } = parseArgs({
@@ -233,49 +310,52 @@ async function connectHost(args: string[]) {
       persist: { type: "string" },
       json: { type: "boolean" },
       "no-check": { type: "boolean" },
+      "add-key": { type: "boolean" },
       ...setupFlags,
     },
   });
   validateSetupFlags(values);
   const { name, config } = await hostConfig("connect", positionals);
-  const persist = values.persist ?? "8h";
-  if (
-    persist !== "forever" &&
-    (!/^(?:\d+[smhdw]?)+$/i.test(persist) || !/[1-9]/.test(persist))
-  )
-    throw new Error(
-      "--persist expects a nonzero OpenSSH time such as 30m, 8h or 1d, or forever",
-    );
+  const persist = connectionPersistence(values.persist);
   if (!values.json && !process.stdin.isTTY)
     console.error(
       "taube hosts connect: no terminal; SSH cannot ask for a passphrase or password.",
     );
-  const status = await sshConnect(
+  const { status, keyAgent, diagnostic } = await sshConnect(
     config,
     persist === "forever" ? "yes" : persist,
+    {
+      addKey: values["add-key"],
+      offer:
+        process.stdin.isTTY && process.stderr.isTTY
+          ? () => offerKey(name)
+          : undefined,
+    },
   );
+  // Tracing retention redirects OpenSSH's own output, so print what it would
+  // have written itself.
+  for (const line of diagnostic) console.error(line);
   const check = values["no-check"]
     ? null
     : await hostCheck(name, config, values, {
         requireMaster: true,
         readOnly: true,
       });
-  const until =
-    persist === "forever" ? "it closes" : `it has been idle for ${persist}`;
-  say(
-    values.json,
-    { host: name, status, persist, check },
-    status === "connected"
-      ? `${name}: connected; Taube reuses this SSH connection until ${until}.`
-      : `${name}: already connected`,
-  );
-  if (check && !values.json) console.log(checkLine(check));
+  const result: ConnectResult<typeof check> = {
+    host: name,
+    status,
+    persist,
+    check,
+    keyAgent,
+    keySetup: { status: "skipped" },
+  };
+  printConnect(values.json, result);
   // Only an explicitly requested setup turns a visible transport success
-  // into a failing exit status.
+  // into a failing exit status. The adjuncts carry their own rule.
   return values.install &&
     (check?.errorCode || check?.setup.status === "failed")
     ? 1
-    : 0;
+    : connectExit(result);
 }
 type Host = Awaited<ReturnType<typeof hostList>>["hosts"][number];
 
