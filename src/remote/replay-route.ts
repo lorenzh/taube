@@ -149,7 +149,7 @@ export async function negotiateReplay(input: {
   if (info.canInitializeReplay) {
     // Only this probe carries the authorized bootstrap scope, so a classic
     // registration can be recognized here and nowhere earlier.
-    const bootstrap = await describe(host, config, undefined, env);
+    const bootstrap = await describe(host, config, undefined, { env });
     if (bootstrap.replayState === "classic")
       throw requestConflict(bootstrap.name);
     return requireReplayIdentity(bootstrap);
@@ -186,7 +186,7 @@ export async function routedState(
   const result =
     route.host === "local"
       ? await hostInfo([], undefined, { ...scope, binding: route.binding })
-      : await describe(route.host, config, undefined, env);
+      : await describe(route.host, config, undefined, { env });
   if (!result.replayState || result.replayState === "unverified")
     throw receiverHomeError();
   return result.replayState;
@@ -283,7 +283,11 @@ export async function proveRouteRelease(
   };
   const registered = requirePrune || !!route.registered;
   const proof = config
-    ? await remoteRelease(config, { ...expected, flags, registered })
+    ? await remoteRelease(config, route.host, {
+        ...expected,
+        flags,
+        registered,
+      })
     : await releaseReceiverRoute(expected, registered);
   if (
     proof?.generation !== route.generation ||
@@ -296,6 +300,7 @@ export async function proveRouteRelease(
 
 async function remoteRelease(
   config: HostConfig,
+  host: string,
   input: RouteScope & {
     binding: string;
     generation: string;
@@ -304,9 +309,11 @@ async function remoteRelease(
   },
 ) {
   const response = JSON.parse(
-    await sshProbe(config, undefined, undefined, {
-      ...callerEnv(),
-      TAUBE_REPLAY_RELEASE: JSON.stringify(input),
+    await sshProbe(config, host, {
+      env: {
+        ...callerEnv(),
+        TAUBE_REPLAY_RELEASE: JSON.stringify(input),
+      },
     }),
   );
   if (response.failure?.code === "request_start_uncertain")

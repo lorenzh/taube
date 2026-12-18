@@ -15,10 +15,14 @@ import {
   muxSsh,
 } from "./admission.ts";
 
-export function controlSocket(config: HostConfig, transient = false) {
+// Isolate explicit approval from both batch fallback and older clients. A
+// caller that inspects a legacy master names its mode instead of the default.
+export function controlSocket(
+  config: HostConfig,
+  transient = false,
+  mode = muxQualification() ? detachedLaunch : "explicit",
+) {
   const directory = join(taubeHome(), "ssh");
-  // Isolate explicit approval from both batch fallback and older clients.
-  const mode = muxQualification() ? detachedLaunch : "explicit";
   const key = JSON.stringify([transient ? "transient" : mode, config.ssh]);
   const path = join(
     directory,

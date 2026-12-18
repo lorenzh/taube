@@ -6,8 +6,10 @@ import type { describe } from "../host-status.ts";
 import { publishJson } from "../sessions.ts";
 import { publicRepositoryUrl } from "../worktrees/repository-url.ts";
 
+export type Observation = Awaited<ReturnType<typeof describe>>;
+
 export type CacheRow = {
-  observation: Awaited<ReturnType<typeof describe>>;
+  observation: Observation;
   generationAtProbe: string | null;
   observedAt: number;
 };

@@ -5,10 +5,13 @@ import {
   receiverHomeError,
   validReceiverHomeId,
 } from "../config/receiver-home.ts";
-import { readConfig } from "../dispatch-defaults.ts";
-import { describe, hostInfo, hostList } from "../host-status.ts";
+import { type HostConfig, readConfig } from "../dispatch-defaults.ts";
+import { failureFix, hostInfo, hostList } from "../host-status.ts";
+import { admissionFailure, generationPattern } from "../remote/admission.ts";
 import { sshConnect, sshDisconnect } from "../remote/connection.ts";
+import { checkEnvironment } from "../remote/host-check.ts";
 import { hostDiagnostic } from "../remote/host-diagnostic.ts";
+import { parseHostInfo } from "../remote/host-info-reader.ts";
 import { replayBootstrap } from "../remote/host-replay.ts";
 import { fixHint } from "../shared/host-fix.ts";
 
@@ -21,7 +24,9 @@ async function hostConfig(action: string, positionals: string[]) {
   const [name, ...rest] = positionals;
   if (!name || rest.length)
     throw new Error(`Expected one host name: taube hosts ${action} NAME`);
-  const config = (await readConfig()).hosts?.[name];
+  // An explicit command must stay distinguishable from an omitted default.
+  const hosts = (await readConfig()).hosts ?? {};
+  const config = Object.hasOwn(hosts, name) ? hosts[name] : undefined;
   if (!config)
     throw new Error(
       `Unknown host ${name}. Add it with: taube config set hosts.${name} '{"ssh":"DESTINATION"}'`,
@@ -45,13 +50,122 @@ async function disconnectHost(args: string[]) {
   );
   return 0;
 }
+// A verified older receiver has no proven read-only entry. Name that
+// limitation where the caller asked for the check.
+function inspectionMode(plan: unknown, readOnly?: boolean) {
+  if (!plan) return null;
+  return readOnly ? "read-only" : "legacy";
+}
+
+// An explicit check still answers what the receiver reports about replay, so
+// those fields stay where `taube hosts check` has always published them.
+function receiverFacts(raw?: string) {
+  if (!raw) return {};
+  try {
+    const info = parseHostInfo(raw);
+    return {
+      features: info.features,
+      receiverHomeId: info.receiverHomeId,
+      receiverHomeError: info.receiverHomeError,
+      receiverHomeReason: info.receiverHomeReason,
+      canInitializeReplay: info.canInitializeReplay,
+      replayState: info.replayState,
+    };
+  } catch {
+    return {};
+  }
+}
+
+async function hostCheck(
+  host: string,
+  config: HostConfig,
+  options: {
+    requireMaster?: boolean;
+    generation?: string;
+    readOnly?: boolean;
+  } = {},
+) {
+  const { connection, result } = await checkEnvironment(host, config, options);
+  return {
+    host,
+    ...connection,
+    ...receiverFacts(result.raw),
+    taube: {
+      status: result.plan ? "ready" : "failed",
+      command: result.plan?.command ?? null,
+      version: result.version,
+      protocolVersion: result.protocolVersion,
+      source: result.plan?.source ?? null,
+      inspection: inspectionMode(result.plan, result.readOnly),
+    },
+    node: result.node,
+    platform: result.platform,
+    errorCode: result.errorCode,
+    fix:
+      result.errorCode === "connection_lost"
+        ? admissionFailure(host, true).fix
+        : result.errorCode && failureFix(host, result.errorCode),
+  };
+}
+
+function checkLine(check: Awaited<ReturnType<typeof hostCheck>>) {
+  if (!check.errorCode) {
+    const legacy =
+      check.taube.inspection === "legacy"
+        ? "; legacy inspection, so automatic placement withholds this host"
+        : "";
+    return `${check.host}: taube ${check.taube.version} ready${legacy}`;
+  }
+  const line = `${check.host}: check failed (${check.errorCode})`;
+  if (!check.fix) return line;
+  return (
+    line +
+    ("argv" in check.fix
+      ? fixHint({ argv: check.fix.argv, runOn: "local" }, check.host)
+      : ` (${check.fix.message})`)
+  );
+}
+
+async function checkHost(args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      json: { type: "boolean" },
+      "connected-only": { type: "boolean" },
+      "master-generation": { type: "string" },
+    },
+  });
+  const { name, config } = await hostConfig("check", positionals);
+  const generation = values["master-generation"];
+  if (
+    (values["connected-only"] || generation !== undefined) &&
+    (!values["connected-only"] || !generationPattern.test(generation ?? ""))
+  )
+    throw new Error("Use --connected-only with one valid --master-generation");
+  const check = await hostCheck(name, config, {
+    requireMaster: !!generation,
+    generation,
+  });
+  say(values.json, check, checkLine(check));
+  return check.errorCode ? 1 : 0;
+}
+
 async function connectHost(args: string[]) {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { persist: { type: "string" }, json: { type: "boolean" } },
+    options: {
+      persist: { type: "string" },
+      json: { type: "boolean" },
+      "no-check": { type: "boolean" },
+      install: { type: "boolean" },
+    },
   });
   const { name, config } = await hostConfig("connect", positionals);
+  if (values["no-check"] && values.install)
+    throw new Error("--no-check and --install cannot be combined");
+  if (values.install) throw new Error("--install is unavailable");
   const persist = values.persist ?? "8h";
   if (
     persist !== "forever" &&
@@ -68,15 +182,19 @@ async function connectHost(args: string[]) {
     config,
     persist === "forever" ? "yes" : persist,
   );
+  const check = values["no-check"]
+    ? null
+    : await hostCheck(name, config, { requireMaster: true, readOnly: true });
   const until =
     persist === "forever" ? "it closes" : `it has been idle for ${persist}`;
   say(
     values.json,
-    { host: name, status, persist },
+    { host: name, status, persist, check },
     status === "connected"
       ? `${name}: connected; Taube reuses this SSH connection until ${until}.`
       : `${name}: already connected`,
   );
+  if (check && !values.json) console.log(checkLine(check));
   return 0;
 }
 type Host = Awaited<ReturnType<typeof hostList>>["hosts"][number];
@@ -115,23 +233,13 @@ function printHosts(hosts: Host[]) {
     );
   }
 }
-async function checkHostCommand(args: string[]) {
-  const { name, config } = await hostConfig(
-    "check",
-    args.filter((arg) => arg !== "--json"),
-  );
-  const result = await describe(name, config);
-  console.log(JSON.stringify(result));
-  return result.reachable && result.compatible ? 0 : 1;
-}
-
 export async function showHosts(command: string, args: string[]) {
+  if (command === "hosts" && args[0] === "check")
+    return checkHost(args.slice(1));
   if (command === "hosts" && args[0] === "connect")
     return connectHost(args.slice(1));
   if (command === "hosts" && args[0] === "disconnect")
     return disconnectHost(args.slice(1));
-  if (command === "hosts" && args[0] === "check")
-    return checkHostCommand(args.slice(1));
   const { values } = parseArgs({
     args,
     options: {
@@ -152,7 +260,7 @@ export async function showHosts(command: string, args: string[]) {
   return 0;
 }
 
-async function showHostInfo() {
+export async function showHostInfo() {
   const release = process.env.TAUBE_REPLAY_RELEASE;
   if (release) return reportRouteRelease(release);
   const tracking = process.env.TAUBE_TRACK_SESSIONS;

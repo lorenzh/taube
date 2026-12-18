@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
+  chmod,
   cp,
   mkdir,
   mkdtemp,
@@ -9,6 +10,8 @@ import {
   stat,
   statfs,
   symlink,
+  unlink,
+  watch,
   writeFile,
 } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
@@ -555,7 +558,7 @@ test("identity publication failure withholds replay and leaves no registration",
   await writeFile(
     preload,
     `
-    if (process.argv.includes("host-info")) {
+    if (process.argv.some((arg) => arg === "host-info" || arg === "_inspect-host-v1")) {
       const fs = require("node:fs/promises");
       const link = fs.link;
       fs.link = (source, target) => {
@@ -848,7 +851,7 @@ test.each(["intent.json", "identity.json", "complete.json"])(
     await writeFile(
       preload,
       `
-    if (process.argv.includes("host-info")) {
+    if (process.argv.some((arg) => arg === "host-info" || arg === "_inspect-host-v1")) {
       const fs = require("node:fs/promises");
       const { existsSync } = require("node:fs");
       const open = fs.open;
@@ -1134,10 +1137,11 @@ test("hosts connect opens, reuses and closes an interactive master connection", 
       .split("\n")
       .map((l) => JSON.parse(l) as string[]);
   const master = () => readFile(join(dir, "master-pi5"), "utf8");
-  expect(await call("hosts", "connect", "a", "--json")).toEqual({
+  expect(await call("hosts", "connect", "a", "--no-check", "--json")).toEqual({
     host: "a",
     status: "connected",
     persist: "8h",
+    check: null,
   });
   const open = (await log()).find((args) => args.includes("-f")) ?? [];
   expect(open).not.toContain("BatchMode=yes");
@@ -1149,9 +1153,9 @@ test("hosts connect opens, reuses and closes an interactive master connection", 
     "ServerAliveCountMax=3",
   ])
     expect(open).toContain(option);
-  expect((await call("hosts", "connect", "a", "--json")).status).toBe(
-    "already_connected",
-  );
+  expect(
+    (await call("hosts", "connect", "a", "--no-check", "--json")).status,
+  ).toBe("already_connected");
   expect(open.find((o) => o.startsWith("ControlPath="))).toBe(
     (await log()).at(-1)?.find((o) => o.startsWith("ControlPath=")),
   );
@@ -1162,29 +1166,32 @@ test("hosts connect opens, reuses and closes an interactive master connection", 
   expect((await call("hosts", "disconnect", "a", "--json")).status).toBe(
     "not_connected",
   );
-  expect(await run(["hosts", "connect", "a", "--persist", "30m"])).toContain(
-    "idle for 30m",
-  );
+  expect(
+    await run(["hosts", "connect", "a", "--no-check", "--persist", "30m"]),
+  ).toContain("idle for 30m");
   expect(await master()).toContain("ControlPersist=30m");
   expect(
     (await call("hosts", "disconnect", "a", "--force", "--json")).status,
   ).toBe("disconnected");
   expect((await log()).at(-1)).toContain("exit");
   expect(
-    await run(["hosts", "connect", "a", "--persist", "forever"]),
+    await run(["hosts", "connect", "a", "--no-check", "--persist", "forever"]),
   ).toContain("until it closes");
   expect(await master()).toContain("ControlPersist=yes");
   await call("hosts", "disconnect", "a", "--json");
   // A batch probe creates a separate transient master.
   await call("hosts", "--json");
-  expect((await call("hosts", "connect", "a", "--json")).status).toBe(
-    "connected",
-  );
+  expect(
+    (await call("hosts", "connect", "a", "--no-check", "--json")).status,
+  ).toBe("connected");
   expect((await log()).at(-2)).toContain("-f");
   expect(await master()).toContain("ControlPersist=8h");
   for (const bad of ["soon", "0", "0s"])
     expect(
-      await run(["hosts", "connect", "a", "--persist", bad], false),
+      await run(
+        ["hosts", "connect", "a", "--no-check", "--persist", bad],
+        false,
+      ),
     ).toContain("--persist");
   expect(await run(["hosts", "connect", "nope"], false)).toContain(
     "Unknown host nope",
@@ -2654,12 +2661,22 @@ test("SSH-forwarded worktrees report false from a dirty receiver checkout", asyn
 test(
   "ten concurrent admissions share two labelled receivers within their target limits",
   async () => {
+    const release = join(dir, "release-turns");
+    const calls = join(dir, "calls");
     for (const dest of ["pi5", "vm"]) {
       await receiver(dest, {
         maxSessions: 8,
         maxSessionsPerTarget: { fixture: 5 },
         agents: {
-          fixture: { argv: [...adapter, "--scenario", join(dir, "slow.json")] },
+          fixture: {
+            argv: [
+              "env",
+              `TAUBE_TEST_SEND_RELEASE=${release}`,
+              `TAUBE_TEST_SEND_TRACE=${join(dir, "turns")}`,
+              "node",
+              join(root, "fixtures/session-send-agent.ts"),
+            ],
+          },
         },
       });
       await json(join(dir, dest, "auth/fixture.json"), {
@@ -2667,9 +2684,6 @@ test(
         checkedAt: new Date().toISOString(),
       });
     }
-    await json(join(dir, "slow.json"), {
-      steps: [{ prompt: "x", text: "ok", delayMs: 10000 }],
-    });
     await localConfig({
       a: host("pi5"),
       b: host("vm"),
@@ -2686,23 +2700,41 @@ test(
       "build",
       "--detach",
       "--prompt",
-      "x",
+      "hold initial turn",
     ];
     const receipts = await Promise.all(
       Array.from({ length: 10 }, () => call(...args)),
     );
-    expect(receipts.filter((r) => r.host === "a")).toHaveLength(5);
-    expect(receipts.filter((r) => r.host === "b")).toHaveLength(5);
-    expect(receipts.every((r) => r.queue?.pool === r.host)).toBe(true);
-    expect(await run(args, false)).toContain("No eligible host");
-    const waited = await call(
-      ...args.filter((a) => a !== "--detach"),
-      "--host-wait-ms",
-      "20000",
-      "--output",
-      "json",
-    );
-    expect(waited.status).toBe("completed");
+    let waiting: ReturnType<typeof call>;
+    try {
+      expect(receipts.filter((r) => r.host === "a")).toHaveLength(5);
+      expect(receipts.filter((r) => r.host === "b")).toHaveLength(5);
+      expect(receipts.every((r) => r.queue?.pool === r.host)).toBe(true);
+      expect(await run(args, false)).toContain("No eligible host");
+      const previousCalls = (await readFile(calls, "utf8")).length;
+      const signal = AbortSignal.timeout(scaled(20000));
+      const changes = watch(calls, { signal });
+      waiting = call(
+        ...args.filter((a) => a !== "--detach"),
+        "--host-wait-ms",
+        String(scaled(20000)),
+        "--output",
+        "json",
+      );
+      // The third probe starts a second placement attempt across the two hosts.
+      for await (const _event of changes) {
+        const probes = (await readFile(calls, "utf8"))
+          .slice(previousCalls)
+          .split("\n")
+          .filter(
+            (line) =>
+              line.includes("_inspect-host-v1") || line.includes("host-info"),
+          );
+        if (probes.length > 2) break;
+      }
+    } finally {
+      await writeFile(release, "");
+    }
     for (const name of ["a", "b"]) {
       const ids = receipts
         .filter((r) => r.host === name)
@@ -2721,6 +2753,7 @@ test(
         ),
       ).toBe(true);
     }
+    expect((await waiting).status).toBe("completed");
   },
   scaled(60000),
 );
@@ -3360,9 +3393,10 @@ test("repository inventory and failed checkout registration have no remote URL o
     (await readdir(join(remoteHome, "repositories")))[0],
   );
   expect(await git(cache, "remote")).toBe("");
-  expect((await call("hosts", "check", "a")).status.repositories).toEqual([
-    url,
-  ]);
+  // The first listing probes the host, the second reads its cached row, so the
+  // inventory URL is asserted on both paths.
+  const probed = await call("hosts", "--json");
+  expect(probed.hosts[1].status.repositories).toEqual([url]);
   const hosts = await call("hosts", "--json");
   expect(hosts.hosts[1].status.repositories).toEqual([url]);
   expect(await readFile(join(home, "host-status.json"), "utf8")).not.toContain(
@@ -4314,4 +4348,447 @@ test("generation-bound flags fail closed on each remote sessions surface", async
     await run(["sessions", "unknown", "--host", "a", ...paired], false),
   ).toContain("Unsupported generation-bound sessions subcommand");
   expect(await readFile(join(dir, "calls"), "utf8")).toBe("");
+});
+
+async function loginFixture() {
+  const path = join(dir, "it's a login bin");
+  await mkdir(path);
+  const shell = join(dir, "login-shell");
+  await writeFile(
+    shell,
+    '#!/bin/sh\nprintf "banner before PATH\\n"\nexport PATH="$CHECK_LOGIN_PATH"\nshift\nexec /bin/sh -c "$@"\n',
+    { mode: 0o700 },
+  );
+  await symlink(Bun.which("node") ?? process.execPath, join(path, "node"));
+  return { path, env: { SHELL: shell, CHECK_LOGIN_PATH: path } };
+}
+
+test("hosts check discovers a banner-framed login PATH and relays its exact command and environment", async () => {
+  const { path, env } = await loginFixture();
+  const executable = join(path, "taube");
+  await symlink(command[1], executable);
+  const launcher = join(path, "login-acp");
+  await writeFile(launcher, `#!/bin/sh\nexec node "${adapter[1]}"\n`, {
+    mode: 0o700,
+  });
+  await receiver("pi5", { agents: { fixture: { argv: ["login-acp"] } } });
+  await localConfig({ a: { ssh: "pi5" } });
+  const reply = await invoke(["hosts", "check", "a", "--json"], env);
+  expect(reply.code, reply.out + reply.err).toBe(0);
+  expect(JSON.parse(reply.out)).toMatchObject({
+    host: "a",
+    connection: "none",
+    masterGeneration: null,
+    errorCode: null,
+    taube: {
+      status: "ready",
+      command: [executable],
+      protocolVersion: 1,
+      source: "login-path",
+    },
+  });
+  const planPath = join(home, "hosts/a.json");
+  expect((await stat(planPath)).mode & 0o777).toBe(0o600);
+  expect(JSON.parse(await readFile(planPath, "utf8"))).toMatchObject({
+    schemaVersion: 1,
+    ssh: "pi5",
+    loginPath: path,
+    command: [executable],
+  });
+  expect(
+    (await call("hosts", "--json")).hosts[1].status.adapters,
+  ).toContainEqual(expect.objectContaining({ id: "fixture", available: true }));
+  expect((await dispatch()).text).toBe("test-acp: a '$HOME'\nb");
+});
+
+test("hosts check distinguishes an omitted command, an explicit default and incidental npx cache launchers", async () => {
+  const { path, env } = await loginFixture();
+  const cache = join(dir, "_npx/random/bin");
+  await mkdir(cache, { recursive: true });
+  const script = join(cache, "taube");
+  await writeFile(script, '#!/bin/sh\necho side-effect >"$HOME/invoked"\n', {
+    mode: 0o700,
+  });
+  await symlink(script, join(path, "taube"));
+  const invokeCheck = () => invoke(["hosts", "check", "a", "--json"], env);
+  await localConfig({ a: { ssh: "pi5" } });
+  expect(JSON.parse((await invokeCheck()).out).errorCode).toBe("taube_missing");
+  await localConfig({ a: { ssh: "pi5", command: ["taube"] } });
+  expect(JSON.parse((await invokeCheck()).out).errorCode).toBe(
+    "remote_command_failed",
+  );
+  await expect(stat(join(dir, "pi5/invoked"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  expect(
+    (await readFile(join(dir, "events"), "utf8")).match(/^command pi5$/gm),
+  ).toHaveLength(2);
+  const explicit = join(dir, "taube");
+  await symlink(command[1], explicit);
+  expect(JSON.parse((await invokeCheck()).out).taube).toMatchObject({
+    status: "ready",
+    command: [explicit],
+    source: "configured",
+  });
+});
+
+test("exact managed install wins, explicit wrappers preserve argv, and failed rechecks invalidate durably", async () => {
+  const { path, env } = await loginFixture();
+  const version = (await run(["--version"])).trim();
+  const managed = join(dir, "pi5/.taube/cli", version, "bin");
+  await mkdir(managed, { recursive: true });
+  await symlink(command[1], join(managed, "taube"));
+  await symlink(command[1], join(path, "taube"));
+  const check = () => invoke(["hosts", "check", "a", "--json"], env);
+  await localConfig({ a: { ssh: "pi5" } });
+  expect(JSON.parse((await check()).out).taube).toMatchObject({
+    command: [join(managed, "taube")],
+    source: "versioned",
+  });
+  const wrapper = join(dir, "wrapper");
+  const writeWrapper = (body: string) =>
+    writeFile(wrapper, `#!/bin/sh\n${body}\n`, { mode: 0o700 });
+  await writeWrapper(`[ "$1" = "argument with spaces" ] || exit 8
+shift
+exec node "${command[1]}" "$@"`);
+  await localConfig({
+    a: { ssh: "pi5", command: ["wrapper", "argument with spaces"] },
+  });
+  expect(JSON.parse((await check()).out).taube).toMatchObject({
+    status: "ready",
+    command: [wrapper, "argument with spaces"],
+    source: "configured",
+  });
+  await chmod(wrapper, 0o600);
+  expect(JSON.parse((await check()).out).errorCode).toBe(
+    "remote_command_failed",
+  );
+  expect(
+    JSON.parse(await readFile(join(home, "hosts/a.json"), "utf8")),
+  ).toMatchObject({ invalid: true });
+  const failed = await invoke(["sessions", "list", "--host", "a"], env);
+  expect(failed.code).toBe(1);
+  expect(failed.err).toContain("remote_command_failed");
+  await chmod(wrapper, 0o700);
+  expect(JSON.parse((await check()).out).taube.status).toBe("ready");
+  expect((await invoke(["sessions", "list", "--host", "a"], env)).code).toBe(0);
+});
+
+test("connect retains transport success when admission is disabled and no-check skips all adjuncts", async () => {
+  for (const status of ["connected", "already_connected"]) {
+    expect(await call("hosts", "connect", "a", "--json")).toMatchObject({
+      host: "a",
+      status,
+      persist: "8h",
+      check: {
+        connection: "open",
+        errorCode: "admission_unsupported",
+        taube: { status: "failed" },
+      },
+    });
+  }
+  expect(
+    await call("hosts", "connect", "a", "--no-check", "--json"),
+  ).toMatchObject({ check: null });
+  const before = await readFile(join(dir, "calls"), "utf8");
+  expect(
+    await run(["hosts", "connect", "a", "--no-check", "--install"], false),
+  ).toContain("cannot be combined");
+  expect(await readFile(join(dir, "calls"), "utf8")).toBe(before);
+  expect(await readFile(join(dir, "events"), "utf8")).toBe(
+    "fresh pi5\nauth pi5\n",
+  );
+  expect(
+    (await call("sessions", "list", "--host", "a", "--all", "--output", "json"))
+      .sessions,
+  ).toEqual([]);
+  expect(await readFile(join(dir, "events"), "utf8")).toBe(
+    "fresh pi5\nauth pi5\ncommand pi5\n",
+  );
+});
+
+test("opaque compatible launchers are available explicitly and never auto-invoked for placement", async () => {
+  const { env } = await loginFixture();
+  const launcher = join(dir, "older");
+  const info = JSON.parse(
+    await readFile(join(root, "test/fixtures/host-info-v1.json"), "utf8"),
+  );
+  Object.assign(info.status, {
+    slots: { used: 0, limit: null, free: null },
+    targetSlots: {},
+    targetPools: {},
+  });
+  await writeFile(
+    launcher,
+    `#!/bin/sh
+echo invoked >>"$HOME/legacy-invocations"
+case "$1" in
+  --version) echo 0.7.9 ;;
+  host-info) printf '%s\\n' '${JSON.stringify(info)}' ;;
+  *) exit 2 ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+  await localConfig({ a: { ...host("pi5"), command: [launcher] } });
+  const check = await invoke(["hosts", "check", "a", "--json"], env);
+  expect(JSON.parse(check.out)).toMatchObject({
+    taube: { status: "ready", version: "0.7.9" },
+  });
+  const invocations = join(dir, "pi5/legacy-invocations");
+  const before = await readFile(invocations, "utf8");
+  const args = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "auto",
+    "--host-label",
+    "unix",
+    "--prompt",
+    "x",
+  ];
+  expect((await invoke(args, env)).code).toBe(1);
+  expect(await readFile(invocations, "utf8")).toBe(before);
+});
+
+test("a checked older receiver keeps active discovery and repairs an invalid plan", async () => {
+  const { env } = await loginFixture();
+  const launcher = join(dir, "older");
+  const info = JSON.parse(
+    await readFile(join(root, "test/fixtures/host-info-v1.json"), "utf8"),
+  );
+  Object.assign(info.status, {
+    slots: { used: 0, limit: null, free: null },
+    targetSlots: {},
+    targetPools: {},
+  });
+  await writeFile(
+    launcher,
+    `#!/bin/sh
+case "$1" in
+  --version) echo 0.7.9 ;;
+  host-info) printf '%s\\n' '${JSON.stringify(info)}' ;;
+  *) exit 2 ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+  await localConfig({ a: { ...host("pi5"), command: [launcher] } });
+  const row = async () => (await call("hosts", "--json")).hosts[1];
+  expect(await row()).toMatchObject({ probeStatus: "probed", errorCode: null });
+  const checked = JSON.parse(
+    (await invoke(["hosts", "check", "a", "--json"], env)).out,
+  );
+  expect(checked).toMatchObject({
+    errorCode: null,
+    taube: { status: "ready", version: "0.7.9", inspection: "legacy" },
+  });
+  // An explicit check must never leave a working listing worse than before.
+  expect(await row()).toMatchObject({ probeStatus: "probed", errorCode: null });
+  const plan = join(home, "hosts/a.json");
+  await json(plan, { schemaVersion: 1, invalid: true, generation: null });
+  expect(await row()).toMatchObject({
+    errorCode: "inspection_unsupported",
+    fix: { argv: ["taube", "hosts", "check", "a"], runOn: "local" },
+  });
+  expect(
+    JSON.parse((await invoke(["hosts", "check", "a", "--json"], env)).out).taube
+      .status,
+  ).toBe("ready");
+  expect(await row()).toMatchObject({ probeStatus: "probed", errorCode: null });
+});
+
+test("failed timeout is durable and bounded recovery validates the new destination in the caller's home", async () => {
+  const { path, env } = await loginFixture();
+  const executable = join(path, "taube");
+  await symlink(command[1], executable);
+  await localConfig({ a: { ssh: "pi5" } });
+  const check = (overrides: NodeJS.ProcessEnv = env) =>
+    invoke(["hosts", "check", "a", "--json"], overrides);
+  expect((await check()).code).toBe(0);
+  const scope = join(home, "hosts/a.json");
+  const ready = await readFile(scope, "utf8");
+
+  const other = join(dir, "other");
+  await mkdir(other);
+  await json(join(other, "config.json"), { hosts: { a: { ssh: "pi5" } } });
+  const slow = join(dir, "slow-login");
+  await writeFile(slow, "#!/bin/sh\nexec /bin/sleep 8\n", { mode: 0o700 });
+  const start = Date.now();
+  const failed = await check({ ...env, SHELL: slow });
+  expect(JSON.parse(failed.out).errorCode).toBe("timeout");
+  expect(Date.now() - start).toBeLessThan(7500);
+  expect(JSON.parse(await readFile(scope, "utf8"))).toMatchObject({
+    invalid: true,
+  });
+
+  expect((await check({ ...env, LOSOFT_TAUBE_HOME: other })).code).toBe(0);
+  expect(
+    JSON.parse(await readFile(join(other, "hosts/a.json"), "utf8")).ssh,
+  ).toBe("pi5");
+  expect(await readFile(scope, "utf8")).not.toBe(ready);
+
+  await receiver("replacement");
+  await localConfig({ a: { ssh: "replacement" } });
+  const { out, err, code } = await invoke(
+    ["sessions", "list", "--host", "a", "--output", "json"],
+    env,
+  );
+  expect(code, out + err).toBe(0);
+  expect(JSON.parse(await readFile(scope, "utf8"))).toMatchObject({
+    ssh: "replacement",
+    command: [executable],
+  });
+});
+
+test("incompatible exact managed installation yields to a verified login candidate", async () => {
+  const { path, env } = await loginFixture();
+  await symlink(command[1], join(path, "taube"));
+  const version = (await run(["--version"])).trim();
+  const base = join(dir, "pi5/.taube/cli");
+  const managed = join(base, version);
+  await mkdir(managed, { recursive: true });
+  await mkdir(join(base, "99.0.0"));
+  await writeFile(
+    join(managed, "taube"),
+    `#!/bin/sh
+case "$1" in
+  --version) echo 0.7.9 ;;
+  host-info) echo '{"protocolVersion":0,"taubeVersion":"0.7.9"}' ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+  await writeFile(
+    join(base, "99.0.0/taube"),
+    '#!/bin/sh\necho invoked >"$HOME/unrelated-version"\n',
+    { mode: 0o700 },
+  );
+  await localConfig({ a: { ssh: "pi5" } });
+  const { out, err, code } = await invoke(
+    ["hosts", "check", "a", "--json"],
+    env,
+  );
+  expect(code, out + err).toBe(0);
+  expect(JSON.parse(out).taube.source).toBe("login-path");
+  await expect(stat(join(dir, "pi5/unrelated-version"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+});
+
+test("known read-only inspection keeps a cold receiver home empty", async () => {
+  const { path, env } = await loginFixture();
+  await symlink(command[1], join(path, "taube"));
+  await mkdir(join(dir, "cold"));
+  await localConfig({ a: { ssh: "cold" } });
+  const { out, err, code } = await invoke(
+    ["hosts", "check", "a", "--json"],
+    env,
+  );
+  expect(code, out + err).toBe(0);
+  expect(await readdir(join(dir, "cold"))).toEqual([]);
+  expect((await call("hosts", "--json")).hosts[1].errorCode).toBeNull();
+  expect(await readdir(join(dir, "cold"))).toEqual([]);
+});
+
+test("environment diagnostics identify missing Node, old Node and an unsupported remote platform", async () => {
+  const { path, env } = await loginFixture();
+  await symlink(command[1], join(path, "taube"));
+  await localConfig({ a: { ssh: "pi5" } });
+  const check = () => invoke(["hosts", "check", "a", "--json"], env);
+  await unlink(join(path, "node"));
+  expect(JSON.parse((await check()).out).errorCode).toBe("node_missing");
+  await writeFile(
+    join(path, "node"),
+    `#!/bin/sh
+[ "$1" = --version ] || exit 1
+echo v20.0.0
+`,
+    { mode: 0o700 },
+  );
+  expect(JSON.parse((await check()).out)).toMatchObject({
+    errorCode: "node_too_old",
+    node: "v20.0.0",
+  });
+  await writeFile(join(dir, "uname"), "#!/bin/sh\necho Plan9\n", {
+    mode: 0o700,
+  });
+  expect(JSON.parse((await check()).out)).toMatchObject({
+    errorCode: "unsupported_remote_platform",
+    platform: "Plan9",
+  });
+});
+
+test("a missing checked relay launcher invalidates the plan before any receiver command starts", async () => {
+  const { path, env } = await loginFixture();
+  const executable = join(path, "taube");
+  await symlink(command[1], executable);
+  await localConfig({ a: { ssh: "pi5" } });
+  expect((await invoke(["hosts", "check", "a", "--json"], env)).code).toBe(0);
+  await unlink(executable);
+  const { out, err, code } = await invoke(
+    ["sessions", "list", "--host", "a", "--output", "json"],
+    env,
+  );
+  expect(out).toBe("");
+  expect(err).toContain("taube_failed");
+  expect(code).toBe(1);
+  expect(
+    JSON.parse(await readFile(join(home, "hosts/a.json"), "utf8")),
+  ).toMatchObject({ invalid: true });
+  await symlink(command[1], executable);
+  expect(
+    (await invoke(["sessions", "list", "--host", "a", "--output", "json"], env))
+      .code,
+  ).toBe(0);
+});
+
+test("a stale launch plan keeps revalidation environment-only and still releases the route", async () => {
+  await json(join(dir, "pi5", "auth", "fixture.json"), {
+    authenticated: true,
+    checkedAt: new Date().toISOString(),
+  });
+  const request = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--detach",
+    "--request-id",
+    "release",
+    "--prompt",
+    "same prompt",
+  ];
+  expect(await run(request, false, { FAKE_SKIP_DISPATCH: "1" })).toContain(
+    "ssh exited 255",
+  );
+  expect(
+    JSON.parse(await run(["hosts", "check", "a", "--json"])),
+  ).toMatchObject({ errorCode: null, taube: { status: "ready" } });
+  // A configuration edit makes the published launch plan stale, so the next
+  // command revalidates the environment before it reaches the receiver.
+  await localConfig({ a: { ...host("pi5"), description: "Rebuilt" } });
+  await writeFile(join(dir, "calls"), "");
+  expect(
+    await call("sessions", "release-route", "--request-id", "release"),
+  ).toMatchObject({ requestId: "release", host: "a", status: "cancelled" });
+  const calls = (await readFile(join(dir, "calls"), "utf8"))
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => (JSON.parse(line) as string[]).at(-1) ?? "");
+  const probes = calls.filter((line) => line.includes("'taube-check'"));
+  const releases = calls.filter((line) =>
+    line.includes("TAUBE_REPLAY_RELEASE="),
+  );
+  expect(probes).toHaveLength(1);
+  // The implicit environment probe must not ask the receiver to act.
+  expect(probes[0]).not.toContain("TAUBE_REPLAY_RELEASE=");
+  expect(releases).toHaveLength(1);
+  expect(releases[0]).not.toContain("'taube-check'");
+  expect(
+    (await readdir(join(home, "request-routes"))).filter((file) =>
+      file.endsWith(".json"),
+    ),
+  ).toHaveLength(0);
 });
