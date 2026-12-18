@@ -41,6 +41,9 @@ import {
   saveRepositoryState,
   withRepositoryLock,
 } from "../../src/worktrees/repository-state.ts";
+import { scaled, useCliTestTimeout } from "../fixtures/timeouts.ts";
+
+useCliTestTimeout();
 
 function required<T>(value: T | null | undefined): T {
   if (value == null) throw Error("Fixture value is missing.");
@@ -629,27 +632,31 @@ test("rollback leaves changed checkout artifacts and rejects a stale operation t
   expect(git(plan.common, "rev-parse", plan.tree.branch)).toBe(one);
 });
 
-test("default transfer deadlines accept 15 seconds of progress and abort a 70-second silent Git", async () => {
-  await gitWrapper(`if [ "$ref" = one ]; then
+test(
+  "default transfer deadlines accept 15 seconds of progress and abort a 70-second silent Git",
+  async () => {
+    await gitWrapper(`if [ "$ref" = one ]; then
   for tick in 1 2 3 4 5; do echo progress >&2; sleep 3; done
 else
   sleep 70
 fi`);
-  const start = performance.now();
-  const silent = planRemoteWorktree(target, "two", "silent");
-  const silenceCheck = silent.catch((error: unknown) => error);
-  const progressing = await planRemoteWorktree(target, "one", "progress");
-  expect(progressing.tree.base).toBe(one);
-  expect(performance.now() - start).toBeGreaterThanOrEqual(15_000);
-  expect(await silenceCheck).toMatchObject({
-    failure: { code: "repo_transfer_timeout" },
-  });
-  expect(performance.now() - start).toBeLessThan(69_000);
-  const claims = Object.values(
-    required(await readRepositoryState(repositoryId(target))).claims,
-  );
-  expect(claims.map(({ owner }) => owner.sessionId)).toEqual(["progress"]);
-}, 78_000);
+    const start = performance.now();
+    const silent = planRemoteWorktree(target, "two", "silent");
+    const silenceCheck = silent.catch((error: unknown) => error);
+    const progressing = await planRemoteWorktree(target, "one", "progress");
+    expect(progressing.tree.base).toBe(one);
+    expect(performance.now() - start).toBeGreaterThanOrEqual(15_000);
+    expect(await silenceCheck).toMatchObject({
+      failure: { code: "repo_transfer_timeout" },
+    });
+    expect(performance.now() - start).toBeLessThan(69_000);
+    const claims = Object.values(
+      required(await readRepositoryState(repositoryId(target))).claims,
+    );
+    expect(claims.map(({ owner }) => owner.sessionId)).toEqual(["progress"]);
+  },
+  scaled(78_000),
+);
 
 test("continuous progress hits the configured total cap and cancellation kills Git descendants", async () => {
   const config = join(home, "config.json");
