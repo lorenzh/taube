@@ -19,12 +19,14 @@ import { releaseReceiverRoute } from "../dispatch/route-release.ts";
 import type { HostConfig } from "../dispatch-defaults.ts";
 import { DispatchError, requestConflict } from "../dispatch-error.ts";
 import { taubeHome } from "../home.ts";
-import { describe, hostInfo } from "../host-status.ts";
+import { describe, type HostTarget, hostInfo } from "../host-status.ts";
 import { place } from "../placement.ts";
 import { withFileLock } from "../session-lease.ts";
 import { currentOwner, type Owner, ownerState } from "../sessions.ts";
+import { isRecord } from "../shared/record.ts";
 import { sshProbe } from "../ssh.ts";
 import { hostDiagnostic } from "./host-diagnostic.ts";
+import { checkHostStatus } from "./preflight.ts";
 
 export type RouteScope = {
   caller: ResolvedCaller;
@@ -50,17 +52,35 @@ function routePath({ dispatcher, requestId }: RouteScope) {
   return join(taubeHome(), "request-routes", `${name}.json`);
 }
 
+// A route file is private state a later process trusts, so its shape is
+// checked before any binding decision reads it.
+function validReplayRoute(value: unknown): value is ReplayRoute {
+  return (
+    isRecord(value) &&
+    typeof value.host === "string" &&
+    typeof value.requestedHost === "string" &&
+    typeof value.inputs === "string" &&
+    (value.binding === "classic" || validReceiverHomeId(value.binding)) &&
+    (value.generation === undefined || validReceiverHomeId(value.generation)) &&
+    isRecord(value.caller) &&
+    typeof value.caller.host === "string" &&
+    typeof value.caller.conversationId === "string"
+  );
+}
+
 // A classic record describes a receiver without replay, where the request ID
 // is only a collection name. It never fences another caller or another host.
 export async function readReplayRoute(
   scope: RouteScope,
   ignoreClassic = false,
 ) {
-  const route = (await readPrivateJson(routePath(scope))) as
-    | ReplayRoute
-    | undefined;
+  const value = await readPrivateJson(routePath(scope)).catch(() => {
+    throw receiverHomeError();
+  });
+  if (value === undefined) return;
+  if (!validReplayRoute(value)) throw receiverHomeError();
+  const route = value;
   if (
-    route &&
     !(ignoreClassic && route.binding === "classic") &&
     (route.caller.host !== scope.caller.host ||
       route.caller.conversationId !== scope.caller.conversationId)
@@ -101,13 +121,23 @@ export async function negotiateReplay(input: {
   required: boolean;
   env: Record<string, string>;
   expected?: string;
+  // Set for a first named selection, so one probe also settles the adapter
+  // the dispatch needs on that receiver.
+  target?: HostTarget;
 }) {
   const { host, config, required, env, expected } = input;
   const info = await reachableReceiver(host, config);
+  if (input.target) checkHostStatus(info, input.target);
   if (expected === "classic") return { binding: expected, fenced: false };
   if (
     info.receiverHomeError ||
-    (info.features !== undefined && !Array.isArray(info.features)) ||
+    (info.features !== undefined &&
+      (!Array.isArray(info.features) ||
+        info.features.some(
+          (feature) => typeof feature !== "string" || !feature,
+        ))) ||
+    (info.canInitializeReplay !== undefined &&
+      typeof info.canInitializeReplay !== "boolean") ||
     (info.receiverHomeId !== undefined &&
       !validReceiverHomeId(info.receiverHomeId))
   )
@@ -116,10 +146,14 @@ export async function negotiateReplay(input: {
     );
   if (expected || info.features?.includes(replayCapability))
     return requireReplayIdentity(info, expected);
-  if (info.canInitializeReplay)
-    return requireReplayIdentity(
-      await describe(host, config, undefined, { env }),
-    );
+  if (info.canInitializeReplay) {
+    // Only this probe carries the authorized bootstrap scope, so a classic
+    // registration can be recognized here and nowhere earlier.
+    const bootstrap = await describe(host, config, undefined, { env });
+    if (bootstrap.replayState === "classic")
+      throw requestConflict(bootstrap.name);
+    return requireReplayIdentity(bootstrap);
+  }
   if (required)
     throw new DispatchError("The receiver does not support request replay.", {
       code: "host_too_old",
@@ -151,7 +185,7 @@ export async function routedState(
 ) {
   const result =
     route.host === "local"
-      ? await hostInfo([], false, { ...scope, binding: route.binding })
+      ? await hostInfo([], undefined, { ...scope, binding: route.binding })
       : await describe(route.host, config, undefined, { env });
   if (!result.replayState || result.replayState === "unverified")
     throw receiverHomeError();

@@ -114,10 +114,28 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `acp-process.ts` | Starts and stops the adapter process and keeps the tail of its stderr. |
 | `commands/release-route-cli.ts` | Request receiver evidence before releasing a caller-side route. |
 | `dispatch/route-release.ts` | Persist receiver-side fences for released route generations. |
+| `worktrees/repository-url.ts` | Validate managed destinations and redact public URLs. |
+| `worktrees/repository-git.ts` | Validate managed Git configuration and enforce explicit transfers. |
+| `worktrees/repository-process.ts` | Supervise managed Git processes and transfer deadlines. |
+| `worktrees/repository-marker.ts` | Read and durably publish cache generation markers. |
+| `worktrees/repository-recovery.ts` | Preview, adopt and archive managed repository generations. |
+| `worktrees/repository-recovery-binding.ts` | Verify private delivery bindings against pinned Git objects and sessions. |
+| `worktrees/repository-recovery-plan.ts` | Validate stored recovery plans. |
+| `worktrees/repository-recovery-proof.ts` | Read durable migration and archive proofs. |
+| `worktrees/repository-recovery-journal.ts` | Fence managed operations during recovery and store recovery journals. |
+| `commands/repositories-cli.ts` | Expose local and receiver-bound repository recovery. |
+| `worktrees/repository-record.ts` | Validate private repository generations and operation claims. |
+| `worktrees/repository-state.ts` | Persist cache generations and project verified inventory. |
+| `worktrees/repository-operation.ts` | Claim each fetch and manage its checkout, rollback and push. |
 | `worktrees/recover-checkout.ts` | Verify a winning checkout or create it from its recorded Git store after an interruption. |
 | `config/receiver-home.ts` | Durable receiver-home identity, bootstrap history and verification. |
+| `remote/preflight.ts` | Classify and report remote command setup failures. |
+| `remote/host-replay.ts` | Authorize receiver identity bootstrap and verify replay lookups. |
 | `remote/replay-route.ts` | Caller-side replay routes and receiver negotiation. |
+| `commands/remote-options.ts` | Parses remote options and selects which arguments reach the receiver. |
+| `sessions/wait-timeout.ts` | Timeout validation shared by session waits. |
 | `remote/replay-inventory.ts` | Replay capability and registration state for host-info. |
+| `remote/host-inventory-cache.ts` | Read the cached host observations and redact stale repository URLs. |
 | `remote/host-diagnostic.ts` | One line of guidance per host failure code. |
 | `remote/replay-select.ts` | Host selection, reservation and confirmation for a replayable dispatch. |
 | `dispatch/request-receipt.ts` | Fingerprint explicit detached requests and look up their registration receipts in the dispatcher scope. |

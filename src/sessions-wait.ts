@@ -3,7 +3,7 @@ import { requestSession } from "./dispatch/request-receipt.ts";
 import { loadGroup, selectMembers } from "./groups.ts";
 import { noResultFile, resultPaths, writeResultFile } from "./result-file.ts";
 import { watchSessions } from "./session-watch.ts";
-import { parseWaitTimeout } from "./sessions/wait-turn.ts";
+import { parseWaitTimeout } from "./sessions/wait-timeout.ts";
 import {
   findSessionByRequestId,
   isTerminal,

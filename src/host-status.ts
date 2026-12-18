@@ -1,12 +1,19 @@
-import { mkdir, readdir, readFile, statfs } from "node:fs/promises";
+import { mkdir, statfs } from "node:fs/promises";
 import { availableParallelism, freemem, loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import manifest from "../package.json" with { type: "json" };
+import type { RequestScope } from "./dispatch/request-receipt.ts";
 import { type HostConfig, readConfig } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
 import { generationBoundSessions } from "./remote/admission.ts";
 import { inspectConnection } from "./remote/control.ts";
 import { parseHostInfo } from "./remote/host-info-reader.ts";
+import {
+  type CacheRow,
+  type Observation,
+  readInventoryCache,
+} from "./remote/host-inventory-cache.ts";
+import { replayBootstrap } from "./remote/host-replay.ts";
 import { launchState } from "./remote/launch-state.ts";
 import {
   lookupReplay,
@@ -25,7 +32,8 @@ import {
   readHostAdapter,
 } from "./targets/availability.ts";
 import { sessionTargetAliases, surfaces } from "./targets.ts";
-import { optionalGit, repositoriesDirectory } from "./worktree.ts";
+import { repositoryInventory } from "./worktrees/repository-state.ts";
+import { publicRepositoryUrl } from "./worktrees/repository-url.ts";
 
 function slots(limit: number | null, used: number) {
   return {
@@ -35,27 +43,9 @@ function slots(limit: number | null, used: number) {
   };
 }
 async function repositories() {
-  const dir = repositoriesDirectory();
-  const names = await readdir(dir).catch((e) => {
-    if (e.code === "ENOENT") return [] as string[];
-    throw e;
-  });
-  const urls = await Promise.all(
-    names
-      .filter((n) => /^[a-f0-9]{64}$/.test(n))
-      .map(async (n) =>
-        (
-          await optionalGit(
-            join(dir, n),
-            1,
-            "config",
-            "--get",
-            "remote.origin.url",
-          )
-        )?.trimEnd(),
-      ),
+  return (await repositoryInventory()).flatMap(({ url }) =>
+    url === null ? [] : [url],
   );
-  return urls.filter((url): url is string => url !== undefined);
 }
 function spellings(
   t: { id: string; registryId?: string },
@@ -126,12 +116,12 @@ async function homeDisk() {
 
 export async function hostInfo(
   tracking?: string[],
-  provision = false,
+  bootstrap?: RequestScope,
   lookup?: ReplayLookup,
 ) {
   const [config, { targets }, sessions, aliases, repos] = await Promise.all([
     readConfig(),
-    surfaces(),
+    surfaces({ full: true }),
     listSessions(),
     sessionTargetAliases(),
     repositories(),
@@ -161,7 +151,7 @@ export async function hostInfo(
         .filter((s) => tracking.includes(s.id) && s.status !== "queued")
         .map((s) => s.id),
     }),
-    ...(await replayInfo(provision)),
+    ...(await replayInfo(bootstrap)),
     ...(await lookupReplay(lookup)),
     protocolVersion: 1,
     taubeVersion: manifest.version,
@@ -246,7 +236,13 @@ function readStatus(status: Info["status"]) {
     freeMemoryBytes,
     freeDiskBytes,
     adapters,
-    repositories,
+    // A legacy receiver can still derive this list from `remote.origin.url`,
+    // so every read redacts before the URL reaches output or the cache.
+    repositories: Array.isArray(repositories)
+      ? repositories
+          .filter((url) => typeof url === "string")
+          .map(publicRepositoryUrl)
+      : [],
   };
 }
 
@@ -325,14 +321,21 @@ export async function describe(
   try {
     let info: Info;
     if (config) {
+      // An inherited bootstrap scope must not reach the receiver: only an
+      // explicit probe environment may authorize identity provisioning there.
       const raw = await sshProbe(config, name, {
         tracking,
         deadline,
-        env: probeEnv,
+        env: { TAUBE_REPLAY_BOOTSTRAP: "", ...probeEnv },
       });
       errorCode = "invalid_host_info";
       info = parseHostInfo(raw);
-    } else info = await hostInfo(tracking, !!probeEnv.TAUBE_REPLAY_BOOTSTRAP);
+    } else {
+      const bootstrap = probeEnv.TAUBE_REPLAY_BOOTSTRAP
+        ? replayBootstrap({ ...process.env, ...probeEnv })
+        : undefined;
+      info = await hostInfo(tracking, bootstrap);
+    }
     return {
       ...common,
       ...(tracking && {
@@ -361,31 +364,8 @@ export async function describe(
     };
   }
 }
-type Observation = Awaited<ReturnType<typeof describe>>;
 type Connection = Awaited<ReturnType<typeof inspectConnection>>;
-type CacheRow = {
-  observation: Observation;
-  generationAtProbe: string | null;
-  observedAt: number;
-};
 type InventoryMode = "active" | "passive" | "connected";
-
-async function readInventoryCache(
-  file: string,
-  key: string,
-): Promise<CacheRow[]> {
-  try {
-    const prior = JSON.parse(await readFile(file, "utf8"));
-    if (prior.key === key && Array.isArray(prior.rows))
-      return prior.rows.filter((row: CacheRow) => {
-        const age = Date.now() - row?.observedAt;
-        return (
-          age >= 0 && age < 5000 && typeof row.observation?.name === "string"
-        );
-      });
-  } catch {}
-  return [];
-}
 
 function unobserved(name: string, config?: HostConfig) {
   return {
@@ -486,3 +466,4 @@ export async function hostList(
     hosts: rows.map((row) => row.host),
   };
 }
+export type HostTarget = { id: string; typedId?: string };

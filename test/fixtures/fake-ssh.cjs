@@ -220,7 +220,7 @@ function refuseChannel(options, destination, command) {
   if (
     fs.existsSync(refusal) &&
     (fs.readFileSync(refusal, "utf8") !== "dispatch" ||
-      command.includes("'dispatch'"))
+      /'(?:_replay-)?dispatch'/.test(command))
   ) {
     console.error(
       "mux_client_request_session: session request failed: Session open refused by peer",

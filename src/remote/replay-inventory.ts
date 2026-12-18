@@ -9,27 +9,40 @@ import {
   routeFenceCapability,
   verifyReceiverHome,
 } from "../config/receiver-home.ts";
-import { registrationStatus } from "../dispatch/request-receipt.ts";
+import {
+  type RequestScope,
+  registrationStatus,
+} from "../dispatch/request-receipt.ts";
 
 export type ReplayLookup = Parameters<typeof registrationStatus>[0] & {
   binding: string;
 };
 
-export async function replayInfo(provision: boolean): Promise<{
+// `bootstrap` is the authorized dispatch scope of a fresh replay registration.
+// Only that scope may provision a missing receiver-home identity; an absent
+// scope keeps the probe read-only.
+export async function replayInfo(bootstrap?: RequestScope): Promise<{
   features: string[];
   receiverHomeId?: string;
   receiverHomeError?: string;
   receiverHomeReason?: ReceiverHomeReason;
   canInitializeReplay?: boolean;
+  replayState?: "classic";
 }> {
   try {
-    const id = await receiverHomeId(provision);
+    const state = bootstrap && (await registrationStatus(bootstrap));
+    if (state === "classic") return { features: [], replayState: "classic" };
+    const id = await receiverHomeId(state === "absent");
     return id
       ? {
-          features: [replayCapability, routeFenceCapability],
+          features: [
+            replayCapability,
+            routeFenceCapability,
+            "repositories-recover",
+          ],
           receiverHomeId: id,
         }
-      : { features: [], canInitializeReplay: true };
+      : { features: ["repositories-recover"], canInitializeReplay: true };
   } catch (error) {
     return {
       features: [],

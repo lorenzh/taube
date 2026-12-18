@@ -4,6 +4,7 @@ import type { Worktree } from "../contract.ts";
 import {
   createWorktree,
   git,
+  listedWorktree,
   mainRoot,
   optionalGit,
   ownsWorktree,
@@ -26,11 +27,13 @@ async function absentCheckout(tree: Worktree) {
     if (error.code !== "ENOENT") throw error;
   });
   const root = mainRoot(tree);
+  const listed = await listedWorktree(tree.path);
+  const lines = (
+    await git(root, "worktree", "list", "--porcelain", "-z")
+  ).split("\0");
   return (
     !path &&
-    !(await git(root, "worktree", "list", "--porcelain", "-z"))
-      .split("\0")
-      .includes(`worktree ${tree.path}`) &&
+    !listed.some((name) => lines.includes(name)) &&
     (await optionalGit(
       root,
       1,

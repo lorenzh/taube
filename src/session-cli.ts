@@ -286,18 +286,29 @@ export async function runDispatch(
     try {
       return await dispatchDetached(detachedEntry, target, options);
     } catch (error) {
-      if (!isRequestConflict(error)) throw error;
-      return printRequestConflict(error);
+      if (!isRequestConflict(error) && !isRepositoryRegistrationFailure(error))
+        throw error;
+      return printRegistrationFailure(error);
     }
   }
   const { runDirectAcp } = await import("./direct-acp.ts");
   return runDirectAcp(target, options);
 }
 
-function printRequestConflict(error: DispatchError) {
+function printRegistrationFailure(error: DispatchError) {
   printPreflightFailure(error);
   console.error(`taube: ${error.message}`);
   return exitCodes.failure;
+}
+
+function isRepositoryRegistrationFailure(
+  error: unknown,
+): error is DispatchError {
+  return (
+    error instanceof DispatchError &&
+    (error.failure.code === "git_missing" ||
+      error.failure.code.startsWith("repo_"))
+  );
 }
 
 function isRequestConflict(error: unknown): error is DispatchError {
@@ -1000,7 +1011,8 @@ function checkResumeStatus(
 }
 
 function reportFollowUpFailure(error: unknown, output: "text" | "json") {
-  if (isRequestConflict(error)) return printRequestConflict(error);
+  if (isRequestConflict(error) || isRepositoryRegistrationFailure(error))
+    return printRegistrationFailure(error);
   if (output === "json") printPreflightFailure(error);
   throw error;
 }
@@ -1910,7 +1922,7 @@ async function printWaitResult(
     );
     return resultFileFailed(values, result.sessions) ? 1 : 0;
   } catch (error) {
-    if (isRequestConflict(error)) return printRequestConflict(error);
+    if (isRequestConflict(error)) return printRegistrationFailure(error);
     throw error;
   }
 }

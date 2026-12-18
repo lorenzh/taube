@@ -19,15 +19,20 @@ import {
   type Defaults,
   effectiveDefaults,
   type HostConfig,
-  readConfig,
 } from "./dispatch-defaults.ts";
 import { DispatchError } from "./dispatch-error.ts";
 import { describe } from "./host-status.ts";
 import { parseAllowances, parsePermissionMode } from "./permission.ts";
 import { type AdmissionRequest, muxQualification } from "./remote/admission.ts";
 import { configIdentity } from "./remote/control.ts";
-import { hostDiagnostic } from "./remote/host-diagnostic.ts";
 import { currentSessionGeneration } from "./remote/mux-probe.ts";
+import {
+  checkHostStatus,
+  dispatchArguments,
+  RemotePreflightError,
+  remoteConfig,
+  reportRemotePreflight,
+} from "./remote/preflight.ts";
 import {
   confirmSelection,
   replayRequest,
@@ -35,13 +40,12 @@ import {
   type Selection,
   selectHost,
 } from "./remote/replay-select.ts";
-import { channelRefusalFix, SshProbeError } from "./remote/ssh-errors.ts";
+import { SshProbeError } from "./remote/ssh-errors.ts";
 import { remoteResults } from "./remote-results.ts";
 import { parseOrigin } from "./sessions.ts";
-import { errorMessage } from "./shared/errors.ts";
-import { fixCommand, fixHint } from "./shared/host-fix.ts";
 import { bindSshHost, prepareRelay, type SshHostConfig } from "./ssh.ts";
 import { defaultsTarget } from "./targets.ts";
+import { validateRepositoryUrl } from "./worktrees/repository-url.ts";
 
 export type RemoteRequest = {
   defaults: Defaults;
@@ -51,7 +55,7 @@ export type RemoteRequest = {
   singleResult?: boolean;
   resolved?: DispatchDefaults;
   reservation?: string;
-  repository?: { url: string; ref: string };
+  repository?: { url: string; ref: string; host?: string };
   replayBinding?: string;
   routeGeneration?: string;
 };
@@ -63,6 +67,8 @@ function repository(parsed: Parsed) {
     throw new Error(
       "Use --repo URL and --ref REF together as the dispatch worktree.",
     );
+  // Rejected before the URL can reach an SSH command line or the receiver.
+  validateRepositoryUrl(url);
   return { url, ref };
 }
 function format(cmd: string, p: Parsed, d: DispatchDefaults) {
@@ -81,20 +87,6 @@ function format(cmd: string, p: Parsed, d: DispatchDefaults) {
     ? "lines"
     : "json";
 }
-class RemotePreflightError extends Error {
-  readonly errorCode: string;
-  readonly fix?: typeof channelRefusalFix | null;
-  constructor(
-    message: string,
-    errorCode: string,
-    fix?: typeof channelRefusalFix | null,
-  ) {
-    super(message);
-    this.errorCode = errorCode;
-    this.fix = fix;
-  }
-}
-
 async function checkHost(
   name: string,
   config: Record<string, SshHostConfig>,
@@ -102,28 +94,7 @@ async function checkHost(
 ) {
   if (!Object.hasOwn(config, name))
     throw new RemotePreflightError(`Unknown host ${name}.`, "unknown_host");
-  const h = await describe(name, config[name]);
-  if (h.errorCode) {
-    const fix = h.fix;
-    if (fix && "argv" in fix)
-      throw new RemotePreflightError(
-        `${h.errorCode}: run ${fixCommand(fix)} in a terminal`,
-        h.errorCode,
-      );
-    throw new RemotePreflightError(hostDiagnostic(h), h.errorCode, fix);
-  }
-  if (!target) return;
-  const adapters = h.status?.adapters ?? [];
-  const adapter =
-    adapters.find((a) => a.id === target.typedId) ??
-    adapters.find((a) => a.id === target.id);
-  if (adapter?.errorCode === "adapter_missing") {
-    const hint = adapter.fix ? fixHint(adapter.fix, name) : "";
-    throw new RemotePreflightError(
-      `Adapter ${adapter.id} is missing on ${name}${hint}`,
-      adapter.errorCode,
-    );
-  }
+  checkHostStatus(await describe(name, config[name]), target);
 }
 function placementArgs(p: Parsed, name: string) {
   const labels = p.values.get("host-label") ?? [];
@@ -162,46 +133,10 @@ function remoteOptions(
   return { placement, repo };
 }
 
-async function reportRemotePreflight(
-  command: string,
-  output: string | undefined,
-  error: unknown,
-) {
-  const { printPreflightFailure } = await import("./session-cli.ts");
-  // A replay failure carries a machine-readable code on every command.
-  if (error instanceof DispatchError) return printPreflightFailure(error);
-  if (command !== "dispatch" || output !== "json") return;
-  if (error instanceof RemotePreflightError)
-    printPreflightFailure(error, error.errorCode, error.fix);
-  else if (error instanceof SshProbeError)
-    printPreflightFailure(
-      error,
-      error.errorCode,
-      error.errorCode === "ssh_channel_refused" ? channelRefusalFix : null,
-    );
-  else printPreflightFailure(error);
-}
-
 function usesReceiverProject(p: Parsed) {
   return ["repo", "ref", "cwd", "worktree", "session", "alias"].some((key) =>
     p.values.has(key),
   );
-}
-
-function dispatchArguments<T>(read: () => T): T {
-  try {
-    return read();
-  } catch (error) {
-    throw new RemotePreflightError(errorMessage(error), "invalid_arguments");
-  }
-}
-
-async function remoteConfig() {
-  try {
-    return await readConfig();
-  } catch (error) {
-    throw new RemotePreflightError(errorMessage(error), "invalid_config");
-  }
 }
 
 type Preflight = {
@@ -284,6 +219,7 @@ async function prepareDispatch(
     placement,
     repo,
     target: id,
+    adapter: usesReceiverProject(p) ? undefined : target,
     checkNamedHost: (host) =>
       checkHost(host, hosts, usesReceiverProject(p) ? undefined : target),
   });
@@ -294,7 +230,7 @@ async function prepareDispatch(
     defaults,
     remoteAnswers: true,
     resolved: id ? d : undefined,
-    repository: repo,
+    repository: repo && { ...repo, host },
     ...replayRequest(selected),
   };
   if (host === "local") return () => local([command, ...p.args], req);

@@ -138,6 +138,15 @@ export type ToolSummary = {
   toolTitle?: string;
   toolName?: string;
 };
+type AcpCode = { acpErrorCode?: number };
+/** A managed-repository failure on the receiver. Since 0.9.0. */
+type RepositoryFailureCode =
+  | "git_missing"
+  | `repo_url_${"invalid" | "has_credentials"}`
+  | `repo_${"transport_denied" | "config_unsafe" | "transfer_timeout"}`
+  | `repo_${"prepare_failed" | "generation_changed"}`;
+type CommandFix = { argv: string[]; runOn: "local" | "host" };
+type RequiredCallerTools = Partial<Record<CallerTool, string>>;
 type CallerFailureCode =
   `caller_${"required" | "ambiguous" | "conflict" | "invalid"}`;
 type CallerFailure = {
@@ -146,10 +155,8 @@ type CallerFailure = {
 
 export type DispatchFailure =
   | CallerFailure
-  | {
-      code: "required_tool_unavailable";
-      tools: Partial<Record<CallerTool, string>>;
-    }
+  | { code: RepositoryFailureCode; fix: CommandFix | null }
+  | { code: "required_tool_unavailable"; tools: RequiredCallerTools }
   | { code: "prompt_empty" | "request_id_conflict" | "request_id_legacy" }
   | { code: "request_start_uncertain" | "receiver_home_unverified" }
   | { code: "host_too_old" | "target_unknown" | "target_not_installed" }
@@ -157,22 +164,13 @@ export type DispatchFailure =
   | { code: "model_unavailable"; model?: string; acpErrorCode?: number }
   | { code: "effort_unavailable"; effort?: string; acpErrorCode?: number }
   | { code: "adapter_launch_failed"; errno?: string }
-  | {
-      code: "adapter_exited";
-      exitCode?: number;
-      signal?: string;
-      acpErrorCode?: number;
-    }
+  | ({ code: "adapter_exited"; exitCode?: number; signal?: string } & AcpCode)
   | { code: "transport_closed" }
   | { code: "stop_reason"; stopReason?: string }
   | { code: "load_unsupported"; acpErrorCode?: number }
-  | { code: "queue_timeout" }
-  | { code: "owner_lost" }
-  | { code: "interrupt_timeout" }
-  | ({
-      code: "permission_required" | "permission_rejected";
-      acpErrorCode?: number;
-    } & ToolSummary)
+  | { code: "queue_timeout" | "owner_lost" | "interrupt_timeout" }
+  | ({ code: "permission_required" | "permission_rejected" } & AcpCode &
+      ToolSummary)
   | { code: "mode_unavailable" | "mode_unconfirmed"; acpErrorCode?: number };
 
 export type ModelReport = {

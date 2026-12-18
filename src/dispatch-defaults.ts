@@ -34,6 +34,7 @@ export type HostConfig = {
 export type Config = Record<string, unknown> & {
   maxPendingQuestions?: number;
   defaults?: Defaults;
+  repositoryTransfer?: { idleTimeoutMs?: number; totalTimeoutMs?: number };
   hosts?: Record<string, HostConfig>;
 };
 
@@ -47,6 +48,7 @@ export class ConfigError extends Error {
 }
 
 type Kind =
+  | "repositoryTransfer"
   | "hosts"
   | "host"
   | "labels"
@@ -63,6 +65,14 @@ type Kind =
   | "integer"
   | "boolean";
 function childKind(parent: Kind, key: string): Kind | undefined {
+  if (parent === "repositoryTransfer") return transferKinds.get(key);
+  return dispatchChildKind(parent, key);
+}
+const transferKinds = new Map<string, Kind>([
+  ["idleTimeoutMs", "integer"],
+  ["totalTimeoutMs", "integer"],
+]);
+function dispatchChildKind(parent: Kind, key: string): Kind | undefined {
   if (parent === "hosts")
     return /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(key) &&
       !["auto", "local"].includes(key)
@@ -91,6 +101,7 @@ function childKind(parent: Kind, key: string): Kind | undefined {
 export function configKind(parts: string[]): Kind {
   const roots = new Map<string, Kind>([
     ["defaults", "settings"],
+    ["repositoryTransfer", "repositoryTransfer"],
     ["hosts", "hosts"],
     ["maxSessions", "integer"],
     ["queueTimeoutMs", "integer"],
@@ -141,9 +152,15 @@ const scalars: Partial<Record<Kind, (value: unknown) => boolean>> = {
 };
 export function validateValue(kind: Kind, value: unknown, path: string) {
   if (
-    ["hosts", "host", "settings", "targets", "overrides", "limits"].includes(
-      kind,
-    )
+    [
+      "hosts",
+      "host",
+      "settings",
+      "targets",
+      "overrides",
+      "limits",
+      "repositoryTransfer",
+    ].includes(kind)
   )
     return validateObject(kind, value, path);
   if (scalars[kind]?.(value)) return;
@@ -181,6 +198,12 @@ export async function readConfig(): Promise<Config> {
     validateValue("settings", config.defaults, "defaults");
   if (Object.hasOwn(config, "hosts"))
     validateValue("hosts", config.hosts, "hosts");
+  if (Object.hasOwn(config, "repositoryTransfer"))
+    validateValue(
+      "repositoryTransfer",
+      config.repositoryTransfer,
+      "repositoryTransfer",
+    );
   return config;
 }
 export function effectiveDefaults(
