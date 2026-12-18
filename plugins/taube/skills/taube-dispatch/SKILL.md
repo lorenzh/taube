@@ -9,6 +9,26 @@ For existing jobs, go straight to [Collect existing jobs](#collect-existing-jobs
 
 **Before sending a prompt, check the installed Taube CLI and use the target or existing conversation the caller selected.**
 
+## Find a playbook
+
+| What the user wants | Start here |
+| --- | --- |
+| Get findings from one person | [Investigate one question](#investigate-one-question) |
+| Work on independent pieces at once | [Work in parallel](../taube-orchestrating/SKILL.md#work-in-parallel) |
+| Get a change and an independent check | [Implement and verify](../taube-orchestrating/SKILL.md#implement-and-verify) |
+| Compare opinions and make a decision | [Compare independent opinions](../taube-orchestrating/SKILL.md#compare-independent-opinions) |
+| Do the same job again later | [Save a reusable workflow](../taube-workflow/SKILL.md#save-a-reusable-workflow) |
+
+## Investigate one question
+
+> “Have someone investigate this and tell me what they find.”
+
+Start one read-only investigation. One agent can gather evidence and answer a focused question in a single conversation. Pick a compatible installed target, give it the scope and ask for evidence the caller can check. Ask only for a missing scope decision or authorization if the investigation needs an action outside the agreed access.
+
+Use the [first dispatch example](../taube-docs/references/getting-started.md#3-send-the-first-dispatch), [service permission requests as they arrive](#service-caller-permissions-from-launch), then check the terminal result and spot-check the evidence. Follow up in the same conversation when the question relies on its findings. Use a fresh conversation with a fresh brief when you need an independent second look.
+
+Return the findings, supporting evidence and gaps. If a separate authorized route recovered the answer, identify that route, the original failure and what remains unchecked.
+
 ## Choose a dispatch
 
 | What you need | How to run it |
@@ -28,7 +48,7 @@ For existing jobs, go straight to [Collect existing jobs](#collect-existing-jobs
 
 ## 1. Discover the dispatch surface
 
-Before the first delegation, check which dispatch tool the user selected. If the user selected Taube, use Taube. If the tool is unspecified, check Taube availability and ask which tool to use before starting any jobs.
+Before the first delegation, honor any dispatch tool selected by the user or required by the host. When this skill is the entry point and the tool choice is open, check Taube availability and use it for the selected playbook. Ask about the tool only when the choice affects the outcome and remains unresolved.
 
 Use the same Taube home for discovery, dispatch, and follow-up commands. For a custom store, run `taube --print-home` with the selected CLI invocation and set `LOSOFT_TAUBE_HOME` to the reported absolute path for subsequent calls. The default is `~/.taube`.
 
