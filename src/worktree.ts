@@ -131,6 +131,17 @@ export async function entries(root: string) {
     .split("\0\0")
     .map((entry) => entry.split("\0"));
 }
+// Git lists a worktree under its resolved path, while a managed tree keeps the
+// path form of the Taube home it belongs to. Both spellings name the same
+// worktree, so a listing counts in either form. The parent is resolved, not the
+// path itself, so an absent checkout still has both spellings.
+export async function listedWorktree(path: string) {
+  const parent = dirname(path);
+  const resolved = await realpath(parent).catch(() => parent);
+  return [path, join(resolved, basename(path))].map(
+    (name) => `worktree ${name}`,
+  );
+}
 const mainError =
   "Cannot find the main checkout of this repository; run --worktree from the main checkout.";
 async function checkout(cwd: string) {
@@ -431,10 +442,11 @@ export async function ownsWorktree(tree: Worktree, requireBranch = false) {
   )
     return false;
   if (!(await present(tree.path))?.isDirectory()) return false;
+  const listed = await listedWorktree(tree.path);
   if (
     !(await entries(mainRoot(tree))).some(
       (entry) =>
-        entry[0] === `worktree ${tree.path}` &&
+        listed.includes(entry[0]) &&
         (!requireBranch || entry.includes(`branch refs/heads/${tree.branch}`)),
     )
   )
@@ -561,9 +573,10 @@ export async function changes(
 ): Promise<WorktreeChanges> {
   const root = mainRoot(tree),
     ref = `refs/heads/${tree.branch}`;
+  const listed = await listedWorktree(tree.path);
   const exists =
     !!(await present(tree.path)) &&
-    (await entries(root)).some((entry) => entry[0] === `worktree ${tree.path}`);
+    (await entries(root)).some((entry) => listed.includes(entry[0]));
   const { commits, merged } = await branchHistory(
     tree,
     root,

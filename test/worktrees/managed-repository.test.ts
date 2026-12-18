@@ -535,6 +535,42 @@ test("managed paths and effective configuration fail closed on symlinks, partial
   });
 });
 
+test("a Taube home under a symlinked directory prepares, samples and pushes a cache", async () => {
+  const real = join(dir, "real-root");
+  await mkdir(real, { mode: 0o700 });
+  await symlink(real, join(dir, "linked-root"));
+  process.env.LOSOFT_TAUBE_HOME = join(dir, "linked-root", "taube");
+  await mkdir(join(real, "taube"), { mode: 0o700 });
+  const plan = await planRemoteWorktree(target, "two", "symlinked-home");
+  await createRepositoryCheckout(plan.operation, plan.tree);
+  await registerRepositoryOperation(plan.operation, plan.tree);
+  expect((await changes(plan.tree)).exists).toBe(true);
+  await pushRepositoryResult(
+    plan.operation,
+    plan.tree,
+    new AbortController().signal,
+  );
+  expect(git(target, "rev-parse", plan.tree.branch)).toBe(two);
+});
+
+test("a symlinked checkout or administrative directory stays refused", async () => {
+  const plan = await planRemoteWorktree(target, "two", "linked-checkout");
+  await createRepositoryCheckout(plan.operation, plan.tree);
+  await registerRepositoryOperation(plan.operation, plan.tree);
+  const admin = join(plan.common, "worktrees", "run-linked-checkout");
+  for (const path of [plan.tree.path, admin]) {
+    const aside = `${path}.aside`;
+    await rename(path, aside);
+    await symlink(aside, path);
+    await expect(
+      managedGit(plan.tree.path, "status", "--porcelain"),
+    ).rejects.toMatchObject({ failure: { code: "repo_config_unsafe" } });
+    await rm(path);
+    await rename(aside, path);
+  }
+  expect(await managedGit(plan.tree.path, "status", "--porcelain")).toBe("");
+});
+
 test("an ordinary host configuration stays usable while program and hidden settings fail closed", async () => {
   const included = join(dir, "included-config");
   await writeFile(

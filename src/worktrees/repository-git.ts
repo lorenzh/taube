@@ -1,6 +1,14 @@
 // Fences managed Git configuration and keeps transport arguments independent of remotes.
 import { lstat, mkdir, readdir, readFile, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { DispatchError } from "../dispatch-error.ts";
 import { taubeHome } from "../home.ts";
 import { type GitRun, repositoryProcess } from "./repository-process.ts";
@@ -102,16 +110,34 @@ function inside(parent: string, child: string) {
   return !!path && !isAbsolute(path) && !path.startsWith("..");
 }
 
+// A link above the cache belongs to the operator, for example a Taube home
+// under a symlinked directory, and cannot move a managed operation; Git records
+// the resolved form in the checkout pointer anyway. Only a link at or below the
+// containing directory can move an operation, so every path is compared in its
+// resolved form against that directory resolved, never against itself.
+// `checkBarePaths` has already established by lstat that the containing
+// directory is itself no link.
+async function resolvedUnder(directory: string, path: string, name: string) {
+  const root = await realpath(directory).catch(missing);
+  return !!root && (await realpath(path).catch(missing)) === join(root, name);
+}
+
+async function sameResolved(left: string, right: string) {
+  const path = await realpath(left).catch(missing);
+  return !!path && path === (await realpath(right).catch(missing));
+}
+
 async function checkoutGitDir(common: string, cwd: string) {
   if (common === cwd) return common;
   const path = resolve(cwd);
+  const trees = join(common, ".worktrees");
   if (
-    !inside(join(common, ".worktrees"), path) ||
-    (await realpath(path)) !== path
+    !inside(trees, path) ||
+    !(await resolvedUnder(trees, path, relative(trees, path)))
   )
     throw unsafe();
   let checkout = path;
-  while (dirname(checkout) !== join(common, ".worktrees")) {
+  while (dirname(checkout) !== trees) {
     if (await lstat(join(checkout, ".git")).catch(missing)) throw unsafe();
     checkout = dirname(checkout);
   }
@@ -119,11 +145,8 @@ async function checkoutGitDir(common: string, cwd: string) {
   if (!(await regular(pointer))) throw unsafe();
   const gitfile = /^gitdir: (.+)\n?$/.exec(await readFile(pointer, "utf8"));
   const admin = gitfile && resolve(checkout, gitfile[1]);
-  if (
-    !admin ||
-    dirname(admin) !== join(common, "worktrees") ||
-    (await realpath(admin)) !== admin
-  )
+  const administrative = join(common, "worktrees");
+  if (!admin || !(await resolvedUnder(administrative, admin, basename(admin))))
     throw unsafe();
   await verifyAdmin(admin, pointer);
   return admin;
@@ -134,7 +157,10 @@ async function verifyAdmin(admin: string, pointer: string) {
     await regular(join(admin, file));
   if (
     (await readFile(join(admin, "commondir"), "utf8")).trimEnd() !== "../.." ||
-    (await readFile(join(admin, "gitdir"), "utf8")).trimEnd() !== pointer ||
+    !(await sameResolved(
+      (await readFile(join(admin, "gitdir"), "utf8")).trimEnd(),
+      pointer,
+    )) ||
     (await lstat(join(admin, "config.worktree")).catch(missing))
   )
     throw unsafe();

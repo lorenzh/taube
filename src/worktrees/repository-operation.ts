@@ -1,6 +1,7 @@
 // Keeps each preparation's claim and base ref independent of concurrent transfers.
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { realpath } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { verifyReceiverHome } from "../config/receiver-home.ts";
 import type { Worktree } from "../contract.ts";
 import { currentOwner, ownerIsDead } from "../sessions.ts";
@@ -8,6 +9,7 @@ import {
   createWorktree,
   entries,
   git,
+  listedWorktree,
   optionalGit,
   verifyCheckout,
   withWorktreeLock,
@@ -238,10 +240,16 @@ export async function planRemoteWorktree(
 
 async function checkoutIdentity(common: string, tree: Worktree) {
   const directory = await directoryIdentity(tree.path);
+  // Git reports the administrative directory resolved, so the expected parent
+  // is resolved too. A Taube home under a symlinked directory must still match,
+  // while a link inside the cache resolves elsewhere and does not.
+  const administrative = await realpath(join(common, "worktrees")).catch(
+    () => undefined,
+  );
   const admin = (
     await git(tree.path, "rev-parse", "--absolute-git-dir")
   ).trimEnd();
-  if (!directory || !admin.startsWith(`${join(common, "worktrees")}/`))
+  if (!directory || !administrative || dirname(admin) !== administrative)
     throw unverifiedRepository();
   const administrativeDirectory = await directoryIdentity(admin);
   if (!administrativeDirectory) throw unverifiedRepository();
@@ -423,10 +431,9 @@ async function absentRegistration(common: string, tree: Worktree) {
   const ref = `refs/heads/${tree.branch}`;
   if ((await directoryIdentity(tree.path)) || (await baseRefOid(common, ref)))
     return false;
-  return !(await entries(common)).some(
-    (entry) =>
-      entry.includes(`worktree ${tree.path}`) ||
-      entry.includes(`branch ${ref}`),
+  const listed = await listedWorktree(tree.path);
+  return !(await entries(common)).some((entry) =>
+    [...listed, `branch ${ref}`].some((line) => entry.includes(line)),
   );
 }
 
