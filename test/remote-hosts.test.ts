@@ -3348,6 +3348,8 @@ test("repository URL rejection is typed before SSH and at receiver ingress; cach
       "repo_url_has_credentials",
     ],
     [`git@fixture:/repo?signature=${token}`, "repo_url_has_credentials"],
+    [`fixture:${token}@example.invalid:/repo`, "repo_url_has_credentials"],
+    [`git@fixture:${token}@example.invalid/repo`, "repo_url_has_credentials"],
     [`ext::${token}`, "repo_transport_denied"],
   ]) {
     const { out, err, code: status } = await invoke(repositoryDispatch(url));
@@ -3393,12 +3395,14 @@ test("repository URL rejection is typed before SSH and at receiver ingress; cach
   row.observedAt = Date.now();
   row.observation.status.repositories = [
     `https://git:${token}@example.invalid/repo?sig=${token}`,
+    `fixture:${token}@example.invalid:/repo`,
   ];
   await json(file, prior);
   const calls = await readFile(join(dir, "calls"), "utf8");
   const cached = await call("hosts", "--json");
   expect(cached.hosts[1].status.repositories).toEqual([
     "https://example.invalid/repo",
+    "[redacted]",
   ]);
   expect(await readFile(file, "utf8")).not.toContain(token);
   expect(await readFile(join(dir, "calls"), "utf8")).toBe(calls);

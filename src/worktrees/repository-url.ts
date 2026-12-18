@@ -53,8 +53,16 @@ function validateScpUrl(url: string) {
   if (remote[1] && !sshUsername(remote[1])) credentials();
   if (remote[2].startsWith("-"))
     throw repositoryError("repo_url_invalid", "Invalid repository URL.");
+  // Git splits scp syntax at the first colon, so any further userinfo belongs to
+  // the host or the path. It still reaches the ssh command line, and redaction
+  // cannot tell a secret there from an ordinary path component.
+  if (userinfo(url, remote)) credentials();
   const query = url.indexOf("?");
   if (query >= 0) validateQuery(url.slice(query));
+}
+
+function userinfo(url: string, remote: RegExpExecArray) {
+  return url.slice(remote[1] ? remote[1].length + 1 : 0).includes("@");
 }
 
 function sshUsername(user: string) {
@@ -112,6 +120,7 @@ export function publicRepositoryUrl(url: string) {
   if (!scheme.test(url)) {
     const remote = scp.exec(url);
     if (!remote) return url;
+    if (userinfo(url, remote)) return "[redacted]";
     return (remote[1] ? url.slice(remote[1].length + 1) : url).split(/[?#]/)[0];
   }
   const match = /^([^:]+:\/\/)([^/?#]*)([^?#]*)/.exec(url);
