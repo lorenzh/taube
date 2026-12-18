@@ -2139,68 +2139,6 @@ test("concurrent SSH repository retries share the registered checkout", async ()
   ).toBe(first.worktree.branch);
 });
 
-test("concurrent SSH repository retries share the registered checkout", async () => {
-  await git(dir, "init", "-b", "main", "source");
-  const source = join(dir, "source");
-  await git(
-    source,
-    "-c",
-    "user.name=Fixture",
-    "-c",
-    "user.email=fixture@example.invalid",
-    "commit",
-    "--allow-empty",
-    "--no-gpg-sign",
-    "-qm",
-    "Fixture",
-  );
-  const args = [
-    "dispatch",
-    "fixture",
-    "--host",
-    "a",
-    "--detach",
-    "--repo",
-    source,
-    "--ref",
-    "main",
-    "--request-id",
-    "repo-retry",
-    "--model",
-    "unavailable",
-    "--prompt",
-    "one checkout",
-  ];
-  const [first, second] = await Promise.all([call(...args), call(...args)]);
-  expect(second).toEqual(first);
-  const waited = await call(
-    "sessions",
-    "wait",
-    "--host",
-    "a",
-    "--request-id",
-    "repo-retry",
-    "--timeout-ms",
-    "10000",
-  );
-  expect(waited.sessions).toMatchObject([
-    {
-      id: first.sessionId,
-      status: "failed",
-      failure: { code: "model_unavailable" },
-    },
-  ]);
-  expect(
-    await git(
-      first.worktree.path,
-      "branch",
-      "--list",
-      "taube/*",
-      "--format=%(refname:short)",
-    ),
-  ).toBe(first.worktree.branch);
-});
-
 async function commit(cwd: string, message: string) {
   await git(
     cwd,
