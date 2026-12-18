@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import {
   chmod,
   cp,
@@ -14,7 +14,7 @@ import {
   watch,
   writeFile,
 } from "node:fs/promises";
-import { hostname, tmpdir } from "node:os";
+import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { hostDiagnostic } from "../src/commands/hosts-cli.ts";
 import { hostFailure } from "../src/host-status.ts";
@@ -29,6 +29,14 @@ import { probeErrorCode } from "../src/ssh.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 import { fixtureMuxTransport } from "./fixtures/mux-transport.ts";
 import {
+  adapter,
+  command,
+  host,
+  json,
+  remoteHostCli,
+  root,
+} from "./fixtures/remote-host-cli.ts";
+import {
   ageSessionRecord,
   sessionAgingEnv,
   thirtyDaysMs,
@@ -36,95 +44,24 @@ import {
 import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
-const root = resolve(import.meta.dir, "..");
-const command = ["node", join(root, "dist/cli.js")];
-const adapter = ["node", join(root, "dist/taube-test-acp.js")];
+const cli = remoteHostCli();
+const {
+  invoke,
+  run,
+  call,
+  localConfig,
+  receiver,
+  eligibleReceiver,
+  loginFixture,
+  npmFixture,
+  useHome,
+} = cli;
+// The harness replaces its paths in its own hook, which runs first.
 let dir: string, home: string;
-const json = (path: string, data: unknown) =>
-  writeFile(path, JSON.stringify(data));
-async function invoke(
-  args: string[],
-  overrides: NodeJS.ProcessEnv = {},
-  cli = command,
-  answer?: string,
-) {
-  // A consent prompt needs a terminal, so the answer arrives through a pty.
-  const tty =
-    answer === undefined
-      ? []
-      : ["python3", join(root, "test/fixtures/answer-tty.py"), answer];
-  const launcher =
-    cli === command && overrides.FAKE_CANDIDATE_CLI
-      ? [cli[0], overrides.FAKE_CANDIDATE_CLI]
-      : cli;
-  const p = Bun.spawn([...tty, ...launcher, ...args], {
-    cwd: dir,
-    env: {
-      ...process.env,
-      ...detectedCallerEnv,
-      TAUBE_DISPATCHER: "fixture",
-      TAUBE_TEST_CALLER_TOOLS: undefined,
-      LOSOFT_TAUBE_HOME: home,
-      FAKE_ROOT: dir,
-      FAKE_MASTER_PID: String(process.pid),
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
-      HOME: dir,
-      PATH: `${dir}:${process.env.PATH}`,
-      ...overrides,
-    },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [out, err, code] = await Promise.all([
-    new Response(p.stdout).text(),
-    new Response(p.stderr).text(),
-    p.exited,
-  ]);
-  return { out, err, code };
-}
-async function run(args: string[], ok = true, env?: NodeJS.ProcessEnv) {
-  const { out, err, code } = await invoke(args, env);
-  expect(code, err + out).toBe(ok ? 0 : 1);
-  return ok ? out : err + out;
-}
-const call = async (...args: string[]) => JSON.parse(await run(args));
-const host = (ssh: string) => ({
-  ssh,
-  command,
-  description: "Build",
-  labels: ["build", "unix"],
+beforeEach(() => {
+  ({ dir, home } = cli.paths);
 });
-async function localConfig(hosts: object, extra: object = {}) {
-  await json(join(home, "config.json"), { hosts, ...extra });
-}
-async function receiver(ssh: string, extra: object = {}) {
-  const path = join(dir, ssh);
-  await mkdir(join(path, "auth"), { recursive: true });
-  await json(join(path, "config.json"), {
-    agents: { fixture: { argv: adapter } },
-    ...extra,
-  });
-}
-async function eligibleReceiver() {
-  await receiver("pi5", {
-    maxSessions: 2,
-    maxSessionsPerTarget: { fixture: 2 },
-  });
-  await json(join(dir, "pi5/auth/fixture.json"), {
-    authenticated: true,
-    checkedAt: new Date().toISOString(),
-  });
-}
-beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), "tb-"));
-  home = join(dir, "local");
-  await mkdir(home);
-  await symlink(join(root, "test/fixtures/fake-ssh.cjs"), join(dir, "ssh"));
-  await receiver("pi5");
-  await localConfig({ a: host("pi5") });
-});
-afterEach(() => rm(dir, { recursive: true, force: true }));
+
 test("SSH replays a lost receipt and collapses concurrent detached requests", async () => {
   const starts = join(dir, "starts");
   const preload = join(dir, "count-starts.mjs");
@@ -1424,7 +1361,7 @@ test("parallel probes, protocol, authentication, cache, deadlines and private co
   );
   expect(failure).toContain('"errorCode":"auth_required"');
   expect(failure).not.toContain('"failure":');
-  home = join(dir, "x".repeat(110));
+  home = useHome(join(dir, "x".repeat(110)));
   await mkdir(home);
   await localConfig({ a: host("pi5") });
   expect(
@@ -3417,7 +3354,7 @@ test("passive inventory rejects socket replacement, malformed mux replies and ch
 });
 
 test("overlong control paths are reported without creating a socket directory", async () => {
-  home = join(dir, "x".repeat(90));
+  home = useHome(join(dir, "x".repeat(90)));
   await mkdir(home);
   await localConfig({ a: host("pi5") });
   const result = await call("hosts", "--passive", "--json");
@@ -3491,41 +3428,6 @@ test("generation-bound flags fail closed on each remote sessions surface", async
   ).toContain("Unsupported generation-bound sessions subcommand");
   expect(await readFile(join(dir, "calls"), "utf8")).toBe("");
 });
-
-async function loginFixture() {
-  const path = join(dir, "it's a login bin");
-  await mkdir(path);
-  const shell = join(dir, "login-shell");
-  await writeFile(
-    shell,
-    '#!/bin/sh\nprintf "banner before PATH\\n"\nexport PATH="$CHECK_LOGIN_PATH"\nshift\nexec /bin/sh -c "$@"\n',
-    { mode: 0o700 },
-  );
-  await symlink(Bun.which("node") ?? process.execPath, join(path, "node"));
-  return { path, env: { SHELL: shell, CHECK_LOGIN_PATH: path } };
-}
-
-async function npmFixture(ssh = "pi5") {
-  const { path, env } = await loginFixture();
-  const version = (await run(["--version"])).trim();
-  const base = join(dir, ssh, ".taube/cli");
-  if (ssh !== "pi5") await receiver(ssh);
-  await localConfig({ a: { ssh } });
-  await symlink(join(root, "test/fixtures/fake-npm.cjs"), join(path, "npm"));
-  const npmEnv = {
-    ...env,
-    FAKE_NPM_SPEC: `@losoft/taube@${version}`,
-    FAKE_NPM_BUNDLE: root,
-  };
-  const check = async (flags: string[], extra: NodeJS.ProcessEnv = {}) => {
-    const { out, err, code } = await invoke(
-      ["hosts", "check", "a", "--json", ...flags],
-      { ...npmEnv, ...extra },
-    );
-    return { result: JSON.parse(out), err, code };
-  };
-  return { path, check, npmEnv, version, base };
-}
 
 test("host setup requires consent and persists the actual versioned npm launcher", async () => {
   const { check, base, version, npmEnv } = await npmFixture();
@@ -3602,28 +3504,6 @@ test("host setup requires consent and persists the actual versioned npm launcher
   );
 });
 
-test("host setup maps offline npm, unavailable versions and failed proof and can retry", async () => {
-  const { check, base, version } = await npmFixture();
-  for (const [mode, errorCode] of [
-    ["offline", "install_failed"],
-    ["unavailable", "version_unavailable"],
-    ["unverified", "install_failed"],
-  ]) {
-    expect(await check(["--install"], { FAKE_NPM_MODE: mode })).toMatchObject({
-      code: 1,
-      result: { setup: { method: "npm", status: "failed", errorCode } },
-    });
-    expect(await readdir(base)).toEqual([`.setup-${version}`]);
-  }
-  await expect(stat(join(dir, "pi5/unverified-ran"))).rejects.toMatchObject({
-    code: "ENOENT",
-  });
-  expect(await check(["--install"])).toMatchObject({
-    code: 0,
-    result: { setup: { status: "installed" } },
-  });
-});
-
 test("host setup checks Node and npm and validates both flag conflicts before SSH", async () => {
   const { check, path, npmEnv, base } = await npmFixture();
   const before = await stat(join(dir, "calls")).catch(() => undefined);
@@ -3657,188 +3537,6 @@ test("host setup checks Node and npm and validates both flag conflicts before SS
   await expect(stat(join(dir, "npm-calls"))).rejects.toMatchObject({
     code: "ENOENT",
   });
-});
-
-test("host setup serializes two callers with distinct local launch plans", async () => {
-  const { check, version, base } = await npmFixture();
-  const other = join(dir, "other");
-  await mkdir(other);
-  await cp(join(home, "config.json"), join(other, "config.json"));
-  const results = await Promise.all([
-    check(["--install"], { FAKE_NPM_MODE: "concurrent" }),
-    check(["--install"], {
-      FAKE_NPM_MODE: "concurrent",
-      LOSOFT_TAUBE_HOME: other,
-    }),
-  ]);
-  expect(results.map((x) => x.code)).toEqual([0, 0]);
-  expect(results.map((x) => x.result.setup.status).sort()).toEqual([
-    "already_installed",
-    "installed",
-  ]);
-  expect(await readdir(base)).toEqual([`.setup-${version}`, version]);
-  expect(
-    (await readFile(join(dir, "npm-calls"), "utf8")).trim().split("\n"),
-  ).toHaveLength(1);
-  for (const local of [home, other]) {
-    expect(
-      JSON.parse(await readFile(join(local, "hosts/a.json"), "utf8")).source,
-    ).toBe("versioned");
-  }
-});
-
-test("host setup retries a staging collision without reusing the collided directory", async () => {
-  const { check, base } = await npmFixture();
-  expect(
-    await check(["--install"], { FAKE_SETUP_COLLISION: "yes" }),
-  ).toMatchObject({
-    code: 0,
-    result: { setup: { status: "installed" } },
-  });
-  const collided = await readFile(join(dir, "pi5/collision-once"), "utf8");
-  expect(await readdir(join(base, collided))).toEqual([]);
-  const executed = JSON.parse(
-    (await readFile(join(dir, "npm-calls"), "utf8")).trim(),
-  );
-  expect(executed[2]).not.toBe(join(base, collided));
-});
-
-test("host setup reclaims only identified inactive staging under the destination lock", async () => {
-  const { check, base, version } = await npmFixture();
-  const lock = join(base, `.setup-${version}`);
-  await mkdir(lock, { recursive: true, mode: 0o700 });
-  const marker = async (group: number | null) => {
-    const name = `.staging-${version}-${crypto.randomUUID()}`;
-    const folder = join(base, name);
-    await mkdir(folder, { mode: 0o700 });
-    const details = await stat(folder, { bigint: true });
-    const stage = [details.dev, details.ino, details.birthtimeNs].join(":");
-    await json(join(lock, name), { schema: 1, stage, group });
-    return { name, folder };
-  };
-  const owner = Bun.spawn(
-    [
-      "python3",
-      "-c",
-      "import os,sys; os.setsid(); print(os.getpid(), flush=True); sys.stdin.read()",
-    ],
-    { stdin: "pipe", stdout: "pipe" },
-  );
-  const reader = owner.stdout.getReader();
-  const group = Number(new TextDecoder().decode((await reader.read()).value));
-  expect(group).toBeGreaterThan(1);
-  const active = await marker(group);
-  const abandoned = await marker(2147483647);
-  const unrelated = join(base, `.staging-${version}-${crypto.randomUUID()}`);
-  await mkdir(unrelated, { mode: 0o700 });
-  try {
-    expect(await check(["--install"])).toMatchObject({
-      code: 1,
-      result: { setup: { status: "failed" } },
-    });
-    await expect(stat(join(dir, "npm-calls"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-    expect(await readdir(active.folder)).toEqual([]);
-  } finally {
-    owner.stdin.end();
-    await owner.exited;
-  }
-  await unlink(join(lock, active.name));
-  expect(await check(["--install"])).toMatchObject({
-    code: 0,
-    result: { setup: { status: "installed" } },
-  });
-  await expect(stat(abandoned.folder)).rejects.toMatchObject({
-    code: "ENOENT",
-  });
-  expect(await readdir(active.folder)).toEqual([]);
-  expect(await readdir(unrelated)).toEqual([]);
-});
-
-test("host setup handles destination permissions without npm", async () => {
-  const { check, base, version } = await npmFixture();
-  await mkdir(base, { recursive: true });
-  const blocker = join(base, `.setup-${version}`);
-  const rootUser = process.getuid?.() === 0;
-  if (rootUser) await writeFile(blocker, "unrelated");
-  else await chmod(base, 0o500);
-  try {
-    expect(await check(["--install"])).toMatchObject({
-      code: 1,
-      result: { setup: { status: "failed", errorCode: "install_failed" } },
-    });
-    await expect(stat(join(dir, "npm-calls"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-  } finally {
-    if (rootUser) await unlink(blocker);
-    else await chmod(base, 0o700);
-  }
-  expect(await check(["--install"])).toMatchObject({
-    code: 0,
-    result: { setup: { status: "installed" } },
-  });
-});
-
-test("host setup leaves an older running process able to load its original split module", async () => {
-  const { check, base } = await npmFixture();
-  const old = join(base, "0.0.1");
-  await mkdir(old, { recursive: true });
-  const chunk = join(old, "chunk.mjs");
-  await writeFile(chunk, 'export default "older session chunk";');
-  const session = Bun.spawn(
-    [
-      command[0],
-      "--input-type=module",
-      "-e",
-      'console.log("ready"); for await (const _ of process.stdin) break; console.log((await import(process.argv[1])).default);',
-      chunk,
-    ],
-    { stdin: "pipe", stdout: "pipe" },
-  );
-  const reader = session.stdout.getReader();
-  try {
-    expect(new TextDecoder().decode((await reader.read()).value)).toBe(
-      "ready\n",
-    );
-    expect(await check(["--install"])).toMatchObject({
-      code: 0,
-      result: { setup: { status: "installed" } },
-    });
-    session.stdin.write("continue\n");
-    session.stdin.end();
-    expect(new TextDecoder().decode((await reader.read()).value)).toBe(
-      "older session chunk\n",
-    );
-    expect(await session.exited).toBe(0);
-  } finally {
-    session.stdin.end();
-    await session.exited;
-  }
-});
-
-test("host setup never automatically replays uncertain delivery", async () => {
-  const { check } = await npmFixture();
-  for (const boundary of ["before", "after"]) {
-    expect(
-      await check(["--install"], { FAKE_SETUP_TRANSPORT: boundary }),
-    ).toMatchObject({
-      code: 1,
-      result: { setup: { status: "failed", errorCode: "unreachable" } },
-    });
-    if (boundary === "before")
-      await expect(stat(join(dir, "npm-calls"))).rejects.toMatchObject({
-        code: "ENOENT",
-      });
-  }
-  expect(await check(["--install"])).toMatchObject({
-    code: 0,
-    result: { setup: { status: "skipped" } },
-  });
-  expect(
-    (await readFile(join(dir, "npm-calls"), "utf8")).trim().split("\n"),
-  ).toHaveLength(1);
 });
 
 test("host setup shows the exact npm command on the terminal and defaults to no", async () => {
@@ -3914,124 +3612,6 @@ test("host setup requires new interactive consent after a staging collision", as
   expect(nextCode, nextPrompt).toBe(0);
   expect(JSON.parse(retried).setup.status).toBe("installed");
   expect(nextPrompt).not.toContain(collided);
-});
-
-test("host setup reports failed published-location verification and invalidates the plan", async () => {
-  const { check, base, version } = await npmFixture();
-  const result = await check(["--install"], { FAKE_BREAK_PUBLISHED: "1" });
-  expect(result).toMatchObject({
-    code: 1,
-    result: {
-      errorCode: "taube_failed",
-      fix: null,
-      taube: { status: "failed", command: null, source: null },
-      setup: { status: "failed", errorCode: "install_failed" },
-    },
-  });
-  expect(
-    JSON.parse(await readFile(join(home, "hosts/a.json"), "utf8")),
-  ).toMatchObject({
-    invalid: true,
-  });
-  expect((await readdir(base)).sort()).toEqual([`.setup-${version}`, version]);
-});
-
-const inspectionFixture = join(root, "test/fixtures/setup-inspection.cjs");
-const inspectionOptions = `--require=${inspectionFixture}`;
-async function inspectionEvents() {
-  const lines = (await readFile(join(dir, "inspection"), "utf8"))
-    .trim()
-    .split("\n");
-  return lines.map(
-    (line) =>
-      JSON.parse(line) as { kind: string; entry: string; operation: string },
-  );
-}
-
-test("host setup verifies staged and published launchers without package, adapter or filesystem side effects", async () => {
-  const { check, path, base, version } = await npmFixture();
-  const fakeAdapter = join(path, "fixture-adapter");
-  await writeFile(fakeAdapter, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-  const control = Bun.spawnSync(
-    [
-      command[0],
-      "-e",
-      'require("node:fs").writeFileSync(process.argv[1], "control");' +
-        'delete process.env.FAKE_VERIFY_CONTROL;const {spawnSync}=require("node:child_process");spawnSync("npm", []);spawnSync(process.argv[2], []);',
-      join(dir, "control-write"),
-      fakeAdapter,
-    ],
-    {
-      env: {
-        ...process.env,
-        PATH: path,
-        FAKE_ROOT: dir,
-        NODE_OPTIONS: inspectionOptions,
-        FAKE_VERIFY_CONTROL: "1",
-      },
-    },
-  );
-  expect(control.exitCode, control.stderr.toString()).toBe(0);
-  expect((await inspectionEvents()).map((event) => event.kind)).toEqual([
-    "entry",
-    "filesystem",
-    "package",
-    "adapter",
-  ]);
-  await unlink(join(dir, "inspection"));
-  await unlink(join(dir, "npm-calls"));
-  await receiver("pi5", { agents: { fixture: { argv: [fakeAdapter] } } });
-  expect(
-    await check(["--install"], { NODE_OPTIONS: inspectionOptions }),
-  ).toMatchObject({
-    code: 0,
-    result: { setup: { status: "installed" } },
-  });
-  const events = await inspectionEvents();
-  for (const operation of ["--version", "_inspect-host-v1"]) {
-    expect(events).toContainEqual({
-      kind: "entry",
-      entry: join(base, version, "node_modules/.bin/taube"),
-      operation,
-    });
-    expect(events).toContainEqual({
-      kind: "entry",
-      entry: expect.stringContaining("/.staging-"),
-      operation,
-    });
-  }
-  expect(events.every((event) => event.kind === "entry")).toBe(true);
-  expect(await readdir(join(dir, "pi5/auth"))).toEqual([]);
-});
-
-test("host setup recovers a dead worker's lock and unpublished package on explicit retry", async () => {
-  const { check, base, version } = await npmFixture();
-  const interrupted = await check(["--install"], {
-    NODE_OPTIONS: inspectionOptions,
-    FAKE_SETUP_ABORT: "1",
-  });
-  expect(interrupted).toMatchObject({
-    code: 1,
-    result: { setup: { status: "failed" } },
-  });
-  const abandoned = (await readdir(base)).find((name) =>
-    name.startsWith(".staging-"),
-  );
-  expect(abandoned).toBeDefined();
-  await expect(stat(join(base, version))).rejects.toMatchObject({
-    code: "ENOENT",
-  });
-  expect(await check(["--install"])).toMatchObject({
-    code: 0,
-    result: { setup: { status: "installed" } },
-  });
-  expect((await readdir(base)).sort()).toEqual([`.setup-${version}`, version]);
-  const stages = (await readFile(join(dir, "npm-calls"), "utf8"))
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line)[2]);
-  expect(stages).toHaveLength(2);
-  expect(stages[0]).not.toBe(stages[1]);
 });
 
 async function qualificationFixture(outdir: string) {
