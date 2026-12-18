@@ -292,26 +292,7 @@ Record the validated launcher and verify the receiver home remains unchanged. Re
 
 Ordinary named sessions on a managed destination use the generation observed at the start of the operation. Explicit generation tokens pin the operation to the supplied generation. With an absent, revoked or replaced approval, check for `connection_lost`, zero fresh authentication and zero retries. An expressly requested check can validate a compatible older launcher through `host-info --json`. Connect and automatic revalidation require the independently verified read-only receiver entry. Older receivers can pass the explicit environment check while still lacking the private session operation entry.
 
-
-
-### Qualify consented setup through a separate admitted channel
-
-Use a fresh disposable receiver account or VM with a writable absolute `HOME` and no configured `command`, managed installation for this version, or default `taube` on its login PATH. Put Node 22.13+ and npm on that PATH. The receiver needs `/bin/sh` and util-linux `setsid -w`. Build the qualification CLI as above. The synthetic npm package must contain the same version and byte-identical qualification JavaScript bundle, with `taube` linked to `dist/cli.js` in the npm prefix layout. Supply runtime dependencies from the isolated fixture as well.
-
-Point the receiver's npm default and `@losoft` scope to the isolated registry through its disposable npm configuration. Block public registry access. A tarball can back that registry response or an offline npm fixture that checks the exact requested argv and lays out the validated tarball. The CLI continues to request the exact package spec and accepts no tarball or registry option.
-
-With the qualification CLI and the generation from this disposable connection, run:
-
-```bash
-node "$cli" hosts connect lab --no-check --json
-gen=$(generation)
-node "$cli" hosts check lab --connected-only --master-generation "$gen" --no-install --json
-node "$cli" hosts check lab --connected-only --master-generation "$gen" --install --json
-```
-
-The first check reports `taube_missing` with skipped setup and creates no destination setup state. The second uses separate generation-admitted channels for discovery, `taube-setup-v1`, and the published-launcher check. Discovery opens with the JSON empty string. Setup opens with the JSON string `taube-setup-v1:UUID`, matched to that operation's shell command. Only the setup channel may invoke `npm install --prefix STAGING --ignore-scripts --no-audit --no-fund @losoft/taube@VERSION`. Verify one invocation, mode-0700 staging, a versioned absolute persisted launcher, and no new SSH authentication. Repeat with an obsolete generation and with the regular build using the same flags and verify zero setup channels or npm invocations.
-
-Run Monitor #111 using the regular CLI on an unsupported runtime. Capture passive inventory and verify zero remote session invocations. Repeat on the qualified runtime with the regular CLI and the real receiver. Record the first and subsequent operation argv, then exercise withdrawal of capability, lost approval, generation rotation and all streamed session operations. Correlate the remote command records with the approved TCP connection. Repeat with absent, false, malformed and refused capability evidence. Complete the interactive askpass checks using a disposable encrypted key and a cold known-hosts file. Production enablement requires all applicable results, including the Monitor and #263 integrations, on each proposed runtime.
+Run Monitor #111 using the regular CLI first. Capture passive inventory and verify zero remote session invocations. Repeat with the qualification binary and the real receiver. Record the first and subsequent operation argv, then exercise withdrawal of capability, lost approval, generation rotation and all streamed session operations. Correlate the remote command records with the approved TCP connection. Repeat with absent, false, malformed and refused capability evidence. Complete the interactive askpass checks using a disposable encrypted key and a cold known-hosts file. Production enablement requires all applicable results, including the Monitor and #263 integrations, on each proposed runtime.
 
 Stop sshd in terminal 1 with Ctrl-C and remove the lab directory when the checks are complete.
 

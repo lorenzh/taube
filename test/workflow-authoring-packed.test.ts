@@ -135,7 +135,7 @@ test("named run and validate share the invocation project even with a different 
   }
 });
 
-test("bundled workflows execute review rounds and verify spread elements with stubs", async () => {
+test("bundled workflows execute review, verification and discussion with stubs", async () => {
   const dir = await mkdtemp(join(tmpdir(), "workflow-examples-"));
   try {
     const cli = await packed(dir);
@@ -187,6 +187,26 @@ test("bundled workflows execute review rounds and verify spread elements with st
         },
       },
       {
+        file: "review-ownership.json",
+        flags: ["--accept-edits"],
+        replies: {
+          byStep: {
+            implement: "implemented",
+            verify: { ready: false, instruction: "repair link" },
+            repair: "repaired",
+          },
+          byPath: { "rounds#2.verify": { ready: true, instruction: "" } },
+        },
+        output: {
+          count: 2,
+          done: true,
+          last: {
+            implement: "implemented",
+            verify: { ready: true, instruction: "" },
+          },
+        },
+      },
+      {
         file: "pinned-review.json",
         flags: [
           "--input",
@@ -223,6 +243,43 @@ test("bundled workflows execute review rounds and verify spread elements with st
           { section: "Usage", accurate: false },
         ],
       },
+      {
+        file: "bounded-discussion.json",
+        flags: [
+          "--set",
+          "first.agent=claude",
+          "--input",
+          "topic=Keep both formats?",
+        ],
+        replies: {
+          byStep: {
+            first: { assessment: "Keep both for compatibility." },
+            second: { assessment: "Retire the legacy format." },
+            mediator: {
+              ready: false,
+              recommendation: "Defer until usage is known.",
+              openPoints: ["Legacy format usage"],
+            },
+          },
+          byPath: {
+            "rounds#2.first": { assessment: "Usage is still unknown." },
+          },
+        },
+        output: {
+          count: 2,
+          done: false,
+          state: { openPoints: ["Legacy format usage"] },
+          last: {
+            first: { assessment: "Usage is still unknown." },
+            second: { assessment: "Retire the legacy format." },
+            mediator: {
+              ready: false,
+              recommendation: "Defer until usage is known.",
+              openPoints: ["Legacy format usage"],
+            },
+          },
+        },
+      },
     ];
     for (const example of cases) {
       const file = join(examples, example.file);
@@ -237,6 +294,7 @@ test("bundled workflows execute review rounds and verify spread elements with st
       const run = cli(dir, ["run", ...args, "--stub", stub]);
       expect(run.value.error).toBeNull();
       expect(run.code).toBe(0);
+      expect(run.value.status).toBe("completed");
       expect(run.value.totals.dispatches).toBe(0);
       expect(run.value.output).toEqual(example.output);
     }

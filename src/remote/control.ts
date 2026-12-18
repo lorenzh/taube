@@ -15,13 +15,14 @@ import {
   muxSsh,
 } from "./admission.ts";
 
+// Isolate explicit approval from both batch fallback and older clients. A
+// caller that inspects a legacy master names its mode instead of the default.
 export function controlSocket(
   config: HostConfig,
   transient = false,
   mode = muxQualification() ? detachedLaunch : "explicit",
 ) {
   const directory = join(taubeHome(), "ssh");
-  // Isolate explicit approval from both batch fallback and older clients.
   const key = JSON.stringify([transient ? "transient" : mode, config.ssh]);
   const path = join(
     directory,
@@ -71,11 +72,17 @@ export function newLegacySocket(base: Socket) {
   return { name, socket: socketAt(base.directory, join(base.directory, name)) };
 }
 
+// WSL mounts Windows volumes through DrvFs or 9P, where OpenSSH cannot keep
+// a usable control socket. Named so that a check can assert the magic numbers.
+export const socketlessFilesystems = { drvFs: 0x53464846, v9fs: 0x01021997 };
+
+export function socketCapableFilesystem(type: number) {
+  return !Object.values(socketlessFilesystems).includes(type);
+}
+
 export async function supportsSockets(directory: string): Promise<boolean> {
   try {
-    const { type } = await statfs(directory);
-    // WSL mounts Windows volumes through DrvFs or 9P.
-    return type !== 0x53464846 && type !== 0x01021997;
+    return socketCapableFilesystem((await statfs(directory)).type);
   } catch (error) {
     if (missing(error) && directory !== dirname(directory))
       return supportsSockets(dirname(directory));

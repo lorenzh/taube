@@ -9,15 +9,16 @@ import { inspectConnection } from "./remote/control.ts";
 import { parseHostInfo } from "./remote/host-info-reader.ts";
 import { launchState } from "./remote/launch-state.ts";
 import {
-  channelRefusalFix,
-  type HostErrorCode,
-  SshProbeError,
-} from "./remote/ssh-errors.ts";
+  lookupReplay,
+  type ReplayLookup,
+  replayInfo,
+} from "./remote/replay-inventory.ts";
+import { channelRefusalFix, SshProbeError } from "./remote/ssh-errors.ts";
 import { queuePoolKey } from "./session-queue.ts";
 import { listSessions, publishJson } from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
 import { isRecord } from "./shared/record.ts";
-import { type SshHostConfig, sshProbe } from "./ssh.ts";
+import { type HostErrorCode, type SshHostConfig, sshProbe } from "./ssh.ts";
 import {
   compactAdapter,
   type HostAdapter,
@@ -123,7 +124,11 @@ async function homeDisk() {
   }
 }
 
-export async function hostInfo(tracking?: string[]) {
+export async function hostInfo(
+  tracking?: string[],
+  provision = false,
+  lookup?: ReplayLookup,
+) {
   const [config, { targets }, sessions, aliases, repos] = await Promise.all([
     readConfig(),
     surfaces(),
@@ -156,6 +161,8 @@ export async function hostInfo(tracking?: string[]) {
         .filter((s) => tracking.includes(s.id) && s.status !== "queued")
         .map((s) => s.id),
     }),
+    ...(await replayInfo(provision)),
+    ...(await lookupReplay(lookup)),
     protocolVersion: 1,
     taubeVersion: manifest.version,
     status: {
@@ -270,6 +277,11 @@ export function failureFix(
   if (code === "ssh_channel_refused") return channelRefusalFix;
   if (code === "auth_required" || code === "host_key_unknown")
     return { argv: ["taube", "hosts", "connect", name], runOn: "local" };
+  // An explicit check republishes a launch plan that automatic
+  // revalidation withheld, so no private state has to be removed by hand.
+  if (code === "inspection_unsupported" || code === "launch_state_failed")
+    return { argv: ["taube", "hosts", "check", name], runOn: "local" };
+  // Confirmed absence is the only failure that setup may offer to repair.
   return code === "taube_missing"
     ? { argv: ["taube", "hosts", "check", name, "--install"], runOn: "local" }
     : null;
@@ -304,28 +316,49 @@ export async function describe(
   name: string,
   config?: SshHostConfig,
   tracking?: string[],
-  deadline?: number,
+  options: { deadline?: number; env?: Record<string, string> } = {},
 ) {
+  const { deadline } = options;
+  const probeEnv = options.env ?? {};
   const common = hostIdentity(name, config);
   let errorCode: HostErrorCode = config ? "unreachable" : "preflight_failed";
   try {
     let info: Info;
     if (config) {
-      const raw = await sshProbe(config, name, tracking, deadline);
+      const raw = await sshProbe(config, name, {
+        tracking,
+        deadline,
+        env: probeEnv,
+      });
       errorCode = "invalid_host_info";
       info = parseHostInfo(raw);
-    } else info = await hostInfo(tracking);
+    } else info = await hostInfo(tracking, !!probeEnv.TAUBE_REPLAY_BOOTSTRAP);
     return {
       ...common,
       ...(tracking && {
         registered: info.registered ?? [],
         missing: info.missing ?? [],
       }),
+      features: info.features,
+      receiverHomeId: info.receiverHomeId,
+      receiverHomeError: info.receiverHomeError,
+      receiverHomeReason: info.receiverHomeReason,
+      canInitializeReplay: info.canInitializeReplay,
+      replayState: info.replayState,
       ...describeInfo(info, config),
     };
   } catch (e) {
     const code = e instanceof SshProbeError ? e.errorCode : errorCode;
-    return { ...common, ...hostFailure(name, code, errorMessage(e)) };
+    return {
+      ...common,
+      features: undefined,
+      replayState: undefined,
+      receiverHomeError: undefined,
+      receiverHomeReason: undefined,
+      receiverHomeId: undefined,
+      canInitializeReplay: undefined,
+      ...hostFailure(name, code, errorMessage(e)),
+    };
   }
 }
 type Observation = Awaited<ReturnType<typeof describe>>;
@@ -381,7 +414,8 @@ async function inventoryRow(
   const connection = await inspectConnection(config);
   if (mode === "connected" && connection.connection !== "open") return;
   // An ordinary SSH invocation can fall back to a fresh transport. Its
-  // result cannot serve as passive evidence for an approved generation.
+  // result cannot serve as passive evidence for an approved generation. A
+  // checked plan can change between two views, so it never serves a cache.
   const planned =
     mode === "active" && config && (await launchState(name, config)).seen;
   const reusable =

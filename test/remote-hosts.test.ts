@@ -8,18 +8,31 @@ import {
   readFile,
   rm,
   stat,
+  statfs,
   symlink,
   unlink,
   watch,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { hostDiagnostic } from "../src/commands/hosts-cli.ts";
 import { hostFailure } from "../src/host-status.ts";
+import {
+  socketCapableFilesystem,
+  socketlessFilesystems,
+  supportsSockets,
+} from "../src/remote/control.ts";
+import { currentOwner } from "../src/sessions.ts";
+import { fixHint } from "../src/shared/host-fix.ts";
 import { probeErrorCode } from "../src/ssh.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
 import { fixtureMuxTransport } from "./fixtures/mux-transport.ts";
+import {
+  ageSessionRecord,
+  sessionAgingEnv,
+  thirtyDaysMs,
+} from "./fixtures/session-aging.ts";
 import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
@@ -32,33 +45,37 @@ const json = (path: string, data: unknown) =>
 async function invoke(
   args: string[],
   overrides: NodeJS.ProcessEnv = {},
+  cli = command,
   answer?: string,
 ) {
+  // A consent prompt needs a terminal, so the answer arrives through a pty.
   const tty =
     answer === undefined
       ? []
       : ["python3", join(root, "test/fixtures/answer-tty.py"), answer];
-  const p = Bun.spawn(
-    [...tty, command[0], overrides.FAKE_CANDIDATE_CLI ?? command[1], ...args],
-    {
-      cwd: dir,
-      env: {
-        ...process.env,
-        ...detectedCallerEnv,
-        TAUBE_DISPATCHER: "fixture",
-        LOSOFT_TAUBE_HOME: home,
-        FAKE_ROOT: dir,
-        FAKE_MASTER_PID: String(process.pid),
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1",
-        HOME: dir,
-        PATH: `${dir}:${process.env.PATH}`,
-        ...overrides,
-      },
-      stdout: "pipe",
-      stderr: "pipe",
+  const launcher =
+    cli === command && overrides.FAKE_CANDIDATE_CLI
+      ? [cli[0], overrides.FAKE_CANDIDATE_CLI]
+      : cli;
+  const p = Bun.spawn([...tty, ...launcher, ...args], {
+    cwd: dir,
+    env: {
+      ...process.env,
+      ...detectedCallerEnv,
+      TAUBE_DISPATCHER: "fixture",
+      TAUBE_TEST_CALLER_TOOLS: undefined,
+      LOSOFT_TAUBE_HOME: home,
+      FAKE_ROOT: dir,
+      FAKE_MASTER_PID: String(process.pid),
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      HOME: dir,
+      PATH: `${dir}:${process.env.PATH}`,
+      ...overrides,
     },
-  );
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   const [out, err, code] = await Promise.all([
     new Response(p.stdout).text(),
     new Response(p.stderr).text(),
@@ -66,8 +83,8 @@ async function invoke(
   ]);
   return { out, err, code };
 }
-async function run(args: string[], ok = true) {
-  const { out, err, code } = await invoke(args);
+async function run(args: string[], ok = true, env?: NodeJS.ProcessEnv) {
+  const { out, err, code } = await invoke(args, env);
   expect(code, err + out).toBe(ok ? 0 : 1);
   return ok ? out : err + out;
 }
@@ -108,6 +125,889 @@ beforeEach(async () => {
   await localConfig({ a: host("pi5") });
 });
 afterEach(() => rm(dir, { recursive: true, force: true }));
+test("SSH replays a lost receipt and collapses concurrent detached requests", async () => {
+  const starts = join(dir, "starts");
+  const preload = join(dir, "count-starts.mjs");
+  await writeFile(
+    preload,
+    `
+    import { appendFileSync } from "node:fs";
+    appendFileSync(${JSON.stringify(starts)}, "start\\n");
+  `,
+  );
+  await receiver("pi5", {
+    maxSessions: 1,
+    agents: {
+      fixture: { argv: ["node", "--import", preload, ...adapter.slice(1)] },
+    },
+  });
+  const request = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--detach",
+    "--request-id",
+    "lost",
+    "--prompt",
+    "original SSH prompt",
+  ];
+  const wait = (requestId: string) =>
+    call(
+      "sessions",
+      "wait",
+      "--host",
+      "a",
+      "--request-id",
+      requestId,
+      "--include-response",
+      "--timeout-ms",
+      "10000",
+    );
+  expect(await run(request, false, { FAKE_DROP_RECEIPT: "1" })).toContain(
+    "ssh exited 255",
+  );
+  const {
+    sessions: [record],
+  } = await wait("lost");
+  const original = await call(...request);
+  expect(original).toMatchObject({
+    sessionId: record.id,
+    host: "a",
+    requestId: "lost",
+    queue: { pool: "a" },
+  });
+  expect(record).toMatchObject({
+    status: "completed",
+    response: "test-acp: original SSH prompt",
+  });
+  expect(await readFile(starts, "utf8")).toBe("start\n");
+
+  const race = request.map((arg) => (arg === "lost" ? "race" : arg));
+  const [left, right] = await Promise.all([call(...race), call(...race)]);
+  expect(right).toEqual(left);
+  expect(left.sessionId).not.toBe(original.sessionId);
+  expect((await wait("race")).sessions).toMatchObject([
+    {
+      id: left.sessionId,
+      status: "completed",
+      response: "test-acp: original SSH prompt",
+    },
+  ]);
+  expect(await readFile(starts, "utf8")).toBe("start\nstart\n");
+  const conflict = await run([...race, "--allow", "read"], false);
+  expect(conflict).toContain('"code":"request_id_conflict"');
+  expect(conflict).not.toContain("original SSH prompt");
+});
+
+test("classic named dispatch remains collectible and discovery never initializes its receiver", async () => {
+  const request = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--detach",
+    "--request-id",
+    "classic",
+    "--prompt",
+    "classic prompt",
+  ];
+  const env = { FAKE_REPLAY_PROBE: "classic" };
+  const out = await run(request, true, env);
+  const receipt = JSON.parse(out);
+  const collected = await call(
+    "sessions",
+    "wait",
+    "--host",
+    "a",
+    "--request-id",
+    "classic",
+    "--include-response",
+    "--timeout-ms",
+    "10000",
+  );
+  expect(collected.sessions).toMatchObject([
+    { id: receipt.sessionId, response: "test-acp: classic prompt" },
+  ]);
+  expect(await run(request, false, env)).toContain(
+    "already exists for this dispatcher",
+  );
+  await call("hosts", "check", "a", "--json");
+  await expect(
+    stat(join(dir, "pi5", "receiver-identity")),
+  ).rejects.toMatchObject({ code: "ENOENT" });
+  expect(
+    await run(
+      [...request.slice(0, -4), "--request-id", "new", "--prompt", "new"],
+      false,
+      { FAKE_REPLAY_PROBE: "malformed" },
+    ),
+  ).toContain("receiver_home_unverified");
+  expect(
+    await run(
+      [...request.slice(0, -4), "--request-id", "missing", "--prompt", "new"],
+      false,
+      { FAKE_REPLAY_PROBE: "missing" },
+    ),
+  ).toContain("receiver_home_unverified");
+});
+
+test("a classic receiver never fences a request ID for another host", async () => {
+  await receiver("pi6");
+  await localConfig({ a: host("pi5"), b: host("pi6") });
+  const env = { FAKE_REPLAY_PROBE: "classic" };
+  const dispatchTo = (name: string) => [
+    "dispatch",
+    "fixture",
+    "--host",
+    name,
+    "--detach",
+    "--request-id",
+    "shared",
+    "--prompt",
+    "classic prompt",
+  ];
+  const first = JSON.parse(await run(dispatchTo("a"), true, env));
+  // The name belongs to each receiver's own store, so host b knows nothing.
+  const second = JSON.parse(await run(dispatchTo("b"), true, env));
+  expect(second.sessionId).not.toBe(first.sessionId);
+  for (const [name, receipt] of [
+    ["a", first],
+    ["b", second],
+  ] as const)
+    expect(
+      (
+        await call(
+          "sessions",
+          "wait",
+          "--host",
+          name,
+          "--request-id",
+          "shared",
+          "--include-response",
+          "--timeout-ms",
+          "10000",
+        )
+      ).sessions,
+    ).toMatchObject([
+      { id: receipt.sessionId, response: "test-acp: classic prompt" },
+    ]);
+  // A classic selection records no route, so nothing can fence the name.
+  expect(
+    (await readdir(join(home, "request-routes"))).filter((entry) =>
+      entry.endsWith(".json"),
+    ),
+  ).toEqual([]);
+});
+
+test("bound dispatch and collection refuse a changed effective receiver home", async () => {
+  const request = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--detach",
+    "--request-id",
+    "bound",
+    "--prompt",
+    "original",
+  ];
+  const receipt = await call(...request);
+  const wait = [
+    "sessions",
+    "wait",
+    "--host",
+    "a",
+    "--request-id",
+    "bound",
+    "--timeout-ms",
+    "10000",
+  ];
+  expect((await call(...wait)).sessions[0].id).toBe(receipt.sessionId);
+  await receiver("replacement");
+  const env = { FAKE_EFFECTIVE_HOME: "replacement" };
+  expect(await run(request, false, env)).toContain("receiver_home_unverified");
+  expect(await run(wait, false, env)).toContain("receiver_home_unverified");
+  await expect(
+    stat(join(dir, "replacement", "receiver-identity")),
+  ).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("automatic replay keeps the selected receiver after a lost response and load change", async () => {
+  await receiver("vm");
+  for (const dest of ["pi5", "vm"])
+    await json(join(dir, dest, "auth", "fixture.json"), {
+      authenticated: true,
+      checkedAt: new Date().toISOString(),
+    });
+  await localConfig({ a: host("pi5"), b: host("vm") });
+  const request = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "auto",
+    "--host-label",
+    "build",
+    "--detach",
+    "--request-id",
+    "auto-retry",
+    "--prompt",
+    "routed",
+  ];
+  expect(await run(request, false, { FAKE_DROP_RECEIPT: "1" })).toContain(
+    "ssh exited 255",
+  );
+  const [selected] = (await readdir(join(home, "request-routes"))).filter(
+    (name) => name.endsWith(".json"),
+  );
+  const route = JSON.parse(
+    await readFile(join(home, "request-routes", selected), "utf8"),
+  );
+  const first = await call(
+    "sessions",
+    "wait",
+    "--host",
+    route.host,
+    "--request-id",
+    "auto-retry",
+    "--timeout-ms",
+    "10000",
+  );
+  const [left, right] = await Promise.all([call(...request), call(...request)]);
+  expect(right).toEqual(left);
+  expect(left).toMatchObject({
+    host: route.host,
+    sessionId: first.sessions[0].id,
+  });
+  const other = route.host === "a" ? "vm" : "pi5";
+  await expect(
+    stat(join(dir, other, "receiver-identity")),
+  ).rejects.toMatchObject({ code: "ENOENT" });
+  await localConfig({
+    [route.host]: host("down"),
+    [route.host === "a" ? "b" : "a"]: host(other),
+  });
+  expect(await run(request, false)).toContain("unreachable");
+  await expect(stat(join(dir, other, "sessions"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+});
+
+test("automatic URL dispatch requires replay before contacting a classic receiver", async () => {
+  await json(join(dir, "pi5", "auth", "fixture.json"), {
+    authenticated: true,
+    checkedAt: new Date().toISOString(),
+  });
+  const args = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "auto",
+    "--host-label",
+    "build",
+    "--repo",
+    join(dir, "missing"),
+    "--ref",
+    "main",
+    "--detach",
+    "--request-id",
+    "needs-replay",
+    "--prompt",
+    "no preparation",
+  ];
+  expect(await run(args, false, { FAKE_REPLAY_PROBE: "classic" })).toContain(
+    "host_too_old",
+  );
+  await expect(stat(join(dir, "pi5", "repositories"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  expect(await readFile(join(dir, "calls"), "utf8")).not.toContain(
+    "'dispatch'",
+  );
+  const unnamed = args.filter(
+    (arg) => arg !== "--request-id" && arg !== "needs-replay",
+  );
+  expect(
+    await run(unnamed, false, { FAKE_REPLAY_PROBE: "classic" }),
+  ).not.toContain("host_too_old");
+  expect(await readFile(join(dir, "calls"), "utf8")).toContain("'dispatch'");
+});
+
+test("authorized bootstrap resumes a durable candidate and never replaces an established identity", async () => {
+  const identity = join(dir, "pi5", "receiver-identity");
+  const candidate = "64e22667-875a-492a-b4af-98e3404bad52";
+  const initial = await call("hosts", "check", "a", "--json");
+  expect(initial.features).toEqual([]);
+  expect(initial.canInitializeReplay).toBe(true);
+  await expect(stat(identity)).rejects.toMatchObject({ code: "ENOENT" });
+  await mkdir(identity, { mode: 0o700 });
+  await writeFile(join(identity, "intent.json"), JSON.stringify(candidate), {
+    mode: 0o600,
+  });
+  const request = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--detach",
+    "--request-id",
+    "bootstrap",
+    "--prompt",
+    "single identity",
+  ];
+  const other = request.map((value) =>
+    value === "bootstrap" ? "bootstrap-other" : value,
+  );
+  const [first, second] = await Promise.all([call(...request), call(...other)]);
+  expect(second.sessionId).not.toBe(first.sessionId);
+  const completed = await call(
+    "sessions",
+    "wait",
+    "--host",
+    "a",
+    "--request-id",
+    "bootstrap",
+    "--timeout-ms",
+    "10000",
+  );
+  expect(completed.sessions[0].id).toBe(first.sessionId);
+  await call(
+    "sessions",
+    "wait",
+    "--host",
+    "a",
+    "--request-id",
+    "bootstrap-other",
+    "--timeout-ms",
+    "10000",
+  );
+  expect(await call("hosts", "check", "a", "--json")).toMatchObject({
+    receiverHomeId: candidate,
+    features: ["request-replay-v1", "request-route-fence-v1"],
+  });
+  await rm(join(identity, "identity.json"));
+  expect(await call("hosts", "check", "a", "--json")).toMatchObject({
+    receiverHomeError: "receiver_home_unverified",
+    features: [],
+  });
+  expect(await run(request, false)).toContain("receiver_home_unverified");
+  await expect(stat(join(identity, "identity.json"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+});
+
+test("an incomplete auto route waits for capacity only on its original receiver", async () => {
+  await receiver("vm");
+  for (const dest of ["pi5", "vm"])
+    await json(join(dir, dest, "auth", "fixture.json"), {
+      authenticated: true,
+      checkedAt: new Date().toISOString(),
+    });
+  await localConfig({ a: host("pi5"), b: host("vm") });
+  const request = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "auto",
+    "--host-label",
+    "build",
+    "--detach",
+    "--request-id",
+    "incomplete",
+    "--prompt",
+    "once",
+  ];
+  expect(await run(request, false, { FAKE_SKIP_DISPATCH: "1" })).toContain(
+    "ssh exited 255",
+  );
+  const [selected] = (await readdir(join(home, "request-routes"))).filter(
+    (name) => name.endsWith(".json"),
+  );
+  const route = JSON.parse(
+    await readFile(join(home, "request-routes", selected), "utf8"),
+  );
+  const ssh = route.host === "a" ? "pi5" : "vm";
+  expect(
+    await run([...request, "--host-wait-ms", "200"], false, {
+      FAKE_SATURATE: ssh,
+    }),
+  ).toContain("No eligible host has free global and target slots");
+  const receipt = await call(...request);
+  expect(receipt.host).toBe(route.host);
+  expect(
+    (
+      await call(
+        "sessions",
+        "wait",
+        "--host",
+        route.host,
+        "--request-id",
+        "incomplete",
+        "--timeout-ms",
+        "10000",
+      )
+    ).sessions[0].id,
+  ).toBe(receipt.sessionId);
+});
+
+test("identity publication failure withholds replay and leaves no registration", async () => {
+  const preload = join(dir, "identity-fault.cjs");
+  await writeFile(
+    preload,
+    `
+    if (process.argv.some((arg) => arg === "host-info" || arg === "_inspect-host-v1")) {
+      const fs = require("node:fs/promises");
+      const link = fs.link;
+      fs.link = (source, target) => {
+        if (target.endsWith("receiver-identity/complete.json"))
+          return Promise.reject(Object.assign(new Error("fixture publication failure"), { code: "EIO" }));
+        return link(source, target);
+      };
+      require("node:module").syncBuiltinESMExports();
+    }
+  `,
+  );
+  const request = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--detach",
+    "--request-id",
+    "publication",
+    "--prompt",
+    "once",
+  ];
+  expect(
+    await run(request, false, { NODE_OPTIONS: `--require "${preload}"` }),
+  ).toContain("receiver_home_unverified");
+  await expect(stat(join(dir, "pi5", "sessions"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  expect((await call("hosts", "check", "a", "--json")).features).toEqual([]);
+  const identity = join(dir, "pi5", "receiver-identity");
+  const candidate = JSON.parse(
+    await readFile(join(identity, "intent.json"), "utf8"),
+  );
+  const receipt = await call(...request);
+  expect((await call("hosts", "check", "a", "--json")).receiverHomeId).toBe(
+    candidate,
+  );
+  await call(
+    "sessions",
+    "wait",
+    "--host",
+    "a",
+    receipt.sessionId,
+    "--timeout-ms",
+    "10000",
+  );
+});
+
+test("route release survives a lost proof and fences an in-flight forward before relocation", async () => {
+  await receiver("vm");
+  await json(join(dir, "pi5", "auth", "fixture.json"), {
+    authenticated: true,
+    checkedAt: new Date().toISOString(),
+  });
+  const args = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--detach",
+    "--request-id",
+    "release",
+    "--prompt",
+    "same prompt",
+  ];
+  const release = ["sessions", "release-route", "--request-id", "release"];
+  const auto = [
+    ...args.map((value) => (value === "a" ? "auto" : value)),
+    "--host-label",
+    "build",
+  ];
+  expect(await run(auto, false, { FAKE_SKIP_DISPATCH: "1" })).toContain(
+    "ssh exited 255",
+  );
+  const calls = (await readFile(join(dir, "calls"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as string[]);
+  const delayed = calls.find((line) =>
+    line.at(-1)?.includes("'_replay-dispatch'"),
+  );
+  expect(delayed).toBeDefined();
+  if (!delayed) throw new Error("Missing delayed forwarding command.");
+  await expect(stat(join(dir, "pi5", "sessions"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  expect(await run(release, false, { FAKE_DROP_RELEASE: "1" })).toContain(
+    "unreachable",
+  );
+  expect(
+    (await readdir(join(home, "request-routes"))).filter((file) =>
+      file.endsWith(".json"),
+    ),
+  ).toHaveLength(1);
+  expect(await call(...release)).toMatchObject({
+    status: "cancelled",
+    host: "a",
+  });
+  const late = Bun.spawn([join(dir, "ssh"), ...delayed], {
+    env: {
+      ...process.env,
+      ...detectedCallerEnv,
+      TAUBE_DISPATCHER: "fixture",
+      HOME: dir,
+      FAKE_ROOT: dir,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [out, err, code] = await Promise.all([
+    new Response(late.stdout).text(),
+    new Response(late.stderr).text(),
+    late.exited,
+  ]);
+  expect(code, out + err).toBe(1);
+  expect(out, err).not.toBe("");
+  expect(JSON.parse(out)).toMatchObject({
+    failure: { code: "request_id_conflict" },
+  });
+  await expect(stat(join(dir, "pi5", "sessions"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+
+  await localConfig({ a: host("pi5"), b: host("vm") });
+  const replacement = await call(
+    ...args.map((value) => (value === "a" ? "b" : value)),
+  );
+  expect(replacement.host).toBe("b");
+  await call(
+    "sessions",
+    "wait",
+    "--host",
+    "b",
+    replacement.sessionId,
+    "--timeout-ms",
+    "10000",
+  );
+});
+
+test("registered route release requires exact prune evidence on the original home", async () => {
+  const request = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--detach",
+    "--request-id",
+    "release-pruned",
+    "--prompt",
+    "original",
+  ];
+  const release = [
+    "sessions",
+    "release-route",
+    "--request-id",
+    "release-pruned",
+  ];
+  const receipt = await call(...request);
+  await call(
+    "sessions",
+    "wait",
+    "--host",
+    "a",
+    receipt.sessionId,
+    "--timeout-ms",
+    "10000",
+  );
+  expect(await run(release, false)).toContain("request_start_uncertain");
+  await receiver("replacement");
+  expect(
+    await run(release, false, { FAKE_EFFECTIVE_HOME: "replacement" }),
+  ).toContain("receiver_home_unverified");
+  await expect(
+    stat(join(dir, "replacement", "receiver-identity")),
+  ).rejects.toMatchObject({ code: "ENOENT" });
+  const sessions = join(dir, "pi5", "sessions");
+  const [name] = await readdir(sessions);
+  const path = join(sessions, name);
+  const aged = JSON.parse(await readFile(path, "utf8"));
+  aged.session.startedAt = "2020-01-01T00:00:00.000Z";
+  aged.session.finishedAt = "2020-01-01T00:01:00.000Z";
+  await json(path, aged);
+  expect(
+    await call(
+      "sessions",
+      "prune",
+      "--host",
+      "a",
+      "--older-than",
+      "1d",
+      "--apply",
+    ),
+  ).toMatchObject({ deletedCount: 1 });
+  expect(await call(...release)).toMatchObject({ status: "pruned", host: "a" });
+  const newReceipt = await call(...request);
+  expect(newReceipt.sessionId).not.toBe(receipt.sessionId);
+  await call(
+    "sessions",
+    "wait",
+    "--host",
+    "a",
+    newReceipt.sessionId,
+    "--timeout-ms",
+    "10000",
+  );
+});
+
+test.each(["reservation", "unverifiable-lease"])(
+  "receiver route release inspects %s evidence after a worker crash",
+  async (boundary) => {
+    const preload = join(dir, "cancel-crash.cjs");
+    await writeFile(
+      preload,
+      `
+      if (process.argv.includes("_dispatch-worker")) {
+        const fs = require("node:fs/promises");
+        const { dirname } = require("node:path");
+        const { link, rename, open } = fs;
+        fs.link = async (from, to) => {
+          if (process.env.FIXTURE_CUT === "unverifiable-lease" && to.includes("/sessions/request-")) process.exit(88);
+          return link(from, to);
+        };
+        fs.rename = async (from, to) => {
+          await rename(from, to);
+          if (process.env.FIXTURE_CUT === "reservation" && to.includes("/request-registrations/")) {
+            const directory = await open(dirname(to), "r");
+            await directory.sync();
+            await directory.close();
+            process.exit(88);
+          }
+        };
+        require("node:module").syncBuiltinESMExports();
+      }
+    `,
+    );
+    const args = [
+      "dispatch",
+      "fixture",
+      "--host",
+      "a",
+      "--detach",
+      "--request-id",
+      "uncertain",
+      "--prompt",
+      "once",
+    ];
+    expect(
+      await run(args, false, {
+        NODE_OPTIONS: `--require "${preload}"`,
+        FIXTURE_CUT: boundary,
+      }),
+    ).toContain("Dispatch IPC channel closed");
+    const directory = join(dir, "pi5", "request-registrations");
+    const [name] = await readdir(directory);
+    const release = ["sessions", "release-route", "--request-id", "uncertain"];
+    if (boundary === "reservation") {
+      expect(await call(...release)).toMatchObject({ status: "cancelled" });
+      await expect(stat(join(directory, name))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      const receipt = await call(...args);
+      await call(
+        "sessions",
+        "wait",
+        "--host",
+        "a",
+        receipt.sessionId,
+        "--timeout-ms",
+        "10000",
+      );
+      return;
+    }
+    const original = await readFile(join(directory, name), "utf8");
+    expect(await run(release, false)).toContain("request_start_uncertain");
+    expect(await readFile(join(directory, name), "utf8")).toBe(original);
+    expect(
+      (await readdir(join(home, "request-routes"))).filter((file) =>
+        file.endsWith(".json"),
+      ),
+    ).toHaveLength(1);
+  },
+);
+
+test.each(["intent.json", "identity.json", "complete.json"])(
+  "identity directory fsync failure after %s withholds replay until durability can be verified",
+  async (boundary) => {
+    const preload = join(dir, "fsync-fault.cjs");
+    await writeFile(
+      preload,
+      `
+    if (process.argv.some((arg) => arg === "host-info" || arg === "_inspect-host-v1")) {
+      const fs = require("node:fs/promises");
+      const { existsSync } = require("node:fs");
+      const open = fs.open;
+      fs.open = async (path, ...args) => {
+        const handle = await open(path, ...args);
+        if (typeof path === "string" && path.endsWith("receiver-identity")) {
+          const sync = handle.sync.bind(handle);
+          handle.sync = () => existsSync(path + "/" + process.env.FIXTURE_SYNC_BOUNDARY)
+            ? Promise.reject(Object.assign(new Error("fixture fsync failure"), { code: "EIO" }))
+            : sync();
+        }
+        return handle;
+      };
+      require("node:module").syncBuiltinESMExports();
+    }
+  `,
+    );
+    const env = {
+      NODE_OPTIONS: `--require "${preload}"`,
+      FIXTURE_SYNC_BOUNDARY: boundary,
+    };
+    const request = [
+      "dispatch",
+      "fixture",
+      "--host",
+      "a",
+      "--detach",
+      "--request-id",
+      "sync",
+      "--prompt",
+      "once",
+    ];
+    expect(await run(request, false, env)).toContain(
+      "receiver_home_unverified",
+    );
+    expect(
+      JSON.parse(await run(["hosts", "check", "a", "--json"], true, env)),
+    ).toMatchObject({
+      features: [],
+    });
+    await expect(stat(join(dir, "pi5", "sessions"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    const candidate = JSON.parse(
+      await readFile(
+        join(dir, "pi5", "receiver-identity", "intent.json"),
+        "utf8",
+      ),
+    );
+    const [first, second] = await Promise.all([
+      call(...request),
+      call(...request),
+    ]);
+    expect(second).toEqual(first);
+    expect((await call("hosts", "check", "a", "--json")).receiverHomeId).toBe(
+      candidate,
+    );
+    await call(
+      "sessions",
+      "wait",
+      "--host",
+      "a",
+      first.sessionId,
+      "--timeout-ms",
+      "10000",
+    );
+  },
+);
+
+test("URL checkout recovery uses the winning base after the upstream ref moves", async () => {
+  await git(dir, "init", "-b", "main", "source");
+  const source = join(dir, "source");
+  const commit = (text: string) =>
+    git(
+      source,
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "--allow-empty",
+      "--no-gpg-sign",
+      "-qm",
+      text,
+    );
+  await commit("initial");
+  const base = await git(source, "rev-parse", "HEAD");
+  const preload = join(dir, "remote-checkout-crash.cjs");
+  await writeFile(
+    preload,
+    `
+    if (process.argv.includes("_dispatch-worker")) {
+      const fs = require("node:fs/promises");
+      const { dirname } = require("node:path");
+      const { link, open } = fs;
+      fs.link = async (from, to) => {
+        await link(from, to);
+        if (to.includes("/sessions/request-")) {
+          const directory = await open(dirname(to), "r");
+          await directory.sync();
+          await directory.close();
+          process.exit(88);
+        }
+      };
+      require("node:module").syncBuiltinESMExports();
+    }
+  `,
+  );
+  const request = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--detach",
+    "--repo",
+    source,
+    "--ref",
+    "main",
+    "--request-id",
+    "checkout-crash",
+    "--model",
+    "unavailable",
+    "--prompt",
+    "once",
+  ];
+  expect(
+    await run(request, false, { NODE_OPTIONS: `--require "${preload}"` }),
+  ).toContain("Dispatch IPC channel closed");
+  const sessions = join(dir, "pi5", "sessions");
+  const [name] = await readdir(sessions);
+  const { session } = JSON.parse(await readFile(join(sessions, name), "utf8"));
+  expect(session.worktree.base).toBe(base);
+  await expect(stat(session.worktree.path)).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  await commit("advanced");
+  const [first, second] = await Promise.all([
+    call(...request),
+    call(...request),
+  ]);
+  expect(second).toEqual(first);
+  expect(first).toMatchObject({ sessionId: session.id, worktree: { base } });
+  expect(await git(first.worktree.path, "rev-parse", "HEAD")).toBe(base);
+  const waited = await call(
+    "sessions",
+    "wait",
+    "--host",
+    "a",
+    "--request-id",
+    "checkout-crash",
+    "--timeout-ms",
+    "10000",
+  );
+  expect(waited.sessions).toMatchObject([
+    {
+      id: first.sessionId,
+      status: "failed",
+      failure: { code: "model_unavailable" },
+    },
+  ]);
+});
 
 const groupAutoError =
   "Group dispatch does not support --host auto. Use --host NAME for the whole group, or dispatch each job separately with a positional target and --host auto.";
@@ -440,6 +1340,11 @@ test("a lost explicit master cannot fall through to a fresh connection", async (
   expect(output).toContain("connection_lost");
   const calls = await readFile(join(dir, "calls"), "utf8");
   expect(calls).not.toContain("'sessions'");
+  const failure = await dispatchFailure("a");
+  expect(failure).toMatchObject({ errorCode: "connection_lost", fix: null });
+  expect(await readFile(join(dir, "calls"), "utf8")).not.toContain(
+    "'dispatch'",
+  );
 });
 
 test("an ambiguous SSH exit leaves the remote outcome open without retry", async () => {
@@ -529,6 +1434,18 @@ test("parallel probes, protocol, authentication, cache, deadlines and private co
   ).toBe(true);
   expect(await readFile(join(dir, "calls"), "utf8")).toContain(
     "ControlMaster=no",
+  );
+});
+
+test("automatic placement names the fix command of a rejected host", async () => {
+  await localConfig({ denied: host("denied") });
+  const output = await run(
+    ["dispatch", "fixture", "--host", "auto", "--prompt", "x"],
+    false,
+  );
+  expect(output).toContain("No eligible host");
+  expect(output).toContain(
+    "denied: auth_required (run: taube hosts connect denied)",
   );
 });
 
@@ -684,17 +1601,19 @@ test("confirmed launcher absence and reserved host errors use synthetic evidence
     ),
   ).toBe("remote_command_failed");
   const result = hostFailure(name, code, error);
+  // Confirmed absence is the one failure that offers local setup.
   expect(result).toMatchObject({
     error,
     errorCode: "taube_missing",
     fix: {
-      argv: ["taube", "hosts", "check", name, "--install"],
+      argv: ["taube", "hosts", "check", "receiver", "--install"],
       runOn: "local",
     },
   });
   expect(hostDiagnostic({ name, ...result })).toBe(
-    "Taube was not found on receiver. Install a compatible Taube CLI on the host or configure hosts.receiver.command.",
+    "Taube was not found on receiver. Install it from an explicit check, or configure hosts.receiver.command.",
   );
+  expect(hostFailure(name, "remote_command_failed", error).fix).toBeNull();
   for (const reserved of [
     "connection_lost",
     "admission_unsupported",
@@ -708,6 +1627,25 @@ test("confirmed launcher absence and reserved host errors use synthetic evidence
   expect(hostDiagnostic({ name: "local", ...local })).toContain(
     "preflight_failed: Check the local Taube configuration",
   );
+});
+
+test("the troubleshooting table quotes the host lines that the CLI prints", async () => {
+  const guide = await Bun.file(
+    join(root, "plugins/taube/skills/taube-docs/references/troubleshooting.md"),
+  ).text();
+  for (const [errorCode, error] of [
+    ["auth_required", "auth_required"],
+    ["host_key_unknown", "host_key_unknown"],
+    ["host_key_changed", "host_key_unknown"],
+    ["host_key_verification_failed", "host_key_unknown"],
+    ["incompatible_protocol", null],
+    ["max_sessions_mismatch", null],
+  ] as const) {
+    const failure = hostFailure("NAME", errorCode, error ?? "");
+    const host = { name: "NAME", ...failure, errorCode, error };
+    const line = `${hostDiagnostic(host)}${host.fix && "argv" in host.fix ? fixHint(host.fix, "NAME") : ""}`;
+    expect(guide, errorCode).toContain(`\`${line}\``);
+  }
 });
 
 test("remote dispatch serializes configuration, argument and fallback preflight codes once", async () => {
@@ -921,6 +1859,171 @@ test("SSH relays answers, authoritative sessions, turn events and invoking defau
     "requires --permission-mode deny",
   );
 });
+test("SSH stores the sender origin for foreground, detached, group and follow-up runs", async () => {
+  await receiver("pi5", {
+    agents: {
+      fixture: {
+        argv: ["node", join(root, "fixtures/resume-agent.ts"), "unique"],
+      },
+    },
+  });
+  const origin = { hostname: hostname().split(".")[0] };
+  const initial = await dispatch();
+  const args = ["sessions", "list", "--host", "a"];
+  const hint =
+    "1 sessions of other callers; taube sessions list --all shows them.";
+  const scoped = await invoke([
+    ...args,
+    "--dispatcher",
+    "other",
+    "--output",
+    "json",
+  ]);
+  expect(scoped.code).toBe(0);
+  expect(JSON.parse(scoped.out)).toEqual({
+    sessions: [],
+    outOfScope: { sessions: 1, remote: 1 },
+  });
+  expect(scoped.err.trim()).toBe(hint);
+  const zero = await invoke([
+    ...args,
+    "--dispatcher",
+    "other",
+    "--status",
+    "failed",
+    "--output",
+    "json",
+  ]);
+  expect(zero).toMatchObject({ code: 0, err: "" });
+  expect(JSON.parse(zero.out)).toEqual({
+    sessions: [],
+    outOfScope: { sessions: 0, remote: 0 },
+  });
+  const scopeText = await run([
+    ...args,
+    "--dispatcher",
+    "other",
+    "--output",
+    "text",
+  ]);
+  expect(scopeText).toContain(hint);
+  expect(scopeText).not.toContain(initial.sessionId);
+
+  const preload = encodeURIComponent(
+    'import os from "node:os"; import { syncBuiltinESMExports } from "node:module"; ' +
+      'os.hostname = () => "another-machine.example.org"; syncBuiltinESMExports();',
+  );
+  const continued = await invoke(
+    [
+      "dispatch",
+      "--session",
+      initial.sessionId,
+      "--host",
+      "a",
+      "--prompt",
+      "next",
+      "--output",
+      "json",
+    ],
+    {},
+    [command[0], "--import", `data:text/javascript,${preload}`, command[1]],
+  );
+  expect(continued.code, continued.err + continued.out).toBe(0);
+  const followUp = JSON.parse(continued.out);
+  const detached = await dispatch("--detach", "--dispatcher", "different");
+  const group = await call(
+    "dispatch",
+    "--host",
+    "a",
+    "--detach",
+    "--group",
+    "origins",
+    "--target",
+    "fixture",
+    "--target",
+    "fixture",
+    "--prompt",
+    "group prompt",
+  );
+  const groupIds = group.participants.map(
+    (p: { sessionId: string }) => p.sessionId,
+  );
+  const ids = [detached.sessionId, ...groupIds];
+  await call("sessions", "wait", ...ids, "--host", "a", "--all");
+  const { sessions } = await call(...args, "--all");
+  expect(sessions).toHaveLength(5);
+  for (const id of [initial.sessionId, ...ids])
+    expect(sessions.find((s: { id: string }) => s.id === id)?.origin).toEqual(
+      origin,
+    );
+  expect(
+    sessions.find((s: { id: string }) => s.id === followUp.sessionId),
+  ).toMatchObject({
+    resumedFromSessionId: initial.sessionId,
+    origin: { hostname: "another-machine" },
+  });
+  const watch = [
+    "sessions",
+    "watch",
+    "--id",
+    initial.sessionId,
+    "--once",
+    "--host",
+    "a",
+  ];
+  expect((await call(...watch)).session.origin).toEqual(origin);
+  expect(await run([...watch, "--output", "text"])).toContain(origin.hostname);
+  expect(await run([...args, "--output", "text"])).toContain(origin.hostname);
+});
+
+test("receiver accepts old requests and omits invalid origin fields", async () => {
+  for (const origin of [
+    undefined,
+    null,
+    {},
+    { hostname: 12 },
+    { hostname: "user@machine/path" },
+    { hostname: "host\n" },
+    { hostname: "x".repeat(65) },
+  ]) {
+    const { code, out, err } = await invoke(
+      ["dispatch", "fixture", "--prompt", "once", "--output", "json"],
+      {
+        LOSOFT_TAUBE_HOME: join(dir, "pi5"),
+        TAUBE_REMOTE_REQUEST: JSON.stringify({ defaults: {}, origin }),
+      },
+    );
+    expect(code, err + out).toBe(0);
+    expect(JSON.parse(out).text).toBe("test-acp: once");
+  }
+  const { sessions } = await call("sessions", "list", "--all", "--host", "a");
+  expect(sessions).toHaveLength(7);
+  for (const session of sessions) expect(session).not.toHaveProperty("origin");
+});
+
+test("auto placement on local has no origin", async () => {
+  await receiver("local");
+  await localConfig({}, { agents: { fixture: { argv: adapter } } });
+  await json(join(home, "auth/fixture.json"), {
+    authenticated: true,
+    checkedAt: new Date().toISOString(),
+  });
+  const result = await call(
+    "dispatch",
+    "fixture",
+    "--host",
+    "auto",
+    "--prompt",
+    "local",
+    "--output",
+    "json",
+  );
+  const { sessions } = await call("sessions", "list");
+  expect(sessions).toHaveLength(1);
+  expect(sessions[0].id).toBe(result.sessionId);
+  expect(sessions[0]).not.toHaveProperty("origin");
+});
+
 async function git(cwd: string, ...args: string[]) {
   const p = Bun.spawnSync(["git", ...args], {
     cwd,
@@ -933,11 +2036,72 @@ async function git(cwd: string, ...args: string[]) {
   expect(p.exitCode, p.stderr.toString()).toBe(0);
   return p.stdout.toString().trim();
 }
-test("repository runs fetch into one bare repo, push fresh branches and report rejection", async () => {
+
+test("concurrent SSH repository retries share the registered checkout", async () => {
   await git(dir, "init", "-b", "main", "source");
-  const src = join(dir, "source");
+  const source = join(dir, "source");
   await git(
-    src,
+    source,
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit",
+    "--allow-empty",
+    "--no-gpg-sign",
+    "-qm",
+    "Fixture",
+  );
+  const args = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--detach",
+    "--repo",
+    source,
+    "--ref",
+    "main",
+    "--request-id",
+    "repo-retry",
+    "--model",
+    "unavailable",
+    "--prompt",
+    "one checkout",
+  ];
+  const [first, second] = await Promise.all([call(...args), call(...args)]);
+  expect(second).toEqual(first);
+  const waited = await call(
+    "sessions",
+    "wait",
+    "--host",
+    "a",
+    "--request-id",
+    "repo-retry",
+    "--timeout-ms",
+    "10000",
+  );
+  expect(waited.sessions).toMatchObject([
+    {
+      id: first.sessionId,
+      status: "failed",
+      failure: { code: "model_unavailable" },
+    },
+  ]);
+  expect(
+    await git(
+      first.worktree.path,
+      "branch",
+      "--list",
+      "taube/*",
+      "--format=%(refname:short)",
+    ),
+  ).toBe(first.worktree.branch);
+});
+
+async function commit(cwd: string, message: string) {
+  await git(
+    cwd,
     "-c",
     "user.name=test",
     "-c",
@@ -945,8 +2109,383 @@ test("repository runs fetch into one bare repo, push fresh branches and report r
     "commit",
     "--allow-empty",
     "-m",
-    "base",
+    message,
   );
+  return git(cwd, "rev-parse", "HEAD");
+}
+
+async function pruneFixture() {
+  await receiver("vm");
+  await localConfig(
+    { a: host("pi5"), b: host("vm") },
+    { agents: { fixture: { argv: adapter } } },
+  );
+  await git(dir, "init", "-b", "main", "source");
+  const source = join(dir, "source");
+  await writeFile(join(source, "tracked.txt"), "base contents");
+  await git(source, "add", "tracked.txt");
+  await commit(source, "base");
+  await git(dir, "clone", "--bare", "source", "origin.git");
+  const origin = join(dir, "origin.git");
+  const repoArgs = ["--repo", origin, "--ref", "main"];
+  const { sessionId: id, worktree: tree } = await dispatch(
+    ...repoArgs,
+    "--dispatcher",
+    "owner",
+  );
+  const bare = resolve(tree.path, "../..");
+  const record = join(dir, "pi5", "sessions", `${id}.json`);
+  const file = join(tree.path, "uncommitted.txt");
+  const ref = `refs/heads/${tree.branch}`;
+  return { id, tree, bare, record, file, ref, origin, source, repoArgs };
+}
+
+const pruneOnA = (...args: string[]) => [
+  "sessions",
+  "prune",
+  "--host",
+  "a",
+  ...args,
+];
+
+const agePruneOnA = (...args: string[]) =>
+  pruneOnA("--older-than", "30d", "--dispatcher", "owner", ...args);
+const callAgePrune = async (...args: string[]) =>
+  JSON.parse(await run(agePruneOnA(...args), true, sessionAgingEnv()));
+
+test("remote age prune selects a clean session only past the finish-time threshold", async () => {
+  const { id, tree, bare, record, ref, origin } = await pruneFixture();
+  for (const age of [thirtyDaysMs - 1, thirtyDaysMs]) {
+    await ageSessionRecord(record, age);
+    expect(await callAgePrune()).toMatchObject({ selectedIds: [] });
+    expect(await callAgePrune("--apply")).toMatchObject({ deletedCount: 0 });
+    expect(await Bun.file(record).exists()).toBe(true);
+    expect(await git(tree.path, "rev-parse", "HEAD")).toBe(tree.base);
+  }
+  await ageSessionRecord(record, thirtyDaysMs + 1);
+  expect(await callAgePrune()).toMatchObject({
+    selectedIds: [id],
+    deletedCount: 0,
+  });
+  expect(await Bun.file(record).exists()).toBe(true);
+  expect(await git(bare, "rev-parse", ref)).toBe(tree.base);
+  expect(await readFile(join(tree.path, "tracked.txt"), "utf8")).toBe(
+    "base contents",
+  );
+  expect(await callAgePrune("--apply")).toMatchObject({
+    selectedIds: [id],
+    deletedCount: 1,
+  });
+  await expect(stat(tree.path)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await Bun.file(record).exists()).toBe(false);
+  expect(await git(bare, "for-each-ref", "--format=%(refname)", ref)).toBe("");
+  expect(await git(bare, "rev-parse", "--is-bare-repository")).toBe("true");
+  expect(await git(origin, "rev-parse", ref)).toBe(tree.base);
+});
+
+test.each([
+  ["commits only", true, false, false],
+  ["dirty only", false, true, false],
+  ["commits and dirt", true, true, false],
+  ["dirty detached HEAD", false, true, true],
+  ["clean detached HEAD", false, false, true],
+] as const)(
+  "remote age prune preserves %s in preview and apply",
+  async (_label, advanced, dirty, detached) => {
+    const { id, tree, bare, record, file, ref, origin } = await pruneFixture();
+    const tip = advanced ? await commit(tree.path, "unpublished") : tree.base;
+    if (detached) await git(tree.path, "checkout", "--detach");
+    if (dirty) await writeFile(file, "local edits");
+    const stored = await ageSessionRecord(record, thirtyDaysMs + 1);
+
+    for (const apply of [false, true]) {
+      expect(await callAgePrune(...(apply ? ["--apply"] : []))).toMatchObject({
+        mode: apply ? "applied" : "preview",
+        selectedIds: [],
+        deletedCount: 0,
+        keptWorktrees: [
+          {
+            sessionId: id,
+            path: tree.path,
+            branch: tree.branch,
+            reason: detached && !dirty ? "detached" : "commits",
+          },
+        ],
+      });
+      expect(await git(tree.path, "rev-parse", "HEAD")).toBe(tip);
+      expect(await git(bare, "rev-parse", ref)).toBe(tip);
+      expect(await git(origin, "rev-parse", ref)).toBe(tree.base);
+      expect(await readFile(join(tree.path, "tracked.txt"), "utf8")).toBe(
+        "base contents",
+      );
+      if (dirty) expect(await readFile(file, "utf8")).toBe("local edits");
+      expect(JSON.parse(await readFile(record, "utf8"))).toEqual(stored);
+    }
+  },
+);
+
+test.each([
+  ["at-base with preview", false, false, true],
+  ["advanced with preview", true, false, true],
+  ["at-base with direct apply", false, false, false],
+  ["advanced with direct apply", true, false, false],
+  ["at-base with discard", false, true, true],
+  ["advanced with discard", true, true, true],
+] as const)(
+  "remote explicit prune removes dirty worktree %s",
+  async (_label, advanced, discard, previewFirst) => {
+    const { id, tree, bare, record, file, ref, origin } = await pruneFixture();
+    const tip = advanced ? await commit(tree.path, "unpublished") : tree.base;
+    const tracked = join(tree.path, "tracked.txt");
+    const stored = await readFile(record, "utf8");
+    const merged = advanced ? null : false;
+    await writeFile(tracked, "tracked edits");
+    await writeFile(file, "local edits");
+    const args = pruneOnA(
+      "--remove-worktree",
+      id,
+      "--dispatcher",
+      "owner",
+      ...(discard ? ["--discard-commits"] : []),
+    );
+    if (previewFirst) {
+      const preview = await call(...args);
+      expect(preview).toMatchObject({
+        mode: "preview",
+        changes: {
+          commits: Number(advanced),
+          uncommitted: 2,
+          merged,
+        },
+      });
+      if (discard)
+        expect(preview.commits).toEqual(
+          advanced ? [expect.stringContaining("unpublished")] : [],
+        );
+      expect(await readFile(file, "utf8")).toBe("local edits");
+      expect(await readFile(tracked, "utf8")).toBe("tracked edits");
+      expect(await git(bare, "rev-parse", ref)).toBe(tip);
+      expect(await readFile(record, "utf8")).toBe(stored);
+    }
+
+    const applied = await call(...args, "--apply");
+    expect(applied.mode).toBe("applied");
+    await expect(stat(tree.path)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(tracked)).rejects.toMatchObject({ code: "ENOENT" });
+    if (discard) {
+      expect(applied.keptBranches).toBeUndefined();
+      expect(await git(bare, "for-each-ref", "--format=%(refname)", ref)).toBe(
+        "",
+      );
+    } else {
+      expect(applied.keptBranches).toEqual([
+        {
+          sessionId: id,
+          branch: tree.branch,
+          reason: advanced ? "moved" : "at-base",
+        },
+      ]);
+      expect(await git(bare, "rev-parse", ref)).toBe(tip);
+    }
+    expect(await git(bare, "rev-parse", "--is-bare-repository")).toBe("true");
+    expect(await git(origin, "rev-parse", ref)).toBe(tree.base);
+    expect(await readFile(record, "utf8")).toBe(stored);
+  },
+);
+
+test("remote explicit prune protects unsaved detached commits and a branch checked out elsewhere", async () => {
+  const { id, tree, bare, record, ref, origin } = await pruneFixture();
+  const stored = await readFile(record, "utf8");
+  await git(tree.path, "checkout", "--detach");
+  const detached = await commit(tree.path, "unsaved detached");
+  const args = pruneOnA("--remove-worktree", id, "--dispatcher", "owner");
+  for (const flags of [[], ["--apply"]]) {
+    expect(await run([...args, ...flags], false)).toContain(
+      "pass --discard-commits",
+    );
+    expect(await git(tree.path, "rev-parse", "HEAD")).toBe(detached);
+    expect(await git(bare, "rev-parse", ref)).toBe(tree.base);
+  }
+  const other = join(dir, "checked-out");
+  await git(bare, "worktree", "add", other, tree.branch);
+  expect(await call(...args, "--discard-commits")).toMatchObject({
+    mode: "preview",
+    commits: [expect.stringContaining("unsaved detached")],
+  });
+  expect(await git(tree.path, "rev-parse", "HEAD")).toBe(detached);
+  expect(await call(...args, "--discard-commits", "--apply")).toMatchObject({
+    mode: "applied",
+    keptBranches: [
+      { sessionId: id, branch: tree.branch, reason: "checked-out" },
+    ],
+  });
+  await expect(stat(tree.path)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await git(bare, "for-each-ref", "--contains", detached)).toBe("");
+  expect(await git(other, "symbolic-ref", "HEAD")).toBe(ref);
+  expect(await git(other, "rev-parse", "HEAD")).toBe(tree.base);
+  expect(await git(origin, "rev-parse", ref)).toBe(tree.base);
+  expect(await readFile(record, "utf8")).toBe(stored);
+});
+
+test("remote explicit prune respects host, dispatcher, ownership and active users", async () => {
+  const { id, tree, bare, record, file, origin, source, repoArgs } =
+    await pruneFixture();
+  const b = await call(
+    "dispatch",
+    "fixture",
+    "--host",
+    "b",
+    ...repoArgs,
+    "--prompt",
+    "b",
+    "--output",
+    "json",
+  );
+  const local = await call(
+    "dispatch",
+    "fixture",
+    "--cwd",
+    source,
+    "--worktree",
+    "local",
+    "--prompt",
+    "local",
+    "--output",
+    "json",
+  );
+  const stores = [
+    { home, run: local },
+    { home: join(dir, "vm"), run: b },
+  ];
+  const otherRecords = await Promise.all(
+    stores.map(async ({ home, run }) => {
+      const path = join(home, "sessions", `${run.sessionId}.json`);
+      const file = join(run.worktree.path, "keep.txt");
+      await writeFile(file, "other checkout");
+      return {
+        path,
+        file,
+        contents: await readFile(path, "utf8"),
+        tree: run.worktree,
+      };
+    }),
+  );
+  const originRefs = await git(origin, "show-ref");
+  const bareRefs = await git(bare, "show-ref");
+  const contents = await readFile(record, "utf8");
+  await writeFile(file, "local edits");
+  const remove = ["--remove-worktree", id, "--discard-commits", "--apply"];
+  const scoped = pruneOnA(...remove, "--dispatcher", "owner");
+  async function expectRefused(args: string[], error: string) {
+    expect(await run(args, false)).toContain(error);
+    expect(await readFile(file, "utf8")).toBe("local edits");
+    expect(await git(bare, "show-ref")).toBe(bareRefs);
+    expect(await git(bare, "rev-parse", "--is-bare-repository")).toBe("true");
+    expect(await readFile(record, "utf8")).toBe(contents);
+  }
+  await expectRefused(
+    ["sessions", "prune", "--host", "b", ...remove, "--all"],
+    "No worktree for the selected session",
+  );
+  await expectRefused(
+    pruneOnA(...remove, "--dispatcher", "other"),
+    "No worktree for the selected session",
+  );
+
+  const admin = await git(tree.path, "rev-parse", "--absolute-git-dir");
+  const marker = join(admin, "taube.json");
+  const original = JSON.parse(await readFile(marker, "utf8"));
+  await json(marker, { ...original, rootSessionId: crypto.randomUUID() });
+  await expectRefused(scoped, "belongs to another dispatch");
+  await expectRefused(
+    pruneOnA(...remove, "--all"),
+    "belongs to another dispatch",
+  );
+  await json(marker, original);
+
+  const runId = `wf-${crypto.randomUUID()}`;
+  const workflow = join(dir, "pi5", "workflows", runId);
+  await mkdir(workflow, { recursive: true });
+  const event = { v: 1, runId, epoch: 1, at: "2030-01-01T00:00:00.000Z" };
+  await writeFile(
+    join(workflow, "events.jsonl"),
+    [
+      { ...event, seq: 1, type: "run_started", path: null, data: {} },
+      {
+        ...event,
+        seq: 2,
+        type: "worktree_claimed",
+        path: "step",
+        data: { path: tree.path },
+      },
+    ]
+      .map((entry) => `${JSON.stringify(entry)}\n`)
+      .join(""),
+  );
+  await expectRefused(pruneOnA(...remove, "--all"), "claimed by a workflow");
+  await rm(workflow, { recursive: true });
+
+  // Use a live owner with a seeded record so the test needs no detached runner.
+  const { session } = JSON.parse(contents);
+  const activeId = crypto.randomUUID();
+  await json(join(dir, "pi5", "sessions", `${activeId}.json`), {
+    owner: await currentOwner(),
+    session: {
+      ...session,
+      id: activeId,
+      dispatcher: "other",
+      worktree: null,
+      status: "running",
+      finishedAt: null,
+      exitCode: null,
+    },
+  });
+  await expectRefused(scoped, `in use by session ${activeId}`);
+  await expectRefused(
+    pruneOnA(...remove, "--all"),
+    `in use by session ${activeId}`,
+  );
+  await json(join(dir, "pi5", "sessions", `${activeId}.json`), {
+    owner: { pid: process.pid, identity: null },
+    session: {
+      ...session,
+      id: activeId,
+      dispatcher: "other",
+      worktree: null,
+      status: "interrupted",
+      exitCode: 130,
+      failure: { code: "owner_lost" },
+      adapterProcess: "starting",
+    },
+  });
+  await expectRefused(
+    pruneOnA(...remove, "--all"),
+    `in use by session ${activeId}`,
+  );
+  expect(
+    await run(
+      pruneOnA("--older-than", "30d", "--discard-commits", "--apply"),
+      false,
+    ),
+  ).toContain("--discard-commits requires --remove-worktree");
+  for (const other of otherRecords) {
+    expect(await readFile(other.path, "utf8")).toBe(other.contents);
+    expect(await readFile(other.file, "utf8")).toBe("other checkout");
+    expect(await git(other.tree.path, "rev-parse", "HEAD")).toBe(
+      other.tree.base,
+    );
+    expect(await git(other.tree.path, "rev-parse", other.tree.branch)).toBe(
+      other.tree.base,
+    );
+  }
+  expect(await git(origin, "show-ref")).toBe(originRefs);
+});
+
+test("repository runs fetch into one bare repo, push fresh branches and report rejection", async () => {
+  await git(dir, "init", "-b", "main", "source");
+  const src = join(dir, "source");
+  await commit(src, "base");
   await git(dir, "clone", "--bare", "source", "origin.git");
   const repo = join(dir, "origin.git");
   const a = await dispatch("--repo", repo, "--ref", "main");
@@ -1033,6 +2572,13 @@ test("SSH-forwarded worktrees report false from a dirty receiver checkout", asyn
     base,
     baseRef: "main",
     dirtyAtStart: false,
+  });
+  const { sessions: stored } = await call("sessions", "list", "--host", "a");
+  expect(
+    stored.find((entry: { id: string }) => entry.id === result.sessionId),
+  ).toMatchObject({
+    origin: { hostname: hostname().split(".")[0] },
+    worktree: { base, dirtyAtStart: false },
   });
   const { participants } = await call(
     "dispatch",
@@ -1356,6 +2902,285 @@ test("remote text dispatch streams the answer and reports local write failures",
   expect(log).not.toContain("--result-dir");
 });
 
+test("automatic placement skips a receiver holding its only slot for a caller question", async () => {
+  const ask = join(dir, "ask.json");
+  const other = join(dir, "other.json");
+  await json(ask, {
+    steps: [
+      {
+        prompt: "ask",
+        text: "waiting",
+        toolCalls: [
+          {
+            name: "ask_caller",
+            contains: "pending",
+            arguments: {
+              context: "Checking placement",
+              finding: "The receiver has one slot",
+              question: "Proceed?",
+              kind: "text",
+              recommendation: { text: "yes", why: "Continue the fixture" },
+            },
+          },
+        ],
+      },
+      {
+        prompt: "Caller answer for question ",
+        promptPrefix: true,
+        text: "answer accepted",
+      },
+    ],
+  });
+  await json(other, {
+    steps: [{ prompt: "ordinary", text: "other receiver" }],
+  });
+  for (const [ssh, scenario] of [
+    ["pi5", ask],
+    ["vm", other],
+  ]) {
+    await receiver(ssh, {
+      maxSessions: 1,
+      maxSessionsPerTarget: { fixture: 1 },
+      agents: { fixture: { argv: [...adapter, "--scenario", scenario] } },
+    });
+    await json(join(dir, ssh, "auth", "fixture.json"), {
+      authenticated: true,
+      checkedAt: new Date().toISOString(),
+    });
+  }
+  await localConfig({ a: host("pi5"), b: host("vm") });
+  const held = JSON.parse(
+    await run(
+      [
+        "dispatch",
+        "fixture",
+        "--host",
+        "a",
+        "--detach",
+        "--prompt",
+        "ask",
+        "--require-tool",
+        "ask_caller",
+      ],
+      true,
+      { TAUBE_TEST_CALLER_TOOLS: "1" },
+    ),
+  );
+  const pending = await call(
+    "sessions",
+    "wait",
+    held.sessionId,
+    "--host",
+    "a",
+    "--until-question",
+    "--timeout-ms",
+    "5000",
+  );
+  expect(pending.sessions[0].questionPending).toBe(true);
+  const placed = await call(
+    "dispatch",
+    "fixture",
+    "--host",
+    "auto",
+    "--host-label",
+    "build",
+    "--prompt",
+    "ordinary",
+    "--output",
+    "json",
+  );
+  expect(placed.host).toBe("b");
+  await call(
+    "sessions",
+    "answer",
+    held.sessionId,
+    "--host",
+    "a",
+    "--question-id",
+    pending.sessions[0].questionId,
+    "--text",
+    "yes",
+  );
+  const settled = await call(
+    "sessions",
+    "wait",
+    held.sessionId,
+    "--host",
+    "a",
+    "--include-final-response",
+  );
+  expect(settled.sessions[0].finalResponse).toBe("answer accepted");
+});
+
+test("remote wait rejects question and result-file flags before SSH or destination writes", async () => {
+  const dst = join(dir, "results");
+  const output = await run(
+    [
+      "sessions",
+      "wait",
+      "3aaad00d-0000-4000-8000-000000000000",
+      "--until-question",
+      "--include-attachments",
+      "--result-dir",
+      dst,
+      "--host",
+      "a",
+    ],
+    false,
+  );
+  expect(output).toContain("--until-question cannot be combined");
+  expect(await Bun.file(join(dir, "calls")).exists()).toBe(false);
+  await expect(stat(dst)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("watch replay gives the same session and sequence separate host identities across reconnects", async () => {
+  await receiver("vm");
+  await localConfig({ a: host("pi5"), b: host("vm") });
+  const sessionId = "3aaad00d-0000-4000-8000-000000000000";
+  const questionId = "a8beac39-f719-48fd-b6ec-9f7d8c218132";
+  const at = new Date().toISOString();
+  for (const ssh of ["pi5", "vm"]) {
+    const home = join(dir, ssh);
+    await mkdir(join(home, "sessions"), { recursive: true });
+    await mkdir(join(home, "turns"), { recursive: true });
+    await json(join(home, "sessions", `${sessionId}.json`), {
+      session: {
+        id: sessionId,
+        status: "completed",
+        dispatcher: "fixture",
+        eventWatermark: 3,
+        origin: { hostname: `origin-${ssh}` },
+        worktree: {
+          path: join(home, "worktree"),
+          branch: "fixture",
+          base: "head",
+          changesSeq: 0,
+          dirtyAtStart: ssh === "pi5",
+        },
+        target: "fixture",
+        cwd: home,
+        startedAt: at,
+        finishedAt: at,
+      },
+    });
+    const journal = [
+      { type: "question_asked", questionId, at, number: 0, seq: 1 },
+      {
+        type: "future_caller_detail",
+        detail: "private-future",
+        at,
+        number: 0,
+        seq: 2,
+      },
+      {
+        type: "question_closed",
+        questionId,
+        reason: "cancelled",
+        at,
+        number: 0,
+        seq: 3,
+      },
+    ];
+    await writeFile(
+      join(home, "turns", `${sessionId}.ndjson`),
+      `${journal.map((entry) => JSON.stringify(entry)).join("\n")}\n`,
+    );
+  }
+  const collected = [];
+  for (const hostAlias of ["a", "b", "a"]) {
+    const output = await run([
+      "sessions",
+      "watch",
+      "--id",
+      sessionId,
+      "--host",
+      hostAlias,
+    ]);
+    expect(output).not.toContain("private-future");
+    const records = output
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(records[0]).toMatchObject({
+      type: "snapshot",
+      sessions: [
+        {
+          id: sessionId,
+          host: hostAlias,
+          eventWatermark: 3,
+          origin: { hostname: hostAlias === "a" ? "origin-pi5" : "origin-vm" },
+          worktree: { dirtyAtStart: hostAlias === "a" },
+        },
+      ],
+    });
+    const events = records.filter((entry) => Number.isSafeInteger(entry.seq));
+    expect(events).toMatchObject([
+      { type: "question_asked", host: hostAlias, sessionId, seq: 1 },
+      { type: "question_closed", host: hostAlias, sessionId, seq: 3 },
+    ]);
+    collected.push(
+      ...events.map(({ host, sessionId, seq }) =>
+        [host, sessionId, seq].join("/"),
+      ),
+    );
+  }
+  expect(collected).toHaveLength(6);
+  expect(new Set(collected).size).toBe(4);
+});
+
+const preOriginCli = process.env.TAUBE_TEST_PRE_ORIGIN_CLI;
+test.skipIf(!preOriginCli)(
+  "mixed-version SSH dispatch registers once in both directions",
+  async () => {
+    const oldCommand = ["node", preOriginCli ?? ""];
+    await receiver("previous");
+    await localConfig({
+      a: host("pi5"),
+      old: { ...host("previous"), command: oldCommand },
+    });
+    const newSender = await dispatch("--host", "old");
+    expect(newSender.text).toBe("test-acp: a '$HOME'\nb");
+    const oldSender = await invoke(
+      [
+        "dispatch",
+        "fixture",
+        "--host",
+        "a",
+        "--prompt",
+        "once",
+        "--output",
+        "json",
+      ],
+      {},
+      oldCommand,
+    );
+    expect(oldSender.code, oldSender.err + oldSender.out).toBe(0);
+    expect(JSON.parse(oldSender.out).text).toBe("test-acp: once");
+    const destinations = (await readFile(join(dir, "calls"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as string[])
+      .filter((args) => args.at(-1)?.includes("'dispatch'"))
+      .map((args) => args.at(-2));
+    expect(destinations).toEqual(["previous", "pi5"]);
+    for (const [name, id] of [
+      ["a", JSON.parse(oldSender.out).sessionId],
+      ["old", newSender.sessionId],
+    ]) {
+      const { sessions } = await call(
+        "sessions",
+        "list",
+        "--host",
+        name,
+        "--all",
+      );
+      expect(sessions).toHaveLength(1);
+      expect(sessions[0].id).toBe(id);
+      expect(sessions[0]).not.toHaveProperty("origin");
+    }
+  },
+);
+
 test("protocol 1 inventory retains legacy flags but automatic placement needs launch evidence", async () => {
   const legacy = JSON.parse(
     await readFile(join(root, "test/fixtures/host-info-v1.json"), "utf8"),
@@ -1469,7 +3294,7 @@ test("passive filtering only checks local mux and preserves the active cache", a
       (row: { name: string }) => row.name === "a",
     );
   expect((await a()).connection).toBe("none");
-  await call("hosts", "connect", "a", "--no-check", "--json");
+  await call("hosts", "connect", "a", "--json");
   const open = await a();
   expect(open).toMatchObject({
     connection: "open",
@@ -1503,13 +3328,17 @@ test("passive filtering only checks local mux and preserves the active cache", a
   }
   expect(await readFile(join(dir, "events"), "utf8")).toBe(priorEvents);
   expect(await readFile(cacheFile, "utf8")).toBe(saved);
+  // The receiver volunteers private tracking fields. Neither the published
+  // row nor the inventory cache may carry them.
   for (const field of [
     "runningSessions",
     "poolSessions",
     "placementAuth",
     "operationConfirmation",
-  ])
+  ]) {
     expect(saved).not.toContain(field);
+    expect(JSON.stringify(open)).not.toContain(field);
+  }
   const calls = (await readFile(join(dir, "calls"), "utf8")).trim().split("\n");
   expect(calls).toHaveLength(4);
   expect(
@@ -1522,7 +3351,7 @@ test("passive filtering only checks local mux and preserves the active cache", a
     probeStatus: "not_probed",
     status: null,
   });
-  await call("hosts", "connect", "a", "--no-check", "--json");
+  await call("hosts", "connect", "a", "--json");
   const reconnected = await a("--passive");
   expect(reconnected.masterGeneration).not.toBe(open.masterGeneration);
   expect(reconnected).toMatchObject({
@@ -1532,8 +3361,35 @@ test("passive filtering only checks local mux and preserves the active cache", a
   });
 });
 
+test("every JSON inventory mode carries the envelope and admission capability", async () => {
+  await call("hosts", "connect", "a", "--json");
+  for (const flags of [
+    [],
+    ["--passive"],
+    ["--connected"],
+    ["--passive", "--connected"],
+  ]) {
+    const result = await call("hosts", "--json", ...flags);
+    expect(Number.isFinite(Date.parse(result.checkedAt)), flags.join(" ")).toBe(
+      true,
+    );
+    expect(result, flags.join(" ")).toMatchObject({
+      schemaVersion: 1,
+      capabilities: { generationBoundSessions: false },
+    });
+  }
+});
+
+test("a filesystem without usable sockets cannot hold a control socket", async () => {
+  expect(socketCapableFilesystem((await statfs(dir)).type)).toBe(true);
+  for (const type of Object.values(socketlessFilesystems))
+    expect(socketCapableFilesystem(type)).toBe(false);
+  // A home below a directory that does not exist yet answers from its parent.
+  expect(await supportsSockets(join(dir, "absent", "ssh"))).toBe(true);
+});
+
 test("passive inventory rejects socket replacement, malformed mux replies and changed config", async () => {
-  await call("hosts", "connect", "a", "--no-check", "--json");
+  await call("hosts", "connect", "a", "--json");
   for (const overrides of [
     { FAKE_MUX_RESPONSE: "Master running (pid=0)" },
     { FAKE_MUX_RESPONSE: "failed" },
@@ -1553,7 +3409,7 @@ test("passive inventory rejects socket replacement, malformed mux replies and ch
   expect((await call("hosts", "--passive", "--json")).hosts[1].connection).toBe(
     "none",
   );
-  await call("hosts", "connect", "a", "--no-check", "--json");
+  await call("hosts", "connect", "a", "--json");
   await localConfig({ a: { ...host("pi5"), labels: ["changed"] } });
   expect((await call("hosts", "--passive", "--json")).hosts[1].connection).toBe(
     "none",
@@ -1577,7 +3433,7 @@ test("overlong control paths are reported without creating a socket directory", 
 });
 
 test("generation-bound flags fail closed on each remote sessions surface", async () => {
-  await call("hosts", "connect", "a", "--no-check", "--json");
+  await call("hosts", "connect", "a", "--json");
   const { hosts } = await call("hosts", "--connected", "--json");
   const paired = [
     "--connected-only",
@@ -1993,7 +3849,7 @@ test("host setup shows the exact npm command on the terminal and defaults to no"
     out: refused,
     err: prompt,
     code: refusedCode,
-  } = await invoke(args, npmEnv, "");
+  } = await invoke(args, npmEnv, command, "");
   expect(refusedCode).toBe(1);
   expect(JSON.parse(refused).setup.status).toBe("skipped");
   expect(prompt).toContain(
@@ -2003,6 +3859,7 @@ test("host setup shows the exact npm command on the terminal and defaults to no"
   const { err: suppressed, code: suppressedCode } = await invoke(
     [...args, "--no-install"],
     npmEnv,
+    command,
     "yes",
   );
   expect(suppressedCode).toBe(1);
@@ -2011,7 +3868,7 @@ test("host setup shows the exact npm command on the terminal and defaults to no"
     out: accepted,
     err: confirmed,
     code: acceptedCode,
-  } = await invoke(args, npmEnv, "yes");
+  } = await invoke(args, npmEnv, command, "yes");
   expect(acceptedCode, confirmed).toBe(0);
   expect(JSON.parse(accepted).setup.status).toBe("installed");
   const argv = JSON.parse(
@@ -2032,7 +3889,12 @@ test("host setup requires new interactive consent after a staging collision", as
     out: collision,
     err: prompt,
     code,
-  } = await invoke(args, { ...npmEnv, FAKE_SETUP_COLLISION: "yes" }, "y");
+  } = await invoke(
+    args,
+    { ...npmEnv, FAKE_SETUP_COLLISION: "yes" },
+    command,
+    "y",
+  );
   expect(code).toBe(1);
   expect(JSON.parse(collision).setup).toMatchObject({
     status: "failed",
@@ -2048,7 +3910,7 @@ test("host setup requires new interactive consent after a staging collision", as
     out: retried,
     err: nextPrompt,
     code: nextCode,
-  } = await invoke(args, npmEnv, "y");
+  } = await invoke(args, npmEnv, command, "y");
   expect(nextCode, nextPrompt).toBe(0);
   expect(JSON.parse(retried).setup.status).toBe("installed");
   expect(nextPrompt).not.toContain(collided);
@@ -2445,25 +4307,6 @@ test("connect retains transport success when admission is disabled and no-check 
   expect(
     await call("hosts", "connect", "a", "--no-check", "--json"),
   ).toMatchObject({ check: null });
-  expect(
-    await call("hosts", "connect", "a", "--no-check", "--no-install", "--json"),
-  ).toMatchObject({ check: null });
-  const explicit = await invoke([
-    "hosts",
-    "connect",
-    "a",
-    "--install",
-    "--json",
-  ]);
-  expect(explicit.code).toBe(1);
-  expect(JSON.parse(explicit.out)).toMatchObject({
-    status: "already_connected",
-    check: {
-      connection: "open",
-      errorCode: "admission_unsupported",
-      setup: { status: "skipped" },
-    },
-  });
   const before = await readFile(join(dir, "calls"), "utf8");
   expect(
     await run(["hosts", "connect", "a", "--no-check", "--install"], false),
@@ -2523,6 +4366,53 @@ esac
   ];
   expect((await invoke(args, env)).code).toBe(1);
   expect(await readFile(invocations, "utf8")).toBe(before);
+});
+
+test("a checked older receiver keeps active discovery and repairs an invalid plan", async () => {
+  const { env } = await loginFixture();
+  const launcher = join(dir, "older");
+  const info = JSON.parse(
+    await readFile(join(root, "test/fixtures/host-info-v1.json"), "utf8"),
+  );
+  Object.assign(info.status, {
+    slots: { used: 0, limit: null, free: null },
+    targetSlots: {},
+    targetPools: {},
+  });
+  await writeFile(
+    launcher,
+    `#!/bin/sh
+case "$1" in
+  --version) echo 0.7.9 ;;
+  host-info) printf '%s\\n' '${JSON.stringify(info)}' ;;
+  *) exit 2 ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+  await localConfig({ a: { ...host("pi5"), command: [launcher] } });
+  const row = async () => (await call("hosts", "--json")).hosts[1];
+  expect(await row()).toMatchObject({ probeStatus: "probed", errorCode: null });
+  const checked = JSON.parse(
+    (await invoke(["hosts", "check", "a", "--json"], env)).out,
+  );
+  expect(checked).toMatchObject({
+    errorCode: null,
+    taube: { status: "ready", version: "0.7.9", inspection: "legacy" },
+  });
+  // An explicit check must never leave a working listing worse than before.
+  expect(await row()).toMatchObject({ probeStatus: "probed", errorCode: null });
+  const plan = join(home, "hosts/a.json");
+  await json(plan, { schemaVersion: 1, invalid: true, generation: null });
+  expect(await row()).toMatchObject({
+    errorCode: "inspection_unsupported",
+    fix: { argv: ["taube", "hosts", "check", "a"], runOn: "local" },
+  });
+  expect(
+    JSON.parse((await invoke(["hosts", "check", "a", "--json"], env)).out).taube
+      .status,
+  ).toBe("ready");
+  expect(await row()).toMatchObject({ probeStatus: "probed", errorCode: null });
 });
 
 test("failed timeout is durable and bounded recovery validates the new destination in the caller's home", async () => {
@@ -2668,4 +4558,54 @@ test("a missing checked relay launcher invalidates the plan before any receiver 
     (await invoke(["sessions", "list", "--host", "a", "--output", "json"], env))
       .code,
   ).toBe(0);
+});
+
+test("a stale launch plan keeps revalidation environment-only and still releases the route", async () => {
+  await json(join(dir, "pi5", "auth", "fixture.json"), {
+    authenticated: true,
+    checkedAt: new Date().toISOString(),
+  });
+  const request = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--detach",
+    "--request-id",
+    "release",
+    "--prompt",
+    "same prompt",
+  ];
+  expect(await run(request, false, { FAKE_SKIP_DISPATCH: "1" })).toContain(
+    "ssh exited 255",
+  );
+  expect(
+    JSON.parse(await run(["hosts", "check", "a", "--json"])),
+  ).toMatchObject({ errorCode: null, taube: { status: "ready" } });
+  // A configuration edit makes the published launch plan stale, so the next
+  // command revalidates the environment before it reaches the receiver.
+  await localConfig({ a: { ...host("pi5"), description: "Rebuilt" } });
+  await writeFile(join(dir, "calls"), "");
+  expect(
+    await call("sessions", "release-route", "--request-id", "release"),
+  ).toMatchObject({ requestId: "release", host: "a", status: "cancelled" });
+  const calls = (await readFile(join(dir, "calls"), "utf8"))
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => (JSON.parse(line) as string[]).at(-1) ?? "");
+  const probes = calls.filter((line) => line.includes("'taube-check'"));
+  const releases = calls.filter((line) =>
+    line.includes("TAUBE_REPLAY_RELEASE="),
+  );
+  expect(probes).toHaveLength(1);
+  // The implicit environment probe must not ask the receiver to act.
+  expect(probes[0]).not.toContain("TAUBE_REPLAY_RELEASE=");
+  expect(releases).toHaveLength(1);
+  expect(releases[0]).not.toContain("'taube-check'");
+  expect(
+    (await readdir(join(home, "request-routes"))).filter((file) =>
+      file.endsWith(".json"),
+    ),
+  ).toHaveLength(0);
 });

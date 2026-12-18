@@ -2,25 +2,31 @@ import { type ChildProcess, fork } from "node:child_process";
 import { on } from "node:events";
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { Worktree } from "./contract.ts";
+import type { DispatchFailure } from "./contract.ts";
 import type { DirectOptions } from "./direct-session.ts";
+import {
+  type RegistrationReceipt,
+  registrationReceipt,
+  replayableRequest,
+} from "./dispatch/request-receipt.ts";
 import {
   type Defaults,
   effectiveDefaults,
   resolvedOptions,
   type Settings,
 } from "./dispatch-defaults.ts";
+import { DispatchError } from "./dispatch-error.ts";
 import { membership, planGroup, registerGroup } from "./groups.ts";
 import { taubeChildEnv } from "./home.ts";
 import { readPrompt } from "./prompt.ts";
-import { type QueuePosition, reserveQueueSequences } from "./session-queue.ts";
+import { reserveQueueSequences } from "./session-queue.ts";
 import { findTarget, type Target } from "./targets.ts";
 import { validWorktreeName, worktreeSnapshot } from "./worktree.ts";
 
 type Job = { target: Target; options: DirectOptions };
 type Registration =
-  | { sessionId: string; queue?: QueuePosition; worktree?: Worktree }
-  | { error: string };
+  | RegistrationReceipt
+  | { error: string; failure?: DispatchFailure };
 type Peer = ChildProcess | NodeJS.Process;
 
 function send(peer: Peer, message: object | string) {
@@ -51,6 +57,7 @@ async function registerDetached(
 ) {
   const prompt = await readPrompt(options);
   if (
+    !replayableRequest(options) &&
     !options.resume?.worktree &&
     options.cwd &&
     !(await stat(options.cwd)).isDirectory()
@@ -72,24 +79,21 @@ async function registerDetached(
       options: { ...options, prompt, promptFile: undefined, output: "text" },
     } satisfies Job);
     const registration = await receive<Registration>();
-    if ("error" in registration) throw new Error(registration.error);
+    if ("error" in registration) {
+      if (registration.failure)
+        throw new DispatchError(registration.error, registration.failure);
+      throw new Error(registration.error);
+    }
     if (typeof registration.sessionId !== "string" || !registration.sessionId)
       throw new Error("Missing session ID from dispatch worker.");
-    const receipt = {
-      sessionId: registration.sessionId,
-      queue: registration.queue,
-      worktree: registration.worktree,
-      resumedFromSessionId: options.resume?.sourceId,
-      requestId: options.requestId ?? null,
-      target: target.id,
-      dispatcher: options.dispatcher ?? null,
-      dispatchDefaults: options.dispatchDefaults,
-      status: "registered",
-      resultFile: options.resultFile ?? null,
-      resultFileSource: null,
-    };
     return {
-      receipt,
+      receipt: replayableRequest(options)
+        ? registration
+        : registrationReceipt(target, options, {
+            sessionId: registration.sessionId,
+            worktree: registration.worktree,
+            queue: registration.queue,
+          }),
       start: () => send(worker, "start"),
       close: () => closeWorker(worker),
     };
@@ -236,29 +240,39 @@ export async function dispatchGroup(
   }
 }
 
+async function sendReplayReceipt(
+  receipt: RegistrationReceipt,
+  receive: ReturnType<typeof inbox>,
+) {
+  // A connected parent acknowledges only after printing the receipt.
+  // On disconnect the registered worker still owns the start decision.
+  if (!process.connected) return;
+  await send(process, receipt).catch(() => {});
+  if (!process.connected) return;
+  const acknowledgement = await receive<string>().catch(() => undefined);
+  if (acknowledgement !== undefined && acknowledgement !== "start")
+    throw new Error("Dispatch registration was not acknowledged.");
+  if (process.connected) process.disconnect?.();
+}
+
 export async function runDetachedWorker() {
   const receive = inbox(process);
   try {
     const { target, options } = await receive<Job>();
     const { runDirectAcp } = await import("./direct-acp.ts");
-    return await runDirectAcp(
-      target,
-      options,
-      async (sessionId, worktree, queue) => {
-        await send(process, {
-          sessionId,
-          worktree,
-          queue,
-        } satisfies Registration);
-        if ((await receive<string>()) !== "start")
-          throw new Error("Dispatch registration was not acknowledged.");
-        if (process.connected) process.disconnect?.();
-      },
-    );
+    return await runDirectAcp(target, options, async (receipt) => {
+      if (replayableRequest(options))
+        return sendReplayReceipt(receipt, receive);
+      await send(process, receipt);
+      if ((await receive<string>()) !== "start")
+        throw new Error("Dispatch registration was not acknowledged.");
+      if (process.connected) process.disconnect?.();
+    });
   } catch (error) {
     if (process.connected)
       await send(process, {
         error: error instanceof Error ? error.message : String(error),
+        failure: error instanceof DispatchError ? error.failure : undefined,
       } satisfies Registration);
     return 1;
   } finally {

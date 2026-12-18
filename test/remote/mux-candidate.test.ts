@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import {
   managedSshArgs,
   matchesCandidateImage,
+  muxDriverParts,
   muxSsh,
 } from "../../src/remote/admission.ts";
 import { configIdentity } from "../../src/remote/control.ts";
@@ -15,10 +16,23 @@ import {
   matchesQualifiedPlatform,
   qualifiedMuxRuntime,
 } from "../../src/remote/qualification-policy.ts";
-import { fixtureMuxTransport } from "../fixtures/mux-transport.ts";
 import { useCliTestTimeout } from "../fixtures/timeouts.ts";
 
 useCliTestTimeout();
+
+test("the composed driver program ends with its only entry point part", async () => {
+  const dir = resolve(import.meta.dir, "../../src/remote");
+  const guard = 'if __name__ == "__main__"';
+  const parts = await Promise.all(
+    muxDriverParts.map(async (part) => ({
+      part,
+      entry: (await readFile(join(dir, part), "utf8")).includes(guard),
+    })),
+  );
+  expect(parts.filter(({ entry }) => entry).map(({ part }) => part)).toEqual(
+    muxDriverParts.slice(-1),
+  );
+});
 
 test("the release policy matches the evidenced runtime exactly", () => {
   expect(matchesQualifiedPlatform(qualifiedMuxRuntime)).toBe(true);
@@ -210,7 +224,6 @@ printf '%s\\n' 'OpenSSH_9.2p1 Debian-2+deb12u10' >&2
     }
   },
 );
-
 test.skipIf(process.platform !== "linux" || !Bun.which("setsid"))(
   "ordinary sessions use the observed master once and preserve the legacy route",
   async () => {
@@ -311,7 +324,42 @@ esac
         target: "node",
         packages: "external",
         define: { TAUBE_MUX_QUALIFICATION: "true" },
-        plugins: [fixtureMuxTransport(driver)],
+        plugins: [
+          {
+            name: "fixture-transport",
+            setup(builder) {
+              builder.onLoad(
+                { filter: /\/remote\/admission\.ts$/ },
+                async ({ path }) => {
+                  const contents = (await readFile(path, "utf8"))
+                    .replace('"/usr/bin/python3"', JSON.stringify(driver))
+                    .replace(
+                      /export function muxExecutable\(\) \{[\s\S]*?\n\}/,
+                      'export function muxExecutable() { return { inode: "fixture", sha256: "fixture" }; }',
+                    );
+                  return { contents, loader: "ts" };
+                },
+              );
+              builder.onLoad(
+                { filter: /\/remote\/control\.ts$/ },
+                async ({ path }) => {
+                  const source = await readFile(path, "utf8");
+                  return {
+                    loader: "ts",
+                    contents: `${source.slice(0, source.indexOf("export async function inspectConnection"))}
+                export async function inspectConnection() {
+                  const value = process.env.TAUBE_OBSERVED;
+                  return { connection: value === "observed" ? "open" : "none",
+                    connectionErrorCode: value === "failed" ? "connection_check_failed" : null,
+                    masterGeneration: value === "observed" ? value : null };
+                }
+              `,
+                  };
+                },
+              );
+            },
+          },
+        ],
       });
       expect(build.success).toBe(true);
       async function run(observed: string, live: string, args: string[]) {

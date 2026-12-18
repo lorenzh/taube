@@ -1,11 +1,15 @@
 #!/usr/bin/env node
+
 import { constants } from "node:os";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import manifest from "../package.json" with { type: "json" };
 import {
   CallerError,
+  type CallerFlags,
+  callerDispatcher,
   callerOptions,
+  currentDispatcher,
   probeCaller,
   resolveCaller,
 } from "./caller.ts";
@@ -21,6 +25,8 @@ import {
 } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
 import type { RemoteRequest } from "./remote-cli.ts";
+import { questionDeadline } from "./sessions/question.ts";
+import { workflowModeEnvelope } from "./workflow/modes.ts";
 import { rewriteWorktreeArgs } from "./worktree-args.ts";
 
 let remoteRequest: RemoteRequest | undefined;
@@ -53,9 +59,10 @@ export const commandHelp: Record<string, HelpEntry> = {
       "  taube workflow show (FILE | NAME | -) [--cwd DIR] [--output text|json | --json]",
       "  taube workflow watch [--once] [--dispatcher ID | --mine | --all] [--id RUN]",
       "  taube workflow status [RUN] [--values] [--mine | --all | --dispatcher ID] [--limit N]",
-      "  taube workflow stop RUN",
+      "  taube workflow stop RUN [--epoch N]",
       "  taube workflow wait RUN",
       "  taube workflow permissions RUN [--wait] [--dispatcher RUN]",
+      "  taube workflow questions RUN [--wait] [--dispatcher RUN]",
       "  taube workflow continue RUN",
       "  taube workflow journal RUN [--tail N]",
       "  taube workflow eval EXPRESSION [--values FILE]",
@@ -82,13 +89,13 @@ export const commandHelp: Record<string, HelpEntry> = {
   hosts: {
     usage: [
       "  taube hosts [--passive] [--connected] [--json] (Experimental)",
-      "  taube hosts check NAME [--connected-only --master-generation GENERATION] [--install|--no-install] [--json] (Experimental)",
+      "  taube hosts check NAME [--install|--no-install] [--json] (Experimental)",
       "  taube hosts connect NAME [--persist DURATION|forever] [--no-check] [--install|--no-install] [--json] (Experimental)",
       "  taube hosts disconnect NAME [--force] [--json] (Experimental)",
     ],
     flags: [],
     prose: [
-      "check discovers and verifies the remote launch environment. connect opens an SSH connection in the terminal and runs check unless --no-check is set. DURATION defaults to 8h of idle time. Use forever to keep the connection until it closes. disconnect lets running commands finish, and --force closes it at once.",
+      "check discovers and verifies the remote launch environment, and offers to install Taube when the default launcher is missing: --install consents without a prompt and --no-install suppresses the question. connect opens an SSH connection in the terminal and runs check unless --no-check is set. DURATION defaults to 8h of idle time. Use forever to keep the connection until it closes. disconnect lets running commands finish, and --force closes it at once.",
     ],
   },
   "host-info": {
@@ -212,6 +219,15 @@ export const commandHelp: Record<string, HelpEntry> = {
       "sessions turns prints one session's prompts and responses. With --watch, it streams snapshots until the session finishes. Add --deltas to stream incremental updates.",
     ],
   },
+  "sessions release-route": {
+    usage: [
+      `  taube sessions release-route --request-id NAME [--dispatcher ID] ${fallbackUsage}`,
+    ],
+    flags: ["request-id", "dispatcher", "caller-harness"],
+    prose: [
+      "Release a replay route only after the original receiver fences the attempt or confirms pruning.",
+    ],
+  },
   "sessions wait": {
     usage: [
       "  taube sessions wait --group NAME [--dispatcher ID] [--exact] [--any] [--timeout-ms MS]",
@@ -238,6 +254,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "result-dir",
     ],
     prose: [
+      "Use --until-question to return when an open question is ready. Add --include-attachments to include authorized files up to 256 KiB in total.",
       "sessions wait prints a single JSON result after all selected sessions finish by default.",
       "With --exact-turn N, the entry has exactTurn and result is null for an interrupted or failed turn.",
     ],
@@ -271,6 +288,27 @@ export const commandHelp: Record<string, HelpEntry> = {
     prose: [
       "sessions watch --id ID streams live metadata and exits when that run finishes. Use sessions wait --include-result to collect the result.",
     ],
+  },
+  "sessions questions": {
+    usage: ["  taube sessions questions ID [--host NAME] [--dispatcher ID]"],
+    flags: [],
+    prose: ["List the questions and answers recorded for a session."],
+  },
+  "sessions answer": {
+    usage: [
+      "  taube sessions answer ID --question-id QID (--choose ID[,ID] | --text TEXT | --other TEXT) [--comment TEXT] [--attach FILE] [--host NAME] [--dispatcher ID]",
+    ],
+    flags: [],
+    prose: [
+      "Answer the session's open question. Repeat --attach for multiple files.",
+    ],
+  },
+  "sessions attachment": {
+    usage: [
+      "  taube sessions attachment ID ATT -o DIR [--host NAME] [--dispatcher ID]",
+    ],
+    flags: [],
+    prose: ["Fetch an attachment by its recorded ID into a local directory."],
   },
   "sessions permissions": {
     usage: [
@@ -397,7 +435,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "  taube dispatch --target SPEC --target SPEC ... --detach [--group NAME] [--host NAME] [--worktree | --shared-cwd] [--result-dir DIR]",
       `  taube dispatch --session ID [--detach] [--result-file PATH] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
       `  taube dispatch [<target>] --alias NAME [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
-      `  taube dispatch <target> [--installed-only] [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--mode ID | --accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
+      `  taube dispatch <target> [--installed-only] [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--session-mode ID | --accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
     ],
     flags: [
       "host",
@@ -421,13 +459,15 @@ export const commandHelp: Record<string, HelpEntry> = {
       "allow",
       "queue-timeout-ms",
       "permission-mode",
+      "require-caller-tool",
+      "question-deadline",
       "target",
       "group",
       "shared-cwd",
       "result-dir",
       "worktree",
       "worktree-base",
-      "mode",
+      "session-mode",
       "dispatcher",
       "caller-harness",
       "request-id",
@@ -605,12 +645,11 @@ async function runEarly(
 ): Promise<number | undefined> {
   // Older receivers reject this entry before executing any host inspection.
   if (command === "_inspect-host-v1" && targetId === undefined) {
-    const { hostInfo } = await import("./host-status.ts");
-    const tracking = process.env.TAUBE_TRACK_SESSIONS;
-    console.log(
-      JSON.stringify(await hostInfo(tracking && JSON.parse(tracking))),
-    );
-    return 0;
+    // The read-only entry answers the same inspection as `host-info --json`,
+    // including the authorized replay requests the caller passes in the
+    // environment.
+    const { showHostInfo } = await import("./commands/hosts-cli.ts");
+    return showHostInfo();
   }
   if (command === "_workflow-worker" && process.send && targetId) {
     const { workflowCommand } = await import("./workflow-cli.ts");
@@ -731,14 +770,24 @@ async function sessionsCommand(
   targetId: string | undefined,
   args: string[],
 ) {
+  const binding = remoteRequest?.replayBinding;
+  if (binding && binding !== "classic") {
+    try {
+      await (await import("./config/receiver-home.ts")).verifyReceiverHome(
+        binding,
+      );
+    } catch (error) {
+      (await import("./session-cli.ts")).printPreflightFailure(error);
+      return 1;
+    }
+  }
   const { showSessions } = await import("./session-cli.ts");
   return showSessions(
     targetId === undefined ? [] : [targetId, ...args],
     targetId && Object.hasOwn(commandHelp, `sessions ${targetId}`)
       ? renderHelp([commandHelp[`sessions ${targetId}`]])
       : help,
-    remoteRequest?.defaults,
-    remoteRequest?.singleResult,
+    remoteRequest,
   );
 }
 
@@ -758,6 +807,9 @@ function parseDispatchArgs(
       "shared-cwd": { type: "boolean" },
       worktree: { type: "string" },
       "queue-timeout-ms": { type: "string" },
+      "question-deadline": { type: "string" },
+      "require-caller-tool": { type: "string", multiple: true },
+      "require-tool": { type: "string", multiple: true },
       "worktree-base": { type: "string" },
       session: { type: "string" },
       alias: { type: "string" },
@@ -772,6 +824,7 @@ function parseDispatchArgs(
       model: { type: "string" },
       effort: { type: "string" },
       ...permissionModeOptions,
+      "session-mode": { type: "string" },
       mode: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
@@ -781,6 +834,9 @@ function parseDispatchArgs(
 type DispatchArgs = ReturnType<typeof parseDispatchArgs>;
 
 type DispatchRequest = ReturnType<typeof dispatchRequest>;
+
+const legacyModeNotice =
+  "taube: --mode is deprecated. Use --session-mode; --mode stops working in a later release.";
 
 // Validates dispatch flags in the order the CLI has always reported them.
 function dispatchRequest(
@@ -816,8 +872,11 @@ function dispatchRequest(
     settings.worktree === undefined
   )
     throw new Error("--worktree-base requires --worktree.");
+  const { sessionMode, legacy } = modules.permission.parseSessionMode(settings);
+  if (legacy) console.error(legacyModeNotice);
   const request = {
     source,
+    sessionMode,
     output,
     detach,
     session,
@@ -827,6 +886,15 @@ function dispatchRequest(
     target,
     resultFile: settings["result-file"] && resolve(settings["result-file"]),
     queueTimeoutMs: modules.queueTimeout(settings["queue-timeout-ms"]),
+    questionDeadlineMs: questionDeadline(settings["question-deadline"]),
+    requiredCallerTools: [
+      ...new Set(
+        [
+          ...(settings["require-tool"] ?? []),
+          ...(settings["require-caller-tool"] ?? []),
+        ].map(requiredCallerTool),
+      ),
+    ],
     acceptEdits,
     allowances: modules.permission.parseAllowances(
       settings.allow,
@@ -838,6 +906,12 @@ function dispatchRequest(
   } as const;
   checkDispatchSelectors(request, tokens);
   return request;
+}
+
+function requiredCallerTool(name: string) {
+  if (name === "ask_caller" || name === "progress" || name === "brief")
+    return name;
+  throw new Error(`Unknown caller tool: ${name}.`);
 }
 
 function checkDispatchSelectors(
@@ -958,12 +1032,16 @@ async function dispatchGroupCommand(
       installedOnly: settings["installed-only"],
       repository: remoteRequest?.repository,
       remote: !!remoteRequest,
+      remoteAnswers: remoteRequest?.remoteAnswers,
+      origin: remoteRequest?.origin,
       sshForwarded,
       ...provenance,
       dispatcher,
       cwd: settings.cwd,
       acceptEdits: request.acceptEdits,
       queueTimeoutMs: request.queueTimeoutMs,
+      questionDeadlineMs: request.questionDeadlineMs,
+      requiredCallerTools: request.requiredCallerTools,
       worktree: settings.worktree,
       worktreeBase: settings["worktree-base"],
     },
@@ -981,16 +1059,21 @@ function followUpCommand(
   detachedEntry: string | undefined,
 ) {
   const { settings } = request;
+  if (
+    request.questionDeadlineMs !== undefined ||
+    request.requiredCallerTools?.length
+  )
+    throw new Error("Caller tool options apply only to a new dispatch.");
   if (settings.worktree !== undefined)
     throw new Error("--worktree applies only to a new conversation.");
   if (
     settings.cwd !== undefined ||
     settings.model !== undefined ||
     settings.effort !== undefined ||
-    settings.mode
+    request.sessionMode
   )
     throw new Error(
-      "--cwd, --model, --effort and --mode apply only to a new conversation.",
+      "--cwd, --model, --effort and --session-mode apply only to a new conversation.",
     );
   if (
     known &&
@@ -1010,6 +1093,8 @@ function followUpCommand(
       installedOnly: settings["installed-only"],
       target: request.target,
       remote: !!remoteRequest,
+      remoteAnswers: remoteRequest?.remoteAnswers,
+      origin: remoteRequest?.origin,
       queueTimeoutMs: request.queueTimeoutMs,
       outputSource:
         request.output !== undefined
@@ -1024,6 +1109,10 @@ function followUpCommand(
       requestId: settings["request-id"],
       relayResult: remoteRequest?.relayResult,
       resultFile: request.resultFile,
+      routeGeneration: remoteRequest?.routeGeneration,
+      replayBinding: remoteRequest
+        ? (remoteRequest.replayBinding ?? "classic")
+        : undefined,
       detachedEntry,
     },
   );
@@ -1034,7 +1123,7 @@ function cliSettings(request: DispatchRequest) {
   return {
     model: settings.model,
     effort: settings.effort,
-    mode: settings.mode,
+    sessionMode: request.sessionMode,
     allow: request.allowances,
     permissionMode: request.permissionMode,
     output: request.output,
@@ -1080,12 +1169,21 @@ async function routeDispatch(context: DispatchContext) {
       `Alias ${alias} does not exist in this caller conversation and project. Supply a target to start it.`,
     );
   const dispatch: DirectOptions = {
+    origin: remoteRequest?.origin,
     installedOnly: settings["installed-only"],
     relayResult: remoteRequest?.relayResult,
     resultFile: request.resultFile,
     repository: remoteRequest?.repository,
+    remote: sshForwarded || !!remoteRequest,
+    remoteAnswers: remoteRequest?.remoteAnswers,
+    questionDeadlineMs: request.questionDeadlineMs,
+    requiredCallerTools: request.requiredCallerTools,
     sshForwarded,
     memberId: remoteRequest?.reservation,
+    routeGeneration: remoteRequest?.routeGeneration,
+    replayBinding: remoteRequest
+      ? (remoteRequest.replayBinding ?? "classic")
+      : undefined,
     queueTimeoutMs: request.queueTimeoutMs,
     worktree: settings.worktree,
     worktreeBase: settings["worktree-base"],
@@ -1114,7 +1212,11 @@ async function offlineDispatchTarget(
   if (id) {
     target = await installedTarget(id, cwd);
     selected(target);
-    if (!values.alias) await installedAdapter(target, cwd);
+    if (
+      !values.alias &&
+      !workflowModeEnvelope(values.dispatcher, values["request-id"])
+    )
+      await installedAdapter(target, cwd);
   }
   for (const spec of values.target ?? []) {
     const member = await installedTarget(spec.split(",")[0], cwd);
@@ -1174,6 +1276,85 @@ async function prepareLocalDispatch(
   }
 }
 
+async function detachedDispatcher(
+  dispatcher: string | null,
+  request: DispatchRequest,
+  caller: ReturnType<typeof resolveCaller>,
+) {
+  if (dispatcher || remoteRequest?.replayBinding === "classic")
+    return dispatcher;
+  const { classifyReplay } = await import("./dispatch/request-receipt.ts");
+  return classifyReplay({
+    detached: !!request.detach,
+    requestId: request.settings["request-id"],
+    alias: !!request.alias,
+    group: !!request.settings.target,
+  })
+    ? callerDispatcher(caller)
+    : dispatcher;
+}
+
+async function verifyDispatchBinding(
+  sessionCli: SessionCli,
+  request: DispatchRequest,
+  scope: {
+    caller: ReturnType<typeof resolveCaller>;
+    dispatcher: string | null;
+  },
+) {
+  const binding = remoteRequest?.replayBinding;
+  try {
+    if (binding && binding !== "classic")
+      await (await import("./config/receiver-home.ts")).verifyReceiverHome(
+        binding,
+      );
+    else if (!remoteRequest) await rejectLocalRelocation(request, scope);
+    return true;
+  } catch (error) {
+    sessionCli.printPreflightFailure(error);
+    return false;
+  }
+}
+
+async function rejectLocalRelocation(
+  request: DispatchRequest,
+  {
+    caller,
+    dispatcher,
+  }: { caller: ReturnType<typeof resolveCaller>; dispatcher: string | null },
+) {
+  const requestId = request.settings["request-id"];
+  const { classifyReplay } = await import("./dispatch/request-receipt.ts");
+  if (
+    !dispatcher ||
+    !requestId ||
+    !classifyReplay({
+      detached: !!request.detach,
+      requestId,
+      alias: !!request.alias,
+      group: !!request.settings.target,
+    })
+  )
+    return;
+  const { readReplayRoute } = await import("./remote/replay-route.ts");
+  if (await readReplayRoute({ caller, dispatcher, requestId }))
+    throw (await import("./dispatch-error.ts")).requestConflict();
+}
+
+function resolveDispatchCaller(
+  flags: CallerFlags,
+  output: "text" | "json",
+  sessionCli: SessionCli,
+) {
+  try {
+    return resolveCaller(process.env, flags);
+  } catch (error) {
+    if (output === "json" && error instanceof CallerError)
+      sessionCli.printPreflightFailure(error);
+    throw error;
+  }
+}
+
 async function dispatchCommand(
   _command: string,
   targetId: string | undefined,
@@ -1199,21 +1380,24 @@ async function dispatchCommand(
     effectiveDefaults(defaults, target, cliSettings(request));
   if (remoteRequest && dispatchDefaults.values.permissionMode === "caller")
     throw new Error("Remote dispatch requires --permission-mode deny.");
-  let caller: ReturnType<typeof resolveCaller>;
-  try {
-    caller = resolveCaller(process.env, parsed.values);
-  } catch (error) {
-    if (
-      dispatchDefaults.values.output === "json" &&
-      error instanceof CallerError
-    )
-      sessionCli.printPreflightFailure(error);
-    throw error;
-  }
-  const dispatcher = sessionCli.currentDispatcher(
+  const caller = resolveDispatchCaller(
+    parsed.values,
+    dispatchDefaults.values.output,
+    sessionCli,
+  );
+  const scopedDispatcher = currentDispatcher(
     request.settings.dispatcher,
     caller,
   );
+  const dispatcher = await detachedDispatcher(
+    scopedDispatcher,
+    request,
+    caller,
+  );
+  if (
+    !(await verifyDispatchBinding(sessionCli, request, { caller, dispatcher }))
+  )
+    return 1;
   const provenance = await sessionCli.dispatchProvenance(
     caller,
     parsed.values["installed-only"] && !!(request.session || request.alias),
@@ -1270,16 +1454,37 @@ const commands = new Map<string, Command>([
   ],
 ]);
 
-async function main([command, targetId, ...args]: string[]): Promise<number> {
+async function receiverDispatch(targetId: string | undefined, args: string[]) {
+  const { validReceiverHomeId } = await import("./config/receiver-home.ts");
   if (
-    command &&
-    !["sessions", "dispatch"].includes(command) &&
-    !(command === "hosts" && targetId === "check") &&
-    [targetId, ...args].some(
-      (arg) =>
-        arg && /^--(?:connected-only|master-generation)(?:=|$)/.test(arg),
-    )
+    !validReceiverHomeId(remoteRequest?.routeGeneration) ||
+    !validReceiverHomeId(remoteRequest?.replayBinding)
   )
+    throw new Error("Missing receiver home binding or route generation.");
+  return dispatchCommand("dispatch", targetId, args);
+}
+
+// Only session commands, a session dispatch and an explicit host check may
+// bind a command to an observed master generation.
+function rejectsGenerationFlags(
+  command: string | undefined,
+  targetId: string | undefined,
+  args: string[],
+) {
+  if (!command || ["sessions", "dispatch"].includes(command)) return false;
+  if (command === "hosts" && targetId === "check") return false;
+  return [targetId, ...args].some(
+    (arg) => arg && /^--(?:connected-only|master-generation)(?:=|$)/.test(arg),
+  );
+}
+
+async function main([command, targetId, ...args]: string[]): Promise<number> {
+  if (command === "_replay-dispatch") return receiverDispatch(targetId, args);
+  if (command === "sessions" && targetId === "release-route")
+    return (
+      await import("./commands/release-route-cli.ts")
+    ).releaseRouteCommand(args);
+  if (rejectsGenerationFlags(command, targetId, args))
     throw new Error(
       "Generation-bound options require sessions, dispatch --session, or hosts check",
     );
@@ -1343,7 +1548,11 @@ async function admittedReceiverCommand(argv: string[]) {
 if (import.meta.main ?? true) {
   try {
     if (process.env.TAUBE_REMOTE_REQUEST) {
-      remoteRequest = JSON.parse(process.env.TAUBE_REMOTE_REQUEST);
+      const { parseOrigin } = await import("./sessions.ts");
+      const request: RemoteRequest = JSON.parse(
+        process.env.TAUBE_REMOTE_REQUEST,
+      );
+      remoteRequest = { ...request, origin: parseOrigin(request.origin) };
       delete process.env.TAUBE_REMOTE_REQUEST;
     }
     const argv = process.argv.slice(2);

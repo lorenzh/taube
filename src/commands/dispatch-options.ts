@@ -45,8 +45,9 @@ export const flagHelp = {
   allow:
     "  --allow KIND[:PATTERN]  Allow a tool kind or execute command pattern (repeatable).",
   "permission-mode":
-    "  --permission-mode MODE  Cancel ACP permission requests (deny) or wait up to 60s for the caller (caller).\n                   Follow-ups inherit the source run's recorded mode. Defaults to deny without a recorded mode.\n                   Override when starting a new run. Queued prompts use the running session's mode.",
-  mode: "  --mode ID       Request an advertised session mode.",
+    "  --permission-mode MODE  Cancel ACP permission requests (deny) or wait up to 60s for the caller (caller).\n                   Follow-ups inherit the source run's recorded permission mode. Defaults to deny without one.\n                   Override when starting a new run. Queued prompts use the running session's policy.",
+  "session-mode":
+    "  --session-mode ID   Request an advertised session mode. Also accepted as the\n                   deprecated --mode ID, which warns on stderr.",
   "no-allow":
     "  --no-allow  Clear all configured or inherited tool allowances.",
   "no-accept-edits":
@@ -79,6 +80,10 @@ export const flagHelp = {
     "  --discard-queued  With --interrupt, discard the messages already queued.",
   "interrupt-timeout-ms":
     "  --interrupt-timeout-ms MS  Wait MS (default 10000) for the cancelled turn to end before a forced stop.",
+  "require-caller-tool":
+    "  --require-caller-tool NAME, --require-tool NAME\n                   Require ask_caller, progress or brief before the first prompt (repeatable).",
+  "question-deadline":
+    "  --question-deadline DURATION  Apply the recommendation after this time if nobody answers (for example 30s).",
   "queue-timeout-ms":
     "  --queue-timeout-ms MS  Limit the time a queued session waits for a slot.",
   "timeout-ms":
@@ -129,6 +134,18 @@ export const dispatchOptionRows: OptionRow[] = [
     doc: "Read the entire UTF-8 file as the instruction. Relative paths start in the calling shell’s directory, including when you set `--cwd`. Choose one input flag.",
   },
   {
+    flags: ["require-caller-tool"],
+    option: "`--require-caller-tool NAME`",
+    default: "Unset",
+    doc: "Fail before prompting if the adapter did not register the requested caller tool. Repeat to require multiple tools.",
+  },
+  {
+    flags: ["question-deadline"],
+    option: "`--question-deadline DURATION`",
+    default: "Wait for the caller",
+    doc: "Apply the recommendation after the question has been pending for this duration, for example `30s`.",
+  },
+  {
     flags: ["allow"],
     option: "`--allow KIND` or `--allow execute:GLOB`",
     default:
@@ -139,15 +156,15 @@ export const dispatchOptionRows: OptionRow[] = [
     flags: ["permission-mode"],
     option: "`--permission-mode deny\\|caller`",
     default:
-      "Recorded mode for follow-ups, otherwise the configured mode or `deny`",
+      "Recorded permission mode for follow-ups, otherwise the configured permission mode or `deny`",
     doc: "Choose who answers ACP permission requests for the new run. Also available on `sessions resume` and `sessions continue`.",
   },
   {
     flags: ["accept-edits", "no-accept-edits"],
     option: "`--accept-edits` or `--no-accept-edits`",
     default:
-      "Recorded request on resume, otherwise the configured or adapter mode",
-    doc: "Require the adapter to confirm the corresponding mode before sending the prompt. See [Permissions](permissions.md). Running sessions reject both flags.",
+      "Recorded request on resume, otherwise the configured or adapter session mode",
+    doc: "Require the adapter to confirm the corresponding session mode before sending the prompt. See [Permissions](permissions.md). Running sessions reject both flags.",
   },
   {
     flags: ["no-allow"],
@@ -198,10 +215,10 @@ export const dispatchOptionRows: OptionRow[] = [
     doc: "Group dispatches and scope request IDs and session lookups.",
   },
   {
-    flags: ["mode"],
-    option: "`--mode ID`",
-    default: "Configured target mode, otherwise the adapter default",
-    doc: "Request an advertised session mode. Choose one mode flag.",
+    flags: ["session-mode"],
+    option: "`--session-mode ID`",
+    default: "Configured target `sessionMode`, otherwise the adapter default",
+    doc: "Request an advertised session mode, independently of `--permission-mode`. See [Session mode and permission mode](permissions.md#session-mode-and-permission-mode). Choose one of `--session-mode`, `--accept-edits` and `--no-accept-edits`. The deprecated `--mode ID` is still accepted as an alias: it warns on stderr, and a different value next to `--session-mode` fails.",
   },
   {
     flags: ["result-file"],

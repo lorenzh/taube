@@ -17,6 +17,8 @@ export type Settings = {
   output?: "json" | "text";
   model?: string;
   effort?: string;
+  sessionMode?: string;
+  /** Deprecated alias of `sessionMode`. Removed in a later release. */
   mode?: string;
   interruptNote?: boolean;
 };
@@ -30,6 +32,7 @@ export type HostConfig = {
   command?: string[];
 };
 export type Config = Record<string, unknown> & {
+  maxPendingQuestions?: number;
   defaults?: Defaults;
   hosts?: Record<string, HostConfig>;
 };
@@ -79,7 +82,10 @@ function childKind(parent: Kind, key: string): Kind | undefined {
   if (["permissionMode", "allow", "output"].includes(key)) return key as Kind;
   if (key === "interruptNote") return "boolean";
   if (parent === "settings" && key === "targets") return "targets";
-  if (parent === "overrides" && ["model", "effort", "mode"].includes(key))
+  if (
+    parent === "overrides" &&
+    ["model", "effort", "sessionMode", "mode"].includes(key)
+  )
     return "string";
 }
 export function configKind(parts: string[]): Kind {
@@ -160,6 +166,17 @@ export async function readConfig(): Promise<Config> {
   }
   if (!isRecord(config))
     throw new ConfigError("config.json", "expected an object");
+  const capacity = config.maxPendingQuestions;
+  if (
+    capacity !== undefined &&
+    (typeof capacity !== "number" ||
+      !Number.isSafeInteger(capacity) ||
+      capacity < 0)
+  )
+    throw new ConfigError(
+      "maxPendingQuestions",
+      "expected a nonnegative integer",
+    );
   if (Object.hasOwn(config, "defaults"))
     validateValue("settings", config.defaults, "defaults");
   if (Object.hasOwn(config, "hosts"))
@@ -176,17 +193,30 @@ export function effectiveDefaults(
     (id) => id !== undefined && Object.hasOwn(targets, id),
   );
   const overrides = id === undefined ? {} : targets[id];
-  const layers = [
-    ["defaults", defaults],
-    ["target", overrides],
-    ["cli", cli],
-  ] as const;
+  // A layer that sets only the deprecated `mode` key reads as `sessionMode`,
+  // so a newer key in a later layer still wins over an older key below it.
+  const layers = (
+    [
+      ["defaults", defaults],
+      ["target", overrides],
+      ["cli", cli],
+    ] as const
+  ).map(
+    ([source, settings]) =>
+      [
+        source,
+        settings.sessionMode === undefined && settings.mode !== undefined
+          ? { ...settings, sessionMode: settings.mode }
+          : settings,
+      ] as const,
+  );
   const values = {
     permissionMode: "deny" as PermissionMode,
     output: "text" as "text" | "json",
     allow: [] as string[],
     model: null as string | null,
     effort: null as string | null,
+    sessionMode: null as string | null,
     mode: null as string | null,
     interruptNote: true,
   };
@@ -197,6 +227,7 @@ export function effectiveDefaults(
     output: "builtin",
     model: "builtin",
     effort: "builtin",
+    sessionMode: "builtin",
     mode: "builtin",
     interruptNote: "builtin",
     allow: [],
@@ -207,7 +238,7 @@ export function effectiveDefaults(
       "output",
       "model",
       "effort",
-      "mode",
+      "sessionMode",
       "interruptNote",
     ] as const) {
       if (settings[key] === undefined) continue;
@@ -225,16 +256,25 @@ export function effectiveDefaults(
   }
   values.allow = [...new Set(values.allow)];
   if (!sources.allow.length) sources.allow.push("builtin");
+  values.mode = values.sessionMode;
+  sources.mode = sources.sessionMode;
   return { target: target?.typedId ?? target?.id ?? null, values, sources };
 }
 export function resolvedOptions(dispatchDefaults: DispatchDefaults) {
-  const { model, effort, mode, allow, output, permissionMode, interruptNote } =
-    dispatchDefaults.values;
+  const {
+    model,
+    effort,
+    sessionMode,
+    allow,
+    output,
+    permissionMode,
+    interruptNote,
+  } = dispatchDefaults.values;
   return {
     dispatchDefaults,
     model: model ?? undefined,
     effort: effort ?? undefined,
-    mode: mode ?? undefined,
+    mode: sessionMode ?? undefined,
     allowances: allow,
     output,
     permissionMode,

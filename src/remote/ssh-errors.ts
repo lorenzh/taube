@@ -29,11 +29,6 @@ export type ProbeErrorCode =
   | "mux_request_refused"
   | "ssh_operation_uncertain";
 
-export type HostErrorCode =
-  | ProbeErrorCode
-  | "max_sessions_mismatch"
-  | "preflight_failed";
-
 export class SshProbeError extends Error {
   readonly errorCode: ProbeErrorCode;
   constructor(message: string, errorCode: ProbeErrorCode) {

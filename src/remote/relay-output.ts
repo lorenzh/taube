@@ -23,8 +23,15 @@ function tag(value: unknown, host: string, turn: boolean): unknown {
   return obj;
 }
 export type Receive = (value: unknown) => Promise<unknown>;
+// A sink takes the raw payload bytes, for a download that cannot share the
+// formatted output of an ordinary relay.
+export type RelayFormat =
+  | "raw"
+  | "json"
+  | "lines"
+  | { sink: (stdout: Readable) => Promise<void> };
 type OutputOptions = {
-  format: "raw" | "json" | "lines";
+  format: RelayFormat;
   host: string;
   argv: string[];
   receive?: Receive;
@@ -36,6 +43,7 @@ export async function relayOutput(
   stdout: Readable,
   { format, host, argv, receive, interrupted, writeLine }: OutputOptions,
 ) {
+  if (typeof format === "object") return await format.sink(stdout);
   if (format === "raw") {
     if (!interrupted()) stdout.pipe(process.stdout, { end: false });
     else stdout.resume();

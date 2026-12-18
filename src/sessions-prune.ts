@@ -4,16 +4,24 @@ import {
   constants,
   type Dirent,
   fstatSync,
+  fsyncSync,
   lstatSync,
   openSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
+  rmdirSync,
   statSync,
   unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import {
+  retireRequest,
+  withRequestRecordLock,
+} from "./dispatch/request-receipt.ts";
 import { taubeHome } from "./home.ts";
 import { permissionDescriptorName } from "./permission-channel.ts";
 import { uuidPattern } from "./session-channel.ts";
@@ -23,6 +31,7 @@ import {
   currentOwner,
   deriveOrphan,
   isActive,
+  ownerIsDead,
   ownerState,
   persistOrphan,
   type StoredSession,
@@ -31,6 +40,7 @@ import {
   sessionWorkerIsGone,
 } from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
+import { readCallerEvents } from "./turn-history.ts";
 import { neededByWorkflow, pruneWorkflows } from "./workflow-prune.ts";
 import { ownsWorktree, withWorktreeLock } from "./worktree.ts";
 import {
@@ -271,7 +281,7 @@ function select(dispatcher: string | null, permissions: boolean) {
     records.delete(id);
     permissionRecords.delete(id);
   }
-  return { records, permissionRecords };
+  return { records, permissionRecords, seen };
 }
 
 async function removeStalePermission(
@@ -332,6 +342,8 @@ type PruneResult = CleanupReport & {
   selectedCount: number;
   deletedCount: number;
   failedIds: string[];
+  selectedRecordlessStoreIds?: string[];
+  removedRecordlessStoreIds?: string[];
 };
 
 type PruneRun = {
@@ -508,6 +520,374 @@ function inStore(path: string, operation: (directory: Directory) => void) {
   if (store) inDirectory(store, () => operation(store));
 }
 
+function removeRegular(name: string) {
+  try {
+    if (!lstatSync(name).isFile())
+      throw new Error(`Unexpected managed file: ${name}`);
+    unlinkSync(name);
+  } catch (error) {
+    if (!missing(error)) throw error;
+  }
+}
+
+function pruneManagedFiles(path: string, expected: RegExp, pinned?: Directory) {
+  const directory = pinned ?? storeDirectory(path);
+  if (!directory) return;
+  inDirectory(directory, () => {
+    const names = readdirSync(".");
+    for (const name of names) {
+      if (!expected.test(name))
+        throw new Error(`Unexpected managed entry: ${join(path, name)}`);
+      if (name !== "manifest.json") removeRegular(name);
+    }
+    // Keep ownership evidence until every payload is removed.
+    if (names.includes("manifest.json")) removeRegular("manifest.json");
+  });
+  const parent = dirname(path);
+  inStore(parent, () => {
+    const name = path.slice(parent.length + 1);
+    const remaining = lstatSync(name, { bigint: true, throwIfNoEntry: false });
+    if (!remaining) return;
+    if (remaining.dev !== directory.dev || remaining.ino !== directory.ino)
+      throw new DirectoryChanged("Managed store directory changed.");
+    removeEmptyStore(name);
+  });
+}
+
+function pruneCallerStores(id: string) {
+  const home = taubeHome();
+  const path = join(home, "sessions", id);
+  inStore(path, () => {
+    pruneManagedFiles(
+      join(path, "attachments"),
+      /^[a-f0-9]{64}(?:\.[a-f0-9-]{36}\.tmp)?$/,
+    );
+    pruneManagedFiles(join(path, "submissions"), uuidPattern);
+    if (readdirSync(".").length)
+      throw new Error(`Unexpected managed session entries: ${path}`);
+  });
+  pruneManagedFiles(
+    join(home, "attachments", id),
+    /^[a-f0-9]{64}(?:\.[a-f0-9-]{36}\.tmp)?$/,
+  );
+  const submissions = join(home, "submissions", id);
+  inStore(submissions, () => {
+    for (const name of readdirSync(".")) {
+      if (!uuidPattern.test(name))
+        throw new Error(`Unexpected submission: ${name}`);
+      pruneManagedFiles(
+        join(submissions, name),
+        /^(?:manifest\.json|[a-f0-9]{64})$/,
+      );
+    }
+  });
+  inStore(join(home, "submissions"), () => removeEmptyStore(id));
+  inStore(join(home, "sessions"), () => removeEmptyStore(id));
+  inStore(join(home, "briefs"), () => removeRegular(id));
+  inStore(join(home, "questions"), () => removeRegular(`${id}.json`));
+}
+
+function removeEmptyStore(name: string) {
+  try {
+    rmdirSync(name);
+  } catch (error) {
+    if (!missing(error)) throw error;
+  }
+}
+
+function beforeCutoff(path: string, cutoff: number) {
+  try {
+    return lstatSync(path).mtimeMs < cutoff;
+  } catch (error) {
+    if (!missing(error)) throw error;
+    return false;
+  }
+}
+
+function existsAt(path: string) {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    if (!missing(error)) throw error;
+    return false;
+  }
+}
+
+function namedClaimUnknown() {
+  return readdirSync(".", { withFileTypes: true }).some(
+    (entry) =>
+      /^request-[a-f0-9]{64}\.json$/.test(entry.name) &&
+      (!entry.isFile() ||
+        !uuidPattern.test(readRecord(entry.name)?.session?.id ?? "")),
+  );
+}
+
+function maySweepRecordless(run: PruneRun, id: string) {
+  const claimed = inDirectory(
+    run.directory,
+    () => namedClaimUnknown() || select(null, false).seen.has(id),
+  );
+  if (
+    claimed ||
+    existsAt(join(run.leasesPath, id)) ||
+    existsAt(join(run.turns, `${id}.ndjson`))
+  )
+    return false;
+  // A retained workflow may still reference a session whose record is absent.
+  // Until those references are indexed, retain recordless stores in that home.
+  const workflows = storeDirectory(join(taubeHome(), "workflows"));
+  return (
+    !workflows ||
+    inDirectory(
+      workflows,
+      () =>
+        !readdirSync(".", { withFileTypes: true }).some(
+          (entry) => entry.isDirectory() || entry.isSymbolicLink(),
+        ),
+    )
+  );
+}
+
+const recordlessRoots = [
+  "attachments",
+  "submissions",
+  "briefs",
+  "questions",
+  "sessions",
+];
+type StoreAge = { identity: string; mtime: number };
+
+function scanRecordlessRoot(
+  root: string,
+  candidates: Map<string, Record<string, StoreAge>>,
+) {
+  for (const name of readdirSync(".")) {
+    const id =
+      root === "questions" && name.endsWith(".json") ? name.slice(0, -5) : name;
+    if (!uuidPattern.test(id)) continue;
+    const stat = lstatSync(name, { bigint: true, throwIfNoEntry: false });
+    if (!stat) continue;
+    const stores = candidates.get(id) ?? {};
+    stores[root] = {
+      identity: `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`,
+      mtime: Number(stat.mtimeNs) / 1e6,
+    };
+    candidates.set(id, stores);
+  }
+}
+
+function recordlessStores() {
+  const candidates = new Map<string, Record<string, StoreAge>>();
+  for (const root of recordlessRoots)
+    inStore(join(taubeHome(), root), () =>
+      scanRecordlessRoot(root, candidates),
+    );
+  return candidates;
+}
+
+function recordlessMarker(id: string) {
+  return `.caller-prune.${id}.json`;
+}
+
+function priorStoreAges(run: PruneRun, id: string) {
+  return inDirectory(run.directory, () => {
+    const name = recordlessMarker(id);
+    const stat = lstatSync(name, { throwIfNoEntry: false });
+    if (
+      !stat?.isFile() ||
+      stat.nlink !== 1 ||
+      stat.size > 4096 ||
+      stat.mode & 0o077 ||
+      (process.getuid && stat.uid !== process.getuid())
+    )
+      return;
+    return readRecord(name) as unknown as Record<string, StoreAge> | undefined;
+  });
+}
+
+function eligibleStoreAges(
+  run: PruneRun,
+  id: string,
+  stores: Record<string, StoreAge>,
+) {
+  const prior = priorStoreAges(run, id);
+  const ages: Record<string, StoreAge> = {};
+  for (const [root, current] of Object.entries(stores)) {
+    const previous = prior?.[root];
+    const effective =
+      previous?.identity === current.identity &&
+      typeof previous.mtime === "number"
+        ? Math.min(current.mtime, previous.mtime)
+        : current.mtime;
+    if (!(effective < run.cutoff)) return;
+    ages[root] = { ...current, mtime: effective };
+  }
+  return ages;
+}
+
+function oldRecordlessStores(run: PruneRun) {
+  if (run.options.dispatcher !== null) return [];
+  return [...recordlessStores()]
+    .filter(
+      ([id, stores]) =>
+        eligibleStoreAges(run, id, stores) && maySweepRecordless(run, id),
+    )
+    .map(([id]) => id)
+    .sort();
+}
+
+function saveStoreAges(
+  run: PruneRun,
+  id: string,
+  ages: Record<string, StoreAge>,
+) {
+  const prior = priorStoreAges(run, id);
+  if (
+    prior &&
+    Object.entries(ages).every(
+      ([root, age]) =>
+        prior[root]?.identity === age.identity &&
+        prior[root]?.mtime === age.mtime,
+    )
+  )
+    return;
+  inDirectory(run.directory, () => {
+    const path = recordlessMarker(id);
+    if (existsAt(path) && !prior)
+      throw new Error("Unverified recordless prune marker.");
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    const file = openSync(temporary, "wx", 0o600);
+    try {
+      try {
+        writeFileSync(file, JSON.stringify(ages));
+        fsyncSync(file);
+      } finally {
+        closeSync(file);
+      }
+      renameSync(temporary, path);
+      if (process.platform !== "win32") {
+        const directory = openSync(".", constants.O_RDONLY);
+        try {
+          fsyncSync(directory);
+        } finally {
+          closeSync(directory);
+        }
+      }
+    } finally {
+      removeRegular(temporary);
+    }
+  });
+}
+
+async function sweepRecordless(run: PruneRun, ids: string[]) {
+  for (const id of ids) {
+    try {
+      await withSessionLock(id, async () => {
+        if ((await holdsSlot(id)) || !maySweepRecordless(run, id)) return;
+        const stores = recordlessStores().get(id);
+        const ages = stores && eligibleStoreAges(run, id, stores);
+        if (!ages) return;
+        saveStoreAges(run, id, ages);
+        pruneCallerStores(id);
+        inDirectory(run.directory, () => removeRegular(recordlessMarker(id)));
+        run.result.removedRecordlessStoreIds ??= [];
+        run.result.removedRecordlessStoreIds.push(id);
+      });
+    } catch (error) {
+      run.result.failedIds.push(id);
+      console.error(
+        `taube: could not prune recordless store ${id}: ${errorMessage(error)}`,
+      );
+    }
+  }
+}
+
+async function sweepSubmission(
+  folder: string,
+  sessionId: string,
+  settled: Set<string>,
+) {
+  const submission = storeDirectory(folder);
+  if (!submission) return;
+  const manifest = inDirectory(submission, () =>
+    readRecord("manifest.json"),
+  ) as unknown as
+    | {
+        sessionId?: string;
+        questionId?: string;
+        owner?: StoredSession["owner"];
+      }
+    | undefined;
+  if (
+    manifest?.sessionId !== sessionId ||
+    !manifest.questionId ||
+    !settled.has(manifest.questionId) ||
+    !(await ownerIsDead(manifest.owner))
+  )
+    return;
+  pruneManagedFiles(folder, /^(?:manifest\.json|[a-f0-9]{64})$/, submission);
+}
+
+async function settledSubmissionQuestions(session: StoredSession["session"]) {
+  const settled = new Set(
+    session.questions?.flatMap(({ question, answer }) =>
+      answer ? [question.id] : [],
+    ),
+  );
+  if (session.eventWatermark) {
+    for (const event of await readCallerEvents(
+      session.id,
+      session.eventWatermark,
+    ))
+      if (event.type === "question_closed") settled.add(event.questionId);
+  }
+  return settled;
+}
+
+async function sweepSettledSubmissions(
+  run: PruneRun,
+  records: Map<string, { name: string; record: StoredSession }>,
+) {
+  for (const [id, { name }] of records) {
+    if (!existsAt(join(taubeHome(), "submissions", id))) continue;
+    try {
+      await withSessionLock(id, async () => {
+        const session = inDirectory(run.directory, () =>
+          readRecord(name),
+        )?.session;
+        if (session?.id !== id) return;
+        const path = join(taubeHome(), "submissions", id);
+        const dir = storeDirectory(path);
+        if (!dir) return;
+        const stale = inDirectory(dir, () =>
+          readdirSync(".", { withFileTypes: true })
+            .filter(
+              (entry) =>
+                uuidPattern.test(entry.name) &&
+                (beforeCutoff(entry.name, run.cutoff) ||
+                  (entry.isDirectory() &&
+                    beforeCutoff(
+                      join(entry.name, "manifest.json"),
+                      run.cutoff,
+                    ))),
+            )
+            .map(({ name }) => name),
+        );
+        if (!stale.length) return;
+        const settled = await settledSubmissionQuestions(session);
+        for (const entry of stale)
+          await sweepSubmission(join(path, entry), id, settled);
+      });
+    } catch (error) {
+      run.result.failedIds.push(id);
+      console.error(
+        `taube: could not clean submissions for ${id}: ${errorMessage(error)}`,
+      );
+    }
+  }
+}
+
 async function deleteSession(
   { directory, leasesPath, turns }: PruneRun,
   id: string,
@@ -521,24 +901,32 @@ async function deleteSession(
     !finishedStatuses.includes(current.session.status)
   )
     return false;
-  inStore(join(taubeHome(), "worktree-changes"), () => removeJournal(id));
-  inStore(turns, () => removeJournal(id));
-  inStore(leasesPath, () => {
-    try {
-      unlinkSync(id);
-    } catch (error) {
-      if (!missing(error)) throw error;
-    }
-  });
-  inDirectory(directory, () => unlinkSync(name));
-  return true;
+  const remove = async () => {
+    pruneCallerStores(id);
+    inStore(join(taubeHome(), "worktree-changes"), () => removeJournal(id));
+    inStore(turns, () => removeJournal(id));
+    inStore(leasesPath, () => {
+      try {
+        unlinkSync(id);
+      } catch (error) {
+        if (!missing(error)) throw error;
+      }
+    });
+    inDirectory(directory, () => unlinkSync(name));
+    return true;
+  };
+  return name.startsWith("request-")
+    ? retireRequest(name, id, !!current.replayBound, remove)
+    : remove();
 }
 
 async function deleteCandidate(run: PruneRun, id: string, name: string) {
   try {
-    const deleted = await withSessionLock(id, () =>
-      deleteSession(run, id, name),
-    );
+    const remove = () =>
+      withSessionLock(id, () => deleteSession(run, id, name));
+    const deleted = name.startsWith("request-")
+      ? await withRequestRecordLock(name, remove)
+      : await remove();
     if (deleted) {
       inStore(run.leasesPath, () => unlinkSync(`${id}.lock`));
       run.result.deletedCount++;
@@ -562,7 +950,11 @@ async function runPrune(run: PruneRun) {
   const candidates = await selectCandidates(run, records);
   result.selectedIds = [...candidates.keys()].sort();
   result.selectedCount = result.selectedIds.length;
+  const recordless = oldRecordlessStores(run);
+  if (recordless.length) result.selectedRecordlessStoreIds = recordless;
   if (!options.apply) return result;
+  await sweepRecordless(run, recordless);
+  await sweepSettledSubmissions(run, records);
   if (permissions)
     await removePermissions(permissions, permissionRecords, candidates, result);
   for (const [id, name] of candidates) await deleteCandidate(run, id, name);

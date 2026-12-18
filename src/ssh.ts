@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { type FileHandle, open } from "node:fs/promises";
+import { Readable } from "node:stream";
+import { text } from "node:stream/consumers";
 import type { HostConfig } from "./dispatch-defaults.ts";
 import {
   type AdmissionRequest,
@@ -26,7 +28,11 @@ import {
 } from "./remote/mux-probe.ts";
 import { muxReceiverEntry } from "./remote/mux-receiver.ts";
 import { productionProbe } from "./remote/probe-route.ts";
-import { type Receive, relayOutput } from "./remote/relay-output.ts";
+import {
+  type Receive,
+  type RelayFormat,
+  relayOutput,
+} from "./remote/relay-output.ts";
 import { type ProbeErrorCode, SshProbeError } from "./remote/ssh-errors.ts";
 import {
   bindSshHost,
@@ -55,6 +61,15 @@ function remoteCommand(
     ...[...(config.command ?? ["taube"]), ...argv].map(quote),
   ].join(" ");
 }
+export type HostErrorCode =
+  | ProbeErrorCode
+  | "invalid_host_info"
+  | "incompatible_protocol"
+  | "max_sessions_mismatch"
+  | "preflight_failed";
+
+// The bounded POSIX probe of a host check supplies lookup evidence
+// independent of the exit status and diagnostic text of the launcher.
 export type ProbeEvidence = Pick<Probe, "code" | "stderr" | "timedOut"> & {
   overflow?: boolean;
   defaultLauncher?: "absent" | "present";
@@ -72,39 +87,49 @@ export function probeErrorCode(
   return "taube_failed";
 }
 
-function bindLegacyProbe(config: SshHostConfig, generation?: string | null) {
-  return !generation && config.master === undefined
-    ? bindSshHost(config)
-    : config;
-}
-
 async function legacyProbe(
   config: SshHostConfig,
   tracking: string[] | undefined,
   deadline: number,
+  admission?: AdmissionRequest,
+  env: Record<string, string> = {},
 ) {
+  const vars = { ...env };
+  if (tracking) vars.TAUBE_TRACK_SESSIONS = JSON.stringify(tracking);
   const command = remoteCommand(
     config,
-    ["host-info", "--json"],
-    tracking ? { TAUBE_TRACK_SESSIONS: JSON.stringify(tracking) } : {},
+    [...(admission ? [muxReceiverEntry] : []), "host-info", "--json"],
+    vars,
   );
+  if (admission) {
+    const { child, done } = openMux(
+      admission,
+      admittedSocket(config, admission),
+      command,
+    );
+    const [stdout, stderr, code] = await Promise.all([
+      text(child.stdout as Readable),
+      text(child.stderr as Readable),
+      done,
+    ]);
+    if (code === 0) return stdout;
+    throw new SshProbeError(
+      stderr.trim() || `receiver exited ${code}`,
+      config.command ? "remote_command_failed" : "taube_failed",
+    );
+  }
   const bound =
     config.master === undefined ? await bindSshHost(config) : config;
   const r = await probeCommand(bound, command, deadline);
-  if (r.code === 0 && !r.timedOut && !r.overflow) return r.stdout;
+  if (r.code === 0) return r.stdout;
   // Releases before host protocol 1 reject host-info at command lookup.
-  if (
-    !r.overflow &&
-    !r.timedOut &&
-    r.code === 1 &&
-    /taube: Expected .*See taube --help/.test(r.stderr)
-  ) {
+  if (r.code === 1 && /taube: Expected .*See taube --help/.test(r.stderr)) {
     const version = await probeCommand(
       bound,
       remoteCommand(config, ["--version"]),
       deadline,
     );
-    if (version.code === 0 && !version.overflow && !version.timedOut)
+    if (version.code === 0)
       return JSON.stringify({
         protocolVersion: 0,
         taubeVersion: version.stdout.trim(),
@@ -115,20 +140,39 @@ async function legacyProbe(
     probeErrorCode(config, r),
   );
 }
+
+function bindLegacyProbe(config: SshHostConfig, generation?: string | null) {
+  return !generation && config.master === undefined
+    ? bindSshHost(config)
+    : config;
+}
+
 export async function sshProbe(
   config: SshHostConfig,
   host: string,
-  tracking?: string[],
-  deadline = Date.now() + 3000,
+  options: {
+    tracking?: string[];
+    deadline?: number;
+    admission?: AdmissionRequest;
+    env?: Record<string, string>;
+  } = {},
 ) {
+  const {
+    tracking,
+    admission,
+    deadline = Date.now() + 3000,
+    env = {},
+  } = options;
+  if (admission) return legacyProbe(config, tracking, deadline, admission, env);
   const state = await launchState(host, config);
   const selected = await currentSessionGeneration(config);
   if (!state.seen && !tracking && !selected)
-    return legacyProbe(config, tracking, deadline);
+    return legacyProbe(config, tracking, deadline, undefined, env);
   if (!state.plan)
-    return revalidatedProbe(host, config, deadline, {
+    return revalidatedRequest(host, config, deadline, {
       tracking,
       generation: selected ?? undefined,
+      env,
     });
   const generation = await inspectionGeneration(host, config, state.plan, {
     stored: state.generation,
@@ -136,16 +180,52 @@ export async function sshProbe(
   });
   if (tracking && generation)
     throw new SshProbeError("admission_unsupported", "admission_unsupported");
-  if (!state.readOnly)
+  // Automatic placement withholds a receiver without a proven read-only
+  // entry. An expressly requested inspection keeps the launcher the explicit
+  // check verified, so a check never makes a working listing worse.
+  if (!state.readOnly && tracking)
     throw new SshProbeError(
       "Read-only inspection could not be established",
       "inspection_unsupported",
     );
-  const command = checkedInspection(
-    state.plan,
-    await inspectionIdentity(),
+  const plan = state.plan;
+  const run = await checkedProbe(config, {
+    host,
+    plan,
     tracking,
-  );
+    deadline,
+    generation,
+    readOnly: state.readOnly,
+    env,
+  });
+  if (acceptedReply(run, env)) return run.stdout;
+  if (!(await invalidatePlan(host, plan, deadline)))
+    throw new SshProbeError("Host plan changed", "check_superseded");
+  return revalidatedRequest(host, config, deadline, {
+    tracking,
+    generation: generation ?? undefined,
+    env,
+  });
+}
+
+async function checkedProbe(
+  config: SshHostConfig,
+  route: {
+    host: string;
+    plan: LaunchPlan;
+    tracking?: string[];
+    deadline: number;
+    generation: string | null;
+    readOnly: boolean;
+    env: Record<string, string>;
+  },
+) {
+  const { host, plan, tracking, deadline, generation, readOnly, env } = route;
+  const command = checkedInspection(plan, await inspectionIdentity(), {
+    tracking,
+    readOnly,
+    env,
+  });
   const bound = await bindLegacyProbe(config, generation);
   const run = await productionProbe(
     { host, config: bound, deadline, generation },
@@ -157,13 +237,44 @@ export async function sshProbe(
       "Probe output exceeded its limit",
       "invalid_host_info",
     );
-  if (run.code === 0 && validInspection(run.stdout)) return run.stdout;
-  if (!(await invalidatePlan(host, state.plan, deadline)))
-    throw new SshProbeError("Host plan changed", "check_superseded");
-  return revalidatedProbe(host, config, deadline, {
+  return run;
+}
+
+// Implicit revalidation proves the launch environment and nothing else. A
+// requested operation waits for the republished plan, so the receiver never
+// acts while its environment is still unproven.
+async function revalidatedRequest(
+  host: string,
+  config: SshHostConfig,
+  deadline: number,
+  options: {
+    tracking?: string[];
+    generation?: string;
+    env: Record<string, string>;
+  },
+) {
+  const { tracking, generation, env } = options;
+  const raw = await revalidatedProbe(host, config, deadline, {
     tracking,
-    generation: generation ?? undefined,
+    generation,
   });
+  if (!requestsOperation(env)) return raw;
+  const state = await launchState(host, config);
+  // A revalidation that publishes no plan leaves the receiver's documented
+  // default launcher as the only route for the operation.
+  if (!state.plan)
+    return legacyProbe(config, tracking, deadline, undefined, env);
+  const run = await checkedProbe(config, {
+    host,
+    plan: state.plan,
+    tracking,
+    deadline,
+    generation: generation ?? null,
+    readOnly: state.readOnly,
+    env,
+  });
+  if (acceptedReply(run, env)) return run.stdout;
+  throw new SshProbeError("invalid_host_info", "invalid_host_info");
 }
 
 async function revalidatedProbe(
@@ -183,6 +294,24 @@ async function revalidatedProbe(
   throw new SshProbeError(code, code);
 }
 
+// The receiver acts on these variables, so an inspection that only proves the
+// environment must never carry them.
+const operationVariables = [
+  "TAUBE_REPLAY_BOOTSTRAP",
+  "TAUBE_REPLAY_LOOKUP",
+  "TAUBE_REPLAY_RELEASE",
+];
+function requestsOperation(env: Record<string, string>) {
+  return operationVariables.some((name) => env[name] !== undefined);
+}
+
+// A route release answers with its own reply instead of host info, so only an
+// inspection is validated as one.
+function acceptedReply(run: Probe, env: Record<string, string>) {
+  if (run.code !== 0) return false;
+  return !!env.TAUBE_REPLAY_RELEASE || validInspection(run.stdout);
+}
+
 function validInspection(raw: string) {
   try {
     return parseHostInfo(raw).protocolVersion === 1;
@@ -190,6 +319,7 @@ function validInspection(raw: string) {
     return false;
   }
 }
+
 // A guard failure proves the receiver command never started. Its unique
 // marker distinguishes that failure from exit 127 returned by the command.
 function guardLauncher(command: string, executable: string, marker: string) {
@@ -211,22 +341,30 @@ type RelayOptions = {
   host: string;
   argv: string[];
   env: Record<string, string>;
-  format: "raw" | "json" | "lines";
-  file?: string;
+  format: RelayFormat;
+  file?: string | Buffer;
   receive?: Receive;
   admission?: AdmissionRequest;
 };
 
-function spawnRelay(args: string[], input?: number) {
+function spawnRelay(args: string[], input?: number | Buffer) {
+  const frames = Buffer.isBuffer(input) ? input : undefined;
+  const descriptor = Buffer.isBuffer(input) ? undefined : input;
   const child = spawn("ssh", args, {
-    stdio: [input ?? "inherit", "pipe", "pipe"],
+    stdio: [frames ? "pipe" : (descriptor ?? "inherit"), "pipe", "pipe"],
   });
+  if (frames) {
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(frames);
+  }
   const done = new Promise<number | null>((resolve, reject) =>
     child.once("error", reject).once("close", resolve),
   );
   return { child, done, cancel: () => child.kill(), interrupted: () => false };
 }
 
+// The launcher and PATH of a checked plan replace the legacy lookup. The
+// guard keeps a vanished launcher distinguishable from the receiver's exit.
 async function checkedCommand(config: SshHostConfig, options: RelayOptions) {
   const { host, argv, env, admission } = options;
   const plan = await launchFor(
@@ -251,20 +389,23 @@ async function checkedCommand(config: SshHostConfig, options: RelayOptions) {
         : command,
   };
 }
+
 export async function prepareRelay(
   config: SshHostConfig,
   options: RelayOptions,
 ) {
-  const { argv, admission, file } = options;
+  const { admission, file } = options;
   const launch = await checkedCommand(config, options);
   const start = admission
-    ? prepareMuxRelay(config, admission, launch.command, argv)
+    ? prepareMuxRelay(config, admission, launch.command, options)
     : await prepareSshRelay(
         config,
         launch.command,
+        options,
         !!launch.plan && usesManagedAdmission(config.ssh),
       );
-  const input = file === undefined ? undefined : await open(file);
+  // A Buffer carries binary attachment frames and goes to stdin directly.
+  const input = typeof file === "string" ? await open(file) : undefined;
   return async () => {
     try {
       const { connection, onSshFailure } = start(input);
@@ -284,11 +425,16 @@ type StartRelay = (input?: FileHandle) => {
   onSshFailure?: (diagnostic: string) => Promise<void>;
 };
 
+// Binary attachment frames arrive as one Buffer instead of a caller file.
+function frameStream(file: RelayOptions["file"]) {
+  return Buffer.isBuffer(file) ? Readable.from([file]) : undefined;
+}
+
 function prepareMuxRelay(
   config: HostConfig,
   admission: AdmissionRequest,
   command: string,
-  argv: string[],
+  { argv, file }: RelayOptions,
 ): StartRelay {
   const socket = admittedSocket(config, admission);
   return (input) => ({
@@ -296,7 +442,8 @@ function prepareMuxRelay(
       admission,
       socket,
       command,
-      input?.createReadStream({ autoClose: false }) ??
+      frameStream(file) ??
+        input?.createReadStream({ autoClose: false }) ??
         (usesPromptStdin(argv) ? process.stdin : undefined),
     ),
   });
@@ -305,11 +452,12 @@ function prepareMuxRelay(
 async function prepareSshRelay(
   config: SshHostConfig,
   command: string,
+  { file }: RelayOptions,
   isolated: boolean,
 ): Promise<StartRelay> {
   const { args, master } = await sshArgs(config, command, isolated);
   return (input) => ({
-    connection: spawnRelay(args, input?.fd),
+    connection: spawnRelay(args, Buffer.isBuffer(file) ? file : input?.fd),
     async onSshFailure(diagnostic: string) {
       throw (
         (await transportError(config, master, diagnostic)) ??

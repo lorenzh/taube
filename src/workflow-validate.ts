@@ -1,4 +1,5 @@
 import { errorMessage } from "./shared/errors.ts";
+import type { Grants, WorkflowModes } from "./workflow/modes.ts";
 import { Selections, type SettingSource } from "./workflow/selections.ts";
 import { resolveTargets } from "./workflow/targets.ts";
 import {
@@ -15,7 +16,7 @@ import {
   fields,
   type Problem,
 } from "./workflow-format.ts";
-import { workflowInputs } from "./workflow-input.ts";
+import { checkRequiredInputs, workflowInputs } from "./workflow-input.ts";
 import {
   parseWorkflowJson,
   WorkflowJsonError,
@@ -55,7 +56,7 @@ export function validationResult() {
 }
 type WorktreePolicy = { worktree?: boolean; writes?: boolean };
 export type ValidationOptions = WorktreePolicy &
-  SettingSource & { live?: { edits: boolean } };
+  SettingSource & { live?: Grants; planAtRun?: boolean };
 class Validator {
   policy?: WorktreePolicy;
   constructor(policy?: WorktreePolicy) {
@@ -237,8 +238,8 @@ class Validator {
     this.expression(`${p}.repeat.until`, repeat.until, inner);
     return { max, steps, until: lines(repeat.until) };
   }
-  prompt(p: string, s: Fields, scope: Scope) {
-    const text = lines(s.prompt);
+  prompt(p: string, template: unknown, scope: Scope) {
+    const text = lines(template);
     if (!text?.trim())
       return this.problem(p, "prompt", "Supply non-empty prompt text.");
     try {
@@ -263,13 +264,11 @@ class Validator {
           "continue",
           "Use self-continuation only inside a loop.",
         );
-      if (
-        (typeof s.agent === "string" && s.agent.trim()) ||
-        typeof fields(s.agent).$setting === "string"
-      )
-        return;
-      this.problem(`${p}.agent`, "agent", "Supply a target ID.");
-    } else return this.continued(s, p, follows);
+      const agent =
+        typeof s.agent === "string" ? s.agent.trim() : fields(s.agent).$setting;
+      if (typeof agent !== "string" || !agent)
+        this.problem(`${p}.agent`, "agent", "Supply a target ID.");
+    } else this.continued(s, p, follows);
   }
   continued(s: Fields, p: string, follows: unknown) {
     for (const k of ["agent", "model", "effort"])
@@ -337,7 +336,14 @@ class Validator {
       ? { ...scope, names: new Set([...scope.names, "item", "index"]) }
       : scope;
     this.expression(`${p}.spread`, s.spread, scope);
-    this.prompt(`${p}.prompt`, s, inner);
+    this.prompt(`${p}.prompt`, s.prompt, inner);
+    if (s.followUpPrompt !== undefined) {
+      const field = `${p}.followUpPrompt`;
+      const repeats = !scope.depth || factor > 1;
+      if (s.continue === undefined || (s.continue === id && !repeats))
+        this.problem(field, "continue", "Name a reachable continuation.");
+      this.prompt(field, s.followUpPrompt, inner);
+    }
     this.agentOptions(s, p);
     this.conversation(id, s, p, scope);
     const readOnly = this.forceReadOnly || s.readOnly === true;
@@ -382,7 +388,7 @@ export function inspectWorkflow(
       if (Number.isInteger(limits[k])) result.limits[k] = Number(limits[k]);
     inputs = workflowInputs(fields(raw.inputs), pairs, result.problems);
     v.inputNames = new Set(Object.keys(fields(raw.inputs)));
-    if (requireInputs) checkRequiredInputs(v, inputs);
+    if (requireInputs) checkRequiredInputs(v.inputNames, inputs, v.problem);
     v.define(fields(raw.define));
     const scope = {
       names: new Set(["inputs"]),
@@ -431,25 +437,19 @@ export async function validateWorkflow(
   const program = inspectWorkflow(text, pairs, requireInputs, policy);
   const { selections, result } = program;
   const resolvedSettings = result.ok ? selections.values(policy) : {};
-  const effectiveSteps = await resolveTargets(
+  const { effectiveSteps } = await resolveTargets(
     selections,
     resolvedSettings,
     result,
-    { cwd, live: policy.live },
+    {
+      cwd,
+      grants: policy.live,
+      futureCheckout: policy.worktree,
+      skipModes: policy.planAtRun,
+    },
   );
   result.ok = !result.problems.length;
   return { ...program, resolvedSettings, effectiveSteps };
-}
-
-function checkRequiredInputs(v: Validator, inputs: Fields) {
-  for (const name of v.inputNames) {
-    if (!Object.hasOwn(inputs, name))
-      v.problem(
-        `inputs.${name}`,
-        "required-input",
-        `Supply --input ${name}=VALUE.`,
-      );
-  }
 }
 
 export function validateTransform(source: string, values: Fields) {
@@ -471,7 +471,7 @@ export async function validateSubworkflow(
   names: Set<string>,
   enclosingLoops: number,
   cwd: string,
-  policy: WorktreePolicy,
+  policy: WorktreePolicy & { grants?: Grants; checked?: WorkflowModes },
 ) {
   const v = new Validator(policy);
   checkSubworkflow(raw, v.problem);
@@ -487,8 +487,10 @@ export async function validateSubworkflow(
     v.level(fields(steps), "steps", scope, 1);
     v.expression("output", output, scope);
     await resolveTargets(v.selections, {}, v.result, {
+      ...policy,
       cwd,
       allowed: outer.result.targets,
+      skipModes: true,
     });
     if (v.stepCount > 200)
       v.problem("steps", "step-count", "Use at most 200 step definitions.");

@@ -1,12 +1,16 @@
 import { parseArgs } from "node:util";
-import { type CallerFlags, callerOptions, resolveCaller } from "./caller.ts";
+import {
+  type CallerFlags,
+  callerOptions,
+  currentDispatcher,
+  resolveCaller,
+} from "./caller.ts";
 import type { ResolvedCaller, SessionRecord } from "./contract.ts";
 import {
   PermissionChannelUnavailable,
   PermissionWorkerGone,
   permissionCommand,
 } from "./permission-channel.ts";
-import { currentDispatcher } from "./session-cli.ts";
 import { watchSessions } from "./session-watch.ts";
 import { type Manifest, readManifest } from "./workflow-journal.ts";
 
@@ -63,7 +67,25 @@ export async function liveRequests(
   }
 }
 
-export async function workflowPermissions(args: string[]) {
+function liveQuestions(
+  session: SessionRecord & {
+    questions?: import("./sessions.ts").SessionWithQuestions["questions"];
+  },
+  runId: string,
+) {
+  if (
+    session.workflow?.runId !== runId ||
+    session.status !== "running" ||
+    !session.questionPending
+  )
+    return [];
+  const question = session.questions?.at(-1)?.question;
+  return question
+    ? [{ sessionId: session.id, step: session.workflow.step, question }]
+    : [];
+}
+
+export async function workflowPermissions(args: string[], questions = false) {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
@@ -77,6 +99,7 @@ export async function workflowPermissions(args: string[]) {
   const [id] = positionals;
   const manifest = await readManifest(id);
   const caller = authorizedCaller(manifest, values);
+  const key = questions ? "questions" : "requests";
   const signal = AbortSignal.timeout(15000);
   for await (const event of watchSessions({
     dispatcher: id,
@@ -84,15 +107,19 @@ export async function workflowPermissions(args: string[]) {
     signal,
   })) {
     if (event.type !== "snapshot") continue;
-    const requests = (
-      await Promise.all(event.sessions.map((s) => liveRequests(s, id, caller)))
-    ).flat();
+    const requests = questions
+      ? event.sessions.flatMap((session) => liveQuestions(session, id))
+      : (
+          await Promise.all(
+            event.sessions.map((s) => liveRequests(s, id, caller)),
+          )
+        ).flat();
     if (
       requests.length ||
       !values.wait ||
       (await readManifest(id)).status !== "running"
     )
-      return { requests };
+      return { [key]: requests };
   }
-  return { requests: [] };
+  return { [key]: [] };
 }

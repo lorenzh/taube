@@ -16,6 +16,9 @@ declare const TAUBE_MUX_SSH_SHA256: string;
 export const muxSsh = "/usr/bin/ssh";
 export const muxPython = "/usr/bin/python3";
 export const detachedLaunch = "detached-mux-v2";
+// The driver is one Python program in two files, each within the file-size
+// rule. The appended part defines the entry point, so the order is fixed.
+export const muxDriverParts = ["mux-driver.py", "mux-launch.py"];
 
 export function qualificationBuild() {
   return (
@@ -100,8 +103,7 @@ export const generationBoundSessions = muxQualification;
 export function isManagedDestination(destination: string) {
   const uri = URL.parse(destination);
   return (
-    !!uri &&
-    uri.protocol === "ssh:" &&
+    uri?.protocol === "ssh:" &&
     !!uri.hostname &&
     !uri.password &&
     (uri.pathname === "" || uri.pathname === "/") &&
@@ -164,10 +166,7 @@ export function admissionFailure(host: string, supported: boolean) {
   return supported
     ? {
         errorCode: "connection_lost" as const,
-        fix: {
-          argv: ["taube", "hosts", "connect", host],
-          runOn: "local" as const,
-        },
+        fix: { argv: ["taube", "hosts", "connect", host], runOn: "local" },
       }
     : { errorCode: "admission_unsupported" as const, fix: null };
 }

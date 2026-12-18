@@ -2,11 +2,14 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { receiverHomeError, replayCapability } from "./config/receiver-home.ts";
 import type { HostConfig } from "./dispatch-defaults.ts";
+import { DispatchError } from "./dispatch-error.ts";
 import { taubeHome } from "./home.ts";
 import { describe } from "./host-status.ts";
 import { withFileLock } from "./session-lease.ts";
 import { publishJson } from "./sessions.ts";
+import { fixSuffix } from "./shared/host-fix.ts";
 import { defaultsTarget } from "./targets.ts";
 
 type Reservation = {
@@ -68,11 +71,22 @@ function candidate(
   if (free > 0)
     return { name: host.name, pool, free, memory: s.freeMemoryBytes };
 }
+function supportsReplay(host: Host) {
+  return (
+    !host.receiverHomeError &&
+    (host.canInitializeReplay ||
+      (Array.isArray(host.features) &&
+        host.features.includes(replayCapability)))
+  );
+}
+
 type Request = {
   hosts: Record<string, HostConfig>;
   target: string;
   labels: string[];
   wait: number;
+  replay?: boolean;
+  selected?: string;
 };
 async function select(
   req: Request,
@@ -89,14 +103,16 @@ async function select(
     ...entries.map(([n]) => n),
   ];
   const hosts = await Promise.all(
-    names.map((n) =>
-      describe(
-        n,
-        req.hosts[n],
-        held.filter((r) => r.host === n).map((r) => r.id),
-        Math.min(Date.now() + 3000, deadline),
+    names
+      .filter((name) => req.selected === undefined || name === req.selected)
+      .map((n) =>
+        describe(
+          n,
+          req.hosts[n],
+          held.filter((r) => r.host === n).map((r) => r.id),
+          { deadline: Math.min(Date.now() + 3000, deadline) },
+        ),
       ),
-    ),
   );
   const observed = new Set(
     hosts.flatMap((h) => ("registered" in h ? (h.registered ?? []) : [])),
@@ -107,7 +123,23 @@ async function select(
   held = held.filter(
     (r) => !observed.has(r.id) && !(r.detached && missing.has(r.id)),
   );
-  const choices = hosts.flatMap(
+  const compatible = hosts.filter((h) => !req.replay || supportsReplay(h));
+  if (
+    req.replay &&
+    !compatible.length &&
+    hosts.some((h) => h.receiverHomeError)
+  )
+    throw receiverHomeError();
+  if (
+    req.replay &&
+    !compatible.length &&
+    hosts.length &&
+    hosts.every((h) => h.reachable && h.compatible && !h.receiverHomeError)
+  )
+    throw new DispatchError("No receiver supports request replay.", {
+      code: "host_too_old",
+    });
+  const choices = compatible.flatMap(
     (h) =>
       candidate(
         h,
@@ -125,9 +157,7 @@ async function select(
   if (!best) {
     const diagnostics = hosts.flatMap((host) =>
       host.errorCode
-        ? [
-            `${host.name}: ${host.errorCode}${host.fix && "message" in host.fix ? `. ${host.fix.message}` : ""}`,
-          ]
+        ? [`${host.name}: ${host.errorCode}${fixSuffix(host.fix, host.name)}`]
         : [],
     );
     return { diagnostics };
@@ -142,6 +172,15 @@ async function select(
   await publishJson(path, [...held, reservation]);
   return { reservation };
 }
+export async function dropReservation(id: string, host: string) {
+  const path = join(taubeHome(), "placement.json");
+  await withFileLock(`${path}.lock`, async () => {
+    const rows = await reservations(path);
+    const remaining = rows.filter((row) => row.id !== id || row.host !== host);
+    if (remaining.length !== rows.length) await publishJson(path, remaining);
+  });
+}
+
 export async function place(req: Request) {
   const path = join(taubeHome(), "placement.json");
   const adapter = (await defaultsTarget(req.target)).id;
