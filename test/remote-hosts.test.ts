@@ -2139,7 +2139,7 @@ test("concurrent SSH repository retries share the registered checkout", async ()
   ).toBe(first.worktree.branch);
 });
 
-test("repository runs fetch into one bare repo, push fresh branches and report rejection", async () => {
+test("concurrent SSH repository retries share the registered checkout", async () => {
   await git(dir, "init", "-b", "main", "source");
   const source = join(dir, "source");
   await git(

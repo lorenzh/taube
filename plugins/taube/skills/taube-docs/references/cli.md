@@ -313,7 +313,7 @@ To delete the run branch too, preview with `--discard-commits`, inspect the comm
 
 A running session or an orphan whose adapter may still be alive blocks removal. Older runners cannot participate in the path lock. Avoid running one during removal. If Taube cannot verify an orphan’s adapter process, check that it has stopped before removing the worktree manually with Git.
 
-The prune report lists retained worktrees and reasons in `keptWorktrees`. If another Git process moves or checks out the branch during deletion, inspect `keptBranches`. If prune is interrupted after deleting the ref but before repairing a concurrent checkout, run `git branch taube/<name> <base>` using the start commit from the record.
+The prune report lists retained worktrees and reasons in `keptWorktrees`. A worktree in a managed repository cache whose ownership Taube cannot verify reports `"unverified"`: leave it in place and inspect it with `taube repositories recover --id ID`. If another Git process moves or checks out the branch during deletion, inspect `keptBranches`. If prune is interrupted after deleting the ref but before repairing a concurrent checkout, run `git branch taube/<name> <base>` using the start commit from the record.
 
 ## Answer a callee question
 
