@@ -386,8 +386,12 @@ export async function createCheckout(
 }
 export async function verifyCheckout(cwd: string, tree: CheckoutIdentity) {
   const top = (await git(cwd, "rev-parse", "--show-toplevel")).trimEnd();
+  // Git reports the top level resolved, so the recorded path is resolved too.
+  // The checkout itself must still be a directory, never a link to one.
+  const expected = await realpath(tree.path).catch(() => tree.path);
   if (
-    top !== tree.path ||
+    !(await present(tree.path))?.isDirectory() ||
+    top !== expected ||
     (await git(cwd, "symbolic-ref", "-q", "HEAD")).trimEnd() !==
       `refs/heads/${tree.branch}`
   )

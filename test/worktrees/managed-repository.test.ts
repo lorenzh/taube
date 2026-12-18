@@ -551,6 +551,15 @@ test("a Taube home under a symlinked directory prepares, samples and pushes a ca
     new AbortController().signal,
   );
   expect(git(target, "rev-parse", plan.tree.branch)).toBe(two);
+  const second = await planRemoteWorktree(target, "one", "symlinked-rollback");
+  await createRepositoryCheckout(second.operation, second.tree);
+  await rollbackRepositoryOperation(second.operation, second.tree);
+  await expect(stat(second.tree.path)).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  expect(
+    git(plan.common, "for-each-ref", "--format=%(refname:short)", "refs/heads"),
+  ).toBe(plan.tree.branch);
 });
 
 test("a symlinked checkout or administrative directory stays refused", async () => {
