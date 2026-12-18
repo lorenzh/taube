@@ -34,7 +34,7 @@ Return the findings, supporting evidence and gaps. If a separate authorized rout
 | What you need | How to run it |
 | --- | --- |
 | Start one agent | `taube dispatch TARGET` reads the brief from stdin. Use `--prompt TEXT` for a short instruction or `--prompt-file FILE` for a file. |
-| Select capabilities | Use `taube surfaces TARGET --models`, then choose advertised `--model ID`, `--effort LEVEL` and optionally `--mode ID`. Use `--installed-only` when downloads, repairs and background updates must be skipped. |
+| Select capabilities | Use `taube surfaces TARGET --models`, then choose advertised `--model ID`, `--effort LEVEL` and optionally `--session-mode ID`. Use `--installed-only` when downloads, repairs and background updates must be skipped. |
 | Isolate edits | Set the working directory with `--cwd DIR`. Add `--worktree [NAME]` for isolation and `--worktree-base REF` to start from a specific revision. |
 | Run on another machine | [**Experimental**](../taube-docs/references/remote-hosts.md#remote-hosts). Use `--host NAME` for a configured SSH host, or `--host auto` with a positional target and repeatable `--host-label LABEL` and `--host-wait-ms MS` for placement. Use `--repo URL --ref REF` to fetch committed code into a fresh remote worktree. Remote runs require `--permission-mode deny`. |
 | Set permissions | `--permission-mode caller` sends unmatched requests to the caller. Start the permission wait below on registration. `--allow KIND[:PATTERN]` grants scoped actions up front and `--no-allow` clears allowances. Use `--accept-edits` or `--no-accept-edits` to request the adapter's edit mode on or off. |
@@ -158,9 +158,9 @@ taube sessions wait --dispatcher "$dispatcher" --request-id api-fix --request-id
 
 Wait follows the newest run from any run or request ID, including a failed follow-up superseded by a retry. Read the returned run's `id`, `turnNumber` and optional `followedFrom`. Use `--exact` to wait for the initially selected run.
 
-Use `--mode ID` to request an advertised session mode independently of `--permission-mode`.
+Use `--session-mode ID` to request an advertised session mode independently of `--permission-mode`, Taube’s own permission policy. The deprecated alias `--mode ID` still works, warns on stderr and stops working in a later release.
 
-Reserve `--mode`, `--model`, `--effort`, and `--cwd` for new conversations. A session follow-up keeps the recorded target. For an alias, omit `--request-id`. For a running adapter, omit `--request-id` as well. It queues the message in the current run even with `--detach`. Check its delivery with `taube sessions turns ID` before retrying.
+Reserve `--session-mode`, `--model`, `--effort`, and `--cwd` for new conversations. A session follow-up keeps the recorded target. For an alias, omit `--request-id`. For a running adapter, omit `--request-id` as well. It queues the message in the current run even with `--detach`. Check its delivery with `taube sessions turns ID` before retrying.
 
 To stop a running dispatch, use `taube sessions stop ID` or `taube sessions stop --request-id NAME` in the same dispatcher scope. An accepted stop prints `status: "stopping"`. The interrupted foreground dispatch exits 130.
 
@@ -182,7 +182,7 @@ Use `taube sessions wait ID --include-result` to collect the result. For live me
 
 For an authorized editing task in Claude, `--accept-edits` requests Claude’s native edit mode. Bash still requires permission. For a registered or managed Codex adapter, on selects `workspace-write`, including sandboxed shell commands. Taube can deny only ACP permission requests. Switch off with `--no-accept-edits` for Claude `default` or Codex `read-only`. Codex still permits sandboxed read commands. On terminal follow-ups either switch applies before the prompt. Running sessions reject both switches and `--no-allow`. PATH and custom launchers lack a trusted off mapping. If the job fails, inspect `failure.code`, `failure.toolKind`, `failure.toolName`, and `failure.toolTitle` where present.
 
-When the calling host’s policy permits delegated permission decisions, use `--permission-mode caller`. In a Claude Code terminal with the native Taube plugin, review a live request with `/taube-permissions SESSION_ID [DISPATCHER]`. Follow-ups inherit the source run’s mode. Use `--permission-mode caller` or `--permission-mode deny` to change it when starting a new run. Review any new requests using that run’s Taube ID.
+When the calling host’s policy permits delegated permission decisions, use `--permission-mode caller`. In a Claude Code terminal with the native Taube plugin, review a live request with `/taube-permissions SESSION_ID [DISPATCHER]`. Follow-ups inherit the source run’s permission mode. Use `--permission-mode caller` or `--permission-mode deny` to change it when starting a new run. Review any new requests using that run’s Taube ID.
 
 In Claude Code, the permission commands run through the Bash tool. Without an allow rule, Claude Code asks for approval on every 15-second poll. If the prompts repeat, tell the user to add both rules to the calling session’s Claude Code settings, for example `.claude/settings.json` in the project. Change settings only when the user asks.
 

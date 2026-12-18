@@ -25,6 +25,7 @@ function remoteOptionSchema() {
     "dispatcher",
     "model",
     "effort",
+    "session-mode",
     "mode",
     "allow",
     "permission-mode",

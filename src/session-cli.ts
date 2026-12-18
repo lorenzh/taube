@@ -389,6 +389,7 @@ function inheritedDefaults(
   Object.assign(dispatchDefaults.values, {
     model: goal?.model ?? null,
     effort: goal?.effort ?? null,
+    sessionMode: source.sessionMode?.requested ?? null,
     mode: source.sessionMode?.requested ?? null,
     allow: allowances ?? source.allowances ?? [],
     permissionMode: permissionMode ?? source.permissionMode ?? "deny",
