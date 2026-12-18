@@ -1,4 +1,5 @@
 // Formats host inventory and handles explicit SSH connect and disconnect.
+import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { resolveCaller } from "../caller.ts";
 import {
@@ -13,7 +14,9 @@ import { checkEnvironment } from "../remote/host-check.ts";
 import { hostDiagnostic } from "../remote/host-diagnostic.ts";
 import { parseHostInfo } from "../remote/host-info-reader.ts";
 import { replayBootstrap } from "../remote/host-replay.ts";
-import { fixHint } from "../shared/host-fix.ts";
+import { setupHost } from "../remote/host-setup.ts";
+import { quote } from "../remote/ssh-probe.ts";
+import { fixCommand, fixHint } from "../shared/host-fix.ts";
 
 // Re-exported so host diagnostics keep their documented import path.
 export { hostDiagnostic };
@@ -50,6 +53,60 @@ async function disconnectHost(args: string[]) {
   );
   return 0;
 }
+const setupFlags = {
+  install: { type: "boolean" },
+  "no-install": { type: "boolean" },
+} as const;
+type SetupFlags = {
+  install?: boolean;
+  "no-install"?: boolean;
+  "no-check"?: boolean;
+};
+
+// Setup and its suppression are separate intents. Reject a request that
+// claims both before any transport or destination work starts.
+function validateSetupFlags(values: SetupFlags) {
+  if (values.install && (values["no-install"] || values["no-check"])) {
+    const conflicting = values["no-check"] ? "--no-check" : "--no-install";
+    throw new Error(
+      `invalid_arguments: ${conflicting} and --install cannot be combined`,
+    );
+  }
+}
+
+// Consent covers the displayed transaction only, so the prompt shows the
+// destination, the exact version, the final directory and the npm argv.
+function setupConsent(
+  config: HostConfig,
+  flags: SetupFlags,
+): Parameters<typeof setupHost>[2] {
+  return async ({ argv, final, version }) => {
+    if (flags.install) return true;
+    if (flags["no-install"] || !process.stdin.isTTY) return false;
+    const prompt = createInterface({
+      input: process.stdin,
+      output: process.stderr,
+    });
+    const abort = new AbortController();
+    prompt.once("close", () => abort.abort());
+    prompt.once("SIGINT", () => abort.abort());
+    try {
+      console.error(
+        `Install Taube ${version} on ${JSON.stringify(config.ssh)} in ${quote(final)}?`,
+      );
+      console.error(fixCommand({ argv, runOn: "host" }));
+      const answer = await prompt.question("Install? [y/N] ", {
+        signal: abort.signal,
+      });
+      return /^(y|yes)$/i.test(answer.trim());
+    } catch {
+      return false;
+    } finally {
+      prompt.close();
+    }
+  };
+}
+
 // A verified older receiver has no proven read-only entry. Name that
 // limitation where the caller asked for the check.
 function inspectionMode(plan: unknown, readOnly?: boolean) {
@@ -79,13 +136,23 @@ function receiverFacts(raw?: string) {
 async function hostCheck(
   host: string,
   config: HostConfig,
+  flags: SetupFlags,
   options: {
     requireMaster?: boolean;
     generation?: string;
     readOnly?: boolean;
   } = {},
 ) {
-  const { connection, result } = await checkEnvironment(host, config, options);
+  const initial = await checkEnvironment(host, config, options);
+  const {
+    check: { connection, result },
+    setup,
+  } = await setupHost(
+    { host, config, generation: initial.connection.masterGeneration },
+    initial,
+    setupConsent(config, flags),
+    !!flags.install,
+  );
   return {
     host,
     ...connection,
@@ -105,18 +172,22 @@ async function hostCheck(
       result.errorCode === "connection_lost"
         ? admissionFailure(host, true).fix
         : result.errorCode && failureFix(host, result.errorCode),
+    setup,
   };
 }
 
 function checkLine(check: Awaited<ReturnType<typeof hostCheck>>) {
+  const setup = check.setup.errorCode
+    ? `, setup failed (${check.setup.errorCode})`
+    : "";
   if (!check.errorCode) {
     const legacy =
       check.taube.inspection === "legacy"
         ? "; legacy inspection, so automatic placement withholds this host"
         : "";
-    return `${check.host}: taube ${check.taube.version} ready${legacy}`;
+    return `${check.host}: taube ${check.taube.version} ready${setup}${legacy}`;
   }
-  const line = `${check.host}: check failed (${check.errorCode})`;
+  const line = `${check.host}: check failed (${check.errorCode})${setup}`;
   if (!check.fix) return line;
   return (
     line +
@@ -131,24 +202,28 @@ async function checkHost(args: string[]) {
     args,
     allowPositionals: true,
     options: {
+      ...setupFlags,
       json: { type: "boolean" },
       "connected-only": { type: "boolean" },
       "master-generation": { type: "string" },
     },
   });
+  validateSetupFlags(values);
   const { name, config } = await hostConfig("check", positionals);
   const generation = values["master-generation"];
   if (
     (values["connected-only"] || generation !== undefined) &&
     (!values["connected-only"] || !generationPattern.test(generation ?? ""))
   )
-    throw new Error("Use --connected-only with one valid --master-generation");
-  const check = await hostCheck(name, config, {
+    throw new Error(
+      "invalid_arguments: Use --connected-only with one valid --master-generation",
+    );
+  const check = await hostCheck(name, config, values, {
     requireMaster: !!generation,
     generation,
   });
   say(values.json, check, checkLine(check));
-  return check.errorCode ? 1 : 0;
+  return check.errorCode || check.setup.status === "failed" ? 1 : 0;
 }
 
 async function connectHost(args: string[]) {
@@ -159,13 +234,11 @@ async function connectHost(args: string[]) {
       persist: { type: "string" },
       json: { type: "boolean" },
       "no-check": { type: "boolean" },
-      install: { type: "boolean" },
+      ...setupFlags,
     },
   });
+  validateSetupFlags(values);
   const { name, config } = await hostConfig("connect", positionals);
-  if (values["no-check"] && values.install)
-    throw new Error("--no-check and --install cannot be combined");
-  if (values.install) throw new Error("--install is unavailable");
   const persist = values.persist ?? "8h";
   if (
     persist !== "forever" &&
@@ -184,7 +257,10 @@ async function connectHost(args: string[]) {
   );
   const check = values["no-check"]
     ? null
-    : await hostCheck(name, config, { requireMaster: true, readOnly: true });
+    : await hostCheck(name, config, values, {
+        requireMaster: true,
+        readOnly: true,
+      });
   const until =
     persist === "forever" ? "it closes" : `it has been idle for ${persist}`;
   say(
@@ -195,7 +271,12 @@ async function connectHost(args: string[]) {
       : `${name}: already connected`,
   );
   if (check && !values.json) console.log(checkLine(check));
-  return 0;
+  // Only an explicitly requested setup turns a visible transport success
+  // into a failing exit status.
+  return values.install &&
+    (check?.errorCode || check?.setup.status === "failed")
+    ? 1
+    : 0;
 }
 type Host = Awaited<ReturnType<typeof hostList>>["hosts"][number];
 

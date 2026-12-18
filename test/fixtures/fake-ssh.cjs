@@ -294,6 +294,29 @@ function main() {
   }
   runRemote(destination, command);
 }
+// A fresh proposal must not reuse an abandoned staging path, so the fixture
+// occupies the proposed directory exactly once.
+function collideWithSetup(cwd, command) {
+  if (!process.env.FAKE_SETUP_COLLISION) return;
+  const marker = join(cwd, "collision-once");
+  if (fs.existsSync(marker)) return;
+  const proposed = command.match(/\.staging-[\w.+]+-[a-f0-9-]{36}/);
+  if (!proposed) process.exit(2);
+  fs.mkdirSync(join(cwd, ".taube/cli", proposed[0]), {
+    recursive: true,
+    mode: 0o700,
+  });
+  fs.writeFileSync(marker, proposed[0]);
+}
+// Transport loss after the mutation ran, and a published launcher that the
+// independent recheck must reject.
+function finishSetupFixture(cwd, status) {
+  if (process.env.FAKE_SETUP_TRANSPORT === "after") process.exit(255);
+  if (status === 0 && process.env.FAKE_BREAK_PUBLISHED) {
+    const version = process.env.FAKE_NPM_SPEC.split("@").at(-1);
+    fs.unlinkSync(join(cwd, ".taube/cli", version, "node_modules/.bin/taube"));
+  }
+}
 function runRemote(destination, command) {
   event("command", destination);
   if (fixtureDestination(destination, command)) return;
@@ -307,6 +330,9 @@ function runRemote(destination, command) {
     (process.env.FAKE_REPLAY_PROBE ||
       (process.env.FAKE_SATURATE === destination ? "saturated" : undefined));
   const cwd = join(process.env.FAKE_ROOT, destination);
+  const setup = command.includes('require("node:sqlite")');
+  if (setup && process.env.FAKE_SETUP_TRANSPORT === "before") process.exit(255);
+  if (setup) collideWithSetup(cwd, command);
   const child = spawnSync("/bin/sh", ["-c", command], {
     cwd,
     stdio:
@@ -322,6 +348,7 @@ function runRemote(destination, command) {
       ...(destination.startsWith("launcher-") && { PATH: cwd }),
     },
   });
+  if (setup) finishSetupFixture(cwd, child.status);
   process.exit(childResult(child, probeFixture, dropReceipt));
 }
 main();
