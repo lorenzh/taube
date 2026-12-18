@@ -71,8 +71,10 @@ if resolve_command node && ! cached "$found"; then node=$found; fi
 if [ -z "$node" ] && [ "$policy" = explicit ] && ! cached "$explicit_path"; then
   case "$explicit_path" in */node|*/nodejs) node=$explicit_path ;; esac
 fi
+npm_path=
+if resolve_command npm && ! cached "$found"; then npm_path=$found; fi
 npm=no
-if resolve_command npm; then npm=yes; fi
+if [ -n "$npm_path" ]; then npm=yes; fi
 node_version=
 if [ -n "$node" ]; then
   output=$(capture 4096 "$node" --version 2>/dev/null)
@@ -116,13 +118,25 @@ check_candidate() {
   return 1
 }
 
+supported_node() {
+  "$node" -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=13)?0:1)' </dev/null >/dev/null 2>&1
+}
 if [ -n "$explicit" ] && { [ -z "$explicit_path" ] || cached "$explicit_path"; }; then
   emit remote_command_failed "$platform" "$node_version"; exit
 fi
 unusable=taube_failed
-managed_path=$HOME/.taube/cli/$managed/bin/taube
+home=
+case "$HOME" in
+  /*) home=$(cd -P -- "$HOME" 2>/dev/null && printf '%s.' "$PWD") || home=
+      home=@{home%.} ;;
+esac
+managed_dir=@{home:-$HOME}/.taube/cli/$managed
+managed_path=$managed_dir/bin/taube
 if [ ! -e "$managed_path" ] && [ ! -L "$managed_path" ]; then
-  managed_path=$HOME/.taube/cli/$managed/taube
+  managed_path=$managed_dir/node_modules/.bin/taube
+fi
+if [ ! -e "$managed_path" ] && [ ! -L "$managed_path" ]; then
+  managed_path=$managed_dir/taube
 fi
 potential=
 if [ -n "$explicit" ] || [ -e "$managed_path" ] || [ -L "$managed_path" ]; then potential=yes; fi
@@ -136,9 +150,36 @@ while [ -z "$explicit" ] && [ -n "$rest" ]; do
     break
   fi
 done
-if [ -z "$potential" ]; then emit taube_missing "$platform" "$node_version"; exit; fi
+if [ -z "$potential" ]; then
+  if [ -e "$managed_dir" ] || [ -L "$managed_dir" ]; then
+    emit taube_failed "$platform" "$node_version"; exit
+  fi
+  [ -n "$home" ] || { emit taube_failed "$platform" "$node_version"; exit; }
+  searchable() {
+    parent=$1
+    while [ "$parent" != / ] && [ "$parent" != . ]; do
+      if [ -e "$parent" ] || [ -L "$parent" ]; then
+        [ -d "$parent" ] && [ -x "$parent" ] || return 1
+      fi
+      parent=@{parent%/*}
+      parent=@{parent:-/}
+    done
+  }
+  searchable "$managed_dir" || { emit taube_failed "$platform" "$node_version"; exit; }
+  rest=$login:
+  while [ -n "$rest" ]; do
+    dir=@{rest%%:*}
+    rest=@{rest#*:}
+    case "$dir" in /*) ;; *) dir=$physical/$dir ;; esac
+    searchable "$dir" || { emit taube_failed "$platform" "$node_version"; exit; }
+  done
+  supported=no
+  if [ -n "$node_version" ] && supported_node; then supported=yes; fi
+  emit taube_missing "$platform" "$node_version" "$home" "$login" "$node" "$npm_path" "$supported"
+  exit
+fi
 if [ -z "$node_version" ]; then emit node_missing "$platform"; exit; fi
-"$node" -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=13)?0:1)' </dev/null ||
+supported_node ||
   { emit node_too_old "$platform" "$node_version"; exit; }
 if [ -n "$explicit" ]; then
   check_candidate configured "$explicit_path" "$@"
@@ -176,7 +217,7 @@ emit "$unusable" "$platform" "$node_version"
 
 // Keep fallback decisions in the same round trip. The caller still applies
 // the shared protocol reader before it accepts any candidate.
-const candidateVerifier = String.raw`
+export const candidateVerifier = String.raw`
 try {
   const input = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
   const version = process.argv[1].trim();

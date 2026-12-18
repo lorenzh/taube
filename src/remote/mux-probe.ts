@@ -1,4 +1,6 @@
-// Sends bounded shell probes through the same admitted channel as session relays.
+// Opens bounded, generation-admitted shell operations with operation-specific frames.
+import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
 import type { HostConfig } from "../dispatch-defaults.ts";
 import { errorMessage } from "../shared/errors.ts";
 import {
@@ -47,7 +49,7 @@ export function admittedSocket(config: HostConfig, request: AdmissionRequest) {
 // the driver's empty opening frame and EOF protocol in its own process group.
 const supervisor = `
 IFS= read -r frame || exit 143
-[ "$frame" = '""' ] || exit 1
+[ "$frame" = "$2" ] || exit 1
 exec 3<&0
 (while IFS= read -r ignored; do :; done; kill -TERM 0) <&3 &
 watcher=$!
@@ -58,23 +60,76 @@ wait "$watcher" 2>/dev/null
 exit "$status"
 `;
 
-export function muxProbeCommand(command: string) {
-  return ["setsid", "-w", "/bin/sh", "-c", supervisor, "taube-probe", command]
+function shellOperation(name: string, command: string, input: string) {
+  return [
+    "setsid",
+    "-w",
+    "/bin/sh",
+    "-c",
+    supervisor,
+    name,
+    command,
+    JSON.stringify(input),
+  ]
     .map(quote)
     .join(" ");
 }
 
-export async function admittedProbe(
+export function muxProbeCommand(command: string) {
+  return shellOperation("taube-probe", command, "");
+}
+
+export function admittedProbe(
   request: AdmissionRequest,
   command: string,
   config: HostConfig,
 ): Promise<Probe> {
   const socket = admittedSocket(config, request);
-  const { child, done, cancel, interrupted } = openMux(
+  return shellReply(
+    request,
+    openMux(request, socket, muxProbeCommand(command)),
+  );
+}
+
+// A setup channel requires its own admission and opening frame. The probe's
+// empty frame cannot start a mutation, even when it uses the same generation.
+export async function admittedSetup(
+  request: AdmissionRequest,
+  command: string,
+  config: HostConfig,
+): Promise<Probe> {
+  const socket = admittedSocket(config, request);
+  const input = `taube-setup-v1:${randomUUID()}`;
+  const run = openMux(
     request,
     socket,
-    muxProbeCommand(command),
+    shellOperation("taube-setup-v1", command, input),
+    Readable.from([input]),
   );
+  const reply = await shellReply(request, run).catch((error: unknown) => {
+    if (
+      error instanceof SshProbeError &&
+      ["timeout", "invalid_host_info"].includes(error.errorCode)
+    )
+      throw new SshProbeError(
+        "ssh_operation_uncertain",
+        "ssh_operation_uncertain",
+      );
+    throw error;
+  });
+  if (reply.timedOut || reply.overflow || run.interrupted())
+    throw new SshProbeError(
+      "ssh_operation_uncertain",
+      "ssh_operation_uncertain",
+    );
+  return reply;
+}
+
+async function shellReply(
+  request: AdmissionRequest,
+  run: ReturnType<typeof openMux>,
+): Promise<Probe> {
+  const { child, done, cancel, interrupted } = run;
   const { stdout: output, stderr: diagnostic } = child;
   if (!output || !diagnostic) {
     cancel();

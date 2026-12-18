@@ -281,7 +281,10 @@ export function failureFix(
   // revalidation withheld, so no private state has to be removed by hand.
   if (code === "inspection_unsupported" || code === "launch_state_failed")
     return { argv: ["taube", "hosts", "check", name], runOn: "local" };
-  return null;
+  // Confirmed absence is the only failure that setup may offer to repair.
+  return code === "taube_missing"
+    ? { argv: ["taube", "hosts", "check", name, "--install"], runOn: "local" }
+    : null;
 }
 
 export function hostFailure(

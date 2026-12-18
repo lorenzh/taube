@@ -37,8 +37,8 @@ This page is the reference for commands, flags, output and exit status. New to T
 | `taube config get [KEY]`, `set KEY VALUE`, `unset KEY`, `add KEY VALUE`, `remove KEY VALUE` | Reads or changes `config.json` in the Taube home. See [Configure dispatch defaults](configuration.md#configure-dispatch-defaults). |
 | `taube config list [--effective [--target ID]]` | Prints the file, or the values and sources a dispatch to that target would use. |
 | `taube hosts [--passive] [--connected] [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Lists the local host and configured SSH hosts with reachability, load and free slots. |
-| `taube hosts check NAME [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Discover and verify the host launch environment. |
-| `taube hosts connect NAME [--persist DURATION\|forever] [--no-check]`, `taube hosts disconnect NAME [--force]` | [**Experimental**](remote-hosts.md#remote-hosts). Open or close a reusable SSH connection to a configured host. Connect can ask in the terminal for a key passphrase, password or host key. |
+| `taube hosts check NAME [--install\|--no-install] [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Discover and verify the host launch environment. |
+| `taube hosts connect NAME [--persist DURATION\|forever] [--no-check] [--install\|--no-install]`, `taube hosts disconnect NAME [--force]` | [**Experimental**](remote-hosts.md#remote-hosts). Open or close a reusable SSH connection to a configured host. Connect can ask in the terminal for a key passphrase, password or host key. |
 | `taube host-info [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Prints this machine's host protocol version and status. Taube runs it on a remote host over SSH. |
 | `npx @losoft/taube auth check <target>` | Checks a target’s login status over ACP and saves the result. |
 | `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
@@ -695,6 +695,10 @@ Use `taube hosts check NAME [--json]` to find and verify a remote Taube launcher
 
 `taube hosts connect` runs the check after opening or reusing the connection and includes the result under `check` in JSON. A failed check leaves the SSH connection open and keeps the transport status. Use `--no-check` to skip discovery entirely and return `check: null`. A failed recheck invalidates the previous launch environment. Run `taube hosts check NAME` to repair it after fixing the reported problem.
 
+When the default launcher is missing, a terminal check shows the destination, exact local version, final directory and proposed npm command. The default reply is no. Use `--install` to consent in scripts or `--no-install` to suppress the prompt. Connect accepts the same flags when running its check. The qualification build supports combining setup flags with `hosts check NAME --connected-only --master-generation GENERATION` and separately admits the setup operation. The regular build returns `admission_unsupported` for generation-bound requests. `--no-check` can be combined with `--no-install`.
+
+Setup needs Node 22.13+ and npm on the checked login PATH. It verifies the staged package before publishing to `~/.taube/cli/VERSION` and checks the published launcher again. JSON reports setup as `setup` with `method`, `status` and `errorCode` for check, and under `check.setup` for connect. The `status` is `skipped`, `installed`, `already_installed` or `failed`, with `node_too_old`, `npm_missing`, `version_unavailable` or `install_failed` as the code. Explicit setup failures exit 1 and preserve an available SSH connection. Published versions remain on disk for running sessions, so disk use can grow with each installed version. Published version cleanup is tracked separately.
+
 Explicit checks can verify older compatible launchers; such a check reports `inspection: "legacy"` and its text line names the limitation. Automatic environment recovery and placement require the shipped read-only receiver entry, identified against the local bundle before invoking it, so `--host auto` skips a host with a legacy inspection. Commands you address to the host by name, including `taube hosts` and `taube dispatch --host NAME`, keep using the verified launcher. With an opaque wrapper or an unrecognized receiver build, run an explicit check to repair the launch environment for ordinary remote commands.
 
 `taube hosts --json` keeps the diagnostic `error` and adds a stable `errorCode` and a nullable `fix` to each host. A command fix contains an `argv` array and `runOn` set to `local` or `host`. The text listing prints the fix command when one is available. Remote dispatch preflight failures with `--output json` report `sessionId: null`, `status: "failed"` and an `errorCode`.
@@ -704,7 +708,7 @@ Explicit checks can verify older compatible launchers; such a check reports `ins
 | `auth_required`, `host_key_unknown` | Run `taube hosts connect NAME` locally in a terminal. |
 | `host_key_changed` | Verify the fingerprint independently before accepting a new host key. |
 | `host_key_verification_failed` | SSH rejected the host key without a confirmed cause. |
-| `taube_missing` | Probe evidence confirms the default launcher is absent. Install a compatible Taube CLI on the host or configure `hosts.NAME.command`. |
+| `taube_missing` | Probe evidence confirms the default launcher is absent. Run `taube hosts check NAME --install` locally, or configure `hosts.NAME.command`. |
 | `remote_command_failed` | Check the configured launcher in `hosts.NAME.command`. |
 | `taube_failed` | The default launcher failed. Check the SSH diagnostic for startup errors. |
 | `invalid_host_info` | The reply is invalid. Check for output such as a shell startup banner. |

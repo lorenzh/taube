@@ -89,13 +89,13 @@ export const commandHelp: Record<string, HelpEntry> = {
   hosts: {
     usage: [
       "  taube hosts [--passive] [--connected] [--json] (Experimental)",
-      "  taube hosts check NAME [--json] (Experimental)",
-      "  taube hosts connect NAME [--persist DURATION|forever] [--no-check] [--json] (Experimental)",
+      "  taube hosts check NAME [--install|--no-install] [--json] (Experimental)",
+      "  taube hosts connect NAME [--persist DURATION|forever] [--no-check] [--install|--no-install] [--json] (Experimental)",
       "  taube hosts disconnect NAME [--force] [--json] (Experimental)",
     ],
     flags: [],
     prose: [
-      "check discovers and verifies the remote launch environment. connect opens an SSH connection in the terminal and runs check unless --no-check is set. DURATION defaults to 8h of idle time. Use forever to keep the connection until it closes. disconnect lets running commands finish, and --force closes it at once.",
+      "check discovers and verifies the remote launch environment, and offers to install Taube when the default launcher is missing: --install consents without a prompt and --no-install suppresses the question. connect opens an SSH connection in the terminal and runs check unless --no-check is set. DURATION defaults to 8h of idle time. Use forever to keep the connection until it closes. disconnect lets running commands finish, and --force closes it at once.",
     ],
   },
   "host-info": {
