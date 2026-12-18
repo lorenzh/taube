@@ -9,6 +9,7 @@ import { taubeHome } from "./home.ts";
 import { describe } from "./host-status.ts";
 import { withFileLock } from "./session-lease.ts";
 import { publishJson } from "./sessions.ts";
+import { fixSuffix } from "./shared/host-fix.ts";
 import { defaultsTarget } from "./targets.ts";
 
 type Reservation = {
@@ -150,9 +151,7 @@ async function select(req: Request, adapter: string, path: string) {
   if (!best) {
     const diagnostics = hosts.flatMap((host) =>
       host.errorCode
-        ? [
-            `${host.name}: ${host.errorCode}${host.fix && "message" in host.fix ? `. ${host.fix.message}` : ""}`,
-          ]
+        ? [`${host.name}: ${host.errorCode}${fixSuffix(host.fix, host.name)}`]
         : [],
     );
     return { diagnostics };

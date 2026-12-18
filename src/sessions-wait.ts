@@ -9,11 +9,10 @@ import {
   isTerminal,
   listSessions,
   matchesStatus,
-  readCurrentSessionState,
-  sessionRecordPath,
+  publicSession,
 } from "./sessions.ts";
 import { sessionTargetAliases } from "./targets.ts";
-import { readExactTurn, readLatestTurnText } from "./turn-history.ts";
+import { readLatestTurnText } from "./turn-history.ts";
 import { conversationSnapshot } from "./wait-conversation.ts";
 
 type WaitOptions = {
@@ -26,6 +25,7 @@ type WaitOptions = {
   matchesAlias?: (session: SessionRecord, source: SessionRecord) => boolean;
   onMissingRequest?: (sessions: SessionRecord[], name: string) => Promise<void>;
   any?: boolean;
+  untilQuestion?: boolean;
   timeout?: string;
   resultFile?: string;
   resultDir?: string;
@@ -140,20 +140,31 @@ async function onMissingRequest(
     );
 }
 
+// Returns the wait result once the selection is done, or what it still waits for.
+function hasLiveQuestion(session: { status: string }) {
+  return (
+    session.status === "running" &&
+    "questionPending" in session &&
+    session.questionPending === true
+  );
+}
+
 function settle(
   { selected, unregistered }: SnapshotSelection,
-  { any, dispatcher }: WaitOptions,
+  { any, dispatcher, untilQuestion }: WaitOptions,
 ): { result: WaitResult<SelectedSession> } | { pending: string } {
+  const questions: SelectedSession[] = [];
   const finished: SelectedSession[] = [];
   const running: string[] = [];
   for (const session of selected.values()) {
-    if (matchesStatus(session, "finished")) finished.push(session);
+    if (untilQuestion && hasLiveQuestion(session)) questions.push(session);
+    else if (matchesStatus(session, "finished")) finished.push(session);
     else running.push(session.id);
   }
-  if (any && finished.length > 0)
+  if (questions.length || (any && finished.length > 0))
     return {
       result: {
-        sessions: finished,
+        sessions: [...finished, ...questions],
         pendingSessionIds: running,
         pendingRequestIds: unregistered,
       },
@@ -252,7 +263,9 @@ async function waitEntries(
   const paths = resultDir && resultPaths(resultDir, records);
   return Promise.all(
     records.map(async (session, index) => {
-      const path = resultFile || paths?.[index];
+      const path = session.questionPending
+        ? undefined
+        : resultFile || paths?.[index];
       const text = await readWaitText(session, path, {
         includeResult,
         includeResponse,
@@ -261,7 +274,7 @@ async function waitEntries(
       const file = path
         ? await writeResultFile(path, text, !!resultDir)
         : undefined;
-      const { resultFileError, ...record } = session;
+      const { resultFileError, ...record } = publicSession(session);
       return {
         ...noResultFile,
         ...record,
@@ -336,7 +349,10 @@ async function groupResult(
 ) {
   const done = selected
     .filter((s) => s !== undefined)
-    .filter((s) => isTerminal(s.status));
+    .filter(
+      (s) =>
+        isTerminal(s.status) || (options.untilQuestion && hasLiveQuestion(s)),
+    );
   const hydrated = await waitEntries(
     done.filter((s): s is SelectedSession => "id" in s),
     options,
@@ -414,6 +430,9 @@ export async function waitForGroup(name: string, options: WaitOptions) {
       );
       pending = unfinished.map((m) => m.label);
       if (
+        !(
+          options.untilQuestion && selected.some((s) => s && hasLiveQuestion(s))
+        ) &&
         unfinished.length &&
         (!options.any || unfinished.length === selected.length)
       )
@@ -426,90 +445,4 @@ export async function waitForGroup(name: string, options: WaitOptions) {
   throw new Error(
     `Timed out after ${ms} ms waiting for group members ${pending.join(", ")}.`,
   );
-}
-
-async function exactTurnOf(session: SessionRecord, number: number) {
-  try {
-    return await readExactTurn(session, number);
-  } catch (error) {
-    // The journal appears with the first turn.
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-}
-
-function exactTurnEntry(
-  session: SessionRecord,
-  {
-    turn,
-    result,
-  }: {
-    turn: Pick<
-      NonNullable<Awaited<ReturnType<typeof readExactTurn>>>["turn"],
-      "number" | "status" | "stopReason" | "finishedAt" | "interruptedBy"
-    >;
-    result: Awaited<ReturnType<typeof readLatestTurnText>>["result"];
-  },
-  includeResult: boolean,
-) {
-  const { number, status, stopReason, finishedAt, interruptedBy } = turn;
-  return {
-    ...noResultFile,
-    ...session,
-    turnNumber: number,
-    exactTurn: {
-      number,
-      status,
-      stopReason,
-      finishedAt,
-      ...(interruptedBy && { interruptedBy }),
-    },
-    ...(includeResult ? { result } : {}),
-  };
-}
-
-// Waits for turn N of one run, also when an interrupt ended it.
-export async function waitForExactTurn(
-  selected: SessionRecord,
-  number: number,
-  {
-    timeout,
-    includeResult = false,
-  }: Pick<WaitOptions, "timeout" | "includeResult">,
-) {
-  const timeoutMs = parseWaitTimeout(timeout);
-  const deadline = timeoutMs === undefined ? Infinity : Date.now() + timeoutMs;
-  const path = sessionRecordPath(selected);
-  for (;;) {
-    // The runner flushes the journal before it publishes a terminal record.
-    const { session, cancelledTurns } = await readCurrentSessionState(path);
-    if (session.id !== selected.id)
-      throw new Error(`Session ${selected.id} no longer exists.`);
-    const exact = await exactTurnOf(session, number);
-    if (exact && exact.turn.status !== "running")
-      return { sessions: [exactTurnEntry(session, exact, includeResult)] };
-    const cancelledTurn = cancelledTurns?.find(
-      (turn) => turn.number === number,
-    );
-    if (cancelledTurn) {
-      const turn = {
-        ...cancelledTurn,
-        status: "interrupted" as const,
-        stopReason: "cancelled",
-      };
-      return {
-        sessions: [
-          exactTurnEntry(session, { turn, result: null }, includeResult),
-        ],
-      };
-    }
-    if (isTerminal(session.status))
-      throw new Error(`Session ${session.id} has no turn ${number}.`);
-    if (Date.now() >= deadline)
-      throw new Error(
-        `Timed out after ${timeoutMs} ms waiting for turn ${number} of session ${session.id}.`,
-      );
-    await new Promise((resolve) =>
-      setTimeout(resolve, Math.min(100, Math.max(0, deadline - Date.now()))),
-    );
-  }
 }

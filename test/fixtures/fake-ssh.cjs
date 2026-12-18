@@ -2,46 +2,140 @@
 const fs = require("node:fs");
 const { join } = require("node:path");
 const { spawnSync } = require("node:child_process");
-// Master connection control: a marker file stands for the socket.
-function master(options, flags, destination) {
-  const marker = join(process.env.FAKE_ROOT, `master-${destination}`);
-  if (flags.includes("-O check")) {
-    if (fs.existsSync(marker)) process.exit(0);
-    const socket = options.find((option) => option.startsWith("ControlPath="));
-    const path = socket?.slice('ControlPath="'.length, -1);
-    console.error(
-      `Control socket connect(${path}): ${fs.existsSync(path) ? "Connection refused" : "No such file or directory"}`,
+const { createServer } = require("node:net");
+
+function controlPath(options) {
+  const option = options.find((value) => value.startsWith('ControlPath="'));
+  return option
+    ?.slice(13, -1)
+    .replaceAll("%%", "%")
+    .replace(/\\(["\\])/g, "$1");
+}
+
+function event(kind, destination) {
+  fs.appendFileSync(
+    join(process.env.FAKE_ROOT, "events"),
+    `${kind} ${destination}\n`,
+  );
+}
+
+// Keep only a socket inode. The fixture never needs a listening service.
+function bind(path, next) {
+  if (process.platform === "linux") {
+    const result = spawnSync(
+      "python3",
+      [
+        "-c",
+        "import os, stat, sys\ntry: os.mknod(sys.argv[1], stat.S_IFSOCK | 0o600)\nexcept FileExistsError: pass",
+        path,
+      ],
+      { stdio: "inherit" },
+    );
+    if (result.status !== 0) process.exit(2);
+    return next();
+  }
+  const server = createServer();
+  server.unref();
+  server.listen(path, next);
+}
+
+function checkMaster(path, marker) {
+  if (!fs.existsSync(path) || !fs.existsSync(marker)) {
+    fs.writeSync(
+      2,
+      `Control socket connect(${path}): No such file or directory\n`,
     );
     process.exit(255);
   }
+  const response = process.env.FAKE_MUX_RESPONSE;
+  if (response === "failed") {
+    fs.writeSync(2, "mux check failed\n");
+    process.exit(255);
+  }
+  if (process.env.FAKE_REPLACE_ON_CHECK) {
+    fs.renameSync(path, `${path}.previous`);
+    return bind(path, () => {
+      fs.writeSync(2, `Master running (pid=${process.env.FAKE_MASTER_PID})\n`);
+      process.exit(0);
+    });
+  }
+  fs.writeSync(
+    2,
+    `${response ?? `Master running (pid=${process.env.FAKE_MASTER_PID})`}\n`,
+  );
+  process.exit(0);
+}
+
+function master(options, flags, destination) {
+  const path = controlPath(options);
+  const marker = join(process.env.FAKE_ROOT, `master-${destination}`);
+  if (!path) process.exit(2);
+  if (flags.includes("-O check")) return checkMaster(path, marker);
   if (flags.includes("-O exit") || flags.includes("-O stop")) {
     if (
+      !fs.existsSync(path) ||
+      !fs.existsSync(marker) ||
       fs.existsSync(
         join(process.env.FAKE_ROOT, `fail-disconnect-${destination}`),
       )
     )
       process.exit(255);
-    if (!fs.existsSync(marker)) process.exit(255);
-    fs.rmSync(marker);
+    fs.rmSync(path);
+    fs.rmSync(marker, { force: true });
     process.exit(0);
   }
-  if (options.includes("BatchMode=yes")) process.exit(2);
+  event("fresh", destination);
+  event("auth", destination);
   if (destination === "denied") {
     console.error("Permission denied (password).");
     process.exit(255);
   }
-  fs.writeFileSync(marker, options.join("\n"));
-  process.exit(0);
+  bind(path, () => {
+    fs.writeFileSync(marker, options.join("\n"));
+    process.exit(0);
+  });
 }
 function parse(args) {
   const options = [];
   const flags = [];
   for (;;) {
-    if (args[0] === "-o") options.push(args.splice(0, 2)[1]);
+    if (args[0] === "-F") args.splice(0, 2);
+    else if (args[0] === "-o") options.push(args.splice(0, 2)[1]);
     else if (args[0] === "-O") flags.push(`-O ${args.splice(0, 2)[1]}`);
     else if (args[0] === "-N" || args[0] === "-f") flags.push(args.shift());
     else return { options, flags };
   }
+}
+function printProbe(stdout, fixture) {
+  const info = JSON.parse(stdout.toString());
+  if (fixture === "saturated") {
+    info.status.slots.free = 0;
+  } else {
+    delete info.canInitializeReplay;
+    delete info.receiverHomeError;
+    info.features =
+      fixture === "classic" ? ["launcher-consent-v1"] : ["request-replay-v1"];
+    delete info.receiverHomeId;
+    if (fixture === "malformed") info.receiverHomeId = "bad-id";
+  }
+  console.log(JSON.stringify(info));
+}
+function dispatchFault(command) {
+  if (command.includes("TAUBE_REPLAY_RELEASE="))
+    return process.env.FAKE_DROP_RELEASE === "1";
+  if (
+    !command.includes("'dispatch'") &&
+    !command.includes("'_replay-dispatch'")
+  )
+    return false;
+  if (process.env.FAKE_SKIP_DISPATCH === "1") process.exit(255);
+  return process.env.FAKE_DROP_RECEIPT === "1";
+}
+function childResult(child, probeFixture, dropReceipt) {
+  if (probeFixture && child.status === 0)
+    printProbe(child.stdout, probeFixture);
+  if (dropReceipt && child.status === 0 && child.stdout.length) return 255;
+  return child.status ?? 1;
 }
 function partialInventory(command, legacy) {
   if (
@@ -58,7 +152,11 @@ function partialInventory(command, legacy) {
       protocolVersion: 1,
       taubeVersion: "fixture",
       status: {
-        slots: { limit: null, free: null, used: 0 },
+        slots: { limit: null, used: 0, free: null },
+        runningSessions: ["private"],
+        poolSessions: { codex: ["private"] },
+        placementAuth: { private: true },
+        operationConfirmation: { private: true },
         targetSlots: {},
         targetPools: {},
         adapters: [
@@ -104,38 +202,7 @@ function partialInventory(command, legacy) {
   );
   return;
 }
-function printProbe(stdout, fixture) {
-  const info = JSON.parse(stdout.toString());
-  if (fixture === "saturated") {
-    info.status.slots.free = 0;
-  } else {
-    delete info.canInitializeReplay;
-    delete info.receiverHomeError;
-    info.features =
-      fixture === "classic" ? ["launcher-consent-v1"] : ["request-replay-v1"];
-    delete info.receiverHomeId;
-    if (fixture === "malformed") info.receiverHomeId = "bad-id";
-  }
-  console.log(JSON.stringify(info));
-}
-function dispatchFault(command) {
-  if (command.includes("TAUBE_REPLAY_RELEASE="))
-    return process.env.FAKE_DROP_RELEASE === "1";
-  if (
-    !command.includes("'dispatch'") &&
-    !command.includes("'_replay-dispatch'")
-  )
-    return false;
-  if (process.env.FAKE_SKIP_DISPATCH === "1") process.exit(255);
-  return process.env.FAKE_DROP_RECEIPT === "1";
-}
-function childResult(child, probeFixture, dropReceipt) {
-  if (probeFixture && child.status === 0)
-    printProbe(child.stdout, probeFixture);
-  if (dropReceipt && child.status === 0 && child.stdout.length) return 255;
-  return child.status ?? 1;
-}
-function refuseConfiguredChannel(destination, command, options) {
+function refuseChannel(options, destination, command) {
   const refusal = join(process.env.FAKE_ROOT, `refuse-channel-${destination}`);
   if (
     fs.existsSync(refusal) &&
@@ -149,27 +216,8 @@ function refuseConfiguredChannel(destination, command, options) {
     if (options.includes("ProxyCommand=false")) process.exit(255);
   }
 }
-function partialProbe(destination, command) {
-  const projectProbe =
-    destination === "project-only" && command.includes("'host-info'");
-  return (
-    destination === "partial" ||
-    destination === "partial-legacy" ||
-    projectProbe
-  );
-}
-function main() {
-  const args = process.argv.slice(2);
-  fs.appendFileSync(
-    join(process.env.FAKE_ROOT, "calls"),
-    `${JSON.stringify(args)}\n`,
-  );
-  const { options, flags } = parse(args);
-  if (args.shift() !== "--") process.exit(2);
-  if (flags.length) master(options, flags, args[0]);
-  if (args.length !== 2) process.exit(2);
-  const [destination, command] = args;
-  refuseConfiguredChannel(destination, command, options);
+// Fixture destinations that answer without spawning a receiver command.
+function fixtureDestination(destination, command) {
   const errors = {
     denied: "Permission denied (password).",
     down: "ssh: connection refused",
@@ -185,36 +233,74 @@ function main() {
   }
   if (destination === "slow") {
     setTimeout(() => process.exit(1), 8000);
-    return;
+    return true;
   }
   if (destination === "old") {
     console.log(JSON.stringify({ protocolVersion: 2, taubeVersion: "older" }));
-    return;
+    return true;
   }
   if (destination === "malformed") {
     console.log(JSON.stringify({ protocolVersion: 1, status: { slots: {} } }));
-    return;
+    return true;
   }
-  if (partialProbe(destination, command))
-    return partialInventory(command, destination === "partial-legacy");
+  const projectProbe =
+    destination === "project-only" && command.includes("'host-info'");
+  if (
+    destination === "partial" ||
+    destination === "partial-legacy" ||
+    projectProbe
+  ) {
+    partialInventory(command, destination === "partial-legacy");
+    return true;
+  }
+  return false;
+}
+function main() {
+  const args = process.argv.slice(2);
+  fs.appendFileSync(
+    join(process.env.FAKE_ROOT, "calls"),
+    `${JSON.stringify(args)}\n`,
+  );
+  const { options, flags } = parse(args);
+  if (args.shift() !== "--") process.exit(2);
+  if (flags.length) return master(options, flags, args[0]);
+  if (args.length !== 2) process.exit(2);
+  const [destination, command] = args;
+  const path = controlPath(options);
+  if (path && fs.existsSync(path)) refuseChannel(options, destination, command);
+  if (!path || !fs.existsSync(path)) {
+    if (options.includes("ProxyCommand=false")) process.exit(255);
+    event("fresh", destination);
+    event("auth", destination);
+    if (
+      path &&
+      options.includes("ControlMaster=auto") &&
+      !process.env.FAKE_NO_TRANSIENT
+    )
+      return bind(path, () => runRemote(destination, command));
+  }
+  runRemote(destination, command);
+}
+function runRemote(destination, command) {
+  event("command", destination);
+  if (fixtureDestination(destination, command)) return;
   const dropReceipt = dispatchFault(command);
   const probeFixture =
     command.includes("'host-info'") &&
     (process.env.FAKE_REPLAY_PROBE ||
       (process.env.FAKE_SATURATE === destination ? "saturated" : undefined));
+  const cwd = join(process.env.FAKE_ROOT, destination);
   const child = spawnSync("/bin/sh", ["-c", command], {
-    cwd: join(process.env.FAKE_ROOT, destination),
+    cwd,
     stdio:
       dropReceipt || probeFixture ? ["inherit", "pipe", "inherit"] : "inherit",
     env: {
       ...process.env,
-      ...(destination.startsWith("launcher-") && {
-        PATH: join(process.env.FAKE_ROOT, destination),
-      }),
       LOSOFT_TAUBE_HOME: join(
         process.env.FAKE_ROOT,
         process.env.FAKE_EFFECTIVE_HOME ?? destination,
       ),
+      ...(destination.startsWith("launcher-") && { PATH: cwd }),
     },
   });
   process.exit(childResult(child, probeFixture, dropReceipt));

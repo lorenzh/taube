@@ -52,3 +52,27 @@ test.each([
 ] as const)("shared replay classification for %j", (input, expected) => {
   expect(classifyReplay(input)).toBe(expected);
 });
+
+test("a deferred workflow prompt fingerprints by step, not by the unread prompt", () => {
+  const target = { id: "fixture", launcher: "fixture" };
+  const request: DirectOptions = {
+    caller: { host: "codex", conversationId: "caller", source: "detected" },
+    dispatcherCwd: "/caller",
+    dispatcherProject: "/caller",
+    dispatcher: "run-1",
+    requestId: "job",
+    cwd: "/work",
+    workflow: { runId: "run-1", step: "build" },
+  };
+  const fingerprint = (options: DirectOptions, prompt?: string) =>
+    requestRegistration(target, options, prompt).fingerprint;
+  // The continuation reads its prompt after registration, so an identical
+  // retry of the same step has to replay instead of raising a conflict.
+  expect(fingerprint(request)).toBe(fingerprint({ ...request }));
+  expect(
+    fingerprint({ ...request, workflow: { runId: "run-1", step: "test" } }),
+  ).not.toBe(fingerprint(request));
+  // An unread prompt is its own state: no prompt text may impersonate it.
+  expect(fingerprint(request, "undefined")).not.toBe(fingerprint(request));
+  expect(fingerprint(request, "")).not.toBe(fingerprint(request));
+});

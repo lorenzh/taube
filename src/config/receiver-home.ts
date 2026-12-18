@@ -23,11 +23,28 @@ export const validReceiverHomeId = (id: unknown): id is string =>
     id,
   );
 
-export function receiverHomeError() {
+// Why identity verification failed. #288 needs a failed bootstrap, broken
+// continuity and an unreadable home to stay apart from an older receiver.
+export type ReceiverHomeReason =
+  | "identity_malformed"
+  | "identity_lost"
+  | "identity_mismatch"
+  | "identity_unreadable";
+
+export function receiverHomeError(
+  reason?: ReceiverHomeReason,
+  cause?: unknown,
+) {
   return new DispatchError(
     "The original receiver home could not be verified.",
     { code: "receiver_home_unverified" },
+    { reason, cause },
   );
+}
+
+export function receiverHomeReason(error: unknown) {
+  const reason = error instanceof DispatchError ? error.reason : undefined;
+  return (reason ?? "identity_unreadable") as ReceiverHomeReason;
 }
 
 function missing(error: NodeJS.ErrnoException) {
@@ -99,7 +116,7 @@ export async function readPrivateJson(path: string): Promise<unknown> {
       stat.mode & 0o077 ||
       (process.getuid && stat.uid !== process.getuid())
     )
-      throw receiverHomeError();
+      throw receiverHomeError("identity_malformed");
     return JSON.parse(await file.readFile("utf8"));
   } finally {
     await file.close();
@@ -119,7 +136,7 @@ function identityPaths() {
 async function identityState(paths: ReturnType<typeof identityPaths>) {
   const dir = await lstat(paths.dir).catch(missing);
   if (dir && (!dir.isDirectory() || dir.mode & 0o077))
-    throw receiverHomeError();
+    throw receiverHomeError("identity_malformed");
   const complete = await readPrivateJson(paths.complete);
   const identity = await readPrivateJson(paths.identity);
   const intent = await readPrivateJson(paths.intent);
@@ -129,7 +146,9 @@ async function identityState(paths: ReturnType<typeof identityPaths>) {
       identity !== complete ||
       intent !== complete
     )
-      throw receiverHomeError();
+      throw receiverHomeError("identity_malformed");
+    // Every read reverifies durability: an identity that cannot be fsynced
+    // must not keep advertising identity-dependent capabilities.
     await syncDirectory(paths.dir);
     await syncDirectory(dirname(paths.dir));
     return { id: complete, candidate: undefined };
@@ -139,13 +158,14 @@ async function identityState(paths: ReturnType<typeof identityPaths>) {
       !validReceiverHomeId(intent) ||
       (identity !== undefined && intent !== identity)
     )
-      throw receiverHomeError();
+      throw receiverHomeError("identity_malformed");
     return { candidate: intent, published: identity !== undefined };
   }
   const history = await readdir(
     join(taubeHome(), "request-registrations"),
   ).catch(missing);
-  if (identity !== undefined || history?.length) throw receiverHomeError();
+  if (identity !== undefined) throw receiverHomeError("identity_malformed");
+  if (history?.length) throw receiverHomeError("identity_lost");
   return {};
 }
 
@@ -168,12 +188,15 @@ export async function receiverHomeId(provision = false) {
         return id;
       },
     );
-  } catch {
-    throw receiverHomeError();
+  } catch (error) {
+    if (error instanceof DispatchError) throw error;
+    throw receiverHomeError("identity_unreadable", error);
   }
 }
 
 export async function verifyReceiverHome(expected: unknown) {
-  if (!validReceiverHomeId(expected) || (await receiverHomeId()) !== expected)
-    throw receiverHomeError();
+  if (!validReceiverHomeId(expected))
+    throw receiverHomeError("identity_malformed");
+  if ((await receiverHomeId()) !== expected)
+    throw receiverHomeError("identity_mismatch");
 }

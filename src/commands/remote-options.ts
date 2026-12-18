@@ -1,12 +1,19 @@
-// Parses remote command arguments and identifies which arguments stay with the caller.
 import { parseArgs } from "node:util";
 import { rewriteWorktreeArgs } from "../worktree-args.ts";
-import { validateRepositoryUrl } from "../worktrees/repository-url.ts";
 
 const remoteFlags = ["host", "repo", "ref", "host-label", "host-wait-ms"];
-export function remoteArgs(argv: string[]) {
+function callerFileOption(name: string, command: string | undefined) {
+  if (["result-file", "result-dir", "prompt-file"].includes(name)) return true;
+  if (command === "answer") return name === "attach";
+  return command === "attachment" && (name === "output" || name === "out");
+}
+
+// Every option the CLI forwards or consumes here. A value option is repeatable
+// so that the last one wins the same way the receiver's own parser decides.
+function remoteOptionSchema() {
   const strings = [
     ...remoteFlags,
+    "master-generation",
     "output",
     "prompt",
     "prompt-file",
@@ -36,30 +43,63 @@ export function remoteArgs(argv: string[]) {
     "interrupt-timeout-ms",
     "older-than",
     "remove-worktree",
+    "question-deadline",
+    "question-id",
+    "require-caller-tool",
+    "require-tool",
+    "choose",
+    "text",
+    "other",
+    "comment",
+    "attach",
   ];
+  return {
+    ...Object.fromEntries(
+      strings.map((n) => [n, { type: "string", multiple: true } as const]),
+    ),
+    out: { type: "string", multiple: true, short: "o" } as const,
+    "connected-only": { type: "boolean", multiple: true } as const,
+    "until-question": { type: "boolean" } as const,
+    "include-attachments": { type: "boolean" } as const,
+    "include-result": { type: "boolean" } as const,
+    "include-response": { type: "boolean" } as const,
+    "include-final-response": { type: "boolean" } as const,
+  };
+}
+
+export function parseRemoteOptions(argv: string[]) {
   const { tokens, positionals } = parseArgs({
     args: rewriteWorktreeArgs(argv),
     allowPositionals: true,
     strict: false,
     tokens: true,
-    options: Object.fromEntries(
-      strings.map((n) => [n, { type: "string", multiple: true }]),
-    ),
+    options: remoteOptionSchema(),
   });
+  if (
+    tokens.some(
+      (token) =>
+        token.kind === "option" &&
+        token.name === "connected-only" &&
+        token.inlineValue,
+    )
+  )
+    throw new Error("--connected-only takes no value");
+  const subcommand = positionals[0];
   const values = new Map<string, string[]>(),
     remove = new Set<number>();
   const localOnly = new Set<number>();
   for (const t of tokens) {
     if (t.kind !== "option") continue;
     values.set(t.name, [...(values.get(t.name) ?? []), t.value ?? ""]);
-    const transportOption = remoteFlags.includes(t.name);
-    const callerFile = ["result-file", "result-dir", "prompt-file"].includes(
-      t.name,
-    );
+    const transportOption =
+      remoteFlags.includes(t.name) ||
+      t.name === "connected-only" ||
+      t.name === "master-generation";
+    const callerFile = callerFileOption(t.name, subcommand);
     if (!transportOption && !callerFile) continue;
     const indexes = transportOption ? remove : localOnly;
     indexes.add(t.index);
-    if (!t.inlineValue) indexes.add(t.index + 1);
+    if (!t.inlineValue && t.value !== undefined) indexes.add(t.index + 1);
   }
   const stripped = argv.filter((_, i) => !remove.has(i));
   const forwarded = argv.filter((_, i) => !remove.has(i) && !localOnly.has(i));
@@ -72,41 +112,4 @@ export function remoteArgs(argv: string[]) {
     positionals,
   };
 }
-export type Parsed = ReturnType<typeof remoteArgs>;
-export function repository(parsed: Parsed) {
-  const url = parsed.get("repo"),
-    ref = parsed.get("ref");
-  if (url === undefined && ref === undefined) return;
-  if (!url || !ref || parsed.values.has("cwd") || parsed.values.has("worktree"))
-    throw new Error(
-      "Use --repo URL and --ref REF together as the dispatch worktree.",
-    );
-  validateRepositoryUrl(url);
-  return { url, ref };
-}
-
-export function placementArgs(p: Parsed, name: string) {
-  const labels = p.values.get("host-label") ?? [];
-  const raw = p.get("host-wait-ms");
-  if (name !== "auto" && (labels.length || raw !== undefined))
-    throw new Error("--host-label and --host-wait-ms require --host auto");
-  const wait = Number(raw ?? 0);
-  if (!Number.isSafeInteger(wait) || wait < 0)
-    throw new Error("invalid --host-wait-ms");
-  return { labels, wait };
-}
-export function forwarded(command: string, p: Parsed) {
-  const args = [command, ...p.forwarded];
-  if (!p.values.has("prompt-file")) return { args };
-  const file = p.get("prompt-file");
-  if (!file || p.values.has("prompt"))
-    throw new Error("Choose --prompt or --prompt-file");
-  return { args, file };
-}
-
-export function usesReceiverProject(p: Parsed) {
-  // Host inventory describes the probe cwd. A project can supply its own adapter.
-  return ["repo", "cwd", "worktree", "session", "alias"].some((key) =>
-    p.values.has(key),
-  );
-}
+export type RemoteOptions = ReturnType<typeof parseRemoteOptions>;

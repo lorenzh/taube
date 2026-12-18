@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { ownerIsDead } from "../src/sessions.ts";
-import { noCaller } from "./fixtures/caller-env.ts";
+import { detectedCallerEnv, noCaller } from "./fixtures/caller-env.ts";
 import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
@@ -600,6 +600,8 @@ test(
         [...request, "--prompt", "different"],
         args.map((value) => (value === "codex" ? "claude" : value)),
         [...args, "--model", "alternate"],
+        [...args, "--effort", "high"],
+        [...args, "--mode", "read-only"],
         [...args, "--allow", "read"],
         [...args, "--permission-mode", "caller"],
         [...args, "--cwd", home],
@@ -612,6 +614,27 @@ test(
         });
         expect(conflict.out + conflict.err).not.toContain(prompt);
       }
+      const [record] = await readdir(join(home, "request-registrations"));
+      const { fingerprint } = await Bun.file(
+        join(home, "request-registrations", record),
+      ).json();
+      expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
+      // A conflicting caller arriving beside a matching one still learns
+      // nothing about the registered request.
+      const [matching, clashing] = await Promise.all([
+        run(args),
+        run([...request, "--prompt", "concurrent difference"]),
+      ]);
+      expect(matching.code, matching.err).toBe(0);
+      expect(JSON.parse(matching.out).sessionId).toBe(first.sessionId);
+      expect(clashing.code).toBe(1);
+      expect(JSON.parse(clashing.out)).toMatchObject({
+        sessionId: null,
+        failure: { code: "request_id_conflict" },
+      });
+      for (const secret of [prompt, fingerprint])
+        expect(clashing.out + clashing.err).not.toContain(secret);
+
       const foreign = await run(args, "", {
         env: { CLAUDE_CODE_SESSION_ID: "another-caller" },
       });
@@ -902,6 +925,156 @@ test.each([
       ).toBe("taube/winner");
   },
 );
+
+test("a named request killed while queued keeps its registration recoverable", async () => {
+  await adapter(heldPeer);
+  await writeFile(
+    join(home, "config.json"),
+    JSON.stringify({ maxSessions: 1 }),
+  );
+  const request = [...dispatch, "--request-id", "waiting", "--prompt", "hold"];
+  const deadline = () => Date.now() + scaled(10_000);
+  try {
+    // The unnamed run holds the only slot until the fixture is released.
+    const holder = await json([...dispatch, "--prompt", "hold"]);
+    const slot = join(home, "slots/local/global/0");
+    let until = deadline();
+    while (!(await Bun.file(slot).exists()) && Date.now() < until)
+      await delay(25);
+    expect((await Bun.file(slot).json()).sessionId).toBe(holder.sessionId);
+
+    const queued = await json(request);
+    expect(queued.queue).toMatchObject({ position: 1, pool: "local" });
+    const [name] = await readdir(join(home, "request-registrations"));
+    const registration = await Bun.file(
+      join(home, "request-registrations", name),
+    ).json();
+    // No adapter can have run yet, so the attempt must not claim a start.
+    expect(registration.phase).toBe("registered");
+    process.kill(registration.owner, "SIGKILL");
+    until = deadline();
+    while (
+      !(await ownerIsDead(registration.provisionalOwner)) &&
+      Date.now() < until
+    )
+      await delay(25);
+    expect(await ownerIsDead(registration.provisionalOwner)).toBe(true);
+
+    const replay = await json(request);
+    expect(replay.sessionId).toBe(queued.sessionId);
+    await writeFile(join(project, "release"), "");
+    const waited = await json([
+      "sessions",
+      "wait",
+      queued.sessionId,
+      "--timeout-ms",
+      "20000",
+    ]);
+    expect(waited.sessions).toMatchObject([
+      { id: queued.sessionId, status: "completed", turnNumber: 1 },
+    ]);
+  } finally {
+    await writeFile(join(project, "release"), "");
+  }
+});
+
+test("a detected caller without a harness dispatcher can replay and collect", async () => {
+  await adapter(peer);
+  // Grok supplies a caller conversation but no dispatcher environment, so the
+  // request scope comes from the caller pair on every command that reads it.
+  const env = { ...detectedCallerEnv, TAUBE_DISPATCHER: undefined };
+  const request = [...dispatch, "--request-id", "detected", "--prompt", "one"];
+  const receipt = JSON.parse((await run(request, "", { env })).out);
+  expect(receipt.status).toBe("registered");
+  const replay = await run(request, "", { env });
+  expect(replay.code, replay.err).toBe(0);
+  expect(JSON.parse(replay.out).sessionId).toBe(receipt.sessionId);
+  const waited = await run(
+    ["sessions", "wait", "--request-id", "detected", "--timeout-ms", "5000"],
+    "",
+    { env },
+  );
+  expect(waited.code, waited.err).toBe(0);
+  expect(JSON.parse(waited.out).sessions).toMatchObject([
+    { id: receipt.sessionId, status: "completed" },
+  ]);
+
+  const id = receipt.sessionId;
+  const named = (...args: string[]) => [...args, "--request-id", "detected"];
+  // Every command that accepts --request-id reaches the registration. Each
+  // reply names the resolved session or request, so none of them can pass by
+  // reporting an unidentified dispatcher instead.
+  const resolved: [
+    string[],
+    (result: Awaited<ReturnType<typeof run>>) => void,
+  ][] = [
+    [
+      named("sessions", "turns"),
+      ({ code, out }) => {
+        expect(code).toBe(0);
+        expect(JSON.parse(out)).toMatchObject({
+          sessionId: id,
+          available: true,
+        });
+      },
+    ],
+    [
+      named("sessions", "watch", "--once"),
+      ({ code, out }) => {
+        expect(code).toBe(0);
+        expect(JSON.parse(out.trimEnd().split("\n")[0])).toMatchObject({
+          type: "status",
+          session: { id },
+        });
+      },
+    ],
+    [
+      named("sessions", "wait", id, "--timeout-ms", "5000"),
+      ({ code, out }) => {
+        expect(code).toBe(0);
+        expect(JSON.parse(out).sessions).toMatchObject([{ id }]);
+      },
+    ],
+    [
+      named("sessions", "compact"),
+      ({ err }) => expect(err).toContain("Session detected is completed."),
+    ],
+    [
+      named("sessions", "stop"),
+      ({ err }) => expect(err).toContain("Session detected is completed."),
+    ],
+    [
+      named("sessions", "send", "--prompt", "two"),
+      ({ err }) => {
+        expect(err).toContain("Session detected is completed.");
+        expect(err).toContain(`sessions resume ${id}`);
+      },
+    ],
+    [
+      named("sessions", "send", "--interrupt"),
+      ({ out }) =>
+        expect(JSON.parse(out)).toMatchObject({
+          sessionId: id,
+          code: "not_running",
+        }),
+    ],
+    [
+      named("sessions", "continue", "--prompt", "three"),
+      ({ err }) => expect(err).toContain(`Session ${id} is completed.`),
+    ],
+    [
+      named("sessions", "resume", "--prompt", "four"),
+      ({ err }) => expect(err).toContain("session/load or session/resume"),
+    ],
+  ];
+  for (const [args, assert] of resolved) {
+    const result = await run(args, "", { env });
+    expect(result.err + result.out, `taube ${args.join(" ")}`).not.toContain(
+      "Could not identify the current dispatcher",
+    );
+    assert(result);
+  }
+});
 
 test("pruning retires a replay record and frees the explicit request ID", async () => {
   await adapter(peer);

@@ -1,12 +1,15 @@
 import {
   type AgentCapabilities,
   type ClientContext,
+  type McpServer,
   type NewSessionResponse,
   PROTOCOL_VERSION,
   RequestError,
   type SessionConfigOption,
 } from "@agentclientprotocol/sdk";
+import manifest from "../package.json" with { type: "json" };
 import type {
+  CallerTool,
   DispatchDefaults,
   PermissionMode,
   Selection,
@@ -17,9 +20,13 @@ import type { FollowUpSource } from "./dispatch/request-receipt.ts";
 import { DispatchError } from "./dispatch-error.ts";
 import { ModeError } from "./permission.ts";
 import type { DispatchProvenance } from "./sessions.ts";
+import { isRecord } from "./shared/record.ts";
 import type { Target } from "./targets.ts";
 
 export type DirectOptions = DispatchProvenance & {
+  requiredCallerTools?: readonly CallerTool[];
+  questionDeadlineMs?: number;
+  origin?: SessionRecord["origin"];
   workflow?: SessionRecord["workflow"];
   installedOnly?: boolean;
   group?: SessionRecord["group"];
@@ -32,6 +39,7 @@ export type DirectOptions = DispatchProvenance & {
   remote?: boolean;
   replayBinding?: string;
   routeGeneration?: string;
+  remoteAnswers?: true;
   sshForwarded?: boolean;
   repository?: { url: string; ref: string; host?: string };
   // Populated only by a receiver that has verified the transferred commit.
@@ -85,6 +93,34 @@ export interface AcpClient {
       LegacyModels & { agentCapabilities?: AgentCapabilities | null }
   >;
 }
+function sessionOpenMethod(
+  id: string | undefined,
+  capabilities: AgentCapabilities | null | undefined,
+) {
+  if (id === undefined) return "session/new";
+  return capabilities?.loadSession === true ? "session/load" : "session/resume";
+}
+
+async function openWithRegistration<T>(
+  open: (servers: McpServer[]) => Promise<T>,
+  servers: McpServer[],
+  onRejected?: (code: number) => void,
+) {
+  try {
+    return await open(servers);
+  } catch (error) {
+    // Retry only an explicit registration parameter rejection, before any prompt.
+    if (
+      !servers.length ||
+      !(error instanceof RequestError) ||
+      error.code !== -32602
+    )
+      throw error;
+    onRejected?.(error.code);
+    return open([]);
+  }
+}
+
 export class GenericAcpClient implements AcpClient {
   private agent: ClientContext;
   initialized = false;
@@ -103,21 +139,36 @@ export class GenericAcpClient implements AcpClient {
     this.initialized = true;
     return init;
   }
-  async newSession(cwd: string) {
+  async newSession(cwd: string, mcpServers: McpServer[] = []) {
     const session = await this.agent.request("session/new", {
       cwd,
-      mcpServers: [],
+      mcpServers,
     });
     if (typeof session?.sessionId !== "string" || !session.sessionId)
       throw new Error("The adapter did not return an ACP session ID.");
     return session;
   }
-  async openSession(cwd: string, acpSessionId?: string) {
+  async openSession(
+    cwd: string,
+    acpSessionId?: string,
+    advertise?: (
+      capabilities: AgentCapabilities | null | undefined,
+      profile: AcpRegistrationProfile,
+    ) => McpServer[] | Promise<McpServer[]>,
+    rejected?: (code: number) => void,
+    workflow = false,
+  ) {
     const init = await this.initialize();
+    const capabilities = init.agentCapabilities;
+    const method = sessionOpenMethod(acpSessionId, capabilities);
+    const mcpServers =
+      (await advertise?.(capabilities, {
+        ...init.agentInfo,
+        entryPoint: method,
+        protocolVersion: init.protocolVersion,
+        sdkVersion: manifest.dependencies["@agentclientprotocol/sdk"],
+      })) ?? [];
     if (acpSessionId !== undefined) {
-      const capabilities = init.agentCapabilities;
-      const method =
-        capabilities?.loadSession === true ? "session/load" : "session/resume";
       if (
         method === "session/resume" &&
         !capabilities?.sessionCapabilities?.resume
@@ -126,20 +177,23 @@ export class GenericAcpClient implements AcpClient {
           "The adapter does not support session/load or session/resume.",
           { code: "load_unsupported" },
         );
-      const loaded = await this.agent
-        .request(method, {
-          cwd,
-          mcpServers: [],
-          sessionId: acpSessionId,
-        })
-        .catch((error: unknown) => {
-          if (error instanceof RequestError && error.code === -32601)
-            throw new DispatchError(error.message, {
-              code: "load_unsupported",
-              acpErrorCode: error.code,
-            });
-          throw error;
-        });
+      const loaded = await openWithRegistration(
+        (servers) =>
+          this.agent.request(
+            method === "session/load" ? "session/load" : "session/resume",
+            { cwd, mcpServers: servers, sessionId: acpSessionId },
+          ),
+        mcpServers,
+        rejected,
+      ).catch((error: unknown) => {
+        if (error instanceof RequestError && error.code === -32601)
+          throw new DispatchError(error.message, {
+            code: "load_unsupported",
+            acpErrorCode: error.code,
+          });
+        throw error;
+      });
+      if (workflow) verifyLoadedIdentity(loaded, acpSessionId, method);
       return {
         ...loaded,
         sessionId: acpSessionId,
@@ -147,7 +201,11 @@ export class GenericAcpClient implements AcpClient {
         agentInfo: init.agentInfo,
       };
     }
-    const session = await this.newSession(cwd);
+    const session = await openWithRegistration(
+      (servers) => this.newSession(cwd, servers),
+      mcpServers,
+      rejected,
+    );
     return {
       ...session,
       agentCapabilities: init.agentCapabilities,
@@ -155,6 +213,31 @@ export class GenericAcpClient implements AcpClient {
     };
   }
 }
+
+function verifyLoadedIdentity(
+  result: unknown,
+  expected: string,
+  method: string,
+) {
+  // ACP allows a void session/load response, encoded as a successful null
+  // result by the SDK. It still acknowledges the request for the expected ID.
+  if (result === null && method === "session/load") return;
+  if (
+    !isRecord(result) ||
+    ("sessionId" in result && result.sessionId !== expected)
+  )
+    throw new DispatchError("ACP did not confirm the requested conversation.", {
+      code: "load_unsupported",
+    });
+}
+
+export type AcpRegistrationProfile = {
+  name?: string;
+  version?: string;
+  entryPoint: string;
+  protocolVersion: number;
+  sdkVersion: string;
+};
 
 function modelSelector(options: SessionConfigOption[]) {
   return (

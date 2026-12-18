@@ -106,7 +106,7 @@ test("uses offline resolver and applies safe off mapping to inherited targets at
     JSON.stringify({ agents: { local: { argv: [node] } } }),
   );
   const { result } = await invoke(
-    ["-", "--cwd", cwd],
+    ["-", "--cwd", cwd, "--accept-edits"],
     graph({
       a: { agent: "local", prompt: "work" },
       b: { continue: "a", readOnly: true, prompt: "review" },
@@ -190,20 +190,21 @@ test("validate applies the invocation's write policy without creating a checkout
   for (const flags of [["--accept-edits"], ["--permission-mode", "caller"]]) {
     const rejected = await invoke(["-", ...flags], graph({ fan }));
     expect(rejected.result.problems[0].message).toContain('true or "shared"');
-    expect(
-      (
-        await invoke(
-          ["-", ...flags],
-          graph({ fan: { ...fan, worktree: "shared" } }),
-        )
-      ).code,
-    ).toBe(0);
+    const placed = await invoke(
+      ["-", ...flags],
+      graph({ fan: { ...fan, worktree: "shared" } }),
+    );
+    if (flags.includes("--accept-edits")) expect(placed.code).toBe(0);
+    else
+      expect(placed.result.problems[0].rule).toBe("readonly-mode-unavailable");
   }
   const isolated = graph({ fan: { ...fan, worktree: true } });
   expect((await invoke(["-"], isolated)).result.problems[0].message).toContain(
     "--worktree",
   );
-  expect((await invoke(["-", "--worktree"], isolated)).code).toBe(0);
+  expect(
+    (await invoke(["-", "--worktree", "--accept-edits"], isolated)).code,
+  ).toBe(0);
 });
 
 test("workflow help is text and file, name and cwd diagnostics are distinct", async () => {

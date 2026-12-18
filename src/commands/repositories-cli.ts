@@ -6,11 +6,15 @@ import {
   receiverHomeError,
   validReceiverHomeId,
 } from "../config/receiver-home.ts";
-import { readConfig } from "../dispatch-defaults.ts";
 import { DispatchError } from "../dispatch-error.ts";
 import { taubeHome } from "../home.ts";
-import { checkHostStatus, describe } from "../host-status.ts";
-import { printRemotePreflight } from "../remote/preflight.ts";
+import { describe } from "../host-status.ts";
+import {
+  checkHostStatus,
+  printRemotePreflight,
+  remoteConfig,
+} from "../remote/preflight.ts";
+import { errorMessage } from "../shared/errors.ts";
 import { bindSshHost, prepareRelay } from "../ssh.ts";
 import { idPattern } from "../worktrees/repository-record.ts";
 import { recoverRepository } from "../worktrees/repository-recovery.ts";
@@ -18,7 +22,7 @@ import { recoverRepository } from "../worktrees/repository-recovery.ts";
 export const recoveryCapability = "repositories-recover";
 
 async function remoteRecovery(host: string, args: string[]) {
-  const { hosts } = await readConfig();
+  const { hosts } = await remoteConfig();
   const config = hosts && Object.hasOwn(hosts, host) ? hosts[host] : undefined;
   if (!config) throw new Error("Unknown recovery host.");
   const bound = await bindSshHost(config);
@@ -55,6 +59,9 @@ export async function repositoriesCommand(
     return await executeRecovery(action, args);
   } catch (error) {
     await printRemotePreflight(error);
+    // The JSON preflight line is for a machine reader; an operator running
+    // this command by hand still needs the message on stderr.
+    console.error(`taube: ${errorMessage(error)}`);
     return 1;
   }
 }
@@ -85,6 +92,8 @@ function parseRecovery(args: string[]) {
       "preview-token": { type: "string" },
       dispatcher: { type: "string" },
       host: { type: "string" },
+      // Accepted for symmetry with the other commands. Recovery always
+      // reports JSON, so the flag selects the output it already produces.
       json: { type: "boolean" },
     },
   });

@@ -172,6 +172,15 @@ for await (const line of createInterface({ input: process.stdin })) {
       send({ id, result: { stopReason: "end_turn" } });
       continue;
     }
+    // One write, so the reader sees the chunk and the reply in one read.
+    if (prompt === "burst") {
+      process.stdout.write(
+        frame(
+          chunkMessage("agent_message_chunk", "burst 🌊\n", sessionId, {}),
+        ) + frame({ id, result: { stopReason: "end_turn" } }),
+      );
+      continue;
+    }
     if (prompt === "allowance" || prompt === "open tools") {
       permissionPrompt = id;
       const scenario = await Bun.file("allowance.json").json();

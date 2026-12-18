@@ -89,7 +89,14 @@ export async function workflowCommand(
   try {
     if (command === "eval") return await evalCommand(args, help);
     if (
-      ["status", "stop", "journal", "permissions", "wait"].includes(command)
+      [
+        "status",
+        "stop",
+        "journal",
+        "permissions",
+        "questions",
+        "wait",
+      ].includes(command)
     ) {
       return await readCommand(command, args, help);
     }
@@ -254,10 +261,11 @@ async function loadProgram(
     run,
     policy: {
       overrides: values.set,
-      live:
-        run && values.stub === undefined
-          ? { edits: !!values["accept-edits"] }
-          : undefined,
+      planAtRun: run,
+      live: {
+        edits: values["accept-edits"],
+        callerPermissions: values["permission-mode"] === "caller",
+      },
       worktree: !!values.worktree,
       writes:
         !!values["accept-edits"] || values["permission-mode"] === "caller",
@@ -272,8 +280,7 @@ async function readCommand(command: string, args: string[], help: string) {
   }
   if (command === "watch") {
     const { workflowWatch } = await import("./workflow-watch.ts");
-    await workflowWatch(args);
-    return 0;
+    return workflowWatch(args);
   }
   if (command === "wait") {
     if (args.length !== 1) throw Error("Supply one workflow run ID.");
@@ -283,9 +290,11 @@ async function readCommand(command: string, args: string[], help: string) {
     console.log(JSON.stringify(result));
     return runExit(result.status);
   }
-  if (command === "permissions") {
+  if (command === "permissions" || command === "questions") {
     const { workflowPermissions } = await import("./workflow-permissions.ts");
-    console.log(JSON.stringify(await workflowPermissions(args)));
+    console.log(
+      JSON.stringify(await workflowPermissions(args, command === "questions")),
+    );
     return 0;
   }
   const { workflowRead } = await import("./workflow-commands.ts");

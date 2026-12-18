@@ -28,6 +28,7 @@ export type HostConfig = {
   command?: string[];
 };
 export type Config = Record<string, unknown> & {
+  maxPendingQuestions?: number;
   defaults?: Defaults;
   repositoryTransfer?: { idleTimeoutMs?: number; totalTimeoutMs?: number };
   hosts?: Record<string, HostConfig>;
@@ -175,6 +176,17 @@ export async function readConfig(): Promise<Config> {
   }
   if (!isRecord(config))
     throw new ConfigError("config.json", "expected an object");
+  const capacity = config.maxPendingQuestions;
+  if (
+    capacity !== undefined &&
+    (typeof capacity !== "number" ||
+      !Number.isSafeInteger(capacity) ||
+      capacity < 0)
+  )
+    throw new ConfigError(
+      "maxPendingQuestions",
+      "expected a nonnegative integer",
+    );
   if (Object.hasOwn(config, "defaults"))
     validateValue("settings", config.defaults, "defaults");
   if (Object.hasOwn(config, "hosts"))
