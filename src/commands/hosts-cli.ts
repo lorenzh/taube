@@ -170,13 +170,21 @@ async function offerKey(name: string) {
   }
 }
 
-function agentLine(name: string, keyAgent: KeyAgentResult) {
+function agentLine(
+  name: string,
+  status: ConnectResult<unknown>["status"],
+  keyAgent: KeyAgentResult,
+) {
   if (keyAgent.status === "skipped") return;
   if (keyAgent.status === "ready") return "SSH agent: ready.";
   const failure = keyAgent.errorCode ? " (key_add_failed)" : "";
   const prefix = `SSH agent: ${keyAgent.status}${failure}. The SSH connection remains available.`;
+  // Only a new master authenticates, so repeating the command helps just
+  // when this one reused an existing connection.
   if (keyAgent.status === "unknown")
-    return `${prefix} To try retaining the key again, run taube hosts disconnect ${name} and taube hosts connect ${name} --add-key.`;
+    return status === "already_connected"
+      ? `${prefix} Reusing this connection performs no fresh authentication. To try retaining the key again, run taube hosts disconnect ${name} and taube hosts connect ${name} --add-key.`
+      : `${prefix} The SSH retention policy or the identity match was inconclusive.`;
   const platformHint: Record<string, string> = {
     linux: "On Linux or WSL, keychain can manage an agent.",
     darwin: "On macOS, see UseKeychain in the system ssh_config manual.",
@@ -213,7 +221,7 @@ function printConnect(
   );
   if (json) return;
   if (check) console.log(checkLine(check));
-  const agent = agentLine(host, keyAgent);
+  const agent = agentLine(host, status, keyAgent);
   if (agent) console.log(agent);
 }
 
@@ -238,7 +246,7 @@ async function connectHost(args: string[]) {
     console.error(
       "taube hosts connect: no terminal; SSH cannot ask for a passphrase or password.",
     );
-  const { status, keyAgent } = await sshConnect(
+  const { status, keyAgent, diagnostic } = await sshConnect(
     config,
     persist === "forever" ? "yes" : persist,
     {
@@ -249,6 +257,9 @@ async function connectHost(args: string[]) {
           : undefined,
     },
   );
+  // Tracing retention redirects OpenSSH's own output, so print what it would
+  // have written itself.
+  for (const line of diagnostic) console.error(line);
   const check = values["no-check"]
     ? null
     : await hostCheck(name, config, { requireMaster: true, readOnly: true });

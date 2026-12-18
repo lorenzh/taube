@@ -135,6 +135,13 @@ function dumpConfig() {
   if (process.env.FAKE_SSH_JUMP) console.log("proxyjump fixture-jump");
 }
 
+// OpenSSH -E sends every message, including transport failures, to the log
+// file instead of stderr.
+function diagnose(log, text) {
+  if (log) fs.appendFileSync(log, `${text}\n`, { mode: 0o600 });
+  else fs.writeSync(2, `${text}\n`);
+}
+
 function master(options, flags, destination, log) {
   const path = controlPath(options);
   const marker = join(
@@ -162,12 +169,20 @@ function master(options, flags, destination, log) {
   if (process.env.FAKE_AGENT_AUTH === "agent-only") {
     const state = join(process.env.FAKE_ROOT, "agent-state");
     if (!fs.existsSync(state) || fs.readFileSync(state, "utf8") !== "match") {
-      console.error("Permission denied (publickey).");
+      diagnose(log, "Permission denied (publickey).");
       process.exit(255);
     }
   }
   if (destination === "denied") {
-    console.error("Permission denied (password).");
+    // A real client logs its key attempts through LogVerbose and prints the
+    // server's refusal, both into the -E log.
+    if (log)
+      fs.appendFileSync(
+        log,
+        `debug1: sshconnect2.c:userauth_pubkey():1867 (pid=${process.pid}): Offering public key: PRIVATE-FIXTURE ED25519 ${fixtureFingerprint} explicit\r\n`,
+        { mode: 0o600 },
+      );
+    diagnose(log, "Permission denied (password).");
     process.exit(255);
   }
   agentEvidence(options, log);

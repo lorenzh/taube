@@ -41,6 +41,23 @@ export async function readEvidence(path: string) {
   }
 }
 
+/**
+ * The lines OpenSSH would have written to stderr without `-E`. The requested
+ * trace carries the emitting function and process, so dropping tagged and
+ * debug-level records leaves the transport diagnostic the user needs.
+ */
+export function diagnosticLines(log: string | undefined) {
+  if (log === undefined) return [];
+  return log
+    .split(/\r?\n/)
+    .filter(
+      (line) =>
+        line.trim() !== "" &&
+        !/^debug[123]: /.test(line) &&
+        !/^[\w-]+\.c:[a-z_0-9]+\(\):\d+ \(pid=\d+\): /.test(line),
+    );
+}
+
 function query(command: string, args: string[], env?: NodeJS.ProcessEnv) {
   return new Promise<{
     code: number | string | null | undefined;

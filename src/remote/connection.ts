@@ -4,6 +4,7 @@ import { lstat, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { HostConfig } from "../dispatch-defaults.ts";
 import { withFileLock } from "../session-lease.ts";
+import { errorMessage } from "../shared/errors.ts";
 import {
   managedSshArgs,
   muxQualification,
@@ -23,6 +24,7 @@ import {
 } from "./control.ts";
 import {
   agentTraceOptions,
+  diagnosticLines,
   finishKeyAgent,
   planKeyAgent,
   readEvidence,
@@ -68,13 +70,17 @@ export async function sshConnect(
   );
   const result = await withFileLock(`${markerPath(socket)}.lock`, async () => {
     if ((await inspectConnection(config)).connection === "open")
-      return { status: "already_connected" as const, keyAgent: plan.result };
+      return {
+        status: "already_connected" as const,
+        keyAgent: plan.result,
+        diagnostic: [] as string[],
+      };
     const options = plan.add ? ["-o", "AddKeysToAgent=yes"] : [];
     const start = managed
       ? (options: string[]) =>
           startQualifiedMaster(config, socket, persist, [argv[0], ...options])
       : (options: string[]) => startLegacyMaster(config, socket, next, options);
-    const trace = await startMaster(
+    const { trace, diagnostic } = await startMaster(
       [...options, ...argv.slice(1)],
       socket.directory,
       plan.observe,
@@ -83,6 +89,7 @@ export async function sshConnect(
     return {
       status: "connected" as const,
       keyAgent: await finishKeyAgent(plan, trace),
+      diagnostic,
     };
   });
   if (!result) throw new Error("Could not lock SSH connection state");
@@ -155,14 +162,25 @@ async function startMaster(
       : undefined;
   if (!log) {
     await start(args);
-    return;
+    return { diagnostic: [] as string[] };
   }
   const path = join(log, "ssh.log");
   try {
     const pid = await start(["-E", path, ...agentTraceOptions, ...args]);
     const evidence = await readEvidence(path);
-    if (pid !== undefined && evidence !== undefined)
-      return { pid, log: evidence };
+    return {
+      trace:
+        pid !== undefined && evidence !== undefined
+          ? { pid, log: evidence }
+          : undefined,
+      diagnostic: diagnosticLines(evidence),
+    };
+  } catch (error) {
+    // `-E` captured OpenSSH's own output as well. Carry it with the failure,
+    // which would otherwise lose it with the temporary log.
+    const diagnostic = diagnosticLines(await readEvidence(path));
+    if (!diagnostic.length) throw error;
+    throw new Error([...diagnostic, errorMessage(error)].join("\n"));
   } finally {
     await rm(log, { recursive: true, force: true }).catch(() => undefined);
   }

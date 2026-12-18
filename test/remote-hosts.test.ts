@@ -1527,7 +1527,19 @@ test("text reports inconclusive readiness and transport failures retain their ex
   expect(out).toContain(
     "SSH agent: unknown. The SSH connection remains available.",
   );
-  expect(out).toContain("taube hosts connect a --add-key");
+  // A fresh master authenticated, so repeating the same command cannot help.
+  expect(out).toContain(
+    "The SSH retention policy or the identity match was inconclusive.",
+  );
+  expect(out).not.toContain("taube hosts disconnect a");
+  const { out: reused, code: reusedExit } = await invoke(args);
+  expect(reusedExit).toBe(0);
+  expect(reused).toContain(
+    "SSH agent: unknown. The SSH connection remains available.",
+  );
+  expect(reused).toContain(
+    "run taube hosts disconnect a and taube hosts connect a --add-key",
+  );
   await agentState("dead");
   const { out: unavailable, code: unavailableExit } = await invoke(args);
   expect(unavailableExit).toBe(0);
@@ -1551,6 +1563,22 @@ test("text reports inconclusive readiness and transport failures retain their ex
   expect(deniedExit).toBe(1);
   expect(denied).toBe("");
   expect(diagnostic).toContain("ssh exited 255");
+});
+
+test("a traced connect still reports the SSH transport error, not the trace", async () => {
+  await localConfig({ denied: host("denied") });
+  const args = ["hosts", "connect", "denied", "--no-check", "--json"];
+  await agentState("match");
+  const traced = await invoke([...args, "--add-key"]);
+  expect(traced.code).toBe(1);
+  expect(traced.out).toBe("");
+  expect(traced.err).toContain("Permission denied (password).");
+  expect(traced.err).toContain("ssh exited 255");
+  // The requested authentication trace stays private.
+  expect(traced.err).not.toMatch(/PRIVATE-FIXTURE|SHA256:|sshconnect/);
+  const plain = await invoke(args);
+  expect(plain.code).toBe(1);
+  expect(plain.err).toContain("Permission denied (password).");
 });
 
 const keyOffer = "Keep the key for a in the SSH agent? [y/N]";
