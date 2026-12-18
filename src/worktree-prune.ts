@@ -125,7 +125,11 @@ export async function pruneWorktree(
   const common = managedPath(path);
   if (!common) return prune();
   try {
-    return await withRepositoryLock(basename(common), () => prune(common));
+    return await withRepositoryLock(
+      basename(common),
+      () => prune(common),
+      false,
+    );
   } catch (error) {
     if (
       error instanceof DispatchError &&

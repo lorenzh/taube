@@ -144,6 +144,7 @@ type RepositoryFailureCode =
   | `repo_${"transport_denied" | "config_unsafe" | "transfer_timeout"}`
   | `repo_${"prepare_failed" | "generation_changed"}`;
 type CommandFix = { argv: string[]; runOn: "local" | "host" };
+type RequiredCallerTools = Partial<Record<CallerTool, string>>;
 type CallerFailureCode =
   `caller_${"required" | "ambiguous" | "conflict" | "invalid"}`;
 type CallerFailure = {
@@ -153,10 +154,7 @@ type CallerFailure = {
 export type DispatchFailure =
   | CallerFailure
   | { code: RepositoryFailureCode; fix: CommandFix | null }
-  | {
-      code: "required_tool_unavailable";
-      tools: Partial<Record<CallerTool, string>>;
-    }
+  | { code: "required_tool_unavailable"; tools: RequiredCallerTools }
   | { code: "prompt_empty" | "request_id_conflict" | "request_id_legacy" }
   | { code: "request_start_uncertain" | "receiver_home_unverified" }
   | { code: "host_too_old" | "target_unknown" | "target_not_installed" }
@@ -168,9 +166,7 @@ export type DispatchFailure =
   | { code: "transport_closed" }
   | { code: "stop_reason"; stopReason?: string }
   | { code: "load_unsupported"; acpErrorCode?: number }
-  | { code: "queue_timeout" }
-  | { code: "owner_lost" }
-  | { code: "interrupt_timeout" }
+  | { code: "queue_timeout" | "owner_lost" | "interrupt_timeout" }
   | ({ code: "permission_required" | "permission_rejected" } & AcpCode &
       ToolSummary)
   | { code: "mode_unavailable" | "mode_unconfirmed"; acpErrorCode?: number };

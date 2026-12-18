@@ -8,8 +8,11 @@ export function repositoryError(
   code: RepositoryFailure["code"],
   message: string,
   fix: RepositoryFailure["fix"] = null,
+  // The cause stays local: a classified repository failure must explain
+  // itself to the operator without losing the original diagnosis.
+  cause?: unknown,
 ) {
-  return new DispatchError(message, { code, fix });
+  return new DispatchError(message, { code, fix }, { cause });
 }
 
 const scheme = /^([a-z][a-z0-9+.-]*):\/\//i;

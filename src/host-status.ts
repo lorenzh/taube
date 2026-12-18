@@ -1,4 +1,4 @@
-import { mkdir, readFile, statfs } from "node:fs/promises";
+import { mkdir, statfs } from "node:fs/promises";
 import { availableParallelism, freemem, loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import manifest from "../package.json" with { type: "json" };
@@ -7,6 +7,10 @@ import { type HostConfig, readConfig } from "./dispatch-defaults.ts";
 import { taubeHome } from "./home.ts";
 import { generationBoundSessions } from "./remote/admission.ts";
 import { inspectConnection } from "./remote/control.ts";
+import {
+  type CacheRow,
+  readInventoryCache,
+} from "./remote/host-inventory-cache.ts";
 import { replayBootstrap } from "./remote/host-replay.ts";
 import {
   lookupReplay,
@@ -389,44 +393,8 @@ export async function describe(
     };
   }
 }
-type Observation = Awaited<ReturnType<typeof describe>>;
 type Connection = Awaited<ReturnType<typeof inspectConnection>>;
-type CacheRow = {
-  observation: Observation;
-  generationAtProbe: string | null;
-  observedAt: number;
-};
 type InventoryMode = "active" | "passive" | "connected";
-
-async function readInventoryCache(
-  file: string,
-  key: string,
-): Promise<CacheRow[]> {
-  try {
-    const prior = JSON.parse(await readFile(file, "utf8"));
-    if (Array.isArray(prior.rows))
-      return prior.key === key
-        ? prior.rows.filter((row: CacheRow) => {
-            const age = Date.now() - row?.observedAt;
-            return (
-              age >= 0 &&
-              age < 5000 &&
-              typeof row.observation?.name === "string"
-            );
-          })
-        : await dropStaleCache(file);
-    // A pre-0.9.0 cache kept unredacted receiver URLs under `result.hosts`.
-    if (prior.result !== undefined) return await dropStaleCache(file);
-  } catch {}
-  return [];
-}
-
-// Redaction on read alone would leave a credential-bearing legacy URL in the
-// file, so an entry this reader cannot use is overwritten rather than kept.
-async function dropStaleCache(file: string): Promise<CacheRow[]> {
-  await publishJson(file, { key: null, rows: [] });
-  return [];
-}
 
 function unobserved(name: string, config?: HostConfig) {
   return {

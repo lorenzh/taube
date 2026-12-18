@@ -133,6 +133,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `commands/remote-options.ts` | Parses remote options and selects which arguments reach the receiver. |
 | `sessions/wait-timeout.ts` | Timeout validation shared by session waits. |
 | `remote/replay-inventory.ts` | Replay capability and registration state for host-info. |
+| `remote/host-inventory-cache.ts` | Read the cached host observations and redact stale repository URLs. |
 | `remote/host-diagnostic.ts` | One line of guidance per host failure code. |
 | `remote/replay-select.ts` | Host selection, reservation and confirmation for a replayable dispatch. |
 | `dispatch/request-receipt.ts` | Fingerprint explicit detached requests and look up their registration receipts in the dispatcher scope. |

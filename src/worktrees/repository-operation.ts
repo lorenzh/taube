@@ -397,10 +397,9 @@ async function verifyClaimCheckout(
 ) {
   if (!claim.checkout || claim.owner.sessionId !== tree.rootSessionId)
     throw unverifiedRepository();
-  await verifyCheckout(tree.path, {
-    ...tree,
-    owner: { rootSessionId: claim.owner.sessionId },
-  });
+  // Only cache-level identity is proven here. A detached HEAD, a moved base or
+  // a foreign admin marker is a worktree state that pruning reports with its
+  // own reason, and turning it into an unverified cache would hide it.
   const identity = await checkoutIdentity(common, tree);
   if (
     !sameIdentity(claim.checkout.directory, identity.directory) ||

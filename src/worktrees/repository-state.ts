@@ -126,6 +126,11 @@ async function underRepositoryLock<T>(lock: string, action: () => Promise<T>) {
 export async function withRepositoryLock<T>(
   id: string,
   action: () => Promise<T>,
+  // An unexpected fault during a state transition means the cache may be
+  // half-written, so it is classified as unverified ownership. A caller that
+  // raises its own refusals inside the lock turns this off, because masking
+  // them would hide the exact reason it found.
+  classifyFaults = true,
 ) {
   if (!idPattern.test(id)) throw unverifiedRepository();
   const directory = join(taubeHome(), "repository-locks");
@@ -137,9 +142,9 @@ export async function withRepositoryLock<T>(
   try {
     return (await underRepositoryLock(lock, action)) as T;
   } catch (error) {
-    if (error instanceof DispatchError) throw error;
+    if (!classifyFaults || error instanceof DispatchError) throw error;
     if (error instanceof Error && error.name === "AbortError") throw error;
-    throw unverifiedRepository();
+    throw unverifiedRepository(error);
   }
 }
 

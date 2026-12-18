@@ -15,10 +15,12 @@ export const repositoryId = (url: string) =>
   createHash("sha256").update(url).digest("hex");
 export const idPattern = /^[a-f0-9]{64}$/;
 
-export const unverifiedRepository = () =>
+export const unverifiedRepository = (cause?: unknown) =>
   repositoryError(
     "repo_prepare_failed",
     "Managed repository ownership could not be verified. Preserve the cache for explicit recovery.",
+    null,
+    cause,
   );
 
 export class RepositoryDurabilityError extends DispatchError {

@@ -3386,8 +3386,12 @@ test("repository URL rejection is typed before SSH and at receiver ingress; cach
   await call("hosts", "--json");
   const file = join(home, "host-status.json");
   const prior = JSON.parse(await readFile(file, "utf8"));
-  prior.result.checkedAt = new Date().toISOString();
-  prior.result.hosts[1].status.repositories = [
+  const row = prior.rows.find(
+    (entry: { observation: { name: string } }) =>
+      entry.observation.name === "a",
+  );
+  row.observedAt = Date.now();
+  row.observation.status.repositories = [
     `https://git:${token}@example.invalid/repo?sig=${token}`,
   ];
   await json(file, prior);
@@ -3629,14 +3633,16 @@ test("a classic request on an upgraded receiver blocks replay bootstrap and rema
   const receipt = JSON.parse(
     await run(args, true, { FAKE_REPLAY_PROBE: "classic" }),
   );
-  const routes = join(home, "request-routes");
-  // A legacy dispatcher has no replay route file.
-  const [route] = (await readdir(routes)).filter((name) =>
-    name.endsWith(".json"),
-  );
-  await rm(join(routes, route));
-  const retry = JSON.parse((await invoke(args)).out);
-  expect(retry.failure.code).toBe("request_id_conflict");
+  // A classic receiver owns the whole request ID, so no local route fences
+  // it and a retry reaches the receiver's own duplicate rejection.
+  expect(
+    (await readdir(join(home, "request-routes")).catch(() => [])).filter(
+      (name) => name.endsWith(".json"),
+    ),
+  ).toEqual([]);
+  const retry = await invoke(args, { FAKE_REPLAY_PROBE: "classic" });
+  expect(retry.code).toBe(1);
+  expect(retry.err + retry.out).toContain("already exists for this dispatcher");
   await expect(
     stat(join(dir, "pi5", "receiver-identity")),
   ).rejects.toMatchObject({ code: "ENOENT" });
