@@ -88,6 +88,10 @@ export const commandHelp: Record<string, HelpEntry> = {
     ],
     flags: [],
   },
+  repositories: {
+    usage: ["  taube repositories list [--host NAME] [--json] (Experimental)"],
+    flags: [],
+  },
   hosts: {
     usage: [
       "  taube hosts [--passive] [--connected] [--json] (Experimental)",
@@ -1508,6 +1512,14 @@ const commands = new Map<string, Command>([
         renderHelp([commandHelp.workflow]),
       ),
   ],
+  [
+    "repositories",
+    async (_, sub, args) =>
+      (await import("./commands/repositories-cli.ts")).repositoriesCommand(
+        sub,
+        args,
+      ),
+  ],
   ...(["hosts", "host-info"] as const).map((name): [string, Command] => [
     name,
     async (cmd, first, args) =>
@@ -1604,6 +1616,7 @@ async function main([command, targetId, ...args]: string[]): Promise<number> {
           "dispatch",
           "config",
           "host-info",
+          "repositories",
           "hosts",
         ].includes(command)
         ? renderHelp([commandHelp[command]])

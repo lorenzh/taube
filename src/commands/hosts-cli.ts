@@ -18,6 +18,7 @@ import { setupHost } from "../remote/host-setup.ts";
 import { setupKey } from "../remote/key-copy.ts";
 import { quote } from "../remote/ssh-probe.ts";
 import { fixCommand, fixHint } from "../shared/host-fix.ts";
+import { repositorySummary } from "../worktrees/repository-inventory.ts";
 import {
   copyArgs,
   keyConsent,
@@ -378,6 +379,7 @@ function hostSummary(h: Host) {
   return [
     `taube ${h.taubeVersion ?? "unknown"}`,
     adapters.join(", "),
+    repositorySummary(h.status.repositoryDetails),
     `slots ${used ?? "?"}/${limit === null ? "∞" : (limit ?? "?")}`,
   ]
     .filter(Boolean)

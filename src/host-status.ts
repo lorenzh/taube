@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, statfs } from "node:fs/promises";
+import { mkdir, readFile, statfs } from "node:fs/promises";
 import { availableParallelism, freemem, loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import manifest from "../package.json" with { type: "json" };
@@ -25,7 +25,11 @@ import {
   readHostAdapter,
 } from "./targets/availability.ts";
 import { sessionTargetAliases, surfaces } from "./targets.ts";
-import { optionalGit, repositoriesDirectory } from "./worktree.ts";
+import { redactRepositoryUrl } from "./worktrees/repository-git.ts";
+import {
+  type RepositoryDetail,
+  repositoryDetails,
+} from "./worktrees/repository-inventory.ts";
 
 function slots(limit: number | null, used: number) {
   return {
@@ -33,29 +37,6 @@ function slots(limit: number | null, used: number) {
     used,
     free: limit === null ? null : Math.max(0, limit - used),
   };
-}
-async function repositories() {
-  const dir = repositoriesDirectory();
-  const names = await readdir(dir).catch((e) => {
-    if (e.code === "ENOENT") return [] as string[];
-    throw e;
-  });
-  const urls = await Promise.all(
-    names
-      .filter((n) => /^[a-f0-9]{64}$/.test(n))
-      .map(async (n) =>
-        (
-          await optionalGit(
-            join(dir, n),
-            1,
-            "config",
-            "--get",
-            "remote.origin.url",
-          )
-        )?.trimEnd(),
-      ),
-  );
-  return urls.filter((url): url is string => url !== undefined);
 }
 function spellings(
   t: { id: string; registryId?: string },
@@ -134,7 +115,7 @@ export async function hostInfo(
     surfaces({ hostAuth: true }),
     listSessions(),
     sessionTargetAliases(),
-    repositories(),
+    repositoryDetails(),
   ]);
   const disk = await homeDisk();
   const limits = (config.maxSessionsPerTarget ?? {}) as Record<string, number>;
@@ -175,14 +156,16 @@ export async function hostInfo(
       freeMemoryBytes: freemem(),
       freeDiskBytes: disk.bavail * disk.bsize,
       adapters,
-      repositories: repos,
+      repositories: repos.flatMap((row) => row.url ?? []),
+      repositoryDetails: repos,
     },
   };
 }
 type Inspection = Awaited<ReturnType<typeof hostInfo>>;
 type AdapterProjection = HostAdapter & { fix?: Fix | null };
 export type Info = Omit<Inspection, "status"> & {
-  status: Omit<Inspection["status"], "adapters"> & {
+  status: Omit<Inspection["status"], "adapters" | "repositoryDetails"> & {
+    repositoryDetails?: RepositoryDetail[];
     adapters: AdapterProjection[];
   };
 };
@@ -245,7 +228,15 @@ function readStatus(status: Info["status"]) {
     freeMemoryBytes,
     freeDiskBytes,
     adapters,
-    repositories,
+    repositories: Array.isArray(repositories)
+      ? repositories
+          .filter((url) => typeof url === "string")
+          .map(redactRepositoryUrl)
+      : [],
+    repositoryDetails: status.repositoryDetails?.map((row) => ({
+      ...row,
+      url: row.url ? redactRepositoryUrl(row.url) : null,
+    })),
   };
 }
 

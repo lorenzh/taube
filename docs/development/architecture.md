@@ -62,6 +62,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `commands/remote-options.ts` | Parses and separates transport, caller-file and forwarded command arguments. |
 | `commands/remote-admission.ts` | Reads the generation-bound options of a remote command and reports admission refusals. |
 | `commands/remote-relay.ts` | Frames session attachments for the receiver and rejects flag combinations it cannot serve. |
+| `commands/repositories-cli.ts` | Routes explicit repository inventory requests locally or to a named receiver. |
 | `commands/hosts-cli.ts` | Renders active and passive host inventory and diagnostics, and handles `host-info`, connect and disconnect. |
 | `worktree-args.ts` | Rewrites a bare `--worktree` flag so that `parseArgs` accepts it. |
 | `prompt.ts` | Reads the prompt from `--prompt`, `--prompt-file` or stdin. |
@@ -182,6 +183,9 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 
 | File | Owns |
 | --- | --- |
+| `worktrees/repository-inventory.ts` | Reads lightweight summaries, joins registrations to session records and publishes explicit measurements. |
+| `worktrees/repository-evidence.ts` | Checks result and branch tips against recorded delivery in one generation. |
+| `worktrees/repository-scan.ts` | Walks managed files within a deadline and counts hard links once. |
 | `worktree.ts` | Plans and creates a Git worktree for a dispatch, locks it and counts its changes. |
 | `worktree-prune.ts` | Decides whether a worktree is still in use and removes it during prune. |
 
@@ -311,7 +315,10 @@ The session record, the journal and the worktree of a remote run live in the Tau
 | `groups/` | The claims of dispatch groups. | `groups.ts` |
 | `slots/local/`, `queue/local/` | Held slots and queue tickets. | `session-queue.ts` |
 | `resume-locks/`, `worktree-locks/`, `adapter-locks/` | Lock files. | `session-resume.ts`, `worktree.ts`, `install.ts` |
-| `repositories/` | Bare repositories and worktrees of `--repo` dispatches. | `worktree.ts` |
+| `repositories/` | Bare repositories and worktrees of `--repo` dispatches. | `worktrees/repository-inventory.ts` | Reads lightweight summaries, joins registrations to session records and publishes explicit measurements. |
+| `worktrees/repository-evidence.ts` | Checks result and branch tips against recorded delivery in one generation. |
+| `worktrees/repository-scan.ts` | Walks managed files within a deadline and counts hard links once. |
+| `worktree.ts` |
 | `adapters/` | Private adapter installations with `active.json` and `update.json`. | `install.ts`, `adapter-update.ts` |
 | `auth/` | Cached authentication checks per target. | `auth-state.ts` |
 | `registry-v1.json`, `registry.json`, `cache/npm-bins.json` | The cached registry index, the user overlay and the cached npm bin maps. | `registry.ts`, `registry-overlay.ts`, `npm-bins.ts` |

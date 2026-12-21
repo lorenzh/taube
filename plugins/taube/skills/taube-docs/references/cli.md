@@ -839,3 +839,18 @@ For a technical choice after a successful workflow, return a final output with a
 As the initiating caller, keep `taube workflow decision RUN --wait` active alongside the permission waiter. This blocking command returns at completion, including after a detached run. A completed engine status can carry a pending decision. A normal result returns `decision: null`. A disconnected waiter can run the same command later. It returns the same ID, step and question until acknowledged. There is no background notification to an idle harness.
 
 Show the user the run ID, step and question. Save the answer as the corresponding input to the next run, then use `taube workflow decision RUN --ack ID` with that decision ID. Only the first acknowledgement reports `acknowledged: true`. The original result remains available through `taube workflow wait RUN`. An answer grants no tool access. Handle pending tool permissions separately with `taube workflow permissions RUN --wait`.
+
+## Repository inventory
+
+Run `taube repositories list [--host NAME] [--json]` for a fresh inventory of
+the receiver's managed caches. The default is the local machine. The JSON
+report includes the cache ID, generation, preparation and transfer holds,
+registered worktrees, sessions, delivery status and retained tips. An orphan
+has no matching session. The command leaves repositories and claims unchanged.
+
+Sizes estimate logical file bytes including ignored files, counting hard links
+once and skipping symlink targets. A foreign mount or an incomplete scan
+leaves the estimate unknown. Measurements are cached outside the repositories.
+`taube hosts --json` reads the last measurement as `status.repositoryDetails`
+without scanning. A null size is unknown. A missing details field indicates an
+older host. `status.repositories` remains a list of redacted URL strings.
