@@ -190,6 +190,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `worktrees/repository-preflight.ts` | Classifies fetch failures and checks a push with Git’s dry run. |
 | `worktrees/repository-inventory.ts` | Reads lightweight summaries, joins registrations to session records and publishes explicit measurements. |
 | `worktrees/repository-evidence.ts` | Checks result and branch tips against recorded delivery in one generation. |
+| `worktrees/repository-prune.ts` | Recheck receiver ownership, holds, registrations and delivery under the cache lock before retirement. |
 | `worktrees/repository-scan.ts` | Walks managed files within a deadline and counts hard links once. |
 | `worktrees/bundle.ts` | Select commits and stream and verify Git bundles. |
 | `worktrees/local-transfer.ts` | Import local commits and hand claims to registration. |
@@ -328,10 +329,8 @@ The session record, the journal and the worktree of a remote run live in the Tau
 | `groups/` | The claims of dispatch groups. | `groups.ts` |
 | `slots/local/`, `queue/local/` | Held slots and queue tickets. | `session-queue.ts` |
 | `resume-locks/`, `worktree-locks/`, `adapter-locks/` | Lock files. | `session-resume.ts`, `worktree.ts`, `install.ts` |
-| `repositories/` | Bare repositories and worktrees of `--repo` dispatches. | `worktrees/repository-inventory.ts` | Reads lightweight summaries, joins registrations to session records and publishes explicit measurements. |
-| `worktrees/repository-evidence.ts` | Checks result and branch tips against recorded delivery in one generation. |
-| `worktrees/repository-scan.ts` | Walks managed files within a deadline and counts hard links once. |
-| `worktree.ts` |
+| `repositories/` | Bare repositories and worktrees of `--repo` dispatches. | `worktree.ts` |
+| `repository-sizes.json` | Explicit size estimates tied to each cache directory and generation. | `worktrees/repository-inventory.ts` |
 | `adapters/` | Private adapter installations with `active.json` and `update.json`. | `install.ts`, `adapter-update.ts` |
 | `auth/` | Cached authentication checks per target. | `auth-state.ts` |
 | `registry-v1.json`, `registry.json`, `cache/npm-bins.json` | The cached registry index, the user overlay and the cached npm bin maps. | `registry.ts`, `registry-overlay.ts`, `npm-bins.ts` |

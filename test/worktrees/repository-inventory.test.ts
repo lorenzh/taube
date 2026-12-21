@@ -129,4 +129,16 @@ test("old host metadata stays readable and cannot authorize inventory", async ()
   ]);
   expect(result.code).toBe(1);
   expect(JSON.parse(result.out).errorCode).toBe("host_too_old");
+  const prune = await invoke([
+    "repositories",
+    "prune",
+    "--id",
+    id,
+    "--apply",
+    "--host",
+    "a",
+    "--json",
+  ]);
+  expect(prune.code).toBe(1);
+  expect(JSON.parse(prune.out).errorCode).toBe("host_too_old");
 });

@@ -15,7 +15,8 @@ export async function repositoryRefs(
       "for-each-ref",
       "--format=%(refname) %(objectname)",
       "refs/taube/results",
-      "refs/heads/taube",
+      "refs/heads",
+      "refs/tags",
     ],
     { signal },
   );
@@ -40,6 +41,7 @@ export async function repositoryRefs(
           const delivery = tree.delivery;
           return (
             matches &&
+            delivery?.ref === `refs/taube/results/${s.id}` &&
             delivery?.oid === oid &&
             ["pushed", "fetched"].includes(delivery.status)
           );

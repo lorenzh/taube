@@ -893,3 +893,21 @@ Check `worktree.delivery` on the receipt, completion or `sessions wait`. A faile
 Staged, unstaged, ignored and untracked files and stashes stay local. The receiver caches the history without an origin. Submodule repositories and Git LFS objects are excluded. A new commit can reuse the previous upload. Each run has its own result ref, including a saved partial result when available.
 
 After waiting, run `taube sessions fetch ID --host NAME --into DIR --json`. The destination defaults to the current directory and must contain the base commit. The result contains `host`, `sessionId`, `oid` and `localRef`. Repeating a fetch of the same commit is safe. A conflicting local ref stops the fetch. Inspect the ref before merging it with `git merge refs/taube/results/ID`. Fetch leaves the branch, index and working files alone.
+
+### Removing one repository
+
+Use `taube repositories prune --id CACHE_ID [--host NAME] [--json]` to preview
+a single cache from the inventory. Add `--apply` to recheck the cache under
+the receiver lock and remove it. A blocked preview succeeds with
+`action: "kept"`. A blocked apply reports `repo_prune_blocked` and exits 1.
+
+Claims, active sessions from any dispatcher, registered or orphaned worktrees
+and results without delivery evidence keep the cache. Use `sessions prune`
+to handle individual worktrees. A worktree with commits retains the reason
+`commits` in age-based pruning. Removing it by ID and discarding commits
+requires explicit consent. Repository pruning never changes upstream refs.
+
+Removal first moves one verified generation into private storage. Repeat the
+command after an interruption to clean up that generation. A replacement at
+the original path survives recovery. A cache that has already gone returns
+`absent`. Reinspect after `repo_generation_changed` or `repo_prune_failed`.
