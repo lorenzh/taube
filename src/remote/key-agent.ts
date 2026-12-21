@@ -13,6 +13,7 @@ export type KeyAgent = {
 export type KeyConsent = {
   name: string;
   requested: boolean;
+  copyRequested?: boolean;
   ask?: () => Promise<boolean>;
 };
 
@@ -151,24 +152,33 @@ async function verifyAgent(
     )
   )
     return failed;
-  // A file name or an unrelated agent identity cannot establish which key
-  // authenticated this connection. Ambiguous and older logs stay unknown.
+  const fingerprint = authenticatedFingerprint(diagnostic);
+  if (!fingerprint) return { status: "unknown" };
+  const listed = await inventory(socket);
+  if (listed === undefined)
+    return { ...unavailable(), errorCode: "key_add_failed" };
+  return listed.split("\n").some((line) => line.split(/\s+/)[1] === fingerprint)
+    ? { status: "ready" }
+    : failed;
+}
+
+// A filename, several success lines (for example from a jump host), or a
+// successful exit by themselves cannot identify the accepted credential.
+export function loginMethod(diagnostic: string) {
+  const logins = [
+    ...diagnostic.matchAll(
+      /^(?:debug1: )?Authenticated to .* using "([\w-]+)"\./gm,
+    ),
+  ];
+  if (logins.length === 1) return logins[0][1];
+}
+
+export function authenticatedFingerprint(diagnostic: string) {
   const accepted = [
     ...diagnostic.matchAll(
       /^debug1: Server accepts key: .*?\b(SHA256:[A-Za-z0-9+/]{43})(?:\s|$)/gm,
     ),
   ];
-  if (
-    accepted.length !== 1 ||
-    !/^(?:debug1: )?Authenticated to .* using "publickey"\./m.test(diagnostic)
-  )
-    return { status: "unknown" };
-  const listed = await inventory(socket);
-  if (listed === undefined)
-    return { ...unavailable(), errorCode: "key_add_failed" };
-  return listed
-    .split("\n")
-    .some((line) => line.split(/\s+/)[1] === accepted[0][1])
-    ? { status: "ready" }
-    : failed;
+  if (accepted.length === 1 && loginMethod(diagnostic) === "publickey")
+    return accepted[0][1];
 }

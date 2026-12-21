@@ -287,6 +287,23 @@ function showConfiguration(args) {
   console.log("identitiesonly yes");
   if (process.env.FAKE_JUMP) console.log("proxyjump gateway");
 }
+function verifyKey(args) {
+  const fresh = [
+    "ControlPath=none",
+    "ControlMaster=no",
+    "BatchMode=yes",
+    "PreferredAuthentications=publickey",
+  ].every((option) => args.includes(option));
+  if (fresh && process.env.FAKE_VERIFY === "mfa") process.exit(255);
+  let key = args[2].endsWith("second") ? "B" : "A";
+  if (process.env.FAKE_VERIFY === "different") key = "Z";
+  console.error(
+    `debug1: Server accepts key: secret ED25519 SHA256:${key.repeat(43)} explicit`,
+  );
+  if (process.env.FAKE_VERIFY === "ambiguous")
+    console.error('Authenticated to jump using "publickey".');
+  console.error('Authenticated to fake using "publickey".');
+}
 function main() {
   const args = process.argv.slice(2);
   fs.appendFileSync(
@@ -294,6 +311,8 @@ function main() {
     `${JSON.stringify(args)}\n`,
   );
   if (args[0] === "-G") return showConfiguration(args);
+  if (args[0] === "-v" && args[1] === "-i" && args.at(-1) === "true")
+    return verifyKey(args);
   const { options, flags } = parse(args);
   if (args.shift() !== "--") process.exit(2);
   if (flags.length) return master(options, flags, args[0]);

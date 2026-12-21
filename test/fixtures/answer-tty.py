@@ -10,14 +10,15 @@ try:
     with subprocess.Popen(argv, stdin=slave, stderr=subprocess.PIPE) as child:
         os.close(slave)
         seen = bytearray()
-        answered = False
+        answers = answer.split("\n")
         while chunk := os.read(child.stderr.fileno(), 4096):
             sys.stderr.buffer.write(chunk)
             sys.stderr.buffer.flush()
             seen.extend(chunk)
-            if not answered and b"? [y/N] " in seen:
-                os.write(master, (answer + "\n").encode())
-                answered = True
+            if b"? [y/N] " in seen or b"Key number [Enter to skip] " in seen:
+                reply = answers.pop(0) if answers else ""
+                os.write(master, (reply + "\n").encode())
+                seen.clear()
         sys.exit(child.wait())
 finally:
     os.close(master)

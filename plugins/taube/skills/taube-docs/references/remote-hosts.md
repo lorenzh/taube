@@ -74,6 +74,14 @@ Taube Monitor follows sessions in its local Taube home. Use `taube sessions wait
 [CLI reference](cli.md) · [Installation](installation.md#install-on-a-remote-host)
 
 
+## SSH key login
+
+Run `taube hosts connect NAME --copy-key` in a terminal to choose an existing public key under `~/.ssh`, or supply a specific file with `--copy-key PATH.pub`. A fresh password or keyboard-interactive login can also trigger the offer. Confirm the destination and SHA256 fingerprint before answering yes. Press Enter to skip. Without a terminal, supplying a path explicitly authorizes the copy. An existing master can be reused for installation.
+
+Taube passes one public key to `ssh-copy-id -i` and keeps the configured OpenSSH destination, including alias settings for the user, port and jump hosts. It generates no keys and stores no passwords. OpenSSH handles authentication. Only the destination receives the key. Use a regular single-key public file with a simple filename. Certificates, symlinks, shell metacharacters and managed admission routes are unsupported.
+
+Read `keySetup` separately from the connection and agent status. A successful helper exit, even for an already installed key, triggers a fresh batch login without the master. Only a public-key login with evidence for the selected fingerprint gives `verified`. Missing or ambiguous evidence, a locked key or required MFA can result in `unverified` with `key_login_unverified`. The open connection stays usable. `skipped` means no copy was requested or confirmed. A failed helper or invalid key gives `failed`. For `copy_id_unavailable`, use the named public key and ask the destination administrator to add it to your account, then verify a fresh login. An explicitly requested copy failure exits 1.
+
 ## SSH agent status
 
 To reuse a passphrase-protected key after a connection drops, run `taube hosts connect NAME --add-key`. Taube asks OpenSSH to add the authentication key to the agent selected by `IdentityAgent`. No agent forwarding is required. If the SSH configuration sets `AddKeysToAgent`, its policy and lifetime apply. Otherwise a terminal prompt lets you opt in for a new connection. Press Enter to decline. Without a terminal, omit `--add-key` to leave the choice entirely to your SSH configuration.

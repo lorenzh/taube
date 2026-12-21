@@ -22,6 +22,7 @@ import {
 import {
   type KeyAgent,
   type KeyConsent,
+  loginMethod,
   prepareKeyAgent,
 } from "./key-agent.ts";
 import { launchMux, stopMux } from "./mux.ts";
@@ -54,7 +55,7 @@ const unsupported =
   "multiplexing_unsupported: set LOSOFT_TAUBE_HOME to a short path on a filesystem that supports Unix sockets.";
 /**
  * Opens a persistent SSH master connection on the control socket that every
- * later batch-mode call reuses. OpenSSH runs without BatchMode here, so it
+ * later batch-mode call reuses. Outside noninteractive key setup, OpenSSH
  * can ask for a key passphrase, a password, a second factor or a host key.
  * `persist` is an OpenSSH time or "yes" for no idle limit.
  */
@@ -71,6 +72,7 @@ export async function sshConnect(
     if ((await inspectConnection(config)).connection === "open")
       return {
         status: "already_connected" as const,
+        interactiveLogin: false,
         keyAgent: {
           status: "unknown" as const,
           hint: `The master is already open. Run taube hosts disconnect ${consent.name} and then taube hosts connect ${consent.name} --add-key.`,
@@ -86,7 +88,11 @@ export async function sshConnect(
       argv.splice(1, 0, ...agent.options);
       await stopMux(muxContext(config, socket, 3000), false);
       await launchMux(muxContext(config, socket, 90_000), persist, argv);
-      return { status: "connected" as const, keyAgent: await agent.finish("") };
+      return {
+        status: "connected" as const,
+        interactiveLogin: false,
+        keyAgent: await agent.finish(""),
+      };
     }
     const previous = (await legacyBinding(socket))?.socket ?? socket;
     if (await liveIdentity(previous, config)) {
@@ -97,11 +103,18 @@ export async function sshConnect(
     // A dead master can leave its pathname behind after an abrupt exit.
     await rm(previous.path, { force: true });
     const next = newLegacySocket(socket);
-    const diagnostic = await startMaster(config, persist, next.socket, agent);
+    const diagnostic = await startMaster(config, persist, next.socket, {
+      ...agent,
+      observe: agent.observe || !!process.stdin.isTTY,
+      batch: !!consent.copyRequested && !process.stdin.isTTY,
+    });
     await publishApproval(socket, next.socket, config, next.name);
     return {
       status: "connected" as const,
       keyAgent: await agent.finish(diagnostic),
+      interactiveLogin: ["password", "keyboard-interactive"].includes(
+        loginMethod(diagnostic) ?? "",
+      ),
     };
   });
   if (!status) throw new Error("Could not lock SSH connection state");
@@ -111,12 +124,12 @@ async function startMaster(
   config: HostConfig,
   persist: string,
   socket: NonNullable<ReturnType<typeof controlSocket>>,
-  agent: Awaited<ReturnType<typeof prepareKeyAgent>>,
+  agent: Awaited<ReturnType<typeof prepareKeyAgent>> & { batch: boolean },
 ) {
   const r = await runSsh(
     [
       "-o",
-      "BatchMode=no",
+      agent.batch ? "BatchMode=yes" : "BatchMode=no",
       ...agent.options,
       ...(agent.observe ? ["-v"] : []),
       "-o",

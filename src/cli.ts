@@ -92,7 +92,7 @@ export const commandHelp: Record<string, HelpEntry> = {
     usage: [
       "  taube hosts [--passive] [--connected] [--json] (Experimental)",
       "  taube hosts check NAME [--install|--no-install] [--skip-auth] [--json] (Experimental)",
-      "  taube hosts connect NAME [--add-key] [--persist DURATION|forever] [--no-check] [--install|--no-install] [--skip-auth] [--json] (Experimental)",
+      "  taube hosts connect NAME [--add-key] [--copy-key [KEY]] [--persist DURATION|forever] [--no-check] [--install|--no-install] [--skip-auth] [--json] (Experimental)",
       "  taube hosts disconnect NAME [--force] [--json] (Experimental)",
     ],
     flags: [],

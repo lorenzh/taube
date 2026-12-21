@@ -38,7 +38,7 @@ This page is the reference for commands, flags, output and exit status. New to T
 | `taube config list [--effective [--target ID]]` | Prints the file, or the values and sources a dispatch to that target would use. |
 | `taube hosts [--passive] [--connected] [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Lists the local host and configured SSH hosts with reachability, load and free slots. |
 | `taube hosts check NAME [--install\|--no-install] [--skip-auth] [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Discover and verify the host launch environment. |
-| `taube hosts connect NAME [--add-key] [--persist DURATION\|forever] [--no-check] [--install\|--no-install] [--skip-auth]`, `taube hosts disconnect NAME [--force]` | [**Experimental**](remote-hosts.md#remote-hosts). Open or close a reusable SSH connection to a configured host. Connect can ask in the terminal for a key passphrase, password or host key. |
+| `taube hosts connect NAME [--add-key] [--copy-key [KEY]] [--persist DURATION\|forever] [--no-check] [--install\|--no-install] [--skip-auth]`, `taube hosts disconnect NAME [--force]` | [**Experimental**](remote-hosts.md#remote-hosts). Open or close a reusable SSH connection to a configured host. Connect can ask in the terminal for a key passphrase, password or host key. |
 | `taube host-info [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Prints this machine's host protocol version and status. Taube runs it on a remote host over SSH. |
 | `npx @losoft/taube auth check <target> [--host NAME]` | Checks a target’s login status over ACP and saves the result. |
 | `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
@@ -708,6 +708,8 @@ If Taube reports an empty instruction, send a non-empty brief on stdin. If the a
 ## Remote hosts
 
 > **Experimental** — Remote-host flags, JSON fields and configuration keys may change without a major version. For unattended use, authenticate with an SSH key loaded into an agent. For interactive authentication, run `taube hosts connect NAME` in a terminal.
+
+Use `taube hosts connect NAME --copy-key [KEY]` to install one existing public key on the destination. After a password or keyboard-interactive login, Taube can offer this in a terminal. Select a key if prompted, check the SSH alias and SHA256 fingerprint, and answer yes to confirm. Enter skips the copy. Without a terminal, only `--copy-key PATH.pub` authorizes installation. The setup runs in batch mode. Read `keySetup.status` in JSON to distinguish `verified`, `unverified`, `skipped` and `failed`. See [SSH key login](remote-hosts.md#ssh-key-login).
 
 Use `taube hosts connect NAME --add-key` to ask OpenSSH to keep the key it uses in the effective SSH agent. In a terminal, Taube can ask for confirmation when an agent is reachable and no `AddKeysToAgent` policy applies. The default answer is no. In scripts, only `--add-key` requests this change. Existing SSH settings, including a key lifetime or an explicit refusal, take precedence. `--persist forever` affects only the SSH connection. A retained key alone never authorizes `--host auto`.
 
