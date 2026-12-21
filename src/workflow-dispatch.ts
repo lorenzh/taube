@@ -276,6 +276,12 @@ export class TerminalFailure extends Error {
     this.promptDelivered = promptDelivered;
   }
   atStep(turn: WorkflowAttempt, declaration: Fields) {
+    if (this.code === "permission_required" && declaration.readOnly === true)
+      return new TerminalFailure(
+        `${turn.step} is a read-only workflow step. Its effective permission mode is deny. The caller cannot grant this request, even in caller mode. Use a read-only inspection tool or supply the evidence in the step input.`,
+        this.code,
+        this.promptDelivered,
+      );
     for (const field of ["model", "effort"] as const) {
       if (this.code !== `${field}_unavailable`) continue;
       const setting = fields(declaration[field]).$setting;

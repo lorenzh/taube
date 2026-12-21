@@ -3626,3 +3626,18 @@ test("read-only workflow wait follows a live writer and verifies the published r
     await clientResult(workflowClient(["workflow", "stop", id]));
   }
 });
+
+test("workflow wait explains a read-only denial even in caller mode", async () => {
+  const id = await detachedPeer({ review: { ...askingStep, readOnly: true } });
+  const result = await clientResult(workflowClient(["workflow", "wait", id]));
+  expect(result.code).toBe(1);
+  expect(result.doc).toMatchObject({
+    status: "failed",
+    failure: { code: "permission_required" },
+  });
+  expect(result.doc.error).toContain("review is a read-only workflow step");
+  expect(result.doc.error).toContain("caller cannot grant");
+  expect(result.doc.error).toContain("step input");
+  expect(result.doc.error).not.toContain("--permission-mode caller");
+  expect((await requestsFor(id)).doc.requests).toEqual([]);
+});
