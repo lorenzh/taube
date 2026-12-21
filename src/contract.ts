@@ -26,13 +26,10 @@ export type PermissionOptionKind = `${"allow" | "reject"}_${"once" | "always"}`;
 // Session record
 
 export type CallerIdentity = { host: string; conversationId: string };
-export type ResolvedCaller = CallerIdentity & {
-  source: "detected" | "provided";
-};
-export type UnknownCaller = { source: "unknown" } & Record<
-  keyof CallerIdentity,
-  null
->;
+type CallerSource = "detected" | "provided";
+export type ResolvedCaller = CallerIdentity & { source: CallerSource };
+type NoIdentity = Record<keyof CallerIdentity, null>;
+export type UnknownCaller = { source: "unknown" } & NoIdentity;
 export type Caller = ResolvedCaller | UnknownCaller;
 
 export type Group = { id: string; index: number; label: string; size: number };
@@ -48,7 +45,9 @@ export type Worktree = Record<
   "path" | "branch" | "base" | "rootSessionId",
   string
 > & {
-  repository?: Record<"id" | "generation", string> & {
+  repository?: {
+    id: string;
+    generation?: string;
     source: "url" | "local";
     url: string | null;
     sourceDirty?: boolean;
@@ -130,7 +129,7 @@ export type ToolSummary = {
 type CallerFailureCode =
   `caller_${"required" | "ambiguous" | "conflict" | "invalid"}`;
 type CallerFailure = {
-  [Code in CallerFailureCode]: { code: Code };
+  [K in CallerFailureCode]: { code: K };
 }[CallerFailureCode];
 
 type SourceFailure = "local_ref_missing" | "source_incomplete";

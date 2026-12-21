@@ -130,6 +130,9 @@ function sameDetails(before: SessionRecord, session: SessionRecord) {
     before.reportedModel === session.reportedModel &&
     before.origin?.hostname === session.origin?.hostname &&
     before.worktree?.dirtyAtStart === session.worktree?.dirtyAtStart &&
+    before.setup?.status === session.setup?.status &&
+    JSON.stringify(before.worktree?.delivery) ===
+      JSON.stringify(session.worktree?.delivery) &&
     before.interrupted?.length === session.interrupted?.length
   );
 }
