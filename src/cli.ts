@@ -121,6 +121,7 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   surfaces: {
     usage: [
+      "  taube surfaces [--full] [--host NAME | --all-hosts]",
       "  taube surfaces [--full] [--models [--cwd DIR]]",
       "  taube surfaces --registry",
       "  taube surfaces --caller",
@@ -129,6 +130,7 @@ export const commandHelp: Record<string, HelpEntry> = {
     flags: ["models", "cwd", "host"],
     prose: [
       "surfaces lists local targets and their last known authentication status.",
+      "Configured hosts appear separately. Use --all-hosts to probe every host or --host local to skip discovery.",
       "Use --full if you read targets[].registry. It also works with --models.",
       "surfaces --registry browses the stable ACP catalog. registry add saves a pin or a local command.",
       "surfaces --caller prints the caller detected in this shell, or an unknown caller.",
@@ -511,6 +513,7 @@ function parseSurfacesArgs(args: string[]) {
     args,
     allowPositionals: true,
     options: {
+      "all-hosts": { type: "boolean" },
       models: { type: "boolean" },
       full: { type: "boolean" },
       registry: { type: "boolean" },
@@ -550,13 +553,33 @@ function showCaller({ values, positionals }: SurfacesArgs) {
   return 0;
 }
 
-async function showSurfaces(args: string[]) {
+async function discoverHosts(localOnly: boolean, all: boolean) {
+  if (localOnly || remoteRequest) return;
+  const { hostSurfaces } = await import("./remote/surfaces.ts");
+  return hostSurfaces(await readConfig(), all);
+}
+
+function checkRemoteSurfaces(command: string, args: (string | undefined)[]) {
+  if (command === "surfaces" && args.includes("--all-hosts"))
+    throw new Error("Usage: taube surfaces --all-hosts [--full]");
+}
+
+async function showSurfaces(args: string[], localOnly = false) {
   const parsed = parseSurfacesArgs(args);
   const { values, positionals } = parsed;
   if (values.help) {
     console.log(renderHelp([commandHelp.surfaces]));
     return 0;
   }
+  if (
+    values["all-hosts"] &&
+    (values.registry ||
+      values.models ||
+      values.caller ||
+      localOnly ||
+      remoteRequest)
+  )
+    throw new Error("Usage: taube surfaces --all-hosts [--full]");
   if (values.registry) return showRegistry(parsed);
   if (values.caller) return showCaller(parsed);
   const { findTarget, surfaces } = await import("./targets.ts");
@@ -574,7 +597,9 @@ async function showSurfaces(args: string[]) {
   if (values.cwd !== undefined && (!values.models || !values.cwd.trim()))
     throw new Error("Usage: taube surfaces --models --cwd DIR [--full]");
   if (!values.models) {
-    console.log(JSON.stringify(await surfaces({ full: values.full }), null, 2));
+    const local = await surfaces({ full: values.full });
+    const hosts = await discoverHosts(localOnly, !!values["all-hosts"]);
+    console.log(JSON.stringify({ ...local, hosts }, null, 2));
     return 0;
   }
   return probeSurfaces(surfaces, target, values);
@@ -1520,6 +1545,7 @@ async function main([command, targetId, ...args]: string[]): Promise<number> {
         ),
     )
   ) {
+    checkRemoteSurfaces(command, [targetId, ...args]);
     return (await import("./remote-cli.ts")).remoteCommand(
       command,
       targetId === undefined ? [] : [targetId, ...args],
@@ -1528,6 +1554,7 @@ async function main([command, targetId, ...args]: string[]): Promise<number> {
           const [cmd, first, ...rest] = argv;
           return dispatchCommand(cmd, first, rest, automaticGroup);
         }
+        if (command === "surfaces") return showSurfaces(argv.slice(1), true);
         remoteRequest = req;
         return main(argv);
       },
