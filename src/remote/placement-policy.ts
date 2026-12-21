@@ -39,7 +39,6 @@ export function matchesConnection(
   } catch {
     // A replaced or malformed approval cannot authorize this binding.
     return false;
-    return;
   }
 }
 
