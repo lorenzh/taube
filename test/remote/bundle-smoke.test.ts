@@ -50,3 +50,14 @@ test("transfer, fetch and replay an unchanged commit", async () => {
   expect(result.oid).toBe(first.worktree.base);
   expect((await cli.call(...args)).sessionId).toBe(first.sessionId);
 }, 30000);
+test.each([
+  "sessions fetch",
+  "repositories check",
+  "repositories list",
+  "repositories prune",
+])("shows %s help before contacting a host", async (command) => {
+  for (const flag of ["-h", "--help"]) {
+    const output = await cli.run([...command.split(" "), flag]);
+    expect(output).toContain(`taube ${command}`);
+  }
+});

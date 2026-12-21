@@ -1609,6 +1609,16 @@ function rejectsGenerationFlags(
   );
 }
 
+function repositoryHelp(
+  command: string | undefined,
+  sub: string | undefined,
+  args: string[],
+) {
+  if (!args.some((arg) => arg === "--help" || arg === "-h")) return;
+  if (command === "sessions" && sub === "fetch")
+    return commandHelp["sessions fetch"];
+  if (command === "repositories") return commandHelp.repositories;
+}
 function internalCommand(
   command: string | undefined,
   targetId: string | undefined,
@@ -1618,11 +1628,12 @@ function internalCommand(
     return import("./commands/local-transfer-cli.ts").then((m) =>
       m.receiverTransfer(targetId, args[0]),
     );
-  if (
-    command === "sessions" &&
-    targetId === "fetch" &&
-    !args.includes("--help")
-  )
+  const requested = repositoryHelp(command, targetId, args);
+  if (requested) {
+    console.log(renderHelp([requested]));
+    return Promise.resolve(0);
+  }
+  if (command === "sessions" && targetId === "fetch")
     return import("./commands/fetch-cli.ts").then((m) => m.fetchCommand(args));
   if (command === "_replay-dispatch") return receiverDispatch(targetId, args);
   if (command === "sessions" && targetId === "release-route")
