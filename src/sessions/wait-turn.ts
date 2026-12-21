@@ -8,19 +8,7 @@ import {
   sessionRecordPath,
 } from "../sessions.ts";
 import { readExactTurn, type readLatestTurnText } from "../turn-history.ts";
-
-export function parseWaitTimeout(timeout?: string) {
-  const timeoutMs = timeout === undefined ? undefined : Number(timeout);
-  if (
-    timeoutMs !== undefined &&
-    (!/^\d+$/.test(timeout ?? "") || timeoutMs < 1 || timeoutMs > 2_147_483_647)
-  )
-    throw new Error(
-      "--timeout-ms must be a positive integer up to 2147483647.",
-    );
-
-  return timeoutMs;
-}
+import { parseWaitTimeout } from "./wait-timeout.ts";
 
 async function exactTurnOf(session: SessionRecord, number: number) {
   try {

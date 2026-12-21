@@ -102,6 +102,16 @@ export const commandHelp: Record<string, HelpEntry> = {
     usage: ["  taube host-info [--json] (Experimental)"],
     flags: [],
   },
+  repositories: {
+    usage: [
+      "  taube repositories recover --id ID [--dispatcher NAME] [--host NAME] [--json] (Experimental)",
+      "  taube repositories recover --id ID (--adopt | --set-aside) --apply [--preview-token TOKEN] [--preserve-result SESSION_ID] (Experimental)",
+    ],
+    flags: [],
+    prose: [
+      "recover reports one managed repository cache as JSON and previews until --apply. --adopt establishes a new generation for a verified cache and migrates its verified result bindings; --set-aside moves the cache intact into quarantine. When the preview lists unresolved sessions, repeat --preserve-result for each one and pass the --preview-token it printed.",
+    ],
+  },
   config: {
     usage: [
       "  taube config get [KEY] | set KEY VALUE | unset KEY | add KEY VALUE | remove KEY VALUE",
@@ -1304,6 +1314,10 @@ async function verifyDispatchBinding(
 ) {
   const binding = remoteRequest?.replayBinding;
   try {
+    if (remoteRequest?.repository)
+      (await import("./worktrees/repository-url.ts")).validateRepositoryUrl(
+        remoteRequest.repository.url,
+      );
     if (binding && binding !== "classic")
       await (await import("./config/receiver-home.ts")).verifyReceiverHome(
         binding,
@@ -1448,6 +1462,14 @@ const commands = new Map<string, Command>([
   ["auth", authCommand],
   ["sessions", sessionsCommand],
   ["dispatch", dispatchCommand],
+  [
+    "repositories",
+    async (_, action, args) =>
+      (await import("./commands/repositories-cli.ts")).repositoriesCommand(
+        action,
+        args,
+      ),
+  ],
   [
     "config",
     async (...args) => (await import("./config-cli.ts")).configCommand(...args),

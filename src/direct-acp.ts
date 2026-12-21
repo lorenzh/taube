@@ -148,14 +148,11 @@ import {
   supportsMode,
 } from "./workflow/modes.ts";
 import { acknowledgePreparation } from "./workflow/preparation.ts";
-
 import {
   createWorktree,
   freshWorktree,
-  git,
   mainRoot,
   ownsWorktree,
-  planRemoteWorktree,
   planWorktree,
   verifyCheckout,
   withCwdAdmission,
@@ -165,6 +162,15 @@ import {
   checkoutStore,
   recoverCheckout,
 } from "./worktrees/recover-checkout.ts";
+import {
+  createRepositoryCheckout,
+  planRemoteWorktree,
+  pushRepositoryResult,
+  type RepositoryOperation,
+  recoverRepositoryOperation,
+  registerRepositoryOperation,
+  rollbackRepositoryOperation,
+} from "./worktrees/repository-operation.ts";
 
 type SessionHandle = Awaited<ReturnType<typeof startSession>>;
 type TurnJournal = Awaited<ReturnType<typeof openTurnJournal>>;
@@ -344,6 +350,9 @@ type Dispatch = {
   admitted: boolean;
   registered: boolean;
   requestRegistration?: RequestRegistration;
+  repositoryPlan?: Awaited<ReturnType<typeof planRemoteWorktree>>;
+  repositoryPublished?: boolean;
+  repositoryOperation?: RepositoryOperation;
 };
 
 // Where and how the dispatch registers its session.
@@ -395,6 +404,13 @@ async function acceptInterrupt(
   );
 }
 
+function stopDispatch(run: Dispatch) {
+  if (run.controller.signal.aborted) return false;
+  run.followUps.close();
+  run.controller.abort(run.requestedStop);
+  return true;
+}
+
 function acceptsAnswer({ options }: Dispatch, actor: unknown) {
   const caller = options.caller;
   if (!caller) return false;
@@ -415,14 +431,12 @@ async function acceptFollowUp(
 ) {
   if (request.type === "interrupt")
     return acceptInterrupt(run, request, messageId);
+  if (request.type === "stop" && run.options.repository)
+    return stopDispatch(run);
   const writer = await run.journalReady.promise;
   if (!writer || run.controller.signal.aborted || run.followUps.closed)
     return false;
-  if (request.type === "stop") {
-    run.followUps.close();
-    run.controller.abort(run.requestedStop);
-    return true;
-  }
+  if (request.type === "stop") return stopDispatch(run);
   if (run.queue && !run.admitted) return false;
   if (request.type === "answer") return false;
   return run.followUps.accept(request, messageId, writer);
@@ -696,7 +710,8 @@ async function prepareRemote(
   const handle = await publishSession(run, placement);
   run.record = handle;
   await markCheckoutStarted(run.options, run.requestRegistration);
-  await createWorktree(plan.tree, plan.common);
+  if (!run.repositoryPlan) throw new Error("Missing repository preparation.");
+  await createRepositoryCheckout(run.repositoryPlan.operation, plan.tree);
   const adapter = await dispatchAdapter(run, placement);
   run.controller.signal.throwIfAborted();
   resolveEditMode(run, adapter);
@@ -839,13 +854,22 @@ async function registerDispatch(
   limits: Limits,
 ) {
   const { options } = run;
-  const plan = options.repository
-    ? await planRemoteWorktree(
-        options.repository.url,
-        options.repository.ref,
-        id,
-      )
-    : options.worktree === undefined
+  if (options.repository) {
+    run.repositoryPlan = await planRemoteWorktree(
+      options.repository.url,
+      options.repository.ref,
+      id,
+      {
+        receiver:
+          run.requestRegistration?.receiverHomeId ?? options.replayBinding,
+        signal: run.controller.signal,
+      },
+    );
+    run.repositoryOperation = run.repositoryPlan.operation;
+  }
+  const plan =
+    run.repositoryPlan ??
+    (options.worktree === undefined
       ? undefined
       : await planWorktree(
           originalCwd,
@@ -857,7 +881,7 @@ async function registerDispatch(
             snapshot: options.worktreeSnapshot,
             sshForwarded: options.sshForwarded,
           },
-        );
+        ));
   if (plan && run.requestRegistration) {
     run.requestRegistration.checkoutIdentity = await checkoutStore(plan.common);
     await saveRequestRegistration(options, run.requestRegistration);
@@ -866,20 +890,61 @@ async function registerDispatch(
     plan?.tree ??
     (options.resume?.worktree && freshWorktree(options.resume.worktree));
   const cwd = plan ? plan.cwd : originalCwd;
-  const deferredCheckout = options.repository && run.requestRegistration;
-  if (options.repository && plan && !deferredCheckout)
-    await createWorktree(plan.tree, plan.common);
+  if (run.repositoryPlan && !run.requestRegistration)
+    await createRepositoryCheckout(
+      run.repositoryPlan.operation,
+      run.repositoryPlan.tree,
+    );
   const placement = {
     id,
     cwd,
     originalCwd: options.repository ? cwd : originalCwd,
     plan: options.repository ? undefined : plan,
-    remotePlan: deferredCheckout ? plan : undefined,
+    remotePlan:
+      options.repository && run.requestRegistration
+        ? run.repositoryPlan
+        : undefined,
     tree,
     limits,
   };
   const { adapter, handle } = await register(run, placement);
   return { adapter, handle, cwd: placement.cwd };
+}
+
+async function recoverDispatchCheckout(
+  run: Dispatch,
+  tree: Worktree,
+  registration: RequestRegistration,
+) {
+  const { options } = run;
+  const canBegin =
+    registration.phase === "reserved" && !registration.checkoutStarted;
+  if (options.repository) {
+    const recovered = await recoverRepositoryOperation(
+      options.repository.url,
+      tree,
+      {
+        receiver: registration.receiverHomeId,
+        allowCreate: canBegin,
+        store: registration.checkoutIdentity,
+      },
+    );
+    run.repositoryOperation = recovered.operation;
+    if (recovered.create) {
+      await markCheckoutStarted(options, registration);
+      await createRepositoryCheckout(recovered.operation, tree);
+    }
+  }
+  const begin =
+    canBegin && !options.repository
+      ? () => markCheckoutStarted(options, registration)
+      : undefined;
+  if (
+    !(await recoverCheckout(tree, registration.checkoutIdentity, begin).catch(
+      () => false,
+    ))
+  )
+    throw startUncertain();
 }
 
 async function recoverUnstarted(
@@ -900,19 +965,8 @@ async function recoverUnstarted(
     originalCwd: options.repository ? cwd : originalCwd,
   };
   await lockResume(run, placement);
-  if (tree && !options.resume?.worktree) {
-    const canBegin =
-      registration.phase === "reserved" && !registration.checkoutStarted;
-    const begin = canBegin
-      ? () => markCheckoutStarted(options, registration)
-      : undefined;
-    if (
-      !(await recoverCheckout(tree, registration.checkoutIdentity, begin).catch(
-        () => false,
-      ))
-    )
-      throw startUncertain();
-  }
+  if (tree && !options.resume?.worktree)
+    await recoverDispatchCheckout(run, tree, registration);
   const adapter = await dispatchAdapter(
     run,
     placement,
@@ -948,6 +1002,8 @@ async function recoverUnstarted(
     phase: "registered",
   };
   await saveRequestRegistration(options, run.requestRegistration);
+  if (tree && run.repositoryOperation)
+    await registerRepositoryOperation(run.repositoryOperation, tree);
   return { run: { adapter, handle, cwd, journal }, receipt: recoveredReceipt };
 }
 
@@ -1069,10 +1125,16 @@ async function openDispatch(
       worktree: handle.worktree,
       queue: run.queue?.position,
     });
+    run.repositoryPublished = true;
     if (run.requestRegistration) {
       Object.assign(run.requestRegistration, { receipt, phase: "registered" });
       await saveRequestRegistration(options, run.requestRegistration);
     }
+    if (run.repositoryPlan)
+      await registerRepositoryOperation(
+        run.repositoryPlan.operation,
+        run.repositoryPlan.tree,
+      );
     return { run: { adapter, handle, cwd, journal }, receipt };
   };
   if (!run.onRegistered || !replayableRequest(options)) return open();
@@ -1356,6 +1418,33 @@ async function finish(run: Dispatch, result: Outcome) {
   return outcome;
 }
 
+function repositoryFailure(run: Dispatch, error: unknown) {
+  const host = run.options.repository?.host;
+  if (
+    error instanceof DispatchError &&
+    error.failure.code === "git_missing" &&
+    host &&
+    host !== "local" &&
+    /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(host)
+  )
+    return new DispatchError(
+      `Git is required on the repository host. Run taube hosts check ${host}.`,
+      {
+        code: "git_missing",
+        fix: { argv: ["taube", "hosts", "check", host], runOn: "local" },
+      },
+    );
+  return error;
+}
+
+async function rollbackRegistration(run: Dispatch) {
+  if (run.repositoryPlan && !run.repositoryPublished)
+    await rollbackRepositoryOperation(
+      run.repositoryPlan.operation,
+      run.repositoryPlan.tree,
+    ).catch(() => undefined);
+}
+
 export async function runDirectAcp(
   target: Target,
   options: DirectOptions,
@@ -1401,10 +1490,15 @@ export async function runDirectAcp(
   try {
     outcome = await dispatch(run);
     const tree = run.record?.worktree;
-    if (outcome.status === "completed" && options.repository && tree)
-      await git(tree.path, "push", "origin", `refs/heads/${tree.branch}`);
+    if (outcome.status === "completed" && run.repositoryOperation && tree)
+      await pushRepositoryResult(
+        run.repositoryOperation,
+        tree,
+        controller.signal,
+      );
   } catch (error) {
-    outcome = failureOutcome(error);
+    outcome = failureOutcome(repositoryFailure(run, error));
+    await rollbackRegistration(run);
   } finally {
     run.followUps.close();
     run.journalReady.resolve(undefined);

@@ -7,12 +7,13 @@ import {
   validReceiverHomeId,
 } from "../config/receiver-home.ts";
 import { type HostConfig, readConfig } from "../dispatch-defaults.ts";
-import { describe, failureFix, hostInfo, hostList } from "../host-status.ts";
+import { failureFix, hostInfo, hostList } from "../host-status.ts";
 import { admissionFailure, generationPattern } from "../remote/admission.ts";
 import { sshConnect, sshDisconnect } from "../remote/connection.ts";
 import { checkEnvironment } from "../remote/host-check.ts";
 import { hostDiagnostic } from "../remote/host-diagnostic.ts";
 import { parseHostInfo } from "../remote/host-info-reader.ts";
+import { replayBootstrap } from "../remote/host-replay.ts";
 import { setupHost } from "../remote/host-setup.ts";
 import { quote } from "../remote/ssh-probe.ts";
 import { fixCommand, fixHint } from "../shared/host-fix.ts";
@@ -313,16 +314,6 @@ function printHosts(hosts: Host[]) {
     );
   }
 }
-async function checkHostCommand(args: string[]) {
-  const { name, config } = await hostConfig(
-    "check",
-    args.filter((arg) => arg !== "--json"),
-  );
-  const result = await describe(name, config);
-  console.log(JSON.stringify(result));
-  return result.reachable && result.compatible ? 0 : 1;
-}
-
 export async function showHosts(command: string, args: string[]) {
   if (command === "hosts" && args[0] === "check")
     return checkHost(args.slice(1));
@@ -330,8 +321,6 @@ export async function showHosts(command: string, args: string[]) {
     return connectHost(args.slice(1));
   if (command === "hosts" && args[0] === "disconnect")
     return disconnectHost(args.slice(1));
-  if (command === "hosts" && args[0] === "check")
-    return checkHostCommand(args.slice(1));
   const { values } = parseArgs({
     args,
     options: {
@@ -356,30 +345,20 @@ export async function showHostInfo() {
   const release = process.env.TAUBE_REPLAY_RELEASE;
   if (release) return reportRouteRelease(release);
   const tracking = process.env.TAUBE_TRACK_SESSIONS;
+  // A replay lookup only inspects an existing registration, so it never
+  // carries the bootstrap scope that may provision receiver identity.
+  const lookup = authorizedLookup();
   console.log(
     JSON.stringify(
       await hostInfo(
         tracking && JSON.parse(tracking),
-        authorizedBootstrap(),
-        authorizedLookup(),
+        lookup ? undefined : replayBootstrap(process.env),
+        lookup,
       ),
     ),
   );
   return 0;
 }
-function authorizedBootstrap() {
-  const raw = process.env.TAUBE_REPLAY_BOOTSTRAP;
-  if (!raw) return false;
-  const { flags, dispatcher } = JSON.parse(raw) as {
-    flags?: Record<string, string[]>;
-    dispatcher?: unknown;
-  };
-  resolveCaller(process.env, flags);
-  if (typeof dispatcher !== "string" || !dispatcher.trim())
-    throw new Error("Missing authorized dispatcher.");
-  return true;
-}
-
 function authorizedLookup() {
   const raw = process.env.TAUBE_REPLAY_LOOKUP;
   if (!raw) return;

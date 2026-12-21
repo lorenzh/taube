@@ -5,6 +5,7 @@ import { type CallerFlags, callerEnv, resolveCaller } from "../caller.ts";
 import { receiverHomeError } from "../config/receiver-home.ts";
 import { classifyReplay } from "../dispatch/request-receipt.ts";
 import { readConfig } from "../dispatch-defaults.ts";
+import type { HostTarget } from "../host-status.ts";
 import { place } from "../placement.ts";
 import { currentOwner } from "../sessions.ts";
 import { bindSshHost, type SshHostConfig } from "../ssh.ts";
@@ -31,6 +32,9 @@ export type Destination = {
   placement: { labels: string[]; wait: number };
   repo?: { url: string; ref: string };
   target?: string;
+  // The adapter a named dispatch needs, or undefined when the receiver's own
+  // project supplies it.
+  adapter?: HostTarget;
   // Verifies a named receiver. Replay selection decides when a check applies;
   // the caller owns what a check means for the requested project and target.
   checkNamedHost: (name: string) => Promise<void>;
@@ -152,12 +156,17 @@ async function selectReplayHost(
       host,
       config: await routeHostConfig(d, host),
       expected,
+      // A first named selection owes the caller the same adapter diagnosis as
+      // an ordinary named dispatch.
+      target:
+        expected || name === "auto" || host === "local" ? undefined : d.adapter,
       required: !!d.repo || name === "auto",
       env: {
         ...callerEnv(),
         TAUBE_REPLAY_BOOTSTRAP: JSON.stringify({
           flags: callerFlags(p),
           dispatcher: scope.dispatcher,
+          requestId: scope.requestId,
         }),
       },
     });

@@ -13,12 +13,29 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
+import { durableJson, syncDirectory } from "./config/receiver-home.ts";
 import type { Worktree, WorktreeChanges } from "./contract.ts";
 import { taubeHome } from "./home.ts";
 import { withFileLock } from "./session-lease.ts";
+import { managedPath, repositoryGit } from "./worktrees/repository-git.ts";
+import {
+  verifiedRepository,
+  withRepositoryLock,
+} from "./worktrees/repository-state.ts";
 
 const execute = promisify(execFile);
 export async function git(cwd: string, ...args: string[]) {
+  const common = managedPath(cwd);
+  if (common) {
+    await verifiedRepository(common);
+    return repositoryGit(common, resolve(cwd), args);
+  }
+  const canonical = await realpath(cwd).catch(() => undefined);
+  const managed = canonical && managedPath(canonical);
+  if (managed) {
+    await verifiedRepository(managed);
+    return repositoryGit(managed, canonical, args);
+  }
   return (
     await execute("git", args, {
       cwd,
@@ -94,7 +111,12 @@ export async function withCwdAdmission<T>(
       throw Error("Dispatch cwd changed during registration.");
     return register(canonical);
   }
-  return enter(0);
+  const common = managedPath(canonical);
+  if (!common) return enter(0);
+  return withRepositoryLock(basename(common), async () => {
+    await verifiedRepository(common);
+    return enter(0);
+  });
 }
 async function present(path: string) {
   try {
@@ -108,6 +130,17 @@ export async function entries(root: string) {
   return (await git(root, "worktree", "list", "--porcelain", "-z"))
     .split("\0\0")
     .map((entry) => entry.split("\0"));
+}
+// Git lists a worktree under its resolved path, while a managed tree keeps the
+// path form of the Taube home it belongs to. Both spellings name the same
+// worktree, so a listing counts in either form. The parent is resolved, not the
+// path itself, so an absent checkout still has both spellings.
+export async function listedWorktree(path: string) {
+  const parent = dirname(path);
+  const resolved = await realpath(parent).catch(() => parent);
+  return [path, join(resolved, basename(path))].map(
+    (name) => `worktree ${name}`,
+  );
 }
 const mainError =
   "Cannot find the main checkout of this repository; run --worktree from the main checkout.";
@@ -283,51 +316,6 @@ export async function planCheckout(
   const tree = { path, branch, ...snapshot };
   return { tree, cwd: join(path, relative(top, await realpath(cwd))), common };
 }
-export const repositoriesDirectory = () => join(taubeHome(), "repositories");
-
-export async function planRemoteWorktree(
-  repo: string,
-  ref: string,
-  id: string,
-) {
-  if (!ref || ref.startsWith("-") || ref.includes(":") || ref.includes("*"))
-    throw new Error("--ref requires a fetchable branch, tag or commit");
-  const common = join(
-    repositoriesDirectory(),
-    createHash("sha256").update(repo).digest("hex"),
-  );
-  return withWorktreeLock(common, async () => {
-    await mkdir(common, { recursive: true, mode: 0o700 });
-    await git(common, "init", "--bare");
-    await git(common, "config", "remote.origin.url", repo);
-    await git(
-      common,
-      "-c",
-      "protocol.ext.allow=never",
-      "fetch",
-      "--no-tags",
-      "--",
-      "origin",
-      ref,
-    );
-    const base = (
-      await git(common, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
-    ).trim();
-    const name = `run-${id}`;
-    const path = join(common, ".worktrees", name);
-    const tree: Worktree = {
-      path,
-      base,
-      branch: `taube/${name}`,
-      baseRef: ref,
-      dirtyAtStart: false,
-      rootSessionId: id,
-      changes: null,
-      changesSeq: 0,
-    };
-    return { tree, common, cwd: path };
-  });
-}
 export async function createWorktree(tree: Worktree, common: string) {
   return createCheckout(tree, common, { rootSessionId: tree.rootSessionId });
 }
@@ -363,7 +351,14 @@ export async function createCheckout(
       if (
         !(await entries(root)).some((entry) => entry.includes(`branch ${ref}`))
       )
-        await git(root, "update-ref", "-d", ref, tree.base);
+        await git(
+          root,
+          "update-ref",
+          ...(managedPath(root) ? ["--no-deref"] : []),
+          "-d",
+          ref,
+          tree.base,
+        );
     } catch {
       // Preserve the checkout error, including when the ref has moved.
     }
@@ -372,6 +367,16 @@ export async function createCheckout(
   const admin = (
     await git(tree.path, "rev-parse", "--absolute-git-dir")
   ).trimEnd();
+  if (managedPath(root)) {
+    await durableJson(
+      join(admin, "taube.json"),
+      { ...owner, base: tree.base },
+      true,
+    );
+    await syncDirectory(dirname(tree.path));
+    await syncDirectory(tree.path);
+    return;
+  }
   const temp = join(admin, `taube.${randomUUID()}.tmp`);
   await writeFile(temp, JSON.stringify({ ...owner, base: tree.base }), {
     flag: "wx",
@@ -381,8 +386,12 @@ export async function createCheckout(
 }
 export async function verifyCheckout(cwd: string, tree: CheckoutIdentity) {
   const top = (await git(cwd, "rev-parse", "--show-toplevel")).trimEnd();
+  // Git reports the top level resolved, so the recorded path is resolved too.
+  // The checkout itself must still be a directory, never a link to one.
+  const expected = await realpath(tree.path).catch(() => tree.path);
   if (
-    top !== tree.path ||
+    !(await present(tree.path))?.isDirectory() ||
+    top !== expected ||
     (await git(cwd, "symbolic-ref", "-q", "HEAD")).trimEnd() !==
       `refs/heads/${tree.branch}`
   )
@@ -437,10 +446,11 @@ export async function ownsWorktree(tree: Worktree, requireBranch = false) {
   )
     return false;
   if (!(await present(tree.path))?.isDirectory()) return false;
+  const listed = await listedWorktree(tree.path);
   if (
     !(await entries(mainRoot(tree))).some(
       (entry) =>
-        entry[0] === `worktree ${tree.path}` &&
+        listed.includes(entry[0]) &&
         (!requireBranch || entry.includes(`branch refs/heads/${tree.branch}`)),
     )
   )
@@ -501,7 +511,9 @@ async function branchHistory(
           "merge-base",
           "--is-ancestor",
           ref,
-          baseTip,
+          // A managed cache fetches into a private ref, so its recorded base
+          // OID is the only tip that is certain to exist in the bare store.
+          managedPath(root) ? tree.base : baseTip,
         )) !== undefined;
   return { commits, merged };
 }
@@ -565,9 +577,10 @@ export async function changes(
 ): Promise<WorktreeChanges> {
   const root = mainRoot(tree),
     ref = `refs/heads/${tree.branch}`;
+  const listed = await listedWorktree(tree.path);
   const exists =
     !!(await present(tree.path)) &&
-    (await entries(root)).some((entry) => entry[0] === `worktree ${tree.path}`);
+    (await entries(root)).some((entry) => listed.includes(entry[0]));
   const { commits, merged } = await branchHistory(
     tree,
     root,

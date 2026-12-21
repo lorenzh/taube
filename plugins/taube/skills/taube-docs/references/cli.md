@@ -314,7 +314,7 @@ To delete the run branch too, preview with `--discard-commits`, inspect the comm
 
 A running session or an orphan whose adapter may still be alive blocks removal. Older runners cannot participate in the path lock. Avoid running one during removal. If Taube cannot verify an orphan’s adapter process, check that it has stopped before removing the worktree manually with Git.
 
-The prune report lists retained worktrees and reasons in `keptWorktrees`. If another Git process moves or checks out the branch during deletion, inspect `keptBranches`. If prune is interrupted after deleting the ref but before repairing a concurrent checkout, run `git branch taube/<name> <base>` using the start commit from the record.
+The prune report lists retained worktrees and reasons in `keptWorktrees`. A worktree in a managed repository cache whose ownership Taube cannot verify reports `"unverified"`: leave it in place and inspect it with `taube repositories recover --id ID`. If another Git process moves or checks out the branch during deletion, inspect `keptBranches`. If prune is interrupted after deleting the ref but before repairing a concurrent checkout, run `git branch taube/<name> <base>` using the start commit from the record.
 
 ## Answer a callee question
 
@@ -669,6 +669,8 @@ A classified dispatch failure includes `failure.code`. Taube also keeps the huma
 | `mode_unavailable`, `mode_unconfirmed` | The requested session mode was unavailable or the adapter did not confirm it. |
 | `queue_timeout`, `owner_lost`, `interrupt_timeout` | Queue admission timed out, the runner lost its record, or an interrupt required a forced stop. |
 
+Managed repository dispatch can report `git_missing`, `repo_url_invalid`, `repo_url_has_credentials`, `repo_transport_denied`, `repo_config_unsafe`, `repo_transfer_timeout`, `repo_prepare_failed` or `repo_generation_changed`. Repository failures carry a nullable structured `fix`.
+
 An ACP request failure can include its numeric `acpErrorCode`.
 
 Some adapters put provider errors in the answer and report a complete turn.
@@ -691,6 +693,16 @@ If Taube reports an empty instruction, send a non-empty brief on stdin. If the a
 
 Configure SSH hosts under `hosts.NAME` in `config.json`, list them with `taube hosts` and dispatch with `--host NAME` or `--host auto`. For remote discovery and session commands, pass the named host with `--host NAME`. See the [remote-host guide](remote-hosts.md#remote-hosts) for setup and placement.
 
+### Managed repository dispatch
+
+`--repo URL --ref REF` prepares a full-history checkout in a cache owned by the selected receiver. Use a host credential helper for HTTP authentication or an SSH username with host-side keys and trusted host keys. The URL must be free of credentials and signed query parameters. Host inventory displays a redacted URL for each verified cache.
+
+Fetches and pushes allow 60 seconds of silence and 30 minutes total by default. Configure positive integer millisecond limits in the receiver's Taube home with `taube config set repositoryTransfer.idleTimeoutMs VALUE` and `taube config set repositoryTransfer.totalTimeoutMs VALUE`. Use `taube config unset` on either key to restore its default. Receiver settings also apply when dispatch comes from another machine.
+
+Each preparation fetches into a private ref and verifies fetched objects. If an older repository fails integrity checks, repair its objects before retrying. An unsafe Git config fails with `repo_config_unsafe`. The receiver's own Git configuration stays in use, including its credential helper, but Taube refuses a cache whose effective configuration can run a program of its own, move the destination or relocate the repository: content filters, diff and merge drivers, `core.gitProxy`, `core.sshCommand`, `core.askpass`, `core.worktree` and `remote.*`, `protocol.*` and `uploadpack.*` outside the cache. Set `GIT_SSH_COMMAND` in the receiver's environment instead of `core.sshCommand`. If Taube cannot verify continuity after a cache move, remount or interrupted creation, it reports `repo_prepare_failed` and preserves the cache for inspection. Keep the receiver's private repository state with the cache.
+
+Preview recovery with `taube repositories recover --id ID --dispatcher NAME`. Use `--adopt --apply` to establish a new generation for a verified cache and migrate verified result bindings. Use `--set-aside --apply` to move the cache intact into quarantine. If preview lists unresolved sessions, pass its `--preview-token TOKEN` and repeat `--preserve-result SESSION_ID` for every unresolved session. Repeat the same apply command to resume an interrupted transition. Use `--host NAME` for an already identified receiver that advertises repository recovery.
+
 `taube hosts` probes the configured hosts and refreshes the SSH connection state on each call. `taube hosts --passive` lists all hosts using only local control checks and eligible cached observations. `--connected` implies passive mode and lists only remotes with an explicitly approved live master. You can combine the flags. An open connection can belong to a host without Taube, and a short-lived master from an ordinary probe leaves the connection state at `none`.
 
 JSON inventory includes `schemaVersion: 1`, `checkedAt` and the local CLI's `capabilities.generationBoundSessions`. Each row includes `connection`, `connectionErrorCode`, `masterGeneration` and `probeStatus`. An unobserved passive row has `probeStatus: "not_probed"` and null status and error fields. A passive remote observation requires generation-bound evidence. Check the capability before using `taube sessions list --host NAME --connected-only --master-generation GENERATION`. On a qualified runtime, use the generation from the approved, open connection. Unsupported runtimes return `admission_unsupported` with a null JSON fix. An expired or replaced connection returns `connection_lost`.
@@ -705,7 +717,7 @@ Setup needs Node 22.13+ and npm on the checked login PATH. It verifies the stage
 
 Explicit checks can verify older compatible launchers; such a check reports `inspection: "legacy"` and its text line names the limitation. Automatic environment recovery and placement require the shipped read-only receiver entry, identified against the local bundle before invoking it, so `--host auto` skips a host with a legacy inspection. Commands you address to the host by name, including `taube hosts` and `taube dispatch --host NAME`, keep using the verified launcher. With an opaque wrapper or an unrecognized receiver build, run an explicit check to repair the launch environment for ordinary remote commands.
 
-`taube hosts --json` keeps the diagnostic `error` and adds a stable `errorCode` and a nullable `fix` to each host. A command fix contains an `argv` array and `runOn` set to `local` or `host`. The text listing prints the fix command when one is available. Remote dispatch preflight failures with `--output json` report `sessionId: null`, `status: "failed"` and an `errorCode`.
+`taube hosts --json` keeps the diagnostic `error` and adds a stable `errorCode` and a nullable `fix` to each host. A command fix contains an `argv` array and `runOn` set to `local` or `host`. Channel-capacity guidance carries a `message` and a nullable `command`. The text listing prints the available guidance. Remote dispatch preflight failures with `--output json` report `sessionId: null`, `status: "failed"` and an `errorCode`.
 
 | Code | Meaning and action |
 |---|---|
