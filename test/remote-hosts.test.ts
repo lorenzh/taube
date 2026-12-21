@@ -1066,6 +1066,7 @@ test("hosts connect opens, reuses and closes an interactive master connection", 
     host: "a",
     status: "connected",
     persist: "8h",
+    keyAgent: { status: "skipped" },
     check: null,
   });
   const open = (await log()).find((args) => args.includes("-f")) ?? [];

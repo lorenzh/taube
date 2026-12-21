@@ -7,7 +7,7 @@ Only `ssh` is required. Names accept 1–64 ASCII letters, digits, underscores a
 
 Taube passes the destination to OpenSSH unchanged. Ordinary probes, dispatches and session commands run in batch mode and cannot prompt for authentication or host key confirmation. A `Host` alias in `~/.ssh/config` can set User, Port, IdentityFile and ProxyJump. Trust the host key for **each jump host**. An authentication denial produces `auth_required`, and an unknown host key produces `host_key_unknown`.
 
-For a key with a passphrase, a password-only host or a new host key, run `taube hosts connect NAME` in a terminal. OpenSSH asks for what it needs once, even when your SSH config sets `BatchMode yes`, and opens a master connection on Taube's control socket. Probes, dispatches and `sessions` commands reuse it in batch mode until it has been idle for `--persist`: `8h` by default, any nonzero OpenSSH time such as `30m` or `1d`, or `forever` for no idle limit. The connection sends keepalives every 30 seconds and closes after about 90 seconds without an answer. It does not survive a reboot, a suspended machine or a lost network; run `connect` again then. `taube hosts disconnect NAME` lets running commands finish and then closes the connection; `--force` closes it at once. With `--json`, both return `host` and `status`. Connect reports `connected` or `already_connected` and includes `persist` and the result of `hosts check`. Use `--no-check` to skip discovery and return `check: null`. A failed check leaves the SSH connection open. Disconnect reports `disconnected` or `not_connected`. For access that lasts across reboots, load the key into an SSH agent (`ssh-add`, or `AddKeysToAgent yes` with a desktop or password-manager agent). A password cannot be kept in an agent; switch such a host to key login with `ssh-copy-id`.
+For a key with a passphrase, a password-only host or a new host key, run `taube hosts connect NAME` in a terminal. OpenSSH asks for what it needs once, even when your SSH config sets `BatchMode yes`, and opens a master connection on Taube's control socket. Probes, dispatches and `sessions` commands reuse it in batch mode until it has been idle for `--persist`: `8h` by default, any nonzero OpenSSH time such as `30m` or `1d`, or `forever` for no idle limit. The connection sends keepalives every 30 seconds and closes after about 90 seconds without an answer. It does not survive a reboot, a suspended machine or a lost network; run `connect` again then. `taube hosts disconnect NAME` lets running commands finish and then closes the connection; `--force` closes it at once. With `--json`, both return `host` and `status`. Connect reports `connected` or `already_connected` and includes `persist` and the result of `hosts check`. Use `--no-check` to skip discovery and return `check: null`. A failed check leaves the SSH connection open. Disconnect reports `disconnected` or `not_connected`.
 
 Run `taube hosts check NAME` to verify the launcher and login PATH. A managed destination uses its approved SSH master on a supported runtime. Legacy destinations use ordinary batch SSH. Unsupported runtimes return `admission_unsupported` for master-bound checks. A validated check stores a private launch plan. Changing the host configuration or failing a recheck makes Taube revalidate before reusing the environment. If automatic recovery cannot establish read-only inspection, run an explicit check. If a checked action depended on a master that was lost, reconnect explicitly first.
 
@@ -68,3 +68,21 @@ For a foreground SSH dispatch, `--result-file PATH` saves the latest turn on the
 Taube Monitor follows sessions in its local Taube home. Use `taube sessions wait` or `taube sessions watch` with the receipt’s `--host NAME` to follow a remote session.
 
 [CLI reference](cli.md) · [Installation](installation.md#install-on-a-remote-host)
+
+
+## SSH agent status
+
+To reuse a passphrase-protected key after a connection drops, run `taube hosts connect NAME --add-key`. Taube asks OpenSSH to add the authentication key to the agent selected by `IdentityAgent`. No agent forwarding is required. If the SSH configuration sets `AddKeysToAgent`, its policy and lifetime apply. Otherwise a terminal prompt lets you opt in for a new connection. Press Enter to decline. Without a terminal, omit `--add-key` to leave the choice entirely to your SSH configuration.
+
+With `--json`, read `keyAgent.status` separately from the connection result.
+
+| Status | Meaning |
+| --- | --- |
+| `ready` | The agent listed the public key that authenticated this new connection. |
+| `unknown` | Taube could not verify the identity. This includes reused masters, proxy routes, password logins and managed connections without authentication evidence. |
+| `unavailable` | Check the local agent and the effective socket. |
+| `skipped` | Taube left key retention to your SSH configuration. |
+
+If adding the key fails, `keyAgent.errorCode` reports `key_add_failed`. The open connection remains usable. To request key retention when the master is already open, run `taube hosts disconnect NAME` and then `taube hosts connect NAME --add-key`.
+
+A key can expire while a connection stays open, and disconnecting leaves the agent's lifetime unchanged. A retained key alone does not authorize automatic placement. Explicit `--host NAME` remains available.

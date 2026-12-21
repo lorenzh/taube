@@ -15,6 +15,7 @@ import { checkEnvironment } from "../remote/host-check.ts";
 import { hostDiagnostic } from "../remote/host-diagnostic.ts";
 import { parseHostInfo } from "../remote/host-info-reader.ts";
 import { setupHost } from "../remote/host-setup.ts";
+import type { KeyAgent } from "../remote/key-agent.ts";
 import { quote } from "../remote/ssh-probe.ts";
 import { fixCommand, fixHint } from "../shared/host-fix.ts";
 
@@ -266,12 +267,47 @@ async function checkHost(args: string[]) {
   return check.errorCode || check.setup.status === "failed" ? 1 : 0;
 }
 
+async function keepKey(name: string) {
+  const prompt = createInterface({
+    input: process.stdin,
+    output: process.stderr,
+  });
+  const abort = new AbortController();
+  prompt.once("close", () => abort.abort());
+  prompt.once("SIGINT", () => abort.abort());
+  try {
+    const answer = await prompt.question(
+      `Keep the key for ${name} in the SSH agent? [y/N] `,
+      { signal: abort.signal },
+    );
+    return /^(y|yes)$/i.test(answer.trim());
+  } catch {
+    return false;
+  } finally {
+    prompt.close();
+  }
+}
+
+function reportAgent(agent: KeyAgent, json?: boolean) {
+  if (json || agent.status === "skipped") return;
+  const error = agent.errorCode ? " (key_add_failed)" : "";
+  const hint = agent.hint ? ` ${agent.hint}` : "";
+  console.log(`SSH agent: ${agent.status}${error}${hint}`);
+}
+function keyConsent(name: string, requested = false) {
+  return {
+    name,
+    requested,
+    ask: process.stdin.isTTY ? () => keepKey(name) : undefined,
+  };
+}
 async function connectHost(args: string[]) {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
     options: {
       persist: { type: "string" },
+      "add-key": { type: "boolean" },
       json: { type: "boolean" },
       "no-check": { type: "boolean" },
       ...setupFlags,
@@ -291,9 +327,10 @@ async function connectHost(args: string[]) {
     console.error(
       "taube hosts connect: no terminal; SSH cannot ask for a passphrase or password.",
     );
-  const status = await sshConnect(
+  const { status, keyAgent } = await sshConnect(
     config,
     persist === "forever" ? "yes" : persist,
+    keyConsent(name, values["add-key"]),
   );
   const check = values["no-check"]
     ? null
@@ -305,11 +342,12 @@ async function connectHost(args: string[]) {
     persist === "forever" ? "it closes" : `it has been idle for ${persist}`;
   say(
     values.json,
-    { host: name, status, persist, check },
+    { host: name, status, persist, check, keyAgent },
     status === "connected"
       ? `${name}: connected; Taube reuses this SSH connection until ${until}.`
       : `${name}: already connected`,
   );
+  reportAgent(keyAgent, values.json);
   if (check && !values.json) console.log(checkLine(check));
   // Only an explicitly requested setup turns a visible transport success
   // into a failing exit status.

@@ -15,7 +15,7 @@ try:
             sys.stderr.buffer.write(chunk)
             sys.stderr.buffer.flush()
             seen.extend(chunk)
-            if not answered and b"Install? [y/N] " in seen:
+            if not answered and b"? [y/N] " in seen:
                 os.write(master, (answer + "\n").encode())
                 answered = True
         sys.exit(child.wait())

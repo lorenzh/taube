@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import { lstat, rm } from "node:fs/promises";
-import { text } from "node:stream/consumers";
 import type { HostConfig } from "../dispatch-defaults.ts";
 import { withFileLock } from "../session-lease.ts";
 import {
@@ -20,18 +19,36 @@ import {
   prepareControl,
   publishApproval,
 } from "./control.ts";
+import {
+  type KeyAgent,
+  type KeyConsent,
+  prepareKeyAgent,
+} from "./key-agent.ts";
 import { launchMux, stopMux } from "./mux.ts";
 import { SshProbeError } from "./ssh-errors.ts";
+import { boundedText, connectionErrorCode } from "./ssh-probe.ts";
 
-async function runSsh(args: string[], interactive: boolean) {
+async function runSsh(args: string[], observe: boolean) {
   const child = spawn("ssh", args, {
-    stdio: interactive ? "inherit" : ["ignore", "ignore", "pipe"],
+    stdio: observe ? ["inherit", "inherit", "pipe"] : "inherit",
   });
-  const stderr = child.stderr ? text(child.stderr) : Promise.resolve("");
+  let truncated = false;
+  const stderr = child.stderr
+    ? boundedText(child.stderr, 256 * 1024, () => {
+        truncated = true;
+      }).catch(() => "")
+    : Promise.resolve("");
+  // A forked master can retain stderr. Bound the drain after the foreground
+  // SSH process exits so agent diagnostics cannot stall a successful connect.
+  child.once("exit", () => {
+    const pipe = child.stderr;
+    if (pipe) setTimeout(() => pipe.destroy(), 250).unref();
+  });
   const code = await new Promise<number | null>((resolve, reject) =>
     child.once("error", reject).once("close", resolve),
   );
-  return { code, stderr: await stderr };
+  const diagnostic = await stderr;
+  return { code, stderr: truncated ? "" : diagnostic };
 }
 const unsupported =
   "multiplexing_unsupported: set LOSOFT_TAUBE_HOME to a short path on a filesystem that supports Unix sockets.";
@@ -41,19 +58,35 @@ const unsupported =
  * can ask for a key passphrase, a password, a second factor or a host key.
  * `persist` is an OpenSSH time or "yes" for no idle limit.
  */
-export async function sshConnect(config: HostConfig, persist: string) {
+export async function sshConnect(
+  config: HostConfig,
+  persist: string,
+  consent: KeyConsent,
+) {
   if (qualificationBuild() && !muxQualification())
     throw new SshProbeError("admission_unsupported", "admission_unsupported");
   const socket = controlSocket(config);
   if (!socket || !(await prepareControl(socket))) throw new Error(unsupported);
   const status = await withFileLock(`${markerPath(socket)}.lock`, async () => {
     if ((await inspectConnection(config)).connection === "open")
-      return "already_connected" as const;
+      return {
+        status: "already_connected" as const,
+        keyAgent: {
+          status: "unknown" as const,
+          hint: `The master is already open. Run taube hosts disconnect ${consent.name} and then taube hosts connect ${consent.name} --add-key.`,
+        } as KeyAgent,
+      };
+    const agent = await prepareKeyAgent(
+      config.ssh,
+      consent,
+      !!muxQualification(),
+    );
     if (muxQualification()) {
       const argv = managedSshArgs(config.ssh);
+      argv.splice(1, 0, ...agent.options);
       await stopMux(muxContext(config, socket, 3000), false);
       await launchMux(muxContext(config, socket, 90_000), persist, argv);
-      return "connected" as const;
+      return { status: "connected" as const, keyAgent: await agent.finish("") };
     }
     const previous = (await legacyBinding(socket))?.socket ?? socket;
     if (await liveIdentity(previous, config)) {
@@ -64,9 +97,12 @@ export async function sshConnect(config: HostConfig, persist: string) {
     // A dead master can leave its pathname behind after an abrupt exit.
     await rm(previous.path, { force: true });
     const next = newLegacySocket(socket);
-    await startMaster(config, persist, next.socket);
+    const diagnostic = await startMaster(config, persist, next.socket, agent);
     await publishApproval(socket, next.socket, config, next.name);
-    return "connected" as const;
+    return {
+      status: "connected" as const,
+      keyAgent: await agent.finish(diagnostic),
+    };
   });
   if (!status) throw new Error("Could not lock SSH connection state");
   return status;
@@ -75,11 +111,14 @@ async function startMaster(
   config: HostConfig,
   persist: string,
   socket: NonNullable<ReturnType<typeof controlSocket>>,
+  agent: Awaited<ReturnType<typeof prepareKeyAgent>>,
 ) {
   const r = await runSsh(
     [
       "-o",
       "BatchMode=no",
+      ...agent.options,
+      ...(agent.observe ? ["-v"] : []),
       "-o",
       "ControlMaster=yes",
       "-o",
@@ -97,9 +136,13 @@ async function startMaster(
       "--",
       config.ssh,
     ],
-    true,
+    agent.observe,
   );
-  if (r.code !== 0) throw new Error(`ssh exited ${r.code}`);
+  if (r.code !== 0) {
+    const reason = r.stderr ? `${connectionErrorCode(r.stderr)}: ` : "";
+    throw new Error(`${reason}ssh exited ${r.code}`);
+  }
+  return r.stderr;
 }
 /**
  * Closes the master connection. Without `force`, running sessions finish

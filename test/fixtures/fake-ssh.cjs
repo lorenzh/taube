@@ -84,6 +84,16 @@ function master(options, flags, destination) {
     fs.rmSync(marker, { force: true });
     process.exit(0);
   }
+  if (flags.includes("-v")) {
+    if (process.env.FAKE_AGENT_ERROR)
+      console.error("Could not add identity secret.pkm to agent");
+    console.error(
+      `debug1: Server accepts key: secret.pkm ED25519 SHA256:${"A".repeat(43)} explicit`,
+    );
+    console.error(
+      `Authenticated to fake using "${process.env.FAKE_METHOD || "publickey"}".`,
+    );
+  }
   event("fresh", destination);
   event("auth", destination);
   if (destination === "denied") {
@@ -102,6 +112,7 @@ function parse(args) {
     if (args[0] === "-F") args.splice(0, 2);
     else if (args[0] === "-o") options.push(args.splice(0, 2)[1]);
     else if (args[0] === "-O") flags.push(`-O ${args.splice(0, 2)[1]}`);
+    else if (args[0] === "-v") flags.push(args.shift());
     else if (args[0] === "-N" || args[0] === "-f") flags.push(args.shift());
     else return { options, flags };
   }
@@ -268,12 +279,21 @@ function fixtureDestination(destination, command) {
   }
   return false;
 }
+function showConfiguration(args) {
+  const policy =
+    process.env.FAKE_AGENT_POLICY ?? (args.includes("-F") ? "true" : "false");
+  console.log(`addkeystoagent ${policy}`);
+  console.log(`identityagent ${process.env.FAKE_AGENT_SOCKET || "none"}`);
+  console.log("identitiesonly yes");
+  if (process.env.FAKE_JUMP) console.log("proxyjump gateway");
+}
 function main() {
   const args = process.argv.slice(2);
   fs.appendFileSync(
     join(process.env.FAKE_ROOT, "calls"),
     `${JSON.stringify(args)}\n`,
   );
+  if (args[0] === "-G") return showConfiguration(args);
   const { options, flags } = parse(args);
   if (args.shift() !== "--") process.exit(2);
   if (flags.length) return master(options, flags, args[0]);

@@ -198,6 +198,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `remote/mux-driver.py` | Verifies Linux peer identity on the command socket and runs generation-bound requests. |
 | `remote/mux-launch.py` | Starts, approves and supervises a detached master, and holds the driver entry point. |
 | `remote/ssh-errors.ts` | Shares typed SSH failures and channel refusal guidance between transports. |
+| `remote/key-agent.ts` | Checks the effective SSH agent and verifies an authenticated identity after consent. |
 | `remote/connection.ts` | Opens and closes explicit SSH masters. |
 | `remote/relay-output.ts` | Streams receiver output and tags structured receipts with the host. |
 | `remote/tty.ts` | Resolves the terminal for interactive connect prompts. |
