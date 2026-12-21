@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { remoteHostCli } from "../fixtures/remote-host-cli.ts";
 
 const cli = remoteHostCli();
 test("transfer, fetch and replay an unchanged commit", async () => {
   const cwd = cli.paths.dir;
+  await mkdir(join(cwd, "config"));
   execFileSync("git", ["init", "-q"], { cwd });
   execFileSync(
     "git",

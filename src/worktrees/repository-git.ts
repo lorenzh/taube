@@ -281,9 +281,13 @@ export async function repositoryGit(
   args: string[],
   options: Options = {},
 ) {
-  const root = repositoryRoot(cwd) ?? cwd;
-  if (repositoryRoot(cwd)) await checkLayout(root, cwd);
-  await checkConfig(root, options);
+  // Only a managed bare store has its Git config directly under this root.
+  // Caller worktrees can contain an unrelated file or directory named config.
+  const root = repositoryRoot(cwd);
+  if (root) {
+    await checkLayout(root, cwd);
+    await checkConfig(root, options);
+  }
   const hooks = await mkdtemp(join(tmpdir(), "taube-hooks-"));
   try {
     const settings = [

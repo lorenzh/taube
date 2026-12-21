@@ -48,6 +48,7 @@ async function authorized(input: FetchRequest) {
   if (
     !session ||
     !isTerminal(session.status) ||
+    !tree ||
     !repo?.generation ||
     !delivery?.oid ||
     delivery.ref !== `refs/taube/results/${sessionId}`
