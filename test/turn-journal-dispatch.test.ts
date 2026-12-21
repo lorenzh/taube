@@ -491,6 +491,7 @@ test(
     const [code, , err] = await result;
     expect(code).toBe(1);
     expect(err).toContain("requested permission");
+    expect((await listSessions())[0]).not.toHaveProperty("lastActivityAt");
     expect(await snapshot()).toEqual({
       sessionId: id,
       available: true,
@@ -649,7 +650,11 @@ test("tool and permission names and descriptions exclude private adapter data", 
   const [, out] = await dispatch("permission by id");
   const journal = await journalText(JSON.parse(out).sessionId);
   expect(journal).not.toContain("PRIVATE");
-  expect((await snapshot()).turns[0].events).toMatchObject([
+  const events = (await snapshot()).turns[0].events;
+  const decision = events?.find((e) => e.type === "permission");
+  if (!decision?.decidedAt) throw new Error("Missing permission decision");
+  expect((await listSessions())[0].lastActivityAt).toBe(decision.decidedAt);
+  expect(events).toMatchObject([
     { type: "tool", toolName: "Bash", title: "Bash" },
     { type: "tool", toolName: "Read" },
     {
@@ -741,6 +746,10 @@ test.each([
     await writeFile(join(home, "updates.json"), JSON.stringify(updates));
     const [code, , err] = await dispatch("updates", "json", barrierPeer);
     expect(code, err).toBe(0);
+    const [session] = await listSessions();
+    if ("turn" in updates)
+      expect(session.lastActivityAt).toEqual(expect.any(String));
+    else expect(session).not.toHaveProperty("lastActivityAt");
     expect((await snapshot()).turns[0].events?.[0]).toMatchObject({
       type: "tool",
       toolCallId: "bash",
@@ -975,6 +984,7 @@ test.each(["capacity", "no-prompt"])(
   async (scenario) => {
     const [code, , err] = await limitsDispatch(scenario);
     expect(code, err).toBe(scenario === "capacity" ? 0 : 1);
+    expect((await listSessions())[0]).not.toHaveProperty("lastActivityAt");
     const history = await snapshot();
     if (scenario === "no-prompt") {
       expect(history.turns).toEqual([]);
@@ -994,6 +1004,7 @@ test.each(["invalid-before", "invalid-after"])(
     const [code, out, err] = await limitsDispatch(scenario);
     expect(code, err).toBe(0);
     expect(JSON.parse(out).timing.firstOutputAt).toBeNull();
+    expect((await listSessions())[0]).not.toHaveProperty("lastActivityAt");
     expect((await snapshot()).turns[0]).toMatchObject({
       firstOutputAt: null,
       omittedEvents: 1,

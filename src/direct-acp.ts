@@ -1957,26 +1957,32 @@ async function runAdapter(
   // Keep setup text and updates racing the prompt write in wire order.
   const early = new EarlyBuffer();
   let queuedAt: string | undefined;
-  function writeEvent(event: Observation, inTurn: boolean) {
+  function writeEvent(event: Observation, observedInTurn = true) {
     const result = journal.observe(event);
     if (result) {
       persist(result.write);
-      const earliest = record.times.timing?.firstOutputAt;
-      if (inTurn && result.firstOutput && (!earliest || event.at < earliest))
-        persist(record.updateTiming({ firstOutputAt: event.at }));
+      if (journal.activeTurn === null) return;
+      const write = record.observeTurn(
+        observedInTurn ? result.activityAt : undefined,
+        result.firstOutput ? event.at : undefined,
+        fail,
+      );
+      if (write) persist(write);
     }
   }
   function observe(id: string, event: Observation) {
     if (sessionId !== undefined && id !== sessionId) return;
-    if (capture && !pendingPrompt) writeEvent(event, true);
+    if (capture && !pendingPrompt) writeEvent(event);
     else if (!firstTurnStarted || capture || event.type === "selection")
-      early.push(id, event);
+      early.push(id, event, !!capture);
   }
   function flush(inTurn: boolean) {
     early.flush(
       sessionId,
-      (event) => {
-        if (inTurn || event.type !== "selection") writeEvent(event, inTurn);
+      (event, observedInTurn) => {
+        // Setup events can join the first turn's history when delivery succeeds.
+        if (inTurn || event.type !== "selection")
+          writeEvent(event, observedInTurn);
       },
       (count) => persist(journal.omit(count)),
       journal.rememberOmission,
@@ -2158,7 +2164,7 @@ async function runAdapter(
       option,
     );
     if (request.expiresAt && !pendingPrompt && firstTurnStarted)
-      writeEvent(event, true);
+      writeEvent(event);
     else observe(id, event);
     if (
       request.expiresAt &&

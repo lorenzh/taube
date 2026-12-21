@@ -345,7 +345,7 @@ When both question and permission routes are available, keep `sessions wait --un
 
 Use `taube sessions wait ID --include-result` to collect the result. Use continuous `taube sessions watch --id ID` for live metadata. It exits when that run finishes.
 
-`taube sessions watch` watches your own dispatches by default. In JSON mode it first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. A continuous watch emits updates for changes to status, `acpSessionId`, `permissionPending`, context window, confirmed model, confirmed effort, reported model, or origin hostname. After records are pruned, the watch sends a replacement snapshot. List and wait derive the current status from the record and lease. Watch, stop, and prune also save detected owner losses under the session’s record lock.
+`taube sessions watch` watches your own dispatches by default. In JSON mode it first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. A continuous watch emits updates for changes to status, `acpSessionId`, `permissionPending`, `lastActivityAt`, context window, confirmed model, confirmed effort, reported model, or origin hostname. After records are pruned, the watch sends a replacement snapshot. List and wait derive the current status from the record and lease. Watch, stop, and prune also save detected owner losses under the session’s record lock.
 
 With Claude ACP 0.114.0, `/effort` changes the effort inside the running Claude session, but the adapter does not report that change over ACP. The watch and session record keep the last effort the adapter confirmed.
 
@@ -356,6 +356,10 @@ taube dispatch claude --dispatcher effort-check --effort low --prompt '/effort h
 ```
 
 Claude confirms the change to `high`. In the watch output, the completed session still shows `"effort":"low"` under `session.selection.confirmed`.
+
+Since 0.9.0, the JSON session records from `list`, `watch`, and `wait` include `lastActivityAt` once Taube observes activity during a turn. It works even when the adapter sends no usage reports. Older records and runs with no activity omit it. A resumed run starts without a value. Finished runs keep their last observed time.
+
+Taube publishes the first activity immediately. During a burst it groups activity-only writes and continuous watch updates into five-second intervals, publishing the latest time even if the agent goes quiet. Other updates, including cost changes, caller progress and completion, carry the latest time without waiting. Activity alone never triggers `--once`.
 
 Session records from `list`, `watch`, and `wait` include `contextWindow` once an adapter reports valid ACP context usage. The `used` and `size` fields give the current usage and total capacity in tokens. Finished records keep the last reported values.
 
@@ -464,6 +468,8 @@ import {
 The module also exports two values. `sessionStatuses` lists every session status. `contractVersion` is a number that rises with every breaking change to the contract. The contract has no parser: parse each line with `JSON.parse` and treat the result as the exported type.
 
 The contract covers these two commands in JSON output. It does not cover text output, the results of `sessions list` and `sessions wait`, or the dispatch receipt.
+
+Since 0.9.0, `SessionRecord.lastActivityAt` is an optional UTC ISO 8601 string with milliseconds, for example `2026-03-10T12:34:56.789Z`. It holds the greatest timestamp across this run’s accepted nonempty agent text, tool starts and changes to status or title, permission requests (`at`) and permission decisions (`decidedAt`). Setup, selection and usage updates, duplicate tool reports and omission counts leave it unchanged. It belongs to the session. Turn records and the caller event sequence (`eventWatermark`) are unchanged.
 
 Since 0.9.0, `ContextWindow.cost` is an optional `ReportedCost`. Its `amount` is a finite nonnegative number, including zero. Its case-sensitive `currency` contains 1–16 Unicode letters or numbers, spaces, periods, underscores or hyphens, with no leading or trailing space. Taube ignores the entire update unless `used` and `size` are safe integers with `used >= 0` and `size > 0`.
 

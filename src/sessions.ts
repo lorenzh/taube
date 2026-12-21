@@ -44,6 +44,7 @@ import { taubeHome } from "./home.ts";
 import { linuxHostId, recordedLocalBoot } from "./linux-boot.ts";
 import { removeQuestionEndpoint } from "./session-channel.ts";
 import { leasePath, withSessionLock } from "./session-lease.ts";
+import { ActivityWindow } from "./sessions/activity.ts";
 import {
   type ContextUpdate,
   changedContextWindow,
@@ -588,9 +589,12 @@ export async function startSession(
   let sessionRequestedMode = requestedMode;
   let pending = Promise.resolve();
   let closed = false;
+  const activity = new ActivityWindow();
+  let lastActivityAt = session.lastActivityAt;
   function close() {
     closed = true;
     clearInterval(heartbeat);
+    activity.cancel();
   }
   function checkedWrite(operation: () => Promise<void>) {
     const write = pending.then(async () => {
@@ -604,7 +608,12 @@ export async function startSession(
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
           }
-          if (current?.session.id !== id || !isActive(current.session.status)) {
+          if (
+            current?.session.id !== id ||
+            current.owner?.pid !== owner.pid ||
+            current.owner.identity !== owner.identity ||
+            !isActive(current.session.status)
+          ) {
             return false;
           }
           await operation();
@@ -639,7 +648,10 @@ export async function startSession(
   }, 15_000).unref();
   let cancelledTurns: CancelledTurn[] = [];
   function update(changes: Partial<SessionWithQuestions>) {
-    session = { ...session, ...changes };
+    if (lastActivityAt && lastActivityAt !== session.lastActivityAt) {
+      activity.published();
+      session = { ...session, ...changes, lastActivityAt };
+    } else session = { ...session, ...changes };
     const snapshot = {
       owner,
       session,
@@ -659,6 +671,24 @@ export async function startSession(
       }
     });
   }
+  function observeTurn(
+    at: string | undefined,
+    firstOutputAt: string | undefined,
+    fail: (error: unknown) => void,
+  ) {
+    if (closed || session.status !== "running") return;
+    // All event times are fixed-width UTC strings with milliseconds.
+    const advanced = at && (!lastActivityAt || at > lastActivityAt);
+    if (advanced) lastActivityAt = at;
+    const timing = session.timing ?? initialTiming;
+    if (
+      firstOutputAt &&
+      (!timing.firstOutputAt || firstOutputAt < timing.firstOutputAt)
+    )
+      return update({ timing: { ...timing, firstOutputAt } });
+    if (advanced && activity.ready(() => void update({}).catch(fail)))
+      return update({});
+  }
   function confirmedAt(
     values: SelectionValues,
     source?: Selection,
@@ -674,6 +704,7 @@ export async function startSession(
     id,
     owner,
     checkedWrite,
+    observeTurn,
     admitted() {
       const now = new Date();
       return update({

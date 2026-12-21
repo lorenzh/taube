@@ -41,10 +41,7 @@ export type PermissionOptionKind = `${"allow" | "reject"}_${"once" | "always"}`;
 
 // Session record
 
-export type CallerIdentity = {
-  host: string;
-  conversationId: string;
-};
+export type CallerIdentity = { host: string; conversationId: string };
 export type ResolvedCaller = CallerIdentity & {
   source: "detected" | "provided";
 };
@@ -295,6 +292,8 @@ export interface SessionRecord
   selectionConfigIds?: SelectionConfigIds;
   restoreFailed?: true;
   contextWindow?: ContextWindow;
+  /** Since 0.9.0. Latest in-turn activity for this run, in UTC ISO 8601 with milliseconds. */
+  lastActivityAt?: string;
   target: string;
   targetId?: string;
   launcher?: SessionLauncher;
