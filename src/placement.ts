@@ -64,7 +64,14 @@ function adapterProblem(
         command: null,
       },
     };
-  if (!usable.some((a) => a.authenticated === true))
+  if (
+    !usable.some(
+      (a) =>
+        a.authenticated === true &&
+        a.checkStatus === "ok" &&
+        (a.authState === "authenticated" || a.authState === "not_required"),
+    )
+  )
     return rejection(
       name,
       usable.some((a) => a.authenticated === null)

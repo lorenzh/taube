@@ -201,6 +201,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `remote/relay-output.ts` | Streams receiver output and tags structured receipts with the host. |
 | `remote/tty.ts` | Resolves the terminal for interactive connect prompts. |
 | `remote/control.ts` | Read-only SSH control inspection and explicit approval records. |
+| `remote/auth.ts` | Runs explicit adapter login checks over the verified SSH route and validates the returned observations. |
 | `ssh.ts` | Prepares SSH transports and runs remote probes and relays. |
 | `remote/environment-probe.ts` | Frames POSIX login environment discovery and candidate verification. |
 | `remote/host-check.ts` | Validates, publishes and revalidates remote launch environments. |

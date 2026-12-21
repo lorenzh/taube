@@ -1313,6 +1313,10 @@ test("parallel probes, protocol, authentication, cache, deadlines and private co
     installedOnlyEligible: true,
     launcherSource: "user-config",
     authenticated: null,
+    authState: "unknown",
+    checkedAt: null,
+    method: null,
+    checkStatus: "never_checked",
   });
   expect(hosts[1].status.slots).toEqual({ limit: null, free: null, used: 0 });
   expect(hosts[2]).toMatchObject({

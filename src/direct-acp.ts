@@ -298,12 +298,17 @@ function signalOutcome(signal: NodeJS.Signals): Outcome {
   };
 }
 
-async function rememberAuth(target: Target, authenticated: boolean) {
+async function rememberAuth(
+  target: Target,
+  authenticated: boolean,
+  checkedAt: string,
+) {
   try {
     await recordAuth(
       target.id,
       authenticated ? "authenticated" : "unauthenticated",
       "dispatch",
+      { registryId: target.registryId, checkedAt },
     );
   } catch (error) {
     console.error(
@@ -1712,6 +1717,7 @@ function stopOutcome(stopReason: StopReason | undefined): Outcome {
 
 async function turnOutcome(
   target: Target,
+  checkedAt: string,
   stopReason: StopReason | undefined,
   failure: unknown,
   { exitSignal, status }: AdapterExit,
@@ -1720,7 +1726,7 @@ async function turnOutcome(
   // Node also uses negative errno values when the child could not start.
   const failedExitCode = status !== null && status > 0 ? status : undefined;
   if (failure instanceof RequestError && failure.code === -32000) {
-    await rememberAuth(target, false);
+    await rememberAuth(target, false, checkedAt);
     return {
       status: "failed",
       exitCode: failedExitCode ?? 1,
@@ -1863,6 +1869,7 @@ async function runAdapter(
   dispatchState: Dispatch,
 ): Promise<Outcome> {
   signal.throwIfAborted();
+  let authStarted = new Date().toISOString();
   await record.adapterProcess("starting");
   signal.throwIfAborted();
   const { promise: failed, reject: fail } = Promise.withResolvers<never>();
@@ -2813,7 +2820,7 @@ async function runAdapter(
       await caller.settleInterrupt(reservation.turn, true);
       return { done: true, stopReason };
     }
-    await rememberAuth(target, true);
+    await rememberAuth(target, true, authStarted);
     // end_turn won: the message becomes an ordinary follow-up.
     const accepted = await followUps.accept(
       { type: "message", text: reservation.request.text },
@@ -2836,6 +2843,7 @@ async function runAdapter(
     messageId: string | undefined,
     followUp: { handoff?: Reservation; answersQuestionId?: string },
   ): Promise<TurnResult> {
+    if (messageId) authStarted = new Date().toISOString();
     const { handoff, answersQuestionId } = followUp;
     if (acceptEdits !== undefined) config.verifyMode(mode);
     const turnCapture = new FinalResponseCapture();
@@ -2879,7 +2887,7 @@ async function runAdapter(
     if (interruption) return interruptedTurn(interruption, result?.stopReason);
     if (result?.stopReason !== "end_turn")
       return { done: true, stopReason: result?.stopReason };
-    await rememberAuth(target, true);
+    await rememberAuth(target, true, authStarted);
     return { done: false, stopReason: result.stopReason };
   }
   // Once the adapter took the replacement prompt: links the cancelled turn,
@@ -3231,6 +3239,7 @@ async function runAdapter(
   };
   const outcome = await turnOutcome(
     target,
+    authStarted,
     stopReason,
     failure,
     exit,

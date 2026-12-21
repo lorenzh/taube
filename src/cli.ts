@@ -90,8 +90,8 @@ export const commandHelp: Record<string, HelpEntry> = {
   hosts: {
     usage: [
       "  taube hosts [--passive] [--connected] [--json] (Experimental)",
-      "  taube hosts check NAME [--install|--no-install] [--json] (Experimental)",
-      "  taube hosts connect NAME [--persist DURATION|forever] [--no-check] [--install|--no-install] [--json] (Experimental)",
+      "  taube hosts check NAME [--install|--no-install] [--skip-auth] [--json] (Experimental)",
+      "  taube hosts connect NAME [--persist DURATION|forever] [--no-check] [--install|--no-install] [--skip-auth] [--json] (Experimental)",
       "  taube hosts disconnect NAME [--force] [--json] (Experimental)",
     ],
     flags: [],
@@ -162,7 +162,7 @@ export const commandHelp: Record<string, HelpEntry> = {
     ],
   },
   "auth check": {
-    usage: ["  taube auth check <target>"],
+    usage: ["  taube auth check <target> [--host NAME]"],
     flags: [],
     prose: ["auth check queries one ACP adapter and records its login status."],
   },
@@ -671,6 +671,11 @@ async function runEarly(
   args: string[],
 ): Promise<number | undefined> {
   // Older receivers reject this entry before executing any host inspection.
+  if (command === "_refresh-auth-v1" && targetId) {
+    const { refreshAuth } = await import("./auth-check.ts");
+    console.log(JSON.stringify(await refreshAuth([targetId, ...args])));
+    return 0;
+  }
   if (command === "_inspect-host-v1" && targetId === undefined) {
     // The read-only entry answers the same inspection as `host-info --json`,
     // including the authorized replay requests the caller passes in the
@@ -782,10 +787,19 @@ async function authCommand(
   targetId: string | undefined,
   args: string[],
 ) {
-  if (targetId !== "check" || args.length !== 1)
-    throw new Error("Usage: taube auth check <target>.");
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { host: { type: "string" } },
+  });
+  if (targetId !== "check" || positionals.length !== 1)
+    throw new Error("Usage: taube auth check <target> [--host NAME].");
+  if (values.host !== undefined && values.host !== "local") {
+    const { checkRemoteAuth } = await import("./commands/hosts-cli.ts");
+    return checkRemoteAuth(values.host, positionals[0]);
+  }
   const { checkAuth } = await import("./auth-check.ts");
-  const result = await checkAuth(args[0]);
+  const result = await checkAuth(positionals[0]);
   console.log(JSON.stringify(result, null, 2));
   if (result.authenticated === null)
     console.error(`taube: ${result.target} session opens, login not proven.`);

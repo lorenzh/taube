@@ -375,9 +375,11 @@ async function selectSurfaces(selected: Map<string, Target>) {
 }
 
 export async function surfaces({
+  hostAuth = false,
   full = false,
   probe,
 }: {
+  hostAuth?: boolean;
   full?: boolean;
   probe?: {
     cwd?: string;
@@ -437,7 +439,9 @@ export async function surfaces({
           }),
         ...(target.overlayError && { overlayError: target.overlayError }),
         ...(target.configError && { configError: target.configError }),
-        ...auth,
+        ...(hostAuth
+          ? auth
+          : { authenticated: auth.authenticated, checkedAt: auth.checkedAt }),
         ...details,
       };
     }),

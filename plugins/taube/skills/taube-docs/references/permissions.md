@@ -10,7 +10,7 @@ Replace `codex` with any target Taube can dispatch to, such as `claude`. The che
 
 The JSON result includes `target`, `authenticated`, `state`, `method`, and `checkedAt`. The check exits 0 for `authenticated` or `not_required`, and 1 for `unauthenticated`. If a session opens and login remains unverified, Taube reports `authenticated: null` and `state: "unknown"`, prints a note on stderr, and exits 0. `surfaces` shows the last observed value and timestamp.
 
-The ACP probe has a 30-second deadline after launcher resolution. On timeout or another check error, Taube reports the reason on stderr, exits 1, and preserves the previous result.
+The local ACP probe has a 30-second deadline after launcher resolution. On timeout or another check error, Taube reports the reason on stderr and exits 1. A failed check excludes the adapter from automatic placement. The previous observation remains visible under `previous`. Use `taube auth check TARGET --host NAME` to check an installed adapter remotely. The remote deadline includes launcher resolution.
 
 A completed dispatch turn also records `authenticated: true` and refreshes the timestamp. If the adapter returns ACP error `-32000` (authentication required), Taube records `false`. To sign in, use the target CLI.
 

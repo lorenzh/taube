@@ -131,7 +131,7 @@ export async function hostInfo(
 ) {
   const [config, { targets }, sessions, aliases, repos] = await Promise.all([
     readConfig(),
-    surfaces(),
+    surfaces({ hostAuth: true }),
     listSessions(),
     sessionTargetAliases(),
     repositories(),
@@ -180,8 +180,7 @@ export async function hostInfo(
   };
 }
 type Inspection = Awaited<ReturnType<typeof hostInfo>>;
-type AdapterProjection = HostAdapter &
-  Partial<ReturnType<typeof adapterFinding>>;
+type AdapterProjection = HostAdapter & { fix?: Fix | null };
 export type Info = Omit<Inspection, "status"> & {
   status: Omit<Inspection["status"], "adapters"> & {
     adapters: AdapterProjection[];
