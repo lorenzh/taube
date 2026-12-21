@@ -13,6 +13,10 @@ Keep the implementation and review in separate conversations. Start, wait for an
 
 [**Experimental**](../taube-docs/references/remote-hosts.md#remote-hosts). Choose remote execution only when the user explicitly requests it. Report failures as failures of the experimental remote-host feature. Use the receipt’s `host` for subsequent operations and keep follow-ups on that host.
 
+Read `hosts[]` in `taube surfaces` and report usable hosts and targets. For `probeStatus: "skipped"`, give the host name and its `fix` to the user. For example, ask them to run `taube hosts connect berry` in a terminal. Never start a connection that would prompt for a passphrase, password or host key. Obtain consent before `taube hosts check NAME --install` or any remote adapter install.
+
+Discovery grants no permission to spread jobs. Only on explicit request, choose `--host NAME` or `--host auto`, set `--permission-mode deny` and use `--repo URL --ref REF` for repository work. Follow the receipt’s `host` on every subsequent command.
+
 Read the implementation run's `selection.confirmed` and its concrete `reportedModel` when available. Use these records to establish the family. If the family is unknown, resolve it with the user.
 Run `taube surfaces --models --cwd DIR`. Choose an available model from a different family and a supported effort. Check `installedVersion` and `latestVersion` if adapter capabilities differ.
 If no suitable reviewer is available, report the missing family.

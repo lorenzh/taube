@@ -471,3 +471,25 @@ test("Follow-up guide takes the interrupting actor from the environment only", (
     "Caller options such as `--caller-harness` only select the session.",
   );
 });
+
+test("remote discovery and execution require separate decisions", () => {
+  for (const name of ["taube-dispatch", ...workflows]) {
+    const skill = readFileSync(
+      join(plugin, "skills", name, "SKILL.md"),
+      "utf8",
+    );
+    for (const rule of [
+      "hosts[]",
+      'probeStatus: "skipped"',
+      "fix",
+      "Only on explicit request",
+      "Never start a connection",
+      "Obtain consent",
+      "--permission-mode deny",
+      "--repo URL --ref REF",
+      "receipt’s `host`",
+      "Experimental",
+    ])
+      expect(skill).toContain(rule);
+  }
+});

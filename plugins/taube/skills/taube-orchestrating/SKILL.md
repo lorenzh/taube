@@ -59,6 +59,10 @@ For detached JSON workflows, use the [detached workflow supervision playbook](..
 Use `taube surfaces --models --cwd DIR` to choose available targets, model IDs and supported efforts. Read `installedVersion` and `latestVersion` when comparing adapter versions. Missing values mean the version is unknown.
 [**Experimental**](../taube-docs/references/remote-hosts.md#remote-hosts). Choose remote execution only when the user explicitly requests it. Report failures as failures of the experimental remote-host feature. Use the receipt’s `host` for subsequent operations and keep follow-ups on that host.
 
+Read `hosts[]` in `taube surfaces` and report usable hosts and targets. For `probeStatus: "skipped"`, give the host name and its `fix` to the user. For example, ask them to run `taube hosts connect berry` in a terminal. Never start a connection that would prompt for a passphrase, password or host key. Obtain consent before `taube hosts check NAME --install` or any remote adapter install.
+
+Discovery grants no permission to spread jobs. Only on explicit request, choose `--host NAME` or `--host auto`, set `--permission-mode deny` and use `--repo URL --ref REF` for repository work. Follow the receipt’s `host` on every subsequent command.
+
 To spread jobs over configured SSH hosts on request, add `--host auto` and `--repo URL --ref REF` in place of `--cwd` to each positional dispatch, with permission mode `deny`. `--host auto` does not spread a `--group` dispatch. Pass the receipt’s `host` as `--host NAME` and wait once per host.
 
 Choose [modes by job](../taube-docs/references/permissions.md#choose-a-session-mode-and-a-permission-mode) from `taube surfaces TARGET --models`.
