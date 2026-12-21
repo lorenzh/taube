@@ -126,13 +126,37 @@ for await (const line of createInterface({ input: process.stdin })) {
       id,
       result: {
         protocolVersion: 1,
-        agentCapabilities:
-          mode === "resume-only" || mode === "selection-resume-only"
+        agentCapabilities: {
+          ...(mode?.startsWith("mcp") && {
+            mcpCapabilities: {
+              http: true,
+              sse: true,
+              acp: mode === "mcp-with-caller",
+            },
+          }),
+          ...(mode === "mcp-resume" ||
+          mode === "resume-only" ||
+          mode === "selection-resume-only"
             ? { sessionCapabilities: { resume: {} } }
-            : { loadSession: mode !== "unsupported" },
+            : { loadSession: mode !== "unsupported" }),
+        },
       },
     });
   } else if (method === "session/new") {
+    if (
+      mode === "mcp-with-caller" &&
+      params.mcpServers.some((s: { name: string }) => s.name === "taube-caller")
+    ) {
+      send({ id, error: { code: -32602, message: "Caller tools rejected" } });
+      continue;
+    }
+    if (mode === "mcp-reject" && params.mcpServers.length) {
+      send({
+        id,
+        error: { code: -32602, message: JSON.stringify(params.mcpServers) },
+      });
+      continue;
+    }
     if (mode === "native-edit-modes")
       send({ id, result: { sessionId: native, ...nativeModes() } });
     else if (selectionFixture) {

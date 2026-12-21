@@ -470,6 +470,7 @@ async function runResumedSession(
     outputSource,
   });
   checkRemoteMode(remote, dispatchDefaults.values.permissionMode);
+  const snapshot = followUpSourceSnapshot(source, remote);
   return runDispatch(
     target,
     {
@@ -482,7 +483,7 @@ async function runResumedSession(
           ? undefined
           : {
               selector: sourceSelector,
-              source: followUpSourceSnapshot(source),
+              source: snapshot,
             },
       installedOnly,
       queueTimeoutMs,
@@ -502,6 +503,7 @@ async function runResumedSession(
       model: dispatchDefaults.values.model ?? undefined,
       effort: dispatchDefaults.values.effort ?? undefined,
       permissionMode: permissionMode ?? source.permissionMode,
+      mcpServers: snapshot.mcpServers,
       allowances: allowances ?? source.allowances,
       interruptNote: source.interruptNote ?? true,
       ...provenance,

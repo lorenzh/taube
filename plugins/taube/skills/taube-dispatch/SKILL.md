@@ -44,6 +44,7 @@ Return the findings, supporting evidence and gaps. If a separate authorized rout
 | Choose or recover output | `--output text` streams the reply, and `--output json` returns the structured outcome. Use `--result-file PATH` for one answer or `--result-dir DIR` for a group. For existing jobs, use the collection procedure below. |
 | Recover caller scope | If caller detection fails, pass `--caller-harness NAME --caller-session-id ID` together. Reuse the recorded dispatcher for permission decisions and collection. |
 
+- Add external tools only with explicit approval. Use one `--mcp-server JSON` per trusted server for a new local conversation. Avoid secrets in shell arguments. See the [CLI guide](../taube-docs/references/cli.md#connect-external-mcp-servers).
 - Use `--require-caller-tool NAME` when the brief needs a caller tool. Use `--question-deadline DURATION` to apply the recommendation if the caller has yet to answer.
 
 ## 1. Discover the dispatch surface

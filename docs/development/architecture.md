@@ -108,6 +108,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `dispatch/brief-admission.ts` | Bounds the complete serialized brief tool result before profile registration. |
 | `dispatch/caller-progress.ts` | Coalesces caller progress and flushes the last update on shutdown. |
 | `dispatch/caller-mcp.ts` | Registers and serves the caller tools over MCP on the ACP connection. |
+| `dispatch/mcp-servers.ts` | Validates external MCP registrations and transport support before opening a session. |
 | `dispatch/caller-tools.ts` | Owns open questions, answer delivery and coalesced progress updates. |
 | `direct-acp.ts` | The runner. `runDirectAcp` registers the session, waits for a slot, starts the adapter, runs turns, answers permission requests, accepts follow-ups and interrupts, and finishes the record. |
 | `direct-session.ts` | The `DirectOptions` type of a dispatch and the ACP client steps before the first prompt: initialize, open or load a session, set model, effort and mode and verify them. |

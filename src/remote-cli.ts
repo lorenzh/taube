@@ -474,6 +474,8 @@ export async function remoteCommand(
   const startedAt = Date.now();
   const p = parseRemoteOptions(argv);
   const name = p.get("host") ?? "local";
+  if (name !== "local" && p.values.has("mcp-server"))
+    throw new Error("--mcp-server requires a local dispatch.");
   const generation = await requestedGeneration(command, p, name);
   if (generation)
     return routeAdmitted(command, p, {

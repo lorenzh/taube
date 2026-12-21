@@ -2734,3 +2734,155 @@ test.each(["load", "prompt"])(
     );
   },
 );
+
+const httpServer = {
+  type: "http",
+  name: "assistant",
+  url: "http://localhost:8787/mcp",
+  headers: [{ name: "Authorization", value: "Bearer synthetic-private" }],
+};
+const stdioServer = {
+  name: "tool",
+  command: node,
+  args: ["server.js"],
+  env: [],
+};
+
+test("external MCP servers persist privately through new, load and resume", async () => {
+  await configure("mcp");
+  const source = await dispatch(
+    "--mcp-server",
+    JSON.stringify(httpServer),
+    "--mcp-server",
+    JSON.stringify(stdioServer),
+  );
+  expect(source.status).toBe("completed");
+  const second = await json(resume(source.sessionId, "--prompt", "second"));
+  expect(second.status).toBe("completed");
+  await configure("mcp-resume");
+  const third = await json([
+    "dispatch",
+    "--session",
+    second.sessionId,
+    "--prompt",
+    "third",
+    "--output",
+    "json",
+  ]);
+  expect(third.status).toBe("completed");
+  const opens = (await trace()).filter((e) => e.params?.mcpServers);
+  expect(opens.map((e) => e.method)).toEqual([
+    "session/new",
+    "session/load",
+    "session/resume",
+  ]);
+  for (const e of opens)
+    expect(e.params.mcpServers).toEqual([httpServer, stdioServer]);
+  for (const result of [source, second, third]) {
+    expect(JSON.stringify(result)).not.toContain("synthetic-private");
+    expect(await journal(result.sessionId)).not.toContain("synthetic-private");
+    expect(
+      JSON.parse(await record(result.sessionId)).session,
+    ).not.toHaveProperty("mcpServers");
+  }
+  for (const args of [
+    ["list", "--all"],
+    ["watch", "--once", "--status", "finished", "--id", third.sessionId],
+  ]) {
+    const read = await start(["sessions", ...args, "--output", "json"]).result;
+    expect(read.code, read.err).toBe(0);
+    expect(read.out).toContain(third.sessionId);
+    expect(read.out).not.toContain("synthetic-private");
+  }
+});
+
+test("external MCP defaults and CLI overrides are independent of later config changes", async () => {
+  await mkdir(state, { recursive: true });
+  await writeFile(
+    join(state, "config.json"),
+    JSON.stringify({ mcpServers: [stdioServer] }),
+  );
+  const failed = await failedDispatch();
+  await writeFile(
+    join(state, "config.json"),
+    JSON.stringify({ mcpServers: [httpServer] }),
+  );
+  const listed = await start(["config", "list", "--output", "json"]).result;
+  expect(listed.code).toBe(0);
+  expect(listed.out).not.toContain("synthetic-private");
+  expect((await json(continueRun(failed.sessionId))).status).toBe("completed");
+  expect(
+    (await dispatch("--mcp-server", JSON.stringify(stdioServer))).status,
+  ).toBe("completed");
+  const opens = (await trace()).filter((e) => e.params?.mcpServers);
+  expect(opens.map((e) => e.params.mcpServers)).toEqual([
+    [stdioServer],
+    [stdioServer],
+    [stdioServer],
+  ]);
+});
+
+test("external MCP unsupported transports and rejected parameters fail without exposing headers", async () => {
+  const send = () =>
+    dispatchWithStderr("--mcp-server", JSON.stringify(httpServer));
+  const unsupported = await send();
+  expect(unsupported.result.failure.code).toBe("mcp_transport_unsupported");
+  await configure("mcp-reject");
+  const rejected = await send();
+  expect(rejected.result.failure.code).toBe("mcp_registration_failed");
+  expect(JSON.stringify([unsupported, rejected])).not.toContain(
+    "synthetic-private",
+  );
+  expect((await trace()).map((e) => e.method)).not.toContain("session/prompt");
+});
+
+test("external MCP servers stay registered when the adapter rejects optional caller tools", async () => {
+  await configure("mcp-with-caller");
+  const result = await json(
+    [
+      "dispatch",
+      "claude",
+      "--mcp-server",
+      JSON.stringify(httpServer),
+      "--output",
+      "json",
+      "--prompt",
+      "test",
+    ],
+    "",
+    { TAUBE_TEST_CALLER_TOOLS: "1" },
+  );
+  expect(result.status).toBe("completed");
+  const opens = (await trace()).filter((e) => e.method === "session/new");
+  expect(
+    opens.map((e) => e.params.mcpServers.map((s: { name: string }) => s.name)),
+  ).toEqual([["assistant", "taube-caller"], ["assistant"]]);
+});
+
+test("external MCP grants participate in detached replay and stay out of receipts", async () => {
+  await configure("mcp");
+  const send = (name: string) =>
+    start([
+      "dispatch",
+      "claude",
+      "--detach",
+      "--request-id",
+      "retry",
+      "--output",
+      "json",
+      "--prompt",
+      "test",
+      "--mcp-server",
+      JSON.stringify({ ...httpServer, name }),
+    ]).result;
+  const first = await send("original");
+  expect(first.code, first.err).toBe(0);
+  expect(first.out).not.toContain("synthetic-private");
+  const id = JSON.parse(first.out).sessionId;
+  expect((await start(["sessions", "wait", id]).result).code).toBe(0);
+  expect(JSON.parse((await send("original")).out).sessionId).toBe(id);
+  expect((await send("different")).code).toBe(1);
+  expect(
+    (await trace()).filter((e) => e.method === "session/new"),
+  ).toHaveLength(1);
+});

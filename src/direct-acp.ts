@@ -644,6 +644,7 @@ async function publishSession(
       requestIdScope: options.requestIdScope,
       resumedFromSessionId: options.resume?.sourceId,
       permissionMode: options.permissionMode,
+      mcpServers: options.mcpServers,
       allowances: options.allowances,
       dispatchDefaults: options.dispatchDefaults,
       interruptNote: options.interruptNote,
@@ -2638,7 +2639,7 @@ async function runAdapter(
   if (child.exitCode !== null || child.signalCode !== null) void onExit();
   else child.once("exit", onExit);
 
-  const acp = new GenericAcpClient(agent);
+  const acp = new GenericAcpClient(agent, dispatchState.options.mcpServers);
   async function attachSession(session: OpenedSession, id: string) {
     sessionOpened.resolve();
     followUps.compactAvailable = earlyCompact.has(id);

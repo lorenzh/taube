@@ -65,6 +65,20 @@ Taube records the unknown state before writing to the adapter, so a killed dispa
 
 Set a default model, effort, session mode, permission mode, allowances and output globally or per target in `config.json` or with `taube config`. See [Configuration](configuration.md#configure-dispatch-defaults).
 
+### Connect external MCP servers
+
+Pass one ACP server object per flag when starting a local conversation.
+
+```sh
+taube dispatch claude --mcp-server '{"type":"http","name":"assistant","url":"http://localhost:8787/mcp","headers":[]}' --prompt 'List the available routines.'
+```
+
+For HTTP or SSE use `type` set to `http` or `sse` and supply `name`, `url` and `headers` (an array of `{"name":"…","value":"…"}` pairs). For stdio supply `name`, an absolute `command`, `args` and `env` (the same pair format). Use unique names. Taube reserves `taube-caller` for its own tools. Missing transport support fails before prompting with `mcp_transport_unsupported`.
+
+Set the top-level `mcpServers` array in the Taube home’s `config.json` for defaults. CLI entries replace that list for a new conversation. These grants apply to local dispatches outside workflows. An active session keeps its servers for queued messages. Follow-ups, `sessions resume` and `sessions continue` reuse the original registrations even if the defaults change.
+
+Only grant access to trusted adapters and servers. A stdio server can execute a command. Headers and environment values go to the adapter and are stored in private session files in plain text. Taube excludes registrations from public session output and turn journals. Avoid passing secrets on the command line, where shell history and process listings can expose them. Protect your home and config files and avoid sharing raw configuration output.
+
 ## Limit concurrent sessions
 
 Set `maxSessions`, `maxSessionsPerTarget` and `queueTimeoutMs` in `config.json`, or pass `--queue-timeout-ms MS`. A dispatch over the limit registers a queued session and waits for a slot. See [Configuration](configuration.md#limit-concurrent-sessions).
@@ -85,6 +99,7 @@ With this flag, Taube skips adapter downloads, repairs, and background update ch
 | --- | --- | --- |
 | `--prompt TEXT` | Read stdin to EOF | Send this argument as the full instruction. |
 | `--prompt-file FILE` | Read stdin to EOF | Read the entire UTF-8 file as the instruction. Relative paths start in the calling shell’s directory, including when you set `--cwd`. Choose one input flag. |
+| `--mcp-server JSON` | `mcpServers` in config.json | Supply an HTTP, SSE or stdio MCP server for a new local conversation. Repeat to replace the configured list. |
 | `--require-caller-tool NAME` | Unset | Fail before prompting if the adapter did not register the requested caller tool. Repeat to require multiple tools. |
 | `--question-deadline DURATION` | Wait for the caller | Apply the recommendation after the question has been pending for this duration, for example `30s`. |
 | `--allow KIND` or `--allow execute:GLOB` | Recorded allowances for follow-ups, otherwise the [configured](configuration.md#configure-dispatch-defaults) allowances | Repeat to grant multiple allowances on dispatch, resume or continue. On a new dispatch they add to the configured allowances. On a follow-up that starts a new run they replace the inherited list. A follow-up queued on a running session keeps its allowances; a different list fails. |

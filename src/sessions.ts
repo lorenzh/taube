@@ -16,6 +16,7 @@ import {
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import type { McpServer } from "@agentclientprotocol/sdk";
 import { unknownCaller } from "./caller.ts";
 import { durableJson } from "./config/receiver-home.ts";
 import type {
@@ -115,7 +116,14 @@ export function publicSession<T extends SessionRecord>(
   return record;
 }
 
+// Associate private grants with a selected source without adding properties
+// to the public object copied by watch, list and result projections.
+export const privateServers = new WeakMap<
+  Pick<SessionRecord, "id">,
+  McpServer[]
+>();
 export type StoredSession = {
+  mcpServers?: McpServer[];
   owner?: Owner;
   requestRegistration?: RequestRegistration;
   replayBound?: true;
@@ -480,6 +488,7 @@ export async function startSession(
     reclaim,
     resumedFromSessionId,
     permissionMode = "deny",
+    mcpServers,
     allowances = [],
     selection = initialSelection(),
     dispatchDefaults,
@@ -496,6 +505,7 @@ export async function startSession(
     queued = false,
     onFenced,
   }: Partial<DispatcherLocation> & {
+    mcpServers?: McpServer[];
     group?: Group;
     worktree?: Worktree;
     workflow?: SessionRecord["workflow"];
@@ -576,6 +586,7 @@ export async function startSession(
   const path = sessionRecordPath(session);
   const lease = leasePath(id);
   const record: StoredSession = {
+    mcpServers,
     session,
     owner,
     replayBound: requestRegistration ? true : undefined,
@@ -638,6 +649,7 @@ export async function startSession(
   function update(changes: Partial<SessionWithQuestions>) {
     session = { ...session, ...changes };
     const snapshot = {
+      mcpServers,
       owner,
       session,
       replayBound: requestRegistration ? (true as const) : undefined,
@@ -1145,7 +1157,9 @@ export async function readCurrentSession(
   path: string,
   persist: PersistOrphans = false,
 ): Promise<SessionRecord> {
-  return (await readCurrentSessionState(path, persist)).session;
+  const { session, mcpServers } = await readCurrentSessionState(path, persist);
+  if (mcpServers) privateServers.set(session, mcpServers);
+  return session;
 }
 
 function shouldPersist(session: SessionRecord, persist: PersistOrphans) {
@@ -1160,6 +1174,18 @@ function pendingRecovery(session: SessionRecord, persist: PersistOrphans) {
   );
 }
 
+function recoveredRecord(
+  record: StoredSession,
+  session: SessionRecord,
+): StoredSession {
+  // A pruned request can be replaced while its old owner is being checked.
+  const mcpServers =
+    session.id === record.session.id
+      ? record.mcpServers
+      : privateServers.get(session);
+  return { session, mcpServers };
+}
+
 export async function readCurrentSessionState(
   path: string,
   persist: PersistOrphans = false,
@@ -1172,7 +1198,7 @@ export async function readCurrentSessionState(
     if (!orphan && !pendingRecovery(record.session, persist)) return record;
     if (shouldPersist(record.session, persist)) {
       const current = await persistCurrent(path, record.session.id);
-      if (current) return { session: current };
+      if (current) return recoveredRecord(record, current);
     }
     const latest = await readFile(path, "utf8");
     if (latest === contents)

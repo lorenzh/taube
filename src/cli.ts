@@ -16,6 +16,7 @@ import {
 import { type Flag, flagHelp } from "./commands/dispatch-options.ts";
 import type { DispatchDefaults } from "./contract.ts";
 import type { DirectOptions } from "./direct-session.ts";
+import { cliMcpServers } from "./dispatch/mcp-servers.ts";
 import {
   ConfigError,
   type Defaults,
@@ -459,6 +460,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "allow",
       "queue-timeout-ms",
       "permission-mode",
+      "mcp-server",
       "require-caller-tool",
       "question-deadline",
       "target",
@@ -808,6 +810,7 @@ function parseDispatchArgs(
       worktree: { type: "string" },
       "queue-timeout-ms": { type: "string" },
       "question-deadline": { type: "string" },
+      "mcp-server": { type: "string", multiple: true },
       "require-caller-tool": { type: "string", multiple: true },
       "require-tool": { type: "string", multiple: true },
       "worktree-base": { type: "string" },
@@ -833,7 +836,8 @@ function parseDispatchArgs(
 
 type DispatchArgs = ReturnType<typeof parseDispatchArgs>;
 
-type DispatchRequest = ReturnType<typeof dispatchRequest>;
+type DispatchRequest = ReturnType<typeof dispatchRequest> &
+  Pick<DirectOptions, "mcpServers">;
 
 const legacyModeNotice =
   "taube: --mode is deprecated. Use --session-mode; --mode stops working in a later release.";
@@ -1041,6 +1045,7 @@ async function dispatchGroupCommand(
       acceptEdits: request.acceptEdits,
       queueTimeoutMs: request.queueTimeoutMs,
       questionDeadlineMs: request.questionDeadlineMs,
+      mcpServers: request.mcpServers,
       requiredCallerTools: request.requiredCallerTools,
       worktree: settings.worktree,
       worktreeBase: settings["worktree-base"],
@@ -1059,6 +1064,8 @@ function followUpCommand(
   detachedEntry: string | undefined,
 ) {
   const { settings } = request;
+  if (settings["mcp-server"])
+    throw new Error("--mcp-server applies only to a new conversation.");
   if (
     request.questionDeadlineMs !== undefined ||
     request.requiredCallerTools?.length
@@ -1177,6 +1184,7 @@ async function routeDispatch(context: DispatchContext) {
     remote: sshForwarded || !!remoteRequest,
     remoteAnswers: remoteRequest?.remoteAnswers,
     questionDeadlineMs: request.questionDeadlineMs,
+    mcpServers: request.mcpServers,
     requiredCallerTools: request.requiredCallerTools,
     sshForwarded,
     memberId: remoteRequest?.reservation,
@@ -1225,6 +1233,17 @@ async function offlineDispatchTarget(
   return target;
 }
 
+function dispatchServers(parsed: DispatchArgs, configured: unknown) {
+  const external = parsed.values["mcp-server"];
+  const restricted =
+    remoteRequest || sshForwarded || process.env.TAUBE_WORKFLOW_STEP;
+  if (restricted && external)
+    throw new Error(
+      "--mcp-server requires a local dispatch outside workflows.",
+    );
+  return restricted ? undefined : cliMcpServers(external, configured);
+}
+
 async function prepareLocalDispatch(
   targetArg: string | undefined,
   args: string[],
@@ -1244,7 +1263,8 @@ async function prepareLocalDispatch(
     const cliOutput =
       requested === "json" || requested === "text" ? requested : undefined;
     errorCode = "invalid_config";
-    const defaults = remoteRequest?.defaults ?? (await readConfig()).defaults;
+    const config = remoteRequest ? undefined : await readConfig();
+    const defaults = remoteRequest?.defaults ?? config?.defaults;
     const selected = (target?: Target) => {
       output = effectiveDefaults(defaults, target, { output: cliOutput }).values
         .output;
@@ -1256,12 +1276,13 @@ async function prepareLocalDispatch(
       : await findTarget(targetArg, { required: true });
     selected(target);
     errorCode = "invalid_arguments";
-    const request = dispatchRequest(parsed, targetArg, target, {
+    const fields = dispatchRequest(parsed, targetArg, target, {
       permission,
       queueTimeout,
       promptSource,
     });
-    return { parsed, defaults, request, target };
+    const mcpServers = dispatchServers(parsed, config?.mcpServers);
+    return { parsed, defaults, request: { ...fields, mcpServers }, target };
   } catch (error) {
     if (output === undefined) {
       const requested = parseArgs({

@@ -46,6 +46,7 @@ function remoteOptionSchema() {
     "remove-worktree",
     "question-deadline",
     "question-id",
+    "mcp-server",
     "require-caller-tool",
     "require-tool",
     "choose",

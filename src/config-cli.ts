@@ -102,6 +102,8 @@ async function mutate(action: string, key: string, raw: string) {
 }
 async function inspect(key?: string) {
   const config = await readConfig();
+  // Server URLs, arguments, headers and environment entries can contain secrets.
+  if (Object.hasOwn(config, "mcpServers")) config.mcpServers = "[private]";
   const value =
     key === undefined ? config : key.split(".").reduce<unknown>(own, config);
   if (value === undefined) throw new ConfigError(key ?? "", "missing key");

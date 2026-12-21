@@ -165,6 +165,7 @@ export type DispatchFailure =
     }
   | { code: "transport_closed" }
   | { code: "stop_reason"; stopReason?: string }
+  | { code: "mcp_transport_unsupported" | "mcp_registration_failed" }
   | { code: "load_unsupported"; acpErrorCode?: number }
   | { code: "queue_timeout" }
   | { code: "owner_lost" }

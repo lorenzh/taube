@@ -80,6 +80,8 @@ export const flagHelp = {
     "  --discard-queued  With --interrupt, discard the messages already queued.",
   "interrupt-timeout-ms":
     "  --interrupt-timeout-ms MS  Wait MS (default 10000) for the cancelled turn to end before a forced stop.",
+  "mcp-server":
+    "  --mcp-server JSON  Add an ACP MCP server to a new local conversation (repeatable).",
   "require-caller-tool":
     "  --require-caller-tool NAME, --require-tool NAME\n                   Require ask_caller, progress or brief before the first prompt (repeatable).",
   "question-deadline":
@@ -132,6 +134,12 @@ export const dispatchOptionRows: OptionRow[] = [
     option: "`--prompt-file FILE`",
     default: "Read stdin to EOF",
     doc: "Read the entire UTF-8 file as the instruction. Relative paths start in the calling shell’s directory, including when you set `--cwd`. Choose one input flag.",
+  },
+  {
+    flags: ["mcp-server"],
+    option: "`--mcp-server JSON`",
+    default: "`mcpServers` in config.json",
+    doc: "Supply an HTTP, SSE or stdio MCP server for a new local conversation. Repeat to replace the configured list.",
   },
   {
     flags: ["require-caller-tool"],

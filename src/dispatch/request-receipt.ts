@@ -19,6 +19,7 @@ import type { QueuePosition } from "../session-queue.ts";
 import {
   type DispatchProvenance,
   ownerIsDead,
+  privateServers,
   type StoredSession,
   sessionRecordPath,
 } from "../sessions.ts";
@@ -60,8 +61,15 @@ export function registrationReceipt(
 }
 
 // Keep the inputs inherited from a finished source even if it is pruned first.
-export function followUpSourceSnapshot(source: FollowUpSource): FollowUpSource {
+export function followUpSourceSnapshot(
+  source: FollowUpSource,
+  remote = false,
+): FollowUpSource {
+  const mcpServers = source.mcpServers ?? privateServers.get(source);
+  if (remote && mcpServers)
+    throw new Error("External MCP servers require a local dispatch.");
   return {
+    mcpServers,
     id: source.id,
     status: source.status,
     dispatcher: source.dispatcher,
@@ -107,7 +115,8 @@ export type FollowUpSource = Pick<
   | "worktree"
   | "workflow"
   | "group"
->;
+> &
+  Pick<DirectOptions, "mcpServers">;
 
 export type RequestRegistration = {
   version: 1;
@@ -216,6 +225,7 @@ export function requestRegistration(
         mode: options.mode ?? null,
         acceptEdits: options.acceptEdits ?? null,
         permissionMode: options.permissionMode ?? "deny",
+        mcpServers: options.mcpServers,
         allowances: options.allowances ?? [],
         interruptNote: options.interruptNote ?? true,
         source: options.resume?.sourceId ?? null,
