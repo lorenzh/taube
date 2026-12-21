@@ -1843,6 +1843,8 @@ async function printWaitResult(
       values.group === undefined
         ? await waitForSessions(options)
         : await waitForGroup(values.group, options);
+    const failed = resultFileFailed(values, result.sessions);
+    if (failed) delete result.pendingRequests;
     console.log(
       JSON.stringify(
         values["include-attachments"]
@@ -1850,7 +1852,7 @@ async function printWaitResult(
           : result,
       ),
     );
-    return resultFileFailed(values, result.sessions) ? 1 : 0;
+    return failed ? 1 : 0;
   } catch (error) {
     if (isRequestConflict(error)) return printRequestConflict(error);
     throw error;

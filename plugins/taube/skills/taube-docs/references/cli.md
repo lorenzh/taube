@@ -240,6 +240,8 @@ The calling harness’s own working directory can differ from both recorded dire
 
 Give each background job a request ID with `--detach --request-id NAME` and collect the jobs with `taube sessions wait`. See [Parallel jobs and groups](parallel-jobs.md#coordinate-parallel-dispatches).
 
+Tell dispatched agents to finish their work and collect background results within their turn. Taube provides no automatic wake-up when an internal job finishes. On Linux, Taube terminates background processes that retain the run marker when the dispatch finishes or stops. Run one blocking `sessions wait` per harness background job. Leave shell `&` out so the job stays active until the command returns.
+
 ### Send the same brief to a group
 
 `taube dispatch --detach --group NAME --target SPEC --target SPEC` sends one prompt to several targets. See [Parallel jobs and groups](parallel-jobs.md#send-the-same-brief-to-a-group).
@@ -247,6 +249,15 @@ Give each background job a request ID with `--detach --request-id NAME` and coll
 ### Wait and collect results
 
 `taube sessions wait` returns terminal session records. It can include the answers or save them with `--result-file` and `--result-dir`. See [Parallel jobs and groups](parallel-jobs.md#wait-and-collect-results).
+
+```sh
+taube sessions wait --any --request-id implementation --request-id tests --alias review
+taube sessions wait --any --group compare
+```
+
+Use at most one `--group` per command. Repeat `--request-id` or `--alias` to select several jobs. With `--any`, running and queued sessions appear in `pendingSessionIds` and names awaiting registration appear only in `pendingRequestIds`. Successful `--any` JSON includes `pendingRequests`, an array of `{ sessionId, requestId, label }` in `pendingSessionIds` order, even when empty. Without `--any` or on an older receiver the field can be absent.
+
+The first explicit request selector that resolves to each session supplies its `requestId`, including after deduplication and follow-ups. A session selected solely by UUID or alias has a null request ID. The selected session's group label takes precedence over its source's label. When neither is known, the label is null. A group wait uses the claim label and `<group>.<label>` request ID, including for pending claim IDs. With `--until-question`, the rows match the existing pending IDs. A selector wait returns an open-question session in `sessions` and a group wait also keeps that unfinished member pending.
 
 ## Stop a session
 

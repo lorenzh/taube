@@ -84,7 +84,7 @@ function waitRecords(value: unknown) {
       turn: turn(item),
     });
   }
-  return records;
+  return { records, envelope: value };
 }
 
 function hideExtraText(
@@ -106,7 +106,7 @@ function waitWriter(
   let failed = false;
   async function receive(value: unknown) {
     if (failureEnvelope(value)) return value;
-    const records = waitRecords(value);
+    const { records, envelope } = waitRecords(value);
     if (!directory && records.length > 1)
       throw new Error("Use --result-dir with several sessions.");
     const paths = directory ? resultPaths(path, records) : [path];
@@ -118,9 +118,10 @@ function waitWriter(
       const outcome = await writeResultFile(paths[index], turn, directory);
       delete item.resultFileError;
       Object.assign(item, outcome);
-      if (outcome.resultFileError) failed = true;
+      failed ||= !!outcome.resultFileError;
       hideExtraText(item, options);
     }
+    if (failed) delete envelope.pendingRequests;
     return value;
   }
   return {
