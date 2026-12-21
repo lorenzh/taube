@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 import type { SessionEvent, SessionRecord } from "./contract.ts";
 import { taubeHome } from "./home.ts";
 import { uuidPattern } from "./session-channel.ts";
+import { sameContextWindow } from "./sessions/context-window.ts";
 import {
   isActive,
   isTerminal,
@@ -120,8 +121,7 @@ function sameDetails(before: SessionRecord, session: SessionRecord) {
     registeredTools(before) === registeredTools(session) &&
     before.questionId === session.questionId &&
     before.eventWatermark === session.eventWatermark &&
-    before.contextWindow?.used === session.contextWindow?.used &&
-    before.contextWindow?.size === session.contextWindow?.size &&
+    sameContextWindow(before.contextWindow, session.contextWindow) &&
     before.selection?.confirmedAt === session.selection?.confirmedAt &&
     before.selection?.confirmed?.model ===
       session.selection?.confirmed?.model &&

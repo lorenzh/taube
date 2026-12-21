@@ -111,7 +111,11 @@ export type Selection = {
   confirmed: SelectionValues;
 };
 
-export type ContextWindow = { used: number; size: number };
+/** Since 0.9.0. Cumulative session cost in the adapter's own unit. */
+export type ReportedCost = { amount: number; currency: string };
+
+/** Since 0.9.0, cost holds the last valid usage_update.cost for this run. */
+export type ContextWindow = { used: number; size: number; cost?: ReportedCost };
 
 export type SessionLauncher = {
   /** Null if the original registry identity of a restored launcher is unknown. */

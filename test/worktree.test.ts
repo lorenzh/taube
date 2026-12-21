@@ -408,7 +408,7 @@ test("preflight rejects invalid names, refs, collisions and non-repositories bef
   expect(await readdir(join(home, "sessions")).catch(() => [])).toEqual([]);
   const a = await dispatch(["--request-id", "named", "--worktree"]);
   expect(a.worktree.branch).toBe("taube/named");
-  const b = await dispatch(["--worktree", "--prompt", "default"]);
+  const b = await dispatch(["--worktree"]);
   expect(b.worktree.branch).toBe(`taube/run-${b.sessionId.slice(0, 8)}`);
 });
 test.each(["unchanged", "moved"])(
