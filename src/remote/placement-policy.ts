@@ -5,23 +5,40 @@ import { fixSuffix } from "../shared/host-fix.ts";
 import { inspectConnection } from "./control.ts";
 import { bindSshHost, type SshHostConfig } from "./ssh-probe.ts";
 
+export function allowsFreshConnection(
+  name: string,
+  policies?: Config["hostPolicies"],
+) {
+  return policies?.[name]?.autoConnect === true;
+}
+
 export async function approvedHost(
   name: string,
   config: HostConfig,
   policies?: Config["hostPolicies"],
 ) {
   const bound = await bindSshHost(config);
-  if (policies?.[name]?.autoConnect === true) return bound;
+  if (allowsFreshConnection(name, policies)) return bound;
   if (!bound.master) return;
-  const connection = await inspectConnection(config);
-  if (connection.connection !== "open" || !connection.masterGeneration) return;
+  return matchesConnection(bound, await inspectConnection(config))
+    ? bound
+    : undefined;
+}
+
+export function matchesConnection(
+  bound: SshHostConfig,
+  connection: Awaited<ReturnType<typeof inspectConnection>>,
+) {
+  if (!bound.master) return false;
+  if (connection.connection !== "open" || !connection.masterGeneration)
+    return false;
   try {
-    if (
+    return (
       JSON.parse(bound.master.raw)?.generation === connection.masterGeneration
-    )
-      return bound;
+    );
   } catch {
     // A replaced or malformed approval cannot authorize this binding.
+    return false;
     return;
   }
 }

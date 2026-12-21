@@ -1,7 +1,10 @@
 import type { Config, HostConfig } from "../dispatch-defaults.ts";
 import { describe } from "../host-status.ts";
 import { inspectConnection } from "./control.ts";
-import { approvedHost } from "./placement-policy.ts";
+import {
+  allowsFreshConnection,
+  matchesConnection,
+} from "./placement-policy.ts";
 import { bindSshHost } from "./ssh-probe.ts";
 
 async function discover(
@@ -17,11 +20,20 @@ async function discover(
     labels: host.labels ?? [],
   };
   try {
-    const bound = all
-      ? await bindSshHost(host)
-      : await approvedHost(name, host, config.hostPolicies);
-    const { connection } = await inspectConnection(host);
-    if (!bound)
+    const bound = await bindSshHost(host);
+    const observed = await inspectConnection(host);
+    const { connection } = observed;
+    const live = matchesConnection(bound, observed);
+    if (bound.master && !live)
+      return {
+        ...base,
+        connection,
+        probeStatus: "failed",
+        errorCode: "connection_lost",
+        fix: null,
+        targets: null,
+      };
+    if (!live && !all && !allowsFreshConnection(name, config.hostPolicies))
       return {
         ...base,
         connection,

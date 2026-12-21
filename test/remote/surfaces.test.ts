@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { readdir } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { host, remoteHostCli } from "../fixtures/remote-host-cli.ts";
 import { useCliTestTimeout } from "../fixtures/timeouts.ts";
 
@@ -100,4 +101,28 @@ test("caller, registry and model probes stay local", async () => {
     await cli.call("surfaces", "fixture", "--models", "--cwd", cli.paths.dir),
   ).not.toHaveProperty("hosts");
   expect(await readdir(cli.paths.dir)).not.toContain("calls");
+});
+
+test("live discovery stays bound to its generation even if the socket changes", async () => {
+  await cli.localConfig({ a: host("pi5") }, { hostPolicies: {} });
+  await cli.call("hosts", "connect", "a", "--json", "--no-check");
+  const log = join(cli.paths.dir, "calls");
+  await writeFile(log, "");
+  const list = await cli.call("surfaces");
+  expect(list.hosts[0]).toMatchObject({
+    connection: "open",
+    probeStatus: "probed",
+  });
+  expect(await readFile(log, "utf8")).toContain("ProxyCommand=false");
+  await writeFile(log, "");
+  const changed = JSON.parse(
+    await cli.run(["surfaces"], true, { FAKE_REPLACE_ON_CHECK: "1" }),
+  );
+  expect(changed.hosts[0]).toMatchObject({
+    probeStatus: "failed",
+    targets: null,
+    errorCode: "connection_lost",
+  });
+  expect(changed.targets).toEqual(list.targets);
+  expect(await readFile(log, "utf8")).not.toContain("host-info");
 });
