@@ -309,6 +309,17 @@ function pushReleaseCommit(
   return head;
 }
 
+export function releasePullPatch(
+  pr: Pick<PullRequest, "title" | "body">,
+  title: string,
+  body: string,
+  head: string,
+) {
+  if (!currentChecklist(pr.body ?? "", head)) return { title, body };
+  if (pr.title !== title) return { title };
+  return undefined;
+}
+
 function upsertReleasePull(
   path: string,
   pr: PullRequest | undefined,
@@ -318,7 +329,6 @@ function upsertReleasePull(
   head: string,
 ) {
   const title = `chore: release v${version}`;
-  const keepBody = currentChecklist(pr?.body ?? "", head);
   const body = releaseBody(bump, changes, head);
   const pull =
     pr ??
@@ -329,12 +339,9 @@ function upsertReleasePull(
       body,
       draft: !changes,
     });
-  if (pr && (pr.title !== title || !keepBody)) {
-    api(
-      `${path}/pulls/${pr.number}`,
-      "PATCH",
-      keepBody ? { title } : { title, body },
-    );
+  if (pr) {
+    const patch = releasePullPatch(pr, title, body, head);
+    if (patch) api(`${path}/pulls/${pr.number}`, "PATCH", patch);
   }
   if (pull.draft && changes) {
     gh(
