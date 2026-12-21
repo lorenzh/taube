@@ -4,6 +4,9 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { remoteHostCli } from "../fixtures/remote-host-cli.ts";
 
+import { useCliTestTimeout } from "../fixtures/timeouts.ts";
+
+useCliTestTimeout();
 const cli = remoteHostCli();
 test("transfer, fetch and replay an unchanged commit", async () => {
   const cwd = cli.paths.dir;
@@ -49,7 +52,7 @@ test("transfer, fetch and replay an unchanged commit", async () => {
   );
   expect(result.oid).toBe(first.worktree.base);
   expect((await cli.call(...args)).sessionId).toBe(first.sessionId);
-}, 30000);
+});
 test.each([
   "sessions fetch",
   "repositories check",

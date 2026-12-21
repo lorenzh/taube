@@ -10,6 +10,9 @@ import {
   remoteHostCli,
 } from "../fixtures/remote-host-cli.ts";
 
+import { useCliTestTimeout } from "../fixtures/timeouts.ts";
+
+useCliTestTimeout();
 const cli = remoteHostCli();
 const profile = {
   argv: [
@@ -105,7 +108,7 @@ test("named host resolves the receiver profile once and retains setup on wait", 
     "a",
   );
   expect(JSON.stringify(wait)).toContain('"profile":"install"');
-}, 15000);
+});
 test("a stopped setup releases its slot before the next setup starts", async () => {
   const marker = join(cli.paths.dir, "started");
   const wait = {
@@ -143,7 +146,7 @@ test("a stopped setup releases its slot before the next setup starts", async () 
     (await cli.call("sessions", "wait", second.sessionId)).sessions[0].setup
       .status,
   ).toBe("completed");
-}, 30000);
+});
 test("an approved tool wins over a program on the checkout PATH, and a follow-up skips setup", async () => {
   const marker = join(cli.paths.dir, "install-count");
   const scenario = join(cli.paths.dir, "resume.json");
@@ -200,4 +203,4 @@ test("an approved tool wins over a program on the checkout PATH, and a follow-up
   } finally {
     await rm(trusted, { recursive: true, force: true });
   }
-}, 20000);
+});

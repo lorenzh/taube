@@ -3779,75 +3779,84 @@ test("workflow permissions reveal bounded full commands only to the caller while
   expect(previews[0]).toBe(previews[1]);
 });
 
-test("detached decisions survive interruption of the waiter and remain separate from permissions", async () => {
-  await installPeer();
-  await writeFile(join(cwd, "capture.cjs"), "");
-  const { result } = await cli(
-    ["-", "--detach", "--permission-mode", "caller"],
-    JSON.stringify({
-      version: 1,
-      steps: { publish: askingStep },
-      output: JSON.stringify({
-        status: "needs_decision",
-        decision: { step: "publish", question: "Which release?" },
+test(
+  "detached decisions survive interruption of the waiter and remain separate from permissions",
+  async () => {
+    await installPeer();
+    await writeFile(join(cwd, "capture.cjs"), "");
+    const { result } = await cli(
+      ["-", "--detach", "--permission-mode", "caller"],
+      JSON.stringify({
+        version: 1,
+        steps: { publish: askingStep },
+        output: JSON.stringify({
+          status: "needs_decision",
+          decision: { step: "publish", question: "Which release?" },
+        }),
       }),
-    }),
-  );
-  const id = result.runId;
-  const args = ["workflow", "decision", id, "--wait"];
-  const first = workflowClient(args);
-  try {
-    const pending = await requestsFor(id);
-    const request = pending.doc.requests[0];
-    expect(request.step).toBe("publish");
-    first.kill();
-    await first.exited;
-    const receiving = clientResult(workflowClient(args));
-    const other = await detachedPeer({
-      normal: { agent: "claude", prompt: "start" },
-    });
-    const normal = clientResult(
-      workflowClient(["workflow", "decision", other, "--wait"]),
     );
-    expect(
-      (await clientResult(workflowClient(answerArgs(id, request)))).code,
-    ).toBe(0);
-    const delivered = await receiving;
-    expect(delivered.doc, delivered.err).toMatchObject({
-      runId: id,
-      status: "completed",
-      decision: { step: "publish", question: "Which release?" },
-    });
-    expect((await normal).doc).toMatchObject({ runId: other, decision: null });
-    expect((await clientResult(workflowClient(args))).doc).toEqual(
-      delivered.doc,
-    );
-    const ack = [
-      "workflow",
-      "decision",
-      id,
-      "--ack",
-      delivered.doc.decision.id,
-    ];
-    for (const cmd of [args, ack]) {
-      const denied = await clientResult(workflowClient(cmd, "outsider"));
-      expect(denied.code).not.toBe(0);
-      expect(JSON.stringify(denied.doc)).not.toContain("Which release?");
+    const id = result.runId;
+    const args = ["workflow", "decision", id, "--wait"];
+    const first = workflowClient(args);
+    try {
+      const pending = await requestsFor(id);
+      const request = pending.doc.requests[0];
+      expect(request.step).toBe("publish");
+      first.kill();
+      await first.exited;
+      const receiving = clientResult(workflowClient(args));
+      const other = await detachedPeer({
+        normal: { agent: "claude", prompt: "start" },
+      });
+      const normal = clientResult(
+        workflowClient(["workflow", "decision", other, "--wait"]),
+      );
+      expect(
+        (await clientResult(workflowClient(answerArgs(id, request)))).code,
+      ).toBe(0);
+      const delivered = await receiving;
+      expect(delivered.doc, delivered.err).toMatchObject({
+        runId: id,
+        status: "completed",
+        decision: { step: "publish", question: "Which release?" },
+      });
+      expect((await normal).doc).toMatchObject({
+        runId: other,
+        decision: null,
+      });
+      expect((await clientResult(workflowClient(args))).doc).toEqual(
+        delivered.doc,
+      );
+      const ack = [
+        "workflow",
+        "decision",
+        id,
+        "--ack",
+        delivered.doc.decision.id,
+      ];
+      for (const cmd of [args, ack]) {
+        const denied = await clientResult(workflowClient(cmd, "outsider"));
+        expect(denied.code).not.toBe(0);
+        expect(JSON.stringify(denied.doc)).not.toContain("Which release?");
+      }
+      const results = await Promise.all(
+        [1, 2].map(() => clientResult(workflowClient(ack))),
+      );
+      expect(results.map((r) => r.doc.acknowledged).sort()).toEqual([
+        false,
+        true,
+      ]);
+      expect(
+        (await clientResult(workflowClient(args))).doc.decision,
+      ).toBeNull();
+      expect(
+        (await clientResult(workflowClient(["workflow", "wait", id]))).doc
+          .output.status,
+      ).toBe("needs_decision");
+    } finally {
+      first.kill();
+      await clientResult(workflowClient(["workflow", "stop", id]));
     }
-    const results = await Promise.all(
-      [1, 2].map(() => clientResult(workflowClient(ack))),
-    );
-    expect(results.map((r) => r.doc.acknowledged).sort()).toEqual([
-      false,
-      true,
-    ]);
-    expect((await clientResult(workflowClient(args))).doc.decision).toBeNull();
-    expect(
-      (await clientResult(workflowClient(["workflow", "wait", id]))).doc.output
-        .status,
-    ).toBe("needs_decision");
-  } finally {
-    first.kill();
-    await clientResult(workflowClient(["workflow", "stop", id]));
-  }
-}, 60000);
+  },
+  scaled(60000),
+);
