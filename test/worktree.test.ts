@@ -61,11 +61,7 @@ afterEach(async () => {
   else process.env.LOSOFT_TAUBE_HOME = previousHome;
   await rm(tmp, { recursive: true, force: true });
 });
-async function command(
-  args: string[],
-  success = true,
-  env: Record<string, string> = {},
-) {
+async function invoke(args: string[], env: Record<string, string> = {}) {
   const child = Bun.spawn(["node", cli, ...args], {
     cwd: root,
     env: {
@@ -85,6 +81,14 @@ async function command(
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
   ]);
+  return { code, out, err };
+}
+async function command(
+  args: string[],
+  success = true,
+  env: Record<string, string> = {},
+) {
+  const { code, out, err } = await invoke(args, env);
   expect(code, err + out).toBe(success ? 0 : 1);
   return success ? JSON.parse(out) : err;
 }
@@ -263,10 +267,15 @@ test.each(["clean", "tracked", "untracked"])(
 test("an unborn checkout can dispatch from an explicit commit", async () => {
   await adapter();
   await git(root, "checkout", "--orphan", "new");
-  await expect(worktreeSnapshot(sub)).rejects.toThrow("HEAD^{commit}");
-  await expect(worktreeSnapshot(sub, "unknown")).rejects.toThrow(
-    "unknown^{commit}",
-  );
+  for (const ref of [undefined, "HEAD"])
+    await expect(worktreeSnapshot(sub, ref)).rejects.toMatchObject({
+      message: `${ref ? "--worktree-base " : ""}HEAD does not name a commit in ${root}. Make a commit or pass --worktree-base REF.`,
+      failure: { code: "worktree_base_unknown" },
+    });
+  await expect(worktreeSnapshot(sub, "unknown")).rejects.toMatchObject({
+    message: `--worktree-base unknown does not name a commit in ${root}.`,
+    failure: { code: "worktree_base_unknown" },
+  });
   const result = await dispatch([
     "--worktree=unborn",
     "--worktree-base",
@@ -280,6 +289,7 @@ test("an unborn checkout can dispatch from an explicit commit", async () => {
 test("a broken source HEAD is a Git error even with a valid explicit base", async () => {
   await git(root, "symbolic-ref", "HEAD", "refs/heads/broken");
   await writeFile(join(root, ".git/refs/heads/broken"), `${"a".repeat(40)}\n`);
+  await expect(worktreeSnapshot(sub)).rejects.toThrow("HEAD^{commit}");
   await expect(worktreeSnapshot(sub, "main")).rejects.toThrow("HEAD^{commit}");
 });
 test("a non-commit branch tip is not an unborn checkout", async () => {
@@ -392,6 +402,171 @@ test.each([true, false])(
     }
   },
 );
+const groupArgs = [
+  "--target",
+  "claude",
+  "--target",
+  "claude",
+  "--detach",
+  "--group",
+  "comparison",
+];
+const detachedArgs = ["claude", "--detach", "--request-id", "retry"];
+const needsRepo =
+  "--worktree needs a Git repository; run it inside one or pass --cwd DIR.";
+async function expectNoRegistration() {
+  for (const directory of ["groups", "sessions", "request-registrations"]) {
+    const files = await readdir(join(home, directory)).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return [];
+    });
+    expect(files).toEqual([]);
+  }
+  expect(await readdir(root)).not.toContain(".worktrees");
+  expect(await git(root, "branch", "--list", "taube/*")).toBe("");
+  expect(await git(root, "worktree", "list", "--porcelain")).not.toContain(
+    ".worktrees",
+  );
+}
+test.each([
+  ["foreground", ["claude"]],
+  ["detached", detachedArgs],
+  ["group", groupArgs],
+] as const)(
+  "worktree preflight prints once for %s dispatch",
+  async (_, args) => {
+    await mkdir(home);
+    await writeFile(
+      join(home, "config.json"),
+      JSON.stringify({ defaults: { output: "json" } }),
+    );
+    const bare = join(tmp, "bare");
+    await git(tmp, "init", "--bare", bare);
+    for (const [cwd, flags, code, error] of [
+      [tmp, [], "worktree_not_a_repository", needsRepo],
+      [bare, [], "worktree_not_a_repository", needsRepo],
+      [
+        sub,
+        ["--worktree-base", "missing"],
+        "worktree_base_unknown",
+        `--worktree-base missing does not name a commit in ${root}.`,
+      ],
+    ] as const) {
+      const request = [
+        "dispatch",
+        ...args,
+        "--cwd",
+        cwd,
+        "--prompt",
+        "test",
+        "--worktree",
+        ...flags,
+      ];
+      expect(await invoke([...request, "--output", "text"])).toEqual({
+        code: 1,
+        out: "",
+        err: `taube: ${error}\n`,
+      });
+      const result = await invoke(request);
+      expect(result.code, result.err).toBe(1);
+      expect(result.err).toBe("");
+      const envelope = JSON.parse(result.out);
+      expect(envelope).toMatchObject({
+        sessionId: null,
+        promptDelivered: false,
+        status: "failed",
+        exitCode: 1,
+        error,
+      });
+      expect(envelope.failure).toEqual({ code });
+      if (request.includes("--detach")) expect(envelope.errorCode).toBe(code);
+    }
+    await expectNoRegistration();
+  },
+);
+test.each([
+  ["detached", detachedArgs],
+  ["group", groupArgs],
+] as const)(
+  "worktree preflight permits a clean %s retry from a nested directory",
+  async (kind, args) => {
+    await adapter();
+    const request = [
+      "dispatch",
+      ...args,
+      "--cwd",
+      sub,
+      "--prompt",
+      "test",
+      "--worktree",
+      "--worktree-base",
+      "later",
+      "--output",
+      "json",
+    ];
+    const failed = await invoke(request);
+    expect(JSON.parse(failed.out).failure.code).toBe("worktree_base_unknown");
+    await expectNoRegistration();
+    await git(root, "branch", "later");
+    const receipt = await command(request);
+    const { sessions } = await command([
+      "sessions",
+      "wait",
+      ...(kind === "group" ? ["--group", "comparison"] : [receipt.sessionId]),
+    ]);
+    expect(sessions).toHaveLength(kind === "group" ? 2 : 1);
+    for (const session of sessions) {
+      expect(session.status).toBe("completed");
+      expect(session.cwd).toBe(join(session.worktree.path, "sub"));
+    }
+    if (kind === "detached") {
+      await git(root, "branch", "-D", "later");
+      expect(await command(request)).toEqual(receipt);
+    }
+  },
+);
+test("worktree preflight preserves cwd and Git errors", async () => {
+  await expect(worktreeSnapshot(join(tmp, "missing"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  await writeFile(join(root, ".git/config"), "[invalid\n");
+  await expect(worktreeSnapshot(sub)).rejects.toMatchObject({ code: 128 });
+});
+test("worktree preflight distinguishes a non-commit base from a Git access failure", async () => {
+  await expect(worktreeSnapshot(sub, "HEAD^{tree}")).rejects.toMatchObject({
+    failure: { code: "worktree_base_unknown" },
+  });
+  const gitPath = Bun.which("git");
+  await writeFile(
+    join(tmp, "git"),
+    `#!/bin/sh
+if [ "$2" = "--verify" ]; then
+  echo "error: unable to read ref: Permission denied" >&2
+  exit 1
+fi
+exec "${gitPath}" "$@"
+`,
+    { mode: 0o755 },
+  );
+  const result = await invoke(
+    [
+      "dispatch",
+      "claude",
+      "--prompt",
+      "test",
+      "--worktree",
+      "--worktree-base",
+      "main",
+      "--output",
+      "json",
+    ],
+    { PATH: `${tmp}:${process.env.PATH}` },
+  );
+  expect(result.code).toBe(1);
+  expect(result.err).toContain("Permission denied");
+  expect(JSON.parse(result.out).failure).toBeUndefined();
+  await expectNoRegistration();
+});
 test("preflight rejects invalid names, refs, collisions and non-repositories before registration", async () => {
   await adapter();
   for (const flags of [
