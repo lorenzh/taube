@@ -1292,6 +1292,10 @@ test.skipIf(process.platform === "win32")(
       launcherSource: "npx",
       installedOnlyEligible: false,
       authenticated: null,
+      authState: "unknown",
+      checkedAt: null,
+      method: null,
+      checkStatus: "never_checked",
     });
     expect(await readdir(dir)).not.toContain("npm-calls");
     const runs = await Promise.all([dispatch("codex"), dispatch("codex-acp")]);
@@ -2278,6 +2282,10 @@ test.skipIf(process.platform === "win32")(
           launcherSource: "npx",
           installedOnlyEligible: false,
           authenticated: null,
+          authState: "unknown",
+          checkedAt: null,
+          method: null,
+          checkStatus: "never_checked",
         },
       ]);
       const target = await findTarget("pi-acp");
@@ -3151,6 +3159,10 @@ await import(${JSON.stringify(peer)});
       launcherSource: "uvx",
       installedOnlyEligible: false,
       authenticated: null,
+      authState: "unknown",
+      checkedAt: null,
+      method: null,
+      checkStatus: "never_checked",
     });
     expect((await invoke("surfaces")).targets[0]).toMatchObject({
       available: true,

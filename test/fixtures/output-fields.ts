@@ -85,7 +85,18 @@ const callerState = record(
 // The commands whose output the guides describe. A sentence that names one of
 // them may name only the fields listed here. Other commands are not checked.
 export const outputFields: OutputFields = {
-  surfaces: [surfaceFields],
+  surfaces: [
+    surfaceFields,
+    cliOnly(
+      "configured hosts are a separate CLI projection",
+      "hosts",
+      "probeStatus",
+      "errorCode",
+      "fix",
+      "authState",
+      "checkedAt",
+    ),
+  ],
   "surfaces --models": [
     surfaceFields,
     cliOnly(
