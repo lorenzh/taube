@@ -166,6 +166,7 @@ async function selectReplayHost(
       host,
       config: await routeHostConfig(d, host),
       expected,
+      localSource: p.values.has("repo-local"),
       required: p.values.has("repo-local") || !!d.repo || name === "auto",
       env: {
         ...callerEnv(),

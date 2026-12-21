@@ -1266,7 +1266,7 @@ async function dispatch(run: Dispatch): Promise<Outcome> {
         `taube: update ${target.registryId}: ${(error as Error).message}`,
       ),
     );
-  await (await import("./worktrees/setup.ts")).checkSetup(
+  const setup = await (await import("./worktrees/setup.ts")).checkSetup(
     options,
     !!(options.repository ?? options.verifiedTransfer),
   );
@@ -1290,7 +1290,7 @@ async function dispatch(run: Dispatch): Promise<Outcome> {
   if (run.requestRegistration)
     await authorizeRequestStart(options, run.requestRegistration);
   await (await import("./worktrees/setup.ts")).runSetup(
-    options.setup,
+    setup,
     cwd,
     controller.signal,
     handle,

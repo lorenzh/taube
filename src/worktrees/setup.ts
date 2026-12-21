@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { constants, writeSync } from "node:fs";
 import { access, mkdir, open, realpath, stat } from "node:fs/promises";
-import { delimiter, isAbsolute, join, relative, sep } from "node:path";
+import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { stopAdapter } from "../acp-process.ts";
 import type { SessionRecord } from "../contract.ts";
 import { readConfig } from "../dispatch-defaults.ts";
@@ -60,7 +60,7 @@ async function programPath(program: string, root: string) {
   );
 }
 
-export async function resolveSetup(name: string, cwd: string) {
+export async function resolveSetup(name: string, cwd?: string) {
   const profiles = (await readConfig()).setupProfiles;
   if (!profiles || !Object.hasOwn(profiles, name))
     throw new DispatchError("Unknown setup profile.", {
@@ -71,9 +71,14 @@ export async function resolveSetup(name: string, cwd: string) {
     env,
     timeoutMs,
   } = profiles[name];
-  const { file, path } = await programPath(program, await realpath(cwd));
+  const root =
+    cwd === undefined
+      ? resolve(taubeHome(), "repositories")
+      : await realpath(cwd);
+  const { file, path } = await programPath(program, root);
   return {
     file,
+    name,
     args,
     env: { ...env, PATH: path },
     timeoutMs: Math.min(timeoutMs ?? 300000, 2147483647),
@@ -145,15 +150,18 @@ export async function checkSetup(
     options.session
   )
     throw new Error("--setup requires a new worktree.");
-  await resolveSetup(options.setup, options.cwd ?? ".");
+  return resolveSetup(
+    options.setup,
+    managed ? undefined : (options.cwd ?? "."),
+  );
 }
 export async function runSetup(
-  name: string | undefined,
+  profile: Awaited<ReturnType<typeof checkSetup>>,
   cwd: string,
   signal: AbortSignal,
   handle: { id: string; setSetup: (record: RecordSetup) => Promise<unknown> },
 ) {
-  if (!name) return;
+  if (!profile) return;
   const start = Date.now();
   let exitCode: number | null = null;
   const save = (
@@ -161,7 +169,7 @@ export async function runSetup(
     errorCode: string | null = null,
   ) =>
     handle.setSetup({
-      profile: name,
+      profile: profile.name,
       status,
       exitCode,
       errorCode,
@@ -169,7 +177,11 @@ export async function runSetup(
     });
   await save("running");
   try {
-    const profile = await resolveSetup(name, cwd);
+    const root = await realpath(cwd);
+    if (!safePath(await realpath(profile.file), root))
+      throw new DispatchError("Setup executable is inside the worktree.", {
+        code: "setup_tool_missing",
+      });
     const dir = join(taubeHome(), "setup-logs");
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const log = await open(join(dir, `${handle.id}.log`), "wx", 0o600);

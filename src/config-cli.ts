@@ -86,6 +86,8 @@ async function mutate(action: string, key: string, raw: string) {
     const value = changedValue(action, key, kind, raw, previous);
     if (value !== undefined) validateValue(kind, value, key);
     replace(config, parts, value);
+    if (Object.hasOwn(config, "setupProfiles"))
+      validateValue("profiles", config.setupProfiles, "setupProfiles");
     if (Object.hasOwn(config, "hosts"))
       validateValue("hosts", config.hosts, "hosts");
     const tmp = `${path}.${randomUUID()}`;

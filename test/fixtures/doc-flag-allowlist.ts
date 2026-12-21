@@ -17,6 +17,8 @@ export const otherToolFlags: Record<string, Record<string, string>> = {
   },
   [`${skills}/taube-docs/SKILL.md`]: { "--yes": npx },
   [`${refs}/cli.md`]: {
+    "--dry-run": "a git push option",
+    "--porcelain": "a git push option",
     "--ignore-scripts": "an option of bun install",
     "--frozen-lockfile": "an option of bun install",
     "--yes": npx,

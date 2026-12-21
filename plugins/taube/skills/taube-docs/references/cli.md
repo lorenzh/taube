@@ -312,7 +312,7 @@ taube sessions prune --dispatcher review --older-than 30d --apply
 
 The first command previews the finished sessions eligible for removal. The second removes the selected session records and their recorded conversations. The default scope is the caller’s dispatcher. If Taube cannot identify it, supply `--dispatcher ID` or `--all`. Use `--all` to include other dispatchers. Age is measured from the recorded finish time. Sessions still running or without a reliable finish time are skipped. The working directories shown in Flugbuch are outside the scope of pruning.
 
-For [experimental remote hosts](remote-hosts.md#remote-hosts), add the run’s `--host NAME` to either age-based pruning or explicit worktree removal. The dispatcher scope selects records on that host. `--all` widens that scope while ownership, workflow claims and active sessions still protect their checkouts. Session pruning leaves the host’s bare repository and branches on `origin` intact. Whole-cache cleanup is a separate operation tracked in #296.
+For [experimental remote hosts](remote-hosts.md#remote-hosts), add the run’s `--host NAME` to either age-based pruning or explicit worktree removal. The dispatcher scope selects records on that host. `--all` widens that scope while ownership, workflow claims and active sessions still protect their checkouts. Session pruning leaves the host’s bare repository and branches on `origin` intact. See [Removing one repository](#removing-one-repository) for whole-cache cleanup.
 
 For workflow journals, a recommended retention policy is 30 days and 1 GiB. Preview it with `taube sessions prune --older-than 30d --max-bytes 1073741824 --mine`. Age uses the terminal journal event. The byte limit applies to all workflow storage in the selected launching dispatcher scope. Taube selects the oldest eligible terminal runs first. With only `--max-bytes`, Taube considers only workflows. Add `--apply` to remove the selection.
 
@@ -851,26 +851,14 @@ As the initiating caller, keep `taube workflow decision RUN --wait` active along
 
 Show the user the run ID, step and question. Save the answer as the corresponding input to the next run, then use `taube workflow decision RUN --ack ID` with that decision ID. Only the first acknowledgement reports `acknowledged: true`. The original result remains available through `taube workflow wait RUN`. An answer grants no tool access. Handle pending tool permissions separately with `taube workflow permissions RUN --wait`.
 
+## Managed Git repositories
+
 ### Check repository access
 
 Use `taube repositories check URL --ref REF --host NAME [--json]` to test the receiver's Git access. The caller's SSH login to the receiver is separate from the receiver's login to the Git server. `hosts check` inspects the launcher and environment. A repository check fetches the requested commit and runs `git push --dry-run --porcelain` against a fresh run branch. It may fill the cache and creates no upstream ref, worktree or session. The receiver reports its own Git identity as `configured`, `missing` or `unknown`. Missing identity never blocks dispatch.
 
 URL-backed dispatch runs this check on the selected host before starting the adapter. Automatic placement keeps the chosen host on repository errors. A dry run reports `pushCheck: "dry_run_passed"` when Git accepts the probe. Server hooks, branch protection, quotas and later permission changes can still block delivery. Older receivers report `unsupported` on dispatch and `host_too_old` on an explicit check. For `repo_auth_failed`, check the receiver’s Git credentials. For `repo_ref_not_found`, verify the ref exists upstream. For `repo_fetch_failed` or `repo_push_preflight_failed`, check access from the receiver and review the sanitized error.
 
-## Repository inventory
-
-Run `taube repositories list [--host NAME] [--json]` for a fresh inventory of
-the receiver's managed caches. The default is the local machine. The JSON
-report includes the cache ID, generation, preparation and transfer holds,
-registered worktrees, sessions, delivery status and retained tips. An orphan
-has no matching session. The command leaves repositories and claims unchanged.
-
-Sizes estimate logical file bytes including ignored files, counting hard links
-once and skipping symlink targets. A foreign mount or an incomplete scan
-leaves the estimate unknown. Measurements are cached outside the repositories.
-`taube hosts --json` reads the last measurement as `status.repositoryDetails`
-without scanning. A null size is unknown. A missing details field indicates an
-older host. `status.repositories` remains a list of redacted URL strings.
 ### Worktree setup profiles
 
 On the machine that runs the adapter, define a named profile with
@@ -893,6 +881,21 @@ Check `worktree.delivery` on the receipt, completion or `sessions wait`. A faile
 Staged, unstaged, ignored and untracked files and stashes stay local. The receiver caches the history without an origin. Submodule repositories and Git LFS objects are excluded. A new commit can reuse the previous upload. Each run has its own result ref, including a saved partial result when available.
 
 After waiting, run `taube sessions fetch ID --host NAME --into DIR --json`. The destination defaults to the current directory and must contain the base commit. The result contains `host`, `sessionId`, `oid` and `localRef`. Repeating a fetch of the same commit is safe. A conflicting local ref stops the fetch. Inspect the ref before merging it with `git merge refs/taube/results/ID`. Fetch leaves the branch, index and working files alone.
+
+## Repository inventory
+
+Run `taube repositories list [--host NAME] [--json]` for a fresh inventory of
+the receiver's managed caches. The default is the local machine. The JSON
+report includes the cache ID, generation, preparation and transfer holds,
+registered worktrees, sessions, delivery status and retained tips. An orphan
+has no matching session. The command leaves repositories and claims unchanged.
+
+Sizes estimate logical file bytes including ignored files, counting hard links
+once and skipping symlink targets. A foreign mount or an incomplete scan
+leaves the estimate unknown. Measurements are cached outside the repositories.
+`taube hosts --json` reads the last measurement as `status.repositoryDetails`
+without scanning. A null size is unknown. A missing details field indicates an
+older host. `status.repositories` remains a list of redacted URL strings.
 
 ### Removing one repository
 

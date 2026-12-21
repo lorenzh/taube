@@ -137,6 +137,8 @@ Your agent runs these features for you. Each link leads to the details.
 - Give each job its own Git worktree and branch so parallel edits stay apart. [Worktrees](plugins/taube/skills/taube-docs/references/cli.md#dispatch-in-a-git-worktree)
 - Limit how many agents run at once. Extra jobs wait in a queue until a slot is free. [Session queue](plugins/taube/skills/taube-docs/references/configuration.md#limit-concurrent-sessions)
 - [**Experimental**](plugins/taube/skills/taube-docs/references/remote-hosts.md#remote-hosts). Run jobs on other machines over SSH, or let Taube pick a free host.
+- Send an [unpushed commit](plugins/taube/skills/taube-docs/references/cli.md#transfer-an-unpushed-commit) to a trusted SSH host and fetch the result for review. You can run an approved [setup profile](plugins/taube/skills/taube-docs/references/cli.md#worktree-setup-profiles) in each fresh worktree.
+- Check [Git access](plugins/taube/skills/taube-docs/references/cli.md#check-repository-access) before a run, [retry a push](plugins/taube/skills/taube-docs/references/cli.md#repository-results) or [inspect and clean up host caches](plugins/taube/skills/taube-docs/references/cli.md#repository-inventory).
 
 ### Steer a running job
 

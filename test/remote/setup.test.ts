@@ -100,3 +100,41 @@ test("named host resolves the receiver profile once and retains setup on wait", 
   );
   expect(JSON.stringify(wait)).toContain('"profile":"install"');
 }, 15000);
+test("a stopped setup releases its slot before the next setup starts", async () => {
+  const marker = join(cli.paths.dir, "started");
+  const wait = {
+    argv: [
+      "node",
+      "-e",
+      'require("node:fs").writeFileSync(process.env.MARKER,"started");setTimeout(()=>{},60000)',
+    ],
+    env: { MARKER: marker },
+  };
+  await cli.localConfig(
+    {},
+    {
+      maxSessions: 1,
+      agents: { fixture: { argv: adapter } },
+      setupProfiles: { ...setupProfiles, wait },
+    },
+  );
+  const start = (name: string) =>
+    cli.call("dispatch", ...flags, "--detach", "--setup", name);
+  const first = await start("wait");
+  for (let i = 0; i < 100 && !(await Bun.file(marker).exists()); i++)
+    await Bun.sleep(50);
+  expect(await Bun.file(marker).exists()).toBe(true);
+  const second = await start("install");
+  const { sessions } = await cli.call("sessions", "list");
+  expect(
+    sessions.find((s: { id: string }) => s.id === second.sessionId).setup
+      .status,
+  ).toBe("pending");
+  await cli.call("sessions", "stop", first.sessionId);
+  const stopped = await cli.invoke(["sessions", "wait", first.sessionId]);
+  expect(JSON.parse(stopped.out).sessions[0].setup.status).toBe("interrupted");
+  expect(
+    (await cli.call("sessions", "wait", second.sessionId)).sessions[0].setup
+      .status,
+  ).toBe("completed");
+}, 30000);

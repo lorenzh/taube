@@ -110,7 +110,7 @@ async function operation(op: string, input: Input) {
   }
   if (["result", "download", "ack"].includes(op)) return result(op, input);
   await verifyReceiverHome(input.binding);
-  if (input.setup) await resolveSetup(input.setup, ".");
+  if (input.setup) await resolveSetup(input.setup);
   if (op === "known") return { known: await knownObjects(input.source) };
   if (op === "upload") return upload(input.source, input.skip);
   fail();

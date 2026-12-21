@@ -95,6 +95,12 @@ The agent uses `ask_caller` for a decision that changes the outcome, `progress` 
 
 ### Launch and follow up
 
+For a new worktree, use `--setup PROFILE` only with explicit approval for that executing account's profile. Check host-info.setupProfiles on named hosts. Avoid automatic placement. Setup runs before the adapter with the account's rights even under deny. Prefer installs with `--ignore-scripts` and isolate untrusted projects. Inspect session.setup on failure.
+
+For an approved named receiver, `taube dispatch TARGET --host NAME --repo-local DIR --request-id NAME` sends the selected commit and its history. Keep the same ID on retries. Local edits, submodules and LFS data stay behind. Wait for the session, inspect worktree.delivery and run `taube sessions fetch ID --host NAME --into DIR --json` to collect the pinned result. Review the returned localRef before merging. Treat partial results as incomplete work.
+
+Check receiver Git access with `taube repositories check URL --ref REF --host NAME`. Server hooks may still reject a push. If delivery fails, inspect the pinned result and retry with `taube sessions push ID --host NAME` after correcting access. This keeps the original agent outcome.
+
 [**Experimental**](../taube-docs/references/remote-hosts.md#remote-hosts). Choose remote execution only when the user explicitly requests it. Report failures as failures of the experimental remote-host feature. Use the receipt’s `host` for subsequent operations and keep follow-ups on that host.
 
 Read `hosts[]` in `taube surfaces` and report usable hosts and targets. For `probeStatus: "skipped"`, give the host name and its `fix` to the user. For example, ask them to run `taube hosts connect berry` in a terminal. Never start a connection that would prompt for a passphrase, password or host key. Obtain consent before `taube hosts check NAME --install` or any remote adapter install.
@@ -189,7 +195,7 @@ For a failed or interrupted run with an ACP ID, use `taube sessions continue ID 
 
 When a running session needs context space, use `taube sessions compact ID`. Check the queued message and the next reported `contextWindow` for its outcome. To clean up old history, preview `taube sessions prune --older-than 30d` in the requested dispatcher scope. Add the receipt’s `--host NAME` to apply that scope on a remote host. Add `--apply` when the user has authorized removal. Age-based pruning reports `"commits"` for local changes or an advanced branch. A dirty detached checkout reports `"commits"` because Taube checks dirty files first. A clean detached checkout reports `"detached"`. Preview can save interrupted records when it detects lost owners.
 
-Preview explicit removal with `taube sessions prune --remove-worktree ID` in the same scope and on the same host as collection. Adding `--apply` discards tracked and untracked changes and keeps the session record. Without `--discard-commits`, the run branch stays and appears in `keptBranches` as `"at-base"` or `"moved"`. Adding `--discard-commits` permits deleting the branch and discarding otherwise unsaved detached commits. A branch in use by another checkout stays with reason `"checked-out"`. The host’s bare repository and branches on `origin` stay intact. Whole-cache cleanup is tracked separately in #296. See [worktree removal](../taube-docs/references/cli.md#remove-a-dispatch-worktree).
+Preview explicit removal with `taube sessions prune --remove-worktree ID` in the same scope and on the same host as collection. Adding `--apply` discards tracked and untracked changes and keeps the session record. Without `--discard-commits`, the run branch stays and appears in `keptBranches` as `"at-base"` or `"moved"`. Adding `--discard-commits` permits deleting the branch and discarding otherwise unsaved detached commits. A branch in use by another checkout stays with reason `"checked-out"`. The host’s bare repository and branches on `origin` stay intact. For a whole cache, run `taube repositories list --host NAME --json` and preview `taube repositories prune --id CACHE_ID --host NAME`. Apply only an authorized removal. Respect active claims and retained results. See [worktree removal](../taube-docs/references/cli.md#remove-a-dispatch-worktree).
 
 Use `taube sessions wait ID --include-result` to collect the result. For live metadata, run the continuous `taube sessions watch --id ID` in the same dispatcher scope. It streams updates including `acpSessionId` and `permissionPending` and exits when that run finishes.
 
@@ -255,7 +261,3 @@ npx --yes @losoft/taube@latest dispatch claude --cwd "$PWD" <<'BRIEF'
 Review the README for broken relative links. Return each link and its line number. Leave the files untouched.
 BRIEF
 ```
-
-For a new worktree, use `--setup PROFILE` only with explicit approval for that executing account's profile. Check host-info.setupProfiles on named hosts. Avoid automatic placement. Setup runs before the adapter with the account's rights even under deny. Prefer installs with `--ignore-scripts` and isolate untrusted projects. Inspect session.setup on failure.
-
-For an approved named receiver, `taube dispatch TARGET --host NAME --repo-local DIR --request-id NAME` sends the selected commit and its history. Keep the same ID on retries. Local edits, submodules and LFS data stay behind. Wait for the session, inspect worktree.delivery and run `taube sessions fetch ID --host NAME --into DIR --json` to collect the pinned result. Review the returned localRef before merging. Treat partial results as incomplete work.

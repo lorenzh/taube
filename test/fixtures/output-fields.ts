@@ -168,6 +168,7 @@ export const outputFields: OutputFields = {
     contract<SessionEvent>("SessionEvent")("host"),
   ],
   "sessions wait": [
+    record("worktree.delivery"),
     callerState,
     cliOnly(
       "authorized question attachments in JSON waits",
