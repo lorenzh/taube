@@ -2,8 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 // Lists questions and relays validated answers and attachments for a session.
 import { link, mkdir, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { parseArgs } from "node:util";
-import { callerOptions } from "../caller.ts";
 import {
   FollowUpNotAccepted,
   FollowUpReceiptUnknown,
@@ -28,29 +26,15 @@ import {
 import { validateAnswer } from "../sessions/question.ts";
 import type { SessionWithQuestions as SessionRecord } from "../sessions.ts";
 import { isRecord } from "../shared/record.ts";
+import { parseCommandArgs } from "./parse-args.ts";
+import { questionOptions } from "./session-options.ts";
 
 type Command = "questions" | "answer" | "attachment";
 function parse(args: string[]) {
-  return parseArgs({
+  return parseCommandArgs({
     args,
     allowPositionals: true,
-    options: {
-      choose: { type: "string" },
-      "question-id": { type: "string" },
-      text: { type: "string" },
-      other: { type: "string" },
-      comment: { type: "string" },
-      attach: { type: "string", multiple: true },
-      out: { type: "string", short: "o" },
-      output: { type: "string" },
-      "relay-attachments": { type: "boolean" },
-      "relay-attachment-info": { type: "boolean" },
-      "relay-attachment-bytes": { type: "boolean" },
-      "relay-binary-attachments": { type: "boolean" },
-      ...callerOptions,
-      dispatcher: { type: "string" },
-      help: { type: "boolean", short: "h" },
-    },
+    options: questionOptions,
   });
 }
 

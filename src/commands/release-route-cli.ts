@@ -1,5 +1,5 @@
 // Route release requires evidence from the original receiver, independent of placement.
-import { parseArgs } from "node:util";
+
 import { callerOptions, resolveCaller } from "../caller.ts";
 import { readConfig } from "../dispatch-defaults.ts";
 import { dropReservation } from "../placement.ts";
@@ -10,9 +10,10 @@ import {
   withReplayRoute,
 } from "../remote/replay-route.ts";
 import { printPreflightFailure, replayDispatcher } from "../session-cli.ts";
+import { parseCommandArgs } from "./parse-args.ts";
 
 export async function releaseRouteCommand(args: string[]) {
-  const { values } = parseArgs({
+  const { values } = parseCommandArgs({
     args,
     options: {
       ...callerOptions,

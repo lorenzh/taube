@@ -1,6 +1,6 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { parseArgs } from "node:util";
+import { parseCommandArgs } from "./commands/parse-args.ts";
 import { stopSession } from "./session-channel.ts";
 import { sessionScope, stopRecord } from "./session-cli.ts";
 import { isActive, listSessions, ownerState } from "./sessions.ts";
@@ -140,7 +140,7 @@ export async function listWorkflowRuns(
 }
 export async function workflowRead(command: string, args: string[]) {
   if (command === "status") {
-    const { positionals, values } = parseArgs({
+    const { positionals, values } = parseCommandArgs({
       args,
       allowPositionals: true,
       options: {
@@ -166,7 +166,7 @@ export async function workflowRead(command: string, args: string[]) {
   const options: Record<string, { type: "string" }> = {};
   if (command === "journal") options.tail = { type: "string" };
   if (command === "stop") options.epoch = { type: "string" };
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseCommandArgs({
     args,
     allowPositionals: true,
     options,

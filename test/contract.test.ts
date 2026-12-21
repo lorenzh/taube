@@ -105,6 +105,8 @@ test("the packed package resolves @losoft/taube/contract for a consumer", async 
   workflowStreamVersion, type WorkflowStreamLine, type RunSummary,
   contractVersion,
   sessionStatuses,
+  type ContextWindow,
+  type ReportedCost,
   type SessionEvent,
   type SessionRecord,
   type SessionStatus,
@@ -132,6 +134,9 @@ export const detailSummary: WorkflowStreamLine = {
 };
 export const version: 1 = contractVersion;
 export const statuses: readonly SessionStatus[] = sessionStatuses;
+export const usage: ContextWindow = { used: 0, size: 128 };
+export const cost: ReportedCost | undefined = usage.cost;
+export const billed: ContextWindow = { ...usage, cost: { amount: 0, currency: "credits" } };
 
 export function records(event: SessionEvent): SessionRecord[] {
   if (event.type === "snapshot") return event.sessions;

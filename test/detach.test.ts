@@ -28,6 +28,13 @@ const peer = join(root, "fixtures/agent.ts");
 const heldPeer = join(import.meta.dir, "fixtures/turn-journal-peer.ts");
 const foreground = ["dispatch", "codex", "--cwd", "project dir"];
 const dispatch = [...foreground, "--detach"];
+
+function replaceOption(args: string[], flag: string, value: string) {
+  const index = args.indexOf(flag);
+  if (index < 0) throw new Error(`Missing fixture option ${flag}`);
+  return args.with(index + 1, value);
+}
+
 let home: string;
 let project: string;
 let bin: string;
@@ -511,13 +518,13 @@ test(
 test(
   "invalid inputs and a journal setup failure produce no receipt",
   async () => {
-    for (const flags of [
-      ["--prompt", " \n"],
-      ["--prompt-file", "missing"],
-      ["--cwd", "missing", "--prompt", "test"],
-      ["--output", "invalid"],
+    for (const args of [
+      [...dispatch, "--prompt", " \n"],
+      [...dispatch, "--prompt-file", "missing"],
+      [...replaceOption(dispatch, "--cwd", "missing"), "--prompt", "test"],
+      [...dispatch, "--output", "invalid"],
     ]) {
-      const result = await run([...dispatch, ...flags]);
+      const result = await run(args);
       expect(result.code).toBe(1);
       expect(result.out).toBe("");
       expect(result.err).not.toBe("");
@@ -604,7 +611,7 @@ test(
         [...args, "--mode", "read-only"],
         [...args, "--allow", "read"],
         [...args, "--permission-mode", "caller"],
-        [...args, "--cwd", home],
+        replaceOption(args, "--cwd", home),
       ]) {
         const conflict = await run(conflictArgs);
         expect(conflict.code).toBe(1);
@@ -2698,7 +2705,7 @@ test.each([1, 2])(
         await delay(50);
       }
       expect(states).toEqual([...Array(limit).fill("running"), "queued"]);
-      const timeout = await run([...groupWait, "--timeout-ms", "80"]);
+      const timeout = await run(replaceOption(groupWait, "--timeout-ms", "80"));
       expect(timeout.code).toBe(1);
       expect(timeout.out).toBe("");
       expect(timeout.err).toContain(`${limit + 1}-codex`);

@@ -1,5 +1,6 @@
 import { hostname } from "node:os";
 import { relayCallerEnv } from "./caller.ts";
+import { requestedOutput } from "./commands/parse-args.ts";
 import {
   admissionDeadline,
   reportAdmission,
@@ -472,7 +473,13 @@ export async function remoteCommand(
   local: LocalCommand,
 ) {
   const startedAt = Date.now();
-  const p = parseRemoteOptions(argv);
+  let p: Parsed;
+  try {
+    p = dispatchArguments(() => parseRemoteOptions(command, argv));
+  } catch (error) {
+    await reportRemotePreflight(command, requestedOutput(argv), error);
+    throw error;
+  }
   const name = p.get("host") ?? "local";
   const generation = await requestedGeneration(command, p, name);
   if (generation)
