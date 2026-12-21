@@ -837,10 +837,13 @@ export async function startSession(
         },
       });
     },
+    addWarning(warning: string) {
+      return update({ warnings: [...(session.warnings ?? []), warning] });
+    },
     setMode(applied: string | null, warning?: string) {
       return update({
         sessionMode: { requested: sessionRequestedMode ?? null, applied },
-        ...(warning && { warnings: [warning] }),
+        ...(warning && { warnings: [...(session.warnings ?? []), warning] }),
       });
     },
     get selection() {

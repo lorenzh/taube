@@ -1626,6 +1626,17 @@ function restoreError(error: unknown, restore: boolean) {
   );
 }
 
+// Codex can send this load notice either during replay or at the head of
+// the first reply. Match the exact notice and the recorded model only.
+function codexLoadNotice(text: string, model: string | null | undefined) {
+  if (!model || text.length > 1024) return false;
+  const match =
+    /^Warning: This session was recorded with model `([a-zA-Z0-9._:/-]+)` but is resuming with `([a-zA-Z0-9._:/-]+)`. Consider switching back to `\1` as it may affect Codex performance\.$/.exec(
+      text.trim(),
+    );
+  return match?.[1] === model && match[2] !== model;
+}
+
 function followUpText(request: FollowUp) {
   return request.type === "message" ? request.text : "/compact";
 }
@@ -2127,9 +2138,30 @@ async function runAdapter(
         return onMessageChunk(id, update);
     }
   }
+  let checkLoadNotice = Boolean(resume);
+  function consumeLoadNotice(id: string, update: SessionUpdate) {
+    if (
+      !checkLoadNotice ||
+      (target.id !== "codex" && target.registryId !== "codex-acp") ||
+      id !== resume?.acpSessionId ||
+      update.sessionUpdate !== "agent_message_chunk" ||
+      update.content.type !== "text" ||
+      isSubagentChunk(update)
+    )
+      return false;
+    const { text } = update.content;
+    if (capture && text.trim()) checkLoadNotice = false;
+    if (!codexLoadNotice(text, resume.sourceSelection?.confirmed.model))
+      return false;
+    checkLoadNotice = false;
+    const warning = text.trim();
+    console.error(`taube: ${warning}`);
+    persist(record.addWarning(warning));
+    return true;
+  }
   function onSessionUpdate({ sessionId: id, update }: SessionNotification) {
     if (finished || (sessionId !== undefined && id !== sessionId)) return;
-    if (!acceptTurnUpdate(update)) return;
+    if (!acceptTurnUpdate(id, update)) return;
     if (isToolUpdate(update)) return onToolUpdate(id, update);
     if (update.sessionUpdate === "available_commands_update")
       return onCommandsUpdate(id, update);
@@ -2140,7 +2172,8 @@ async function runAdapter(
     )
       loadedOptions = update.configOptions;
   }
-  function acceptTurnUpdate(update: SessionUpdate) {
+  function acceptTurnUpdate(id: string, update: SessionUpdate) {
+    if (consumeLoadNotice(id, update)) return false;
     if (!isTurnUpdate(update)) return true;
     if (capture) confirmStart();
     return !hasSentPrompt || !!capture;

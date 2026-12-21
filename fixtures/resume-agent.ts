@@ -38,6 +38,8 @@ const options = [
     options: [{ value: "deep thought", name: "Deep" }],
   },
 ];
+const modelWarning =
+  "Warning: This session was recorded with model `fixture/v1` but is resuming with `fixture/default`. Consider switching back to `fixture/v1` as it may affect Codex performance.";
 const selectionFixture = mode?.startsWith("selection");
 let model = "fixture/default";
 let effort = "low";
@@ -242,6 +244,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else {
       native = params.sessionId;
       chunk("REPLAY");
+      if (mode === "selection-load-warning") chunk(modelWarning);
       send({
         method: "session/update",
         params: {
@@ -274,9 +277,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       } else if (mode !== "hold-load") send({ id, result: {} });
     }
   } else if (method === "session/prompt") {
+    if (mode === "selection-prompt-warning") chunk(modelWarning);
     chunk(
       params.prompt[0].text,
-      mode === "selection-early-text" ? "answer" : undefined,
+      mode === "selection-early-text" || mode?.endsWith("-warning")
+        ? "answer"
+        : undefined,
     );
     if (mode === "selection-change" || mode === "selection-change-fail-turn") {
       model = "fixture/v1";

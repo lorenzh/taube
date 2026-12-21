@@ -2689,3 +2689,48 @@ test("normalizing a legacy target ID cannot confer edit-mode mapping on a later 
   );
   expect(refused.failure.code).toBe("mode_unavailable");
 });
+
+test.each(["load", "prompt"])(
+  "Codex follow-up separates the %s model warning from the answer",
+  async (phase) => {
+    await writeFile(
+      join(workspace, ".acpxrc.json"),
+      JSON.stringify({
+        agents: { codex: { argv: [process.execPath, peer, "mode-from-file"] } },
+      }),
+    );
+    await configure("selection");
+    const source = await json([
+      "dispatch",
+      "codex",
+      "--output",
+      "json",
+      "--prompt",
+      "first",
+      ...selectionFlags,
+    ]);
+    expect(source.selection.confirmed).toEqual(savedSelection);
+    await configure(`selection-${phase}-warning`);
+    const answer =
+      "Warning: This session was recorded with model X. Keep this answer.";
+    const follow = await json([
+      "dispatch",
+      "--session",
+      source.sessionId,
+      "--output",
+      "json",
+      "--prompt",
+      answer,
+    ]);
+    expect(follow.status).toBe("completed");
+    expect(follow.text).toBe(answer);
+    expect(follow.finalResponse).toBe(answer);
+    expect(follow.selection.confirmed).toEqual(savedSelection);
+    expect(follow.warnings).toEqual([
+      expect.stringContaining("as it may affect Codex performance"),
+    ]);
+    expect(await journal(follow.sessionId)).not.toContain(
+      "as it may affect Codex performance",
+    );
+  },
+);
