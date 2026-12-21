@@ -25,17 +25,9 @@ export type SessionStatus = (typeof sessionStatuses)[number];
 export type FinishedStatus = Exclude<SessionStatus, "queued" | "running">;
 
 /** Values of the Agent Client Protocol that pass through unchanged. */
-export type ToolKind =
-  | "read"
-  | "edit"
-  | "delete"
-  | "move"
-  | "search"
-  | "execute"
-  | "think"
-  | "fetch"
-  | "switch_mode"
-  | "other";
+type FileTool = "read" | "edit" | "delete" | "move" | "search";
+type AgentTool = "execute" | "think" | "fetch" | "switch_mode" | "other";
+export type ToolKind = FileTool | AgentTool;
 export type ToolCallStatus = "pending" | "in_progress" | "completed" | "failed";
 export type PermissionOptionKind = `${"allow" | "reject"}_${"once" | "always"}`;
 
@@ -145,6 +137,16 @@ type CallerFailure = {
 export type DispatchFailure =
   | CallerFailure
   | {
+      code:
+        | "git_missing"
+        | "repo_url_invalid"
+        | "repo_url_has_credentials"
+        | "repo_transport_denied"
+        | "repo_config_unsafe"
+        | "repo_transfer_timeout"
+        | "repo_prepare_failed";
+    }
+  | {
       code: "required_tool_unavailable";
       tools: Partial<Record<CallerTool, string>>;
     }
@@ -165,9 +167,7 @@ export type DispatchFailure =
   | { code: "stop_reason"; stopReason?: string }
   | { code: "mcp_transport_unsupported" | "mcp_registration_failed" }
   | { code: "load_unsupported"; acpErrorCode?: number }
-  | { code: "queue_timeout" }
-  | { code: "owner_lost" }
-  | { code: "interrupt_timeout" }
+  | { code: "queue_timeout" | "owner_lost" | "interrupt_timeout" }
   | ({
       code: "permission_required" | "permission_rejected";
       acpErrorCode?: number;
