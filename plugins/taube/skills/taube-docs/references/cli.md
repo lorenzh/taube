@@ -851,6 +851,12 @@ As the initiating caller, keep `taube workflow decision RUN --wait` active along
 
 Show the user the run ID, step and question. Save the answer as the corresponding input to the next run, then use `taube workflow decision RUN --ack ID` with that decision ID. Only the first acknowledgement reports `acknowledged: true`. The original result remains available through `taube workflow wait RUN`. An answer grants no tool access. Handle pending tool permissions separately with `taube workflow permissions RUN --wait`.
 
+### Check repository access
+
+Use `taube repositories check URL --ref REF --host NAME [--json]` to test the receiver's Git access. The caller's SSH login to the receiver is separate from the receiver's login to the Git server. `hosts check` inspects the launcher and environment. A repository check fetches the requested commit and runs `git push --dry-run --porcelain` against a fresh run branch. It may fill the cache and creates no upstream ref, worktree or session. The receiver reports its own Git identity as `configured`, `missing` or `unknown`. Missing identity never blocks dispatch.
+
+URL-backed dispatch runs this check on the selected host before starting the adapter. Automatic placement keeps the chosen host on repository errors. A dry run reports `pushCheck: "dry_run_passed"` when Git accepts the probe. Server hooks, branch protection, quotas and later permission changes can still block delivery. Older receivers report `unsupported` on dispatch and `host_too_old` on an explicit check. For `repo_auth_failed`, check the receiver’s Git credentials. For `repo_ref_not_found`, verify the ref exists upstream. For `repo_fetch_failed` or `repo_push_preflight_failed`, check access from the receiver and review the sanitized error.
+
 ## Repository inventory
 
 Run `taube repositories list [--host NAME] [--json]` for a fresh inventory of

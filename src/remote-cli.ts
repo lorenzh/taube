@@ -14,6 +14,7 @@ import {
 import {
   format,
   remoteAttachmentRelay,
+  repositoryResponse,
   validateRemoteWait,
 } from "./commands/remote-relay.ts";
 import type { DispatchDefaults, SessionRecord } from "./contract.ts";
@@ -434,7 +435,9 @@ async function prepareForward(
     env,
     format: attachment ? "json" : (results?.format ?? format(command, p, d)),
     file: attachment?.input ?? file,
-    receive: results?.receive,
+    receive: req.repository
+      ? repositoryResponse(results?.receive)
+      : results?.receive,
     admission,
   });
   return async () => {

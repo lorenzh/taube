@@ -37,6 +37,7 @@ type Placement = {
   worktree?: Worktree;
 };
 export type RegistrationReceipt = Placement & {
+  pushCheck?: Worktree["pushCheck"];
   resumedFromSessionId?: string;
   requestId: string | null;
   target: string;
@@ -54,6 +55,7 @@ export function registrationReceipt(
 ): RegistrationReceipt {
   return {
     ...placement,
+    pushCheck: placement.worktree?.pushCheck,
     resumedFromSessionId: options.resume?.sourceId,
     requestId: options.requestId ?? null,
     target: target.id,

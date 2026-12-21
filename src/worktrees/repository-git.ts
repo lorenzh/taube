@@ -7,6 +7,11 @@ import { DispatchError } from "../dispatch-error.ts";
 import { taubeHome } from "../home.ts";
 
 const messages = {
+  repo_auth_failed: "Check repository credentials on the receiver.",
+  repo_ref_not_found: "The requested ref does not exist upstream.",
+  repo_fetch_failed: "Unable to fetch the repository from the receiver.",
+  repo_push_preflight_failed:
+    "Push dry run failed. Check write access from the receiver.",
   git_missing: "Git is missing. Run taube hosts check NAME on the caller.",
   repo_url_invalid:
     "Specify a repository URL or path without leading dashes or control characters.",

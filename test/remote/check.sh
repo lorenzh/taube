@@ -42,6 +42,10 @@ case_name='automatic placement across two receivers'
 for i in 1 2; do taube dispatch slow --prompt wait --host auto --host-label vm --detach >"/tmp/receipt-$i"; done
 node -e 'const fs=require("fs");if(new Set([1,2].map(n=>JSON.parse(fs.readFileSync("/tmp/receipt-"+n)).host)).size!==2)process.exit(1)'
 echo "PASS $case_name"
+case_name='upload-only repository login'
+if taube repositories check git-read:/repo.git --ref main --host a --json >/tmp/upload.json; then echo "FAIL $case_name";exit 1;fi
+node -e 'const r=require("/tmp/upload.json");if(r.fetch!=="ok"||r.errorCode!=="repo_push_preflight_failed")process.exit(1)'
+echo "PASS $case_name"
 case_name='push completed branch'
 taube dispatch committer --prompt git --host a --repo git:/repo.git --ref main --output json >/tmp/run.json
 branch=$(node -p 'require("/tmp/run.json").worktree.branch')
@@ -57,6 +61,7 @@ case_name='rejected push'
 ssh git 'printf "#!/bin/sh\nexit 1\n" >/repo.git/hooks/pre-receive && chmod 755 /repo.git/hooks/pre-receive'
 if taube dispatch committer --prompt git --host a --repo git:/repo.git --ref main --output json >/tmp/rejected.json 2>/tmp/err; then echo "FAIL $case_name";exit 1;fi
 grep -q rejected /tmp/err
+node -e 'const r=require("/tmp/rejected.json");if(r.pushCheck!=="dry_run_passed"||r.worktree.delivery.errorCode!=="repo_push_rejected")process.exit(1)'
 echo "PASS $case_name"
 
 ssh git 'rm /repo.git/hooks/pre-receive'

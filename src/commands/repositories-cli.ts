@@ -63,6 +63,8 @@ export async function repositoriesCommand(
   sub: string | undefined,
   args: string[],
 ) {
+  if (sub === "check")
+    return (await import("./repository-check.ts")).checkRepository(args);
   if (sub !== "list") throw Error("Expected repositories list");
   const { values } = parseArgs({
     args,

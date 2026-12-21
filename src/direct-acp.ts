@@ -1476,6 +1476,7 @@ function printJson(
       warnings: record?.warnings,
       setup: record?.setup,
       worktree: record?.worktree,
+      pushCheck: record?.worktree?.pushCheck,
       callerTools: record?.callerTools,
       progress: record?.progress,
       eventWatermark: record?.eventWatermark,

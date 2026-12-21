@@ -3,6 +3,14 @@ set -eu
 mkdir -m 700 -p /root/.ssh /root/.taube/auth
 cp /fixture/client-key /root/.ssh/fixture
 cp /fixture/client-key.pub /root/.ssh/authorized_keys
+install -m 600 /fixture/upload-key /root/.ssh/upload-key
+cat >/usr/local/bin/upload-only <<'SCRIPT'
+#!/bin/sh
+[ "$SSH_ORIGINAL_COMMAND" = "git-upload-pack '/repo.git'" ] || exit 1
+exec git-upload-pack /repo.git
+SCRIPT
+chmod 755 /usr/local/bin/upload-only
+printf 'restrict,command="/usr/local/bin/upload-only" %s\n' "$(cat /fixture/upload-key.pub)" >>/root/.ssh/authorized_keys
 cp /fixture/known_hosts /root/.ssh/known_hosts
 chmod 600 /root/.ssh/{fixture,authorized_keys}
 cat >/root/.ssh/config <<'CONFIG'
@@ -10,10 +18,15 @@ Host pi5
   HostName host-a
   Port 2222
   IdentityFile /root/.ssh/fixture
+Host git-read
+  HostName git
+  IdentitiesOnly yes
+  IdentityFile /root/.ssh/upload-key
+Host * !git-read
+  IdentityFile /root/.ssh/fixture
 Host *
   BatchMode yes
   StrictHostKeyChecking yes
-  IdentityFile /root/.ssh/fixture
 CONFIG
 cp /fixture/server-key /run/host-key
 chmod 600 /run/host-key

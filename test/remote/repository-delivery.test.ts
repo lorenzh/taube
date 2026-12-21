@@ -3,6 +3,9 @@ import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { adapter, json, remoteHostCli } from "../fixtures/remote-host-cli.ts";
 
+import { useCliTestTimeout } from "../fixtures/timeouts.ts";
+
+useCliTestTimeout();
 const { paths, invoke, call, receiver } = remoteHostCli();
 function git(cwd: string, ...args: string[]) {
   const proc = Bun.spawnSync(
@@ -94,7 +97,7 @@ test("resumed pushes preserve distinct results and an older retry accepts a desc
     (await call("sessions", "push", first.sessionId, "--host", "a")).delivery
       .status,
   ).toBe("pushed");
-}, 20000);
+});
 
 test("hook rejection leaves the result retryable without an agent, divergence is never overwritten", async () => {
   const { args, repo, src, scenario } = await fixture("commit");
@@ -104,6 +107,7 @@ test("hook rejection leaves the result retryable without an agent, divergence is
   expect(run.code).toBe(1);
   const { sessionId, status, worktree } = JSON.parse(run.out);
   expect(status).toBe("completed");
+  expect(worktree.pushCheck).toBe("dry_run_passed");
   expect(worktree.delivery.errorCode).toBe("repo_push_rejected");
   expect(git(worktree.path, "rev-parse", worktree.delivery.ref)).toBe(
     worktree.delivery.oid,
@@ -124,7 +128,7 @@ test("hook rejection leaves the result retryable without an agent, divergence is
     status: "completed",
     worktree: { delivery: { status: "pushed" } },
   });
-}, 20000);
+});
 test("detached HEAD is pinned without claiming the branch was pushed", async () => {
   const { args } = await fixture("detach");
   const { out } = await invoke(args);
@@ -151,4 +155,4 @@ test("failed adapter results can be delivered explicitly without changing the ou
     status: "failed",
     delivery: { partial: true, status: "pushed" },
   });
-}, 15000);
+});

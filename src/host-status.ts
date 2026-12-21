@@ -159,6 +159,7 @@ export async function hostInfo(
       freeDiskBytes: disk.bavail * disk.bsize,
       adapters,
       repositories: repos.flatMap((row) => row.url ?? []),
+      repositoryCheck: true,
       repositoryDetails: repos,
     },
   };
@@ -235,6 +236,7 @@ function readStatus(status: Info["status"]) {
           .filter((url) => typeof url === "string")
           .map(redactRepositoryUrl)
       : [],
+    repositoryCheck: status.repositoryCheck === true,
     repositoryDetails: status.repositoryDetails?.map((row) => ({
       ...row,
       url: row.url ? redactRepositoryUrl(row.url) : null,

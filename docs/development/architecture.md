@@ -186,6 +186,8 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 
 | File | Owns |
 | --- | --- |
+| `commands/repository-check.ts` | Checks one receiver’s access to a Git ref without starting an adapter. |
+| `worktrees/repository-preflight.ts` | Classifies fetch failures and checks a push with Git’s dry run. |
 | `worktrees/repository-inventory.ts` | Reads lightweight summaries, joins registrations to session records and publishes explicit measurements. |
 | `worktrees/repository-evidence.ts` | Checks result and branch tips against recorded delivery in one generation. |
 | `worktrees/repository-scan.ts` | Walks managed files within a deadline and counts hard links once. |

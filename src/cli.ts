@@ -89,7 +89,10 @@ export const commandHelp: Record<string, HelpEntry> = {
     flags: [],
   },
   repositories: {
-    usage: ["  taube repositories list [--host NAME] [--json] (Experimental)"],
+    usage: [
+      "  taube repositories check URL --ref REF --host NAME [--json] (Experimental)",
+      "  taube repositories list [--host NAME] [--json] (Experimental)",
+    ],
     flags: [],
   },
   hosts: {

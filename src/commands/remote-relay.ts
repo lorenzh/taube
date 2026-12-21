@@ -1,6 +1,9 @@
 import type { DispatchDefaults } from "../contract.ts";
 // Relay-only argument handling for a remote session command: attachment
 // framing and the flag combinations the receiver cannot serve.
+
+import type { Receive } from "../remote/relay-output.ts";
+import { isRecord } from "../shared/record.ts";
 import type { RemoteOptions as Parsed } from "./remote-options.ts";
 
 export async function remoteAttachmentRelay(command: string, p: Parsed) {
@@ -51,4 +54,17 @@ export function format(cmd: string, p: Parsed, d: DispatchDefaults) {
   return ["watch", "turns", "permissions"].includes(p.positionals[0])
     ? "lines"
     : "json";
+}
+export function repositoryResponse(receive?: Receive): Receive {
+  return async (value) => {
+    if (
+      isRecord(value) &&
+      typeof value.sessionId === "string" &&
+      value.pushCheck === undefined
+    ) {
+      value.pushCheck = "unsupported";
+      if (isRecord(value.worktree)) value.worktree.pushCheck = "unsupported";
+    }
+    return receive ? receive(value) : value;
+  };
 }

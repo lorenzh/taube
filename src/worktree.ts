@@ -32,6 +32,8 @@ import {
   verifyClaim,
 } from "./worktrees/repository-owner.ts";
 
+import { dryRunPush, fetchFailure } from "./worktrees/repository-preflight.ts";
+
 const execute = promisify(execFile);
 export async function git(cwd: string, ...args: string[]) {
   if (repositoryRoot(cwd)) return repositoryGit(cwd, args);
@@ -368,14 +370,19 @@ export async function planRemoteWorktree(
         `${ref}:${dest}`,
       ],
       { signal: options.signal, transfer: true },
-    );
+    ).catch(fetchFailure);
     await verifyClaim(claim);
     const base = (
       await repositoryGit(common, ["rev-parse", "--verify", `${dest}^{commit}`])
     ).trim();
     await options.check?.(claim, base);
+    await dryRunPush(claim, base, options.signal);
     await verifyClaim(claim);
-    return checkoutPlan(claim, base, ref);
+    const plan = checkoutPlan(claim, base, ref);
+    return {
+      ...plan,
+      tree: { ...plan.tree, pushCheck: "dry_run_passed" as const },
+    };
   } catch (error) {
     await finishClaim(claim);
     throw error;
