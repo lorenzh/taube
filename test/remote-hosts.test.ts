@@ -2497,6 +2497,40 @@ test("auto placement on the local host reports a dirty checkout", async () => {
   );
   expect(result.worktree.dirtyAtStart).toBe(true);
 });
+test("SSH worktree preflight uses the receiver's cwd and returns one failure", async () => {
+  await dirtyCheckout();
+  const remote = join(dir, "pi5", "checkout");
+  await mkdir(remote);
+  const request = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--cwd",
+    "checkout",
+    "--worktree",
+    "--detach",
+    "--prompt",
+    "test",
+    "--output",
+    "json",
+  ];
+  const outside = await invoke(request);
+  expect(outside.code, outside.err).toBe(1);
+  expect(JSON.parse(outside.out)).toMatchObject({
+    sessionId: null,
+    failure: { code: "worktree_not_a_repository" },
+  });
+  await git(remote, "init", "-b", "main");
+  const unborn = await invoke(request);
+  expect(unborn.code, unborn.err).toBe(1);
+  expect(JSON.parse(unborn.out)).toMatchObject({
+    sessionId: null,
+    failure: { code: "worktree_base_unknown" },
+    error: `HEAD does not name a commit in ${remote}. Make a commit or pass --worktree-base REF.`,
+  });
+  expect((await call("sessions", "list", "--host", "a")).sessions).toEqual([]);
+});
 test("SSH-forwarded worktrees report false from a dirty receiver checkout", async () => {
   const checkout = await dirtyCheckout();
   const base = await git(checkout, "rev-parse", "HEAD");

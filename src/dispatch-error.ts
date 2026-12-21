@@ -16,6 +16,13 @@ export class DispatchError extends Error {
   }
 }
 
+export function isWorktreeFailure(failure?: DispatchFailure) {
+  return (
+    failure?.code === "worktree_not_a_repository" ||
+    failure?.code === "worktree_base_unknown"
+  );
+}
+
 export function requestConflict(requestId?: string | null) {
   return new DispatchError(
     `Request ID ${requestId ? `${requestId} ` : ""}already exists for this dispatcher and names a different request.`,
