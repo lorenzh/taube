@@ -1,6 +1,5 @@
 // Parse and render definition inspection independently of run status and journals.
 import { resolve } from "node:path";
-import { parseArgs } from "node:util";
 import { errorMessage } from "../shared/errors.ts";
 import { exitCodes } from "../shared/exit-codes.ts";
 import {
@@ -8,6 +7,7 @@ import {
   listDefinitions,
   showDefinition,
 } from "../workflow/definitions.ts";
+import { parseCommandArgs, RepeatedOptionError } from "./parse-args.ts";
 
 type Detail = Awaited<ReturnType<typeof showDefinition>>;
 function field(value: Detail["steps"][number]["agent"]) {
@@ -59,7 +59,7 @@ export async function inspectCommand(
   help: string,
 ) {
   try {
-    const { values, positionals } = parseArgs({
+    const { values, positionals } = parseCommandArgs({
       args,
       allowPositionals: true,
       options: {
@@ -100,7 +100,8 @@ export async function inspectCommand(
     return exitCodes.success;
   } catch (error) {
     console.error(errorMessage(error));
-    return error instanceof DiscoveryError
+    return error instanceof DiscoveryError ||
+      error instanceof RepeatedOptionError
       ? exitCodes.failure
       : exitCodes.invalidWorkflow;
   }

@@ -37,6 +37,12 @@ Group names are unique per dispatcher. Omit `--group` to generate `g-<8 hex>`. G
 
 Use `sessions list --group NAME` and `sessions stop --group NAME` to select the roots. Use the original dispatcher for lookups. A `sessions wait --group NAME` follows continuations unless you pass `--exact`. It returns members in index order and counts completed, failed and interrupted members. Exit 0 means the results were delivered, including failures. A timeout exits 1 with pending labels on stderr and empty stdout. Use `--any` for partial results. A missing registration has a `registrationError` and no turn. Compare concrete model IDs only when `reportedModelSource` is `adapter`. Use `--result-dir DIR` to save one answer per recorded turn-bearing member.
 
+Use `--group` only once per command. To wait for several groups, run a separate `sessions wait --group NAME` for each one. To wait for selected members across groups, repeat `--request-id` with their member IDs in one call.
+
+```sh
+taube sessions wait --request-id compare.first --request-id review.second --include-result
+```
+
 For write-capable permissions, including `--accept-edits`, `--permission-mode caller` and allowances beyond read, search, think or fetch, pass `--worktree` or explicitly opt into concurrent writes with `--shared-cwd`. A bare `--worktree` creates one branch and directory per member from the same base. Receipts show `changes: null`; wait entries report sampled changes. Inspect pending permission requests with `sessions permissions --group NAME --wait` and answer through `sessions permission` using the listed session ID.
 
 The caller chooses the winner. Ordinary prune keeps branches with commits. To discard one member's worktree and commits, preview the removal and then apply it to that member's session ID.

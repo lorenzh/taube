@@ -1012,7 +1012,11 @@ test.each([
 
 test("remote groups use a named host and positional dispatches can use automatic placement", async () => {
   await eligibleReceiver();
-  const single = await dispatch("--host=auto", "--host-label=build");
+  const single = await call(
+    ...fixtureDispatch,
+    "--host=auto",
+    "--host-label=build",
+  );
   expect(single).toMatchObject({ host: "a", status: "completed" });
   const group = await call(
     ...groupDispatch,
@@ -1726,18 +1730,16 @@ test("an unavailable adapter has a host-side fix and leaves other targets usable
   });
 });
 
+const fixtureDispatch = [
+  "dispatch",
+  "fixture",
+  "--prompt",
+  "a '$HOME'\nb",
+  "--output",
+  "json",
+];
 const dispatch = (...args: string[]) =>
-  call(
-    "dispatch",
-    "fixture",
-    "--host",
-    "a",
-    "--prompt",
-    "a '$HOME'\nb",
-    "--output",
-    "json",
-    ...args,
-  );
+  call(...fixtureDispatch, "--host", "a", ...args);
 test("SSH relays answers, authoritative sessions, turn events and invoking defaults", async () => {
   await receiver("pi5", {
     defaults: { permissionMode: "caller" },
@@ -3075,7 +3077,7 @@ test.skipIf(!preOriginCli)(
       a: host("pi5"),
       old: { ...host("previous"), command: oldCommand },
     });
-    const newSender = await dispatch("--host", "old");
+    const newSender = await call(...fixtureDispatch, "--host", "old");
     expect(newSender.text).toBe("test-acp: a '$HOME'\nb");
     const oldSender = await invoke(
       [

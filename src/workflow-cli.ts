@@ -1,7 +1,10 @@
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { parseArgs } from "node:util";
 import { type CallerFlags, callerOptions } from "./caller.ts";
+import {
+  parseCommandArgs,
+  RepeatedOptionError,
+} from "./commands/parse-args.ts";
 import { errorMessage } from "./shared/errors.ts";
 import { exitCodes } from "./shared/exit-codes.ts";
 import { isRecord } from "./shared/record.ts";
@@ -49,7 +52,7 @@ function parseRunArgs(args: string[], run: boolean) {
     return arg;
   });
   const parse = (argv: string[]) =>
-    parseArgs({
+    parseCommandArgs({
       args: argv,
       allowPositionals: true,
       options: {
@@ -180,7 +183,8 @@ function printValidationResult(
         : result,
     ),
   );
-  if (error instanceof DiscoveryError) return exitCodes.failure;
+  if (error instanceof DiscoveryError || error instanceof RepeatedOptionError)
+    return exitCodes.failure;
   return result.ok ? exitCodes.success : exitCodes.invalidWorkflow;
 }
 
@@ -202,7 +206,7 @@ async function evalCommand(args: string[], help: string) {
   const first = args[0];
   const unary =
     first?.startsWith("-") && !first.startsWith("--") && first !== "-h";
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseCommandArgs({
     args: unary ? [...args.slice(1), "--", first] : args,
     allowPositionals: true,
     options: {
@@ -308,7 +312,7 @@ async function continueCommand(args: string[], help: string) {
     return 0;
   }
   try {
-    const { values, positionals } = parseArgs({
+    const { values, positionals } = parseCommandArgs({
       args,
       allowPositionals: true,
       options: callerOptions,
