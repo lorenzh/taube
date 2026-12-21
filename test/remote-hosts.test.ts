@@ -19,10 +19,15 @@ import { join, resolve } from "node:path";
 import { hostDiagnostic } from "../src/commands/hosts-cli.ts";
 import { hostFailure } from "../src/host-status.ts";
 import {
+  connectExit,
+  type KeySetupResult,
+} from "../src/remote/connect-result.ts";
+import {
   socketCapableFilesystem,
   socketlessFilesystems,
   supportsSockets,
 } from "../src/remote/control.ts";
+import type { KeyAgentResult } from "../src/remote/key-agent.ts";
 import { currentOwner } from "../src/sessions.ts";
 import { fixHint } from "../src/shared/host-fix.ts";
 import { probeErrorCode } from "../src/ssh.ts";
@@ -55,6 +60,7 @@ const {
   loginFixture,
   npmFixture,
   useHome,
+  fixtureEnv,
 } = cli;
 // The harness replaces its paths in its own hook, which runs first.
 let dir: string, home: string;
@@ -1067,9 +1073,12 @@ test("hosts connect opens, reuses and closes an interactive master connection", 
     status: "connected",
     persist: "8h",
     check: null,
+    keyAgent: { status: "skipped" },
+    keySetup: { status: "skipped" },
   });
   const open = (await log()).find((args) => args.includes("-f")) ?? [];
   expect(open).not.toContain("BatchMode=yes");
+  expect(open).not.toContain("AddKeysToAgent=yes");
   for (const option of [
     "BatchMode=no",
     "ControlMaster=yes",
@@ -1298,6 +1307,310 @@ test("an ambiguous SSH exit leaves the remote outcome open without retry", async
   expect(output).not.toContain("ssh_channel_refused");
   expect(await readFile(started, "utf8")).toBe("start\n");
 });
+const connectArgs = ["hosts", "connect", "a", "--no-check", "--json"];
+const agentState = (state: string) =>
+  writeFile(join(dir, "agent-state"), state);
+const masterOptions = () => readFile(join(dir, "master-pi5"), "utf8");
+
+test("authorized retention opens one master and repeated connects succeed under set -e", async () => {
+  const { out, err, code } = await invoke(
+    [command[1]],
+    { FAKE_AGENT_AUTH: "load" },
+    [
+      "bash",
+      "-ec",
+      'node "$1" hosts connect a --add-key --no-check --json; node "$1" hosts connect a --add-key --no-check --json',
+      "fixture",
+    ],
+  );
+  expect(code, err).toBe(0);
+  expect(
+    out
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line)),
+  ).toEqual([
+    {
+      host: "a",
+      status: "connected",
+      persist: "8h",
+      check: null,
+      keyAgent: { status: "ready" },
+      keySetup: { status: "skipped" },
+    },
+    {
+      host: "a",
+      status: "already_connected",
+      persist: "8h",
+      check: null,
+      keyAgent: { status: "unknown" },
+      keySetup: { status: "skipped" },
+    },
+  ]);
+  expect(await masterOptions()).toContain("AddKeysToAgent=yes");
+  expect(await masterOptions()).not.toContain("ForwardAgent");
+  expect(
+    (await readFile(join(dir, "events"), "utf8")).match(/^fresh /gm),
+  ).toHaveLength(1);
+  expect(out + err).not.toMatch(/PRIVATE-FIXTURE|SHA256:/);
+  await agentState("dead");
+  const { out: next, code: exit } = await invoke([...connectArgs, "--add-key"]);
+  expect(exit).toBe(0);
+  expect(JSON.parse(next)).toMatchObject({
+    status: "already_connected",
+    keyAgent: { status: "unavailable" },
+  });
+  expect((await call(...connectArgs)).keyAgent).toEqual({ status: "skipped" });
+});
+
+test("a retained agent key authenticates an explicit reconnect after the master drops", async () => {
+  const args = [...connectArgs, "--add-key"];
+  const first = await invoke(args, { FAKE_AGENT_AUTH: "load" });
+  expect(first.code, first.err).toBe(0);
+  expect(JSON.parse(first.out).keyAgent).toEqual({ status: "ready" });
+
+  await unlink(join(dir, "master-pi5"));
+  const lost = await run(["sessions", "list", "--host", "a"], false);
+  expect(lost).toContain("connection_lost");
+  const events = () => readFile(join(dir, "events"), "utf8");
+  expect((await events()).match(/^auth pi5$/gm)).toHaveLength(1);
+
+  const reconnect = await invoke(args, { FAKE_AGENT_AUTH: "agent-only" });
+  expect(reconnect.code, reconnect.err).toBe(0);
+  expect(JSON.parse(reconnect.out)).toMatchObject({
+    status: "connected",
+    keyAgent: { status: "ready" },
+  });
+  expect((await events()).match(/^auth pi5$/gm)).toHaveLength(2);
+});
+
+test.each([
+  ["multiple", "match", "ready", 0],
+  ["unrelated", "match", "unknown", 0],
+  ["match", "unknown", "unknown", 0],
+  ["match", "certificate", "unknown", 0],
+  ["match", "fallback", "unknown", 0],
+  ["match", "partial", "unknown", 0],
+  ["match", "password", "unknown", 0],
+  ["match", "injected", "unknown", 0],
+  ["match", "wrong-pid", "unknown", 0],
+  ["match", "wrong-function", "unknown", 0],
+  ["match", "embedded-line", "unknown", 0],
+  ["match", "duplicate-completion", "unknown", 0],
+  ["empty", "fail", "unknown", 1],
+  ["empty", "vanish", "unavailable", 1],
+  ["dead", "match", "unavailable", 0],
+] as const)(
+  "retention with %s inventory and %s authentication reports %s",
+  async (inventory, auth, status, exit) => {
+    await agentState(inventory);
+    const { out, err, code } = await invoke([...connectArgs, "--add-key"], {
+      FAKE_AGENT_AUTH: auth,
+    });
+    expect(code, err).toBe(exit);
+    expect(JSON.parse(out)).toEqual({
+      host: "a",
+      status: "connected",
+      persist: "8h",
+      check: null,
+      keyAgent: { status, ...(exit ? { errorCode: "key_add_failed" } : {}) },
+      keySetup: { status: "skipped" },
+    });
+    expect(out + err).not.toMatch(/PRIVATE-FIXTURE|SHA256:/);
+    if (inventory === "dead")
+      expect(await masterOptions()).not.toContain("AddKeysToAgent=yes");
+    expect((await call(...connectArgs)).status).toBe("already_connected");
+  },
+);
+
+test("configured policy and alternate agent keep their own lifetimes", async () => {
+  await agentState("match");
+  const { out, err, code } = await invoke(
+    [...connectArgs, "--add-key", "--persist", "forever"],
+    {
+      FAKE_AGENT_POLICY: "3600",
+      FAKE_EFFECTIVE_AGENT: "$FIXTURE_AGENT",
+      FIXTURE_AGENT: join(dir, "agent"),
+      SSH_AUTH_SOCK: join(dir, "unused-agent"),
+    },
+  );
+  expect(code, err).toBe(0);
+  expect(JSON.parse(out).keyAgent).toEqual({ status: "ready" });
+  expect(await masterOptions()).toContain("ControlPersist=yes");
+  expect(await masterOptions()).not.toContain("AddKeysToAgent=");
+  await agentState("empty");
+  const repeat = await call(...connectArgs, "--add-key");
+  expect(repeat).toMatchObject({
+    status: "already_connected",
+    keyAgent: { status: "unknown" },
+  });
+  const control = await readdir(join(home, "ssh"));
+  const socket = control.find((name) => /^[a-f0-9]{20}$/.test(name));
+  expect(socket).toBeDefined();
+  await unlink(join(home, "ssh", socket ?? ""));
+  await agentState("match");
+  const { out: replacement, code: replacementExit } = await invoke(
+    [...connectArgs, "--add-key"],
+    { FAKE_SSH_JUMP: "1" },
+  );
+  expect(replacementExit).toBe(0);
+  expect(JSON.parse(replacement)).toMatchObject({
+    status: "connected",
+    keyAgent: { status: "unknown" },
+  });
+});
+
+test("text reports inconclusive readiness and transport failures retain their exit", async () => {
+  const args = ["hosts", "connect", "a", "--add-key", "--no-check"];
+  await agentState("unrelated");
+  const { out, code } = await invoke(args);
+  expect(code).toBe(0);
+  expect(out).toContain(
+    "SSH agent: unknown. The SSH connection remains available.",
+  );
+  // A fresh master authenticated, so repeating the same command cannot help.
+  expect(out).toContain(
+    "The SSH retention policy or the identity match was inconclusive.",
+  );
+  expect(out).not.toContain("taube hosts disconnect a");
+  const { out: reused, code: reusedExit } = await invoke(args);
+  expect(reusedExit).toBe(0);
+  expect(reused).toContain(
+    "SSH agent: unknown. The SSH connection remains available.",
+  );
+  expect(reused).toContain(
+    "run taube hosts disconnect a and taube hosts connect a --add-key",
+  );
+  await agentState("dead");
+  const { out: unavailable, code: unavailableExit } = await invoke(args);
+  expect(unavailableExit).toBe(0);
+  expect(unavailable).toContain(
+    "SSH agent: unavailable. The SSH connection remains available.",
+  );
+
+  await localConfig({ denied: host("denied") });
+  const {
+    out: denied,
+    err: diagnostic,
+    code: deniedExit,
+  } = await invoke([
+    "hosts",
+    "connect",
+    "denied",
+    "--json",
+    "--add-key",
+    "--no-check",
+  ]);
+  expect(deniedExit).toBe(1);
+  expect(denied).toBe("");
+  expect(diagnostic).toContain("ssh exited 255");
+});
+
+test("a traced connect still reports the SSH transport error, not the trace", async () => {
+  await localConfig({ denied: host("denied") });
+  const args = ["hosts", "connect", "denied", "--no-check", "--json"];
+  await agentState("match");
+  const traced = await invoke([...args, "--add-key"]);
+  expect(traced.code).toBe(1);
+  expect(traced.out).toBe("");
+  expect(traced.err).toContain("Permission denied (password).");
+  expect(traced.err).toContain("ssh exited 255");
+  // The requested authentication trace stays private.
+  expect(traced.err).not.toMatch(/PRIVATE-FIXTURE|SHA256:|sshconnect/);
+  const plain = await invoke(args);
+  expect(plain.code).toBe(1);
+  expect(plain.err).toContain("Permission denied (password).");
+});
+
+const keyOffer = "Keep the key for a in the SSH agent? [y/N]";
+
+async function terminalConnect(answer: string, env: NodeJS.ProcessEnv = {}) {
+  let output = "";
+  let answered = false;
+  const child = Bun.spawn([...command, ...connectArgs], {
+    cwd: dir,
+    env: fixtureEnv(env),
+    timeout: scaled(15_000),
+    terminal: {
+      data(terminal, bytes) {
+        output += Buffer.from(bytes).toString();
+        if (!answered && output.includes(keyOffer)) {
+          answered = true;
+          terminal.write(`${answer}\r`);
+        }
+      },
+    },
+  });
+  try {
+    expect(await child.exited, output).toBe(0);
+    const line = output
+      .split(/\r?\n/)
+      .find((text) => text.startsWith('{"host"'));
+    return { output, result: JSON.parse(line ?? "") };
+  } finally {
+    child.terminal?.close();
+  }
+}
+
+test.each([
+  ["", "skipped"],
+  ["yes", "ready"],
+] as const)(
+  "terminal answer %j applies default-no consent",
+  async (answer, status) => {
+    const { output, result } = await terminalConnect(answer, {
+      FAKE_AGENT_AUTH: "load",
+    });
+    expect(output.split(keyOffer)).toHaveLength(2);
+    expect(result.keyAgent).toEqual({ status });
+    expect((await masterOptions()).includes("AddKeysToAgent=yes")).toBe(
+      answer === "yes",
+    );
+  },
+);
+
+test("terminal offer is suppressed for ambiguous or unavailable policy evidence", async () => {
+  const config = join(dir, "ssh-config");
+  await writeFile(config, "Host *\n  AddKeysToAgent no\n");
+  const env = { FAKE_SSH_CONFIG: config };
+  for (const settings of [
+    env,
+    { FAKE_SSH_CONFIG: join(dir, "missing") },
+    { SSH_AUTH_SOCK: join(dir, "stale") },
+  ]) {
+    const { output, result } = await terminalConnect("yes", settings);
+    expect(output).not.toContain(keyOffer);
+    expect(result.keyAgent).toEqual({ status: "skipped" });
+  }
+  await call("hosts", "disconnect", "a", "--json");
+  const { out, code: exit } = await invoke([...connectArgs, "--add-key"], env);
+  expect(exit).toBe(0);
+  expect(JSON.parse(out).keyAgent).toEqual({ status: "unknown" });
+  expect(await masterOptions()).not.toContain("AddKeysToAgent=yes");
+});
+
+test("combined connect exit preserves independent adjunct outcomes", () => {
+  const agent: KeyAgentResult[] = [
+    { status: "skipped" },
+    { status: "ready" },
+    { status: "unknown" },
+    { status: "unavailable" },
+    { status: "unknown", errorCode: "key_add_failed" },
+    { status: "unavailable", errorCode: "key_add_failed" },
+  ];
+  const setup: KeySetupResult[] = [
+    { status: "skipped" },
+    { status: "verified" },
+    { status: "unverified" },
+    { status: "failed" },
+  ];
+  for (const [a, keyAgent] of agent.entries())
+    for (const [s, keySetup] of setup.entries())
+      expect(connectExit({ keyAgent, keySetup })).toBe(
+        a >= 4 || s >= 2 ? 1 : 0,
+      );
+});
+
 test("parallel probes, protocol, authentication, cache, deadlines and private control sockets", async () => {
   await localConfig(
     Object.fromEntries(
