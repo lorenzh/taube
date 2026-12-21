@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { parseArgs } from "node:util";
 import {
   CallerError,
   type CallerFlags,
@@ -11,6 +10,16 @@ import {
   parseCallerFlags,
   resolveCaller,
 } from "./caller.ts";
+import { parseCommandArgs } from "./commands/parse-args.ts";
+import {
+  controlOptions,
+  listOptions,
+  permissionOptions,
+  pruneOptions,
+  resumeOptions,
+  turnsOptions,
+  waitOptions,
+} from "./commands/session-options.ts";
 import type {
   DispatchDefaults,
   PermissionMode,
@@ -32,7 +41,6 @@ import {
   parseAllowances,
   parseEditMode,
   parsePermissionMode,
-  permissionModeOptions,
 } from "./permission.ts";
 import { promptSource, readPrompt } from "./prompt.ts";
 import { canonical } from "./registry-overlay.ts";
@@ -165,12 +173,6 @@ export function printPreflightFailure(
     }),
   );
 }
-
-const scopeOptions = {
-  dispatcher: { type: "string" },
-  mine: { type: "boolean" },
-  all: { type: "boolean" },
-} as const;
 
 type DispatcherFlags = {
   dispatcher?: string;
@@ -1015,22 +1017,10 @@ async function resumeSession(
   help: string,
   request?: RemoteRequest,
 ) {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseCommandArgs({
     args,
     allowPositionals: true,
-    options: {
-      ...callerOptions,
-      dispatcher: scopeOptions.dispatcher,
-      mine: scopeOptions.mine,
-      "request-id": { type: "string", multiple: true },
-      prompt: { type: "string" },
-      "prompt-file": { type: "string" },
-      output: { type: "string" },
-      "queue-timeout-ms": { type: "string" },
-      ...permissionModeOptions,
-      "installed-only": { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    },
+    options: resumeOptions,
   });
   if (values.help) {
     console.log(help);
@@ -1127,32 +1117,10 @@ function sendHint(session: SessionRecord, alias?: string) {
 type ControlCommand = "send" | "compact" | "stop";
 
 function parseControlArgs(command: ControlCommand, args: string[]) {
-  return parseArgs({
+  return parseCommandArgs({
     args,
     allowPositionals: true,
-    options: {
-      ...scopeOptions,
-      ...callerOptions,
-      ...(command === "stop"
-        ? {
-            group: { type: "string" as const },
-            force: { type: "boolean" as const },
-          }
-        : {}),
-      ...(command === "send"
-        ? {
-            interrupt: { type: "boolean" as const },
-            "discard-queued": { type: "boolean" as const },
-            force: { type: "boolean" as const },
-            "interrupt-timeout-ms": { type: "string" as const },
-          }
-        : {}),
-      alias: { type: "string", multiple: true },
-      "request-id": { type: "string", multiple: true },
-      prompt: { type: "string" },
-      "prompt-file": { type: "string" },
-      help: { type: "boolean", short: "h" },
-    },
+    options: controlOptions(command),
   });
 }
 
@@ -1653,18 +1621,10 @@ async function streamEvents<T>(
 }
 
 async function showTurns(args: string[], help: string) {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseCommandArgs({
     args,
     allowPositionals: true,
-    options: {
-      ...scopeOptions,
-      ...callerOptions,
-      alias: { type: "string", multiple: true },
-      "request-id": { type: "string", multiple: true },
-      watch: { type: "boolean" },
-      deltas: { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    },
+    options: turnsOptions,
   });
   if (values.help) {
     console.log(help);
@@ -1705,28 +1665,10 @@ async function showTurns(args: string[], help: string) {
 }
 
 function parseWaitArgs(args: string[]) {
-  return parseArgs({
+  return parseCommandArgs({
     args,
     allowPositionals: true,
-    options: {
-      ...scopeOptions,
-      ...callerOptions,
-      alias: { type: "string", multiple: true },
-      "request-id": { type: "string", multiple: true },
-      "timeout-ms": { type: "string" },
-      group: { type: "string" },
-      any: { type: "boolean" },
-      exact: { type: "boolean" },
-      "exact-turn": { type: "string" },
-      "until-question": { type: "boolean" },
-      "include-attachments": { type: "boolean" },
-      "result-file": { type: "string" },
-      "result-dir": { type: "string" },
-      "include-result": { type: "boolean" },
-      "include-response": { type: "boolean" },
-      "include-final-response": { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    },
+    options: waitOptions,
   });
 }
 
@@ -1975,31 +1917,13 @@ function resultFileFailed(values: WaitValues, sessions: object[]) {
 }
 
 async function prune(args: string[], help: string) {
-  const { values, tokens } = parseArgs({
+  const { values } = parseCommandArgs({
     args,
-    tokens: true,
-    options: {
-      ...scopeOptions,
-      "older-than": { type: "string" },
-      "max-bytes": { type: "string" },
-      "remove-worktree": { type: "string" },
-      "discard-commits": { type: "boolean" },
-      apply: { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    },
+    options: pruneOptions,
   });
   if (values.help) {
     console.log(help);
     return 0;
-  }
-  for (const name of [
-    "older-than",
-    "max-bytes",
-    "dispatcher",
-    "remove-worktree",
-  ]) {
-    if (tokens.filter((t) => t.kind === "option" && t.name === name).length > 1)
-      throw new Error(`Use --${name} only once.`);
   }
   const { pruneSessions } = await import("./sessions-prune.ts");
   const result = await pruneSessions({
@@ -2015,20 +1939,10 @@ async function prune(args: string[], help: string) {
 }
 
 function parsePermissionArgs(list: boolean, args: string[]) {
-  return parseArgs({
+  return parseCommandArgs({
     args,
     allowPositionals: true,
-    options: {
-      ...callerOptions,
-      dispatcher: scopeOptions.dispatcher,
-      ...(list ? { group: { type: "string" as const } } : {}),
-      wait: { type: "boolean" },
-      "include-action": { type: "boolean" },
-      "report-finished": { type: "boolean" },
-      option: { type: "string", multiple: true },
-      cancel: { type: "boolean", multiple: true },
-      help: { type: "boolean", short: "h" },
-    },
+    options: permissionOptions(list),
   });
 }
 
@@ -2365,19 +2279,7 @@ export async function showSessions(
 }
 
 function parseSessionsArgs(watching: boolean, args: string[]) {
-  const options = {
-    ...scopeOptions,
-    ...callerOptions,
-    ...(!watching ? { group: { type: "string" as const } } : {}),
-    alias: { type: "string", multiple: true },
-    status: { type: "string" },
-    output: { type: "string" },
-    id: { type: "string" },
-    "request-id": { type: "string" },
-    once: { type: "boolean" },
-    help: { type: "boolean", short: "h" },
-  } as const;
-  return parseArgs({ args, options });
+  return parseCommandArgs({ args, options: listOptions(watching) });
 }
 
 type SessionsValues = ReturnType<typeof parseSessionsArgs>["values"];
