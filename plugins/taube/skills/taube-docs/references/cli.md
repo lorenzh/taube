@@ -359,6 +359,8 @@ Claude confirms the change to `high`. In the watch output, the completed session
 
 Session records from `list`, `watch`, and `wait` include `contextWindow` once an adapter reports valid ACP context usage. The `used` and `size` fields give the current usage and total capacity in tokens. Finished records keep the last reported values.
 
+Since 0.9.0, `contextWindow.cost` holds the cumulative cost the adapter reports in `usage_update.cost`, for example `{"amount":1.25,"currency":"credits"}`. Taube omits the field until the first valid report for that run. It keeps the last value when a later update omits the cost or supplies a null or invalid value. A lower amount or a different unit replaces the previous report. Continuous watch emits a `status` line even when only the cost changes. Taube never estimates or converts costs.
+
 ```sh
 taube sessions watch                            # Stream your dispatches
 taube sessions watch --once --status finished   # Wait for the next terminal outcome
@@ -462,6 +464,8 @@ import {
 The module also exports two values. `sessionStatuses` lists every session status. `contractVersion` is a number that rises with every breaking change to the contract. The contract has no parser: parse each line with `JSON.parse` and treat the result as the exported type.
 
 The contract covers these two commands in JSON output. It does not cover text output, the results of `sessions list` and `sessions wait`, or the dispatch receipt.
+
+Since 0.9.0, `ContextWindow.cost` is an optional `ReportedCost`. Its `amount` is a finite nonnegative number, including zero. Its case-sensitive `currency` contains 1–16 Unicode letters or numbers, spaces, periods, underscores or hyphens, with no leading or trailing space. Taube ignores the entire update unless `used` and `size` are safe integers with `used >= 0` and `size > 0`.
 
 Session status records and snapshots can carry the last progress, per-tool availability, and pending-question state. Those are projections of the committed session journal. Private briefs, question bodies, answer text and files stay in the scoped question and attachment commands. Pruning eligible sessions removes their caller history and managed files. A prune preview with `--all` can also report aged recordless caller stores when there is no session, lease, journal or retained workflow claim. Unknown ownership is retained.
 

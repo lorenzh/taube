@@ -371,7 +371,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       } else if (instruction === "context window") {
         chunk("ready");
         while (!existsSync("report-context")) await delay(10);
-        usage({ used: 0, size: 128 });
+        const context = { used: 0, size: 128 };
+        usage({ ...context, cost: { amount: 1.25, currency: "USD" } });
+        while (!existsSync("change-amount")) await delay(10);
+        usage({ ...context, cost: { amount: 0, currency: "USD" } });
+        while (!existsSync("change-unit")) await delay(10);
+        usage({ ...context, cost: { amount: 0, currency: "credits" } });
         while (!existsSync("finish-context")) await delay(10);
         usage({ used: 12, size: 256 });
         reportConfigOptions();

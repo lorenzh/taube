@@ -21,7 +21,6 @@ import { durableJson } from "./config/receiver-home.ts";
 import type {
   Caller,
   CallerIdentity,
-  ContextWindow,
   DispatchDefaults,
   DispatcherLocation,
   FinishedStatus,
@@ -45,6 +44,10 @@ import { taubeHome } from "./home.ts";
 import { linuxHostId, recordedLocalBoot } from "./linux-boot.ts";
 import { removeQuestionEndpoint } from "./session-channel.ts";
 import { leasePath, withSessionLock } from "./session-lease.ts";
+import {
+  type ContextUpdate,
+  changedContextWindow,
+} from "./sessions/context-window.ts";
 import type {
   CallerQuestion,
   CallerQuestionAnswer,
@@ -903,18 +906,10 @@ export async function startSession(
       )
         return update({ permissionPending });
     },
-    reportContextWindow({ used, size }: ContextWindow) {
-      if (
-        isTerminal(session.status) ||
-        !Number.isSafeInteger(used) ||
-        used < 0 ||
-        !Number.isSafeInteger(size) ||
-        size <= 0 ||
-        (session.contextWindow?.used === used &&
-          session.contextWindow.size === size)
-      )
-        return;
-      return update({ contextWindow: { used, size } });
+    reportContextWindow(report: ContextUpdate) {
+      if (isTerminal(session.status)) return;
+      const contextWindow = changedContextWindow(session.contextWindow, report);
+      if (contextWindow) return update({ contextWindow });
     },
     finish: (
       status: FinishedStatus,
