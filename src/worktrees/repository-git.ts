@@ -1,7 +1,8 @@
 // Controls the Git environment for receiver-managed caches and their checkouts.
 import { spawn } from "node:child_process";
-import { lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
+import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, relative, resolve, sep } from "node:path";
 import { DispatchError } from "../dispatch-error.ts";
 import { taubeHome } from "../home.ts";
 
@@ -21,7 +22,7 @@ const messages = {
 export class RepositoryError extends DispatchError {
   readonly code: number;
   readonly stderr: string;
-  constructor(reason: keyof typeof messages, code = 1, stderr = "") {
+  constructor(reason: keyof typeof messages, code = -1, stderr = "") {
     super(`${reason}: ${messages[reason]} ${stderr}`.trim(), { code: reason });
     this.code = code;
     this.stderr = stderr;
@@ -196,7 +197,14 @@ async function checkConfig(root: string, options: Options) {
     root,
     ["config", "--no-includes", "--file", path, "--null", "--list"],
     { signal: options.signal },
-  );
+  ).catch((error) => {
+    if (
+      error instanceof RepositoryError &&
+      error.failure.code === "repo_prepare_failed"
+    )
+      throw new RepositoryError("repo_config_unsafe");
+    throw error;
+  });
   for (const entry of output.split("\0").filter(Boolean)) {
     const key = entry.split("\n", 1)[0];
     if (
@@ -207,16 +215,54 @@ async function checkConfig(root: string, options: Options) {
       throw new RepositoryError("repo_config_unsafe");
   }
 }
+async function metadata(path: string) {
+  const entry = await lstat(path).catch(absent);
+  if (!entry?.isFile() || entry.size > 4096)
+    throw new RepositoryError("repo_config_unsafe");
+  return (await readFile(path, "utf8")).trimEnd();
+}
+async function checkLayout(root: string, cwd: string) {
+  for (const name of ["", ".worktrees", "worktrees", "refs", "objects"]) {
+    const entry = await lstat(join(root, name)).catch(absent);
+    if (entry && !entry.isDirectory())
+      throw new RepositoryError("repo_config_unsafe");
+  }
+  for (const name of [
+    ".git",
+    "config.worktree",
+    "commondir",
+    "objects/info/alternates",
+    "shallow",
+  ])
+    if (await lstat(join(root, name)).catch(absent))
+      throw new RepositoryError("repo_config_unsafe");
+  if (cwd === root) return;
+  const [dir, name] = relative(root, cwd).split(sep);
+  if (dir !== ".worktrees" || !name)
+    throw new RepositoryError("repo_config_unsafe");
+  const checkout = join(root, dir, name);
+  const file = await metadata(join(checkout, ".git"));
+  const admin = file.slice(8);
+  if (
+    !file.startsWith("gitdir: ") ||
+    !/^[-.\w]+$/.test(relative(join(root, "worktrees"), admin)) ||
+    !(await lstat(checkout)).isDirectory() ||
+    !(await lstat(admin)).isDirectory() ||
+    resolve(admin, await metadata(join(admin, "commondir"))) !== root ||
+    (await metadata(join(admin, "gitdir"))) !== join(checkout, ".git") ||
+    (await lstat(join(admin, "config.worktree")).catch(absent))
+  )
+    throw new RepositoryError("repo_config_unsafe");
+}
 export async function repositoryGit(
   cwd: string,
   args: string[],
   options: Options = {},
 ) {
   const root = repositoryRoot(cwd) ?? cwd;
+  if (repositoryRoot(cwd)) await checkLayout(root, cwd);
   await checkConfig(root, options);
-  const parent = join(taubeHome(), "repository-state");
-  await mkdir(parent, { recursive: true, mode: 0o700 });
-  const hooks = await mkdtemp(join(parent, "hooks-"));
+  const hooks = await mkdtemp(join(tmpdir(), "taube-hooks-"));
   try {
     const settings = [
       `core.hooksPath=${hooks}`,

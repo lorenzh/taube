@@ -1,7 +1,7 @@
 // The private record outside a managed cache binds its generation to one
 // directory. Claims outlive the lock across network I/O and process failure.
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   durableJson,
@@ -124,7 +124,19 @@ async function load(id: string, path = record(id)) {
     if (!state.url || repositoryId(validateRepositoryUrl(state.url)) !== id)
       unsafe();
   } else if (state.source !== "local" || state.url !== undefined) unsafe();
-  if (!state.claims.every((c) => validClaim(c, state))) unsafe();
+  if (
+    !state.claims.every((c) => validClaim(c, state)) ||
+    new Set(state.claims.map((c) => c.token)).size !== state.claims.length ||
+    (state.objectFormat !== undefined &&
+      state.objectFormat !== "sha1" &&
+      state.objectFormat !== "sha256") ||
+    (state.phase === "creating" &&
+      (state.identity || state.claims.length !== 1)) ||
+    (state.phase === "marking" && state.claims.length > 1) ||
+    (state.phase === "retiring" && state.claims.length) ||
+    (path === retired(id) && state.phase !== "retiring")
+  )
+    unsafe();
   return state;
 }
 async function matches(state: Stored, path: string) {
@@ -352,6 +364,11 @@ export async function retireRepository(id: string, generation: string) {
   await durableJson(record(id), { ...state, phase: "retiring" });
   return (await recoverRetirement(id)) ?? unsafe();
 }
+export async function hasRetirement(id: string) {
+  return (
+    !!(await load(id, retired(id))) || (await load(id))?.phase === "retiring"
+  );
+}
 export async function recoverRetirement(id: string) {
   const prior = await load(id, retired(id));
   const current = await load(id);
@@ -375,6 +392,12 @@ export async function recoverRetirement(id: string) {
     await syncDirectory(dirname(record(id)));
     return;
   }
-  if (!(await matches(state, trash))) unsafe();
+  // Once moved and recorded outside the active slot, cleanup may have
+  // unlinked the marker as its final step just before a crash.
+  if (
+    !(await matches(state, trash)) &&
+    (!prior || (await readdir(trash)).length)
+  )
+    unsafe();
   return trash;
 }
