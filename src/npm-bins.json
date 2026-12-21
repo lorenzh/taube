@@ -28,7 +28,6 @@
     "codebuddy-lowmem": "bin/codebuddy-lowmem"
   },
   "@xai-official/grok@1.0.103": { "grok": "bin/grok" },
-  "agoragentic-mcp@1.3.0": { "agoragentic-mcp": "mcp-server.js" },
   "cline@3.0.76": { "cline": "bin/cline" },
   "deepagents-acp@0.1.7": { "deepagents-acp": "dist/cli.js" },
   "dimcode@0.5.36": { "dim": "bin/dim.mjs", "dimcode": "bin/dim.mjs" },

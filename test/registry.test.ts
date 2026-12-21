@@ -24,11 +24,13 @@ import {
 } from "../src/adapter-update.ts";
 import { install, registration } from "../src/install.ts";
 import { inspectAdapter } from "../src/installed-target.ts";
+import npmBins from "../src/npm-bins.json" with { type: "json" };
 import {
   catalog,
   type Manifest,
   pinnedPackage,
   platformKey,
+  withSnapshot,
 } from "../src/registry.ts";
 import overlay from "../src/registry-overlay.json" with { type: "json" };
 import { canonical, registryIndex } from "../src/registry-overlay.ts";
@@ -2198,6 +2200,31 @@ test("bundled aliases are unique and distinct from every registry ID", () => {
 async function userOverlay(...entries: unknown[]) {
   await writeFile(join(dir, "registry.json"), JSON.stringify(entries));
 }
+
+test("the empty catalog falls back to supported agents without Agoragentic", async () => {
+  const agents = await withSnapshot([]);
+  expect(agents).toContainEqual(snapshotEntry("pi-acp"));
+  expect(agents.map(({ id }) => id)).not.toContain("agoragentic-acp");
+});
+
+test("a successful catalog takes precedence and does not restore Agoragentic", async () => {
+  const incoming = { ...fixture, id: "pi-acp" };
+  const agents = await withSnapshot([incoming]);
+  expect(agents.filter(({ id }) => id === incoming.id)).toEqual([incoming]);
+  expect(agents).toContainEqual(snapshotEntry("codex-acp"));
+  expect(agents.map(({ id }) => id)).not.toContain("agoragentic-acp");
+});
+
+test("the bundled npm bins omit the retired Agoragentic relay", () => {
+  expect(Object.hasOwn(npmBins, "agoragentic-mcp@1.3.0")).toBe(false);
+});
+
+test("a user overlay can explicitly provide the retired registry ID", async () => {
+  await index(fixture);
+  const explicit = { ...fixture, id: "agoragentic-acp" };
+  await userOverlay(explicit);
+  expect((await findTarget(explicit.id))?.manifest).toMatchObject(explicit);
+});
 
 test("requires.commands rejects empty, duplicate and unsafe command lists", async () => {
   const invalid = [
