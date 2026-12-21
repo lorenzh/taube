@@ -5,6 +5,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -3640,4 +3641,104 @@ test("workflow wait explains a read-only denial even in caller mode", async () =
   expect(result.doc.error).toContain("step input");
   expect(result.doc.error).not.toContain("--permission-mode caller");
   expect((await requestsFor(id)).doc.requests).toEqual([]);
+});
+
+test("two caller waits distinguish a missing permission channel from no requests and reconnect", async () => {
+  const first = await detachedPeer({ left: askingStep });
+  const firstWait = requestsFor(first);
+  const second = await detachedPeer({ right: askingStep });
+  const ids = [first, second];
+  try {
+    const [a, b] = await Promise.all([firstWait, requestsFor(second)]);
+    const [left] = a.doc.requests;
+    const [right] = b.doc.requests;
+    expect(left).toMatchObject({
+      runId: first,
+      step: "left",
+      expiresAt: expect.any(String),
+    });
+    expect(right).toMatchObject({ runId: second, step: "right" });
+    expect(left.requestId).not.toBe(right.requestId);
+    const list = ["workflow", "permissions", first, "--wait"];
+    const dir = join(cwd, "permissions");
+    await rename(dir, `${dir}-hidden`);
+    try {
+      const lost = await clientResult(workflowClient(list));
+      expect(lost.code).toBe(1);
+      expect(lost.doc).toMatchObject({
+        errorCode: "permission_channel_unavailable",
+        step: "left",
+        sessionId: left.sessionId,
+      });
+      const other = await clientResult(workflowClient(list, "other"));
+      expect(other.code).not.toBe(0);
+      expect(JSON.stringify(other.doc)).not.toContain(left.requestId);
+      expect(other.doc.errorCode).toBeUndefined();
+    } finally {
+      await rename(`${dir}-hidden`, dir);
+    }
+    expect((await requestsFor(first)).doc.requests).toEqual([left]);
+    expect(
+      (await clientResult(workflowClient(answerArgs(second, left)))).code,
+    ).not.toBe(0);
+    expect(
+      (await clientResult(workflowClient(answerArgs(first, left)))).code,
+    ).toBe(0);
+    expect((await requestsFor(second)).doc.requests).toEqual([right]);
+    expect(
+      (await clientResult(workflowClient(answerArgs(second, right)))).code,
+    ).toBe(0);
+    for (const id of ids) {
+      expect(
+        (await clientResult(workflowClient(["workflow", "wait", id]))).code,
+      ).toBe(0);
+      expect((await requestsFor(id)).doc.requests).toEqual([]);
+    }
+  } finally {
+    for (const id of ids)
+      await clientResult(workflowClient(["workflow", "stop", id]));
+  }
+});
+
+test("workflow permissions reveal bounded full commands only to the caller while pending", async () => {
+  const prefix = `git add ${"synthetic.ts ".repeat(80)}`;
+  const commands = [
+    `${prefix}first.ts`,
+    `${prefix}second.ts`,
+    `${prefix.repeat(3)}final.ts`,
+  ];
+  const previews = [];
+  for (const prompt of commands) {
+    const id = await detachedPeer({ stage: { ...askingStep, prompt } });
+    try {
+      const [preview] = (await requestsFor(id)).doc.requests;
+      previews.push(preview.description);
+      expect(preview.action).toBeUndefined();
+      const args = ["workflow", "permissions", id, "--include-action"];
+      const other = await clientResult(workflowClient(args, "other"));
+      expect(other.code).not.toBe(0);
+      expect(JSON.stringify(other.doc)).not.toContain("synthetic.ts");
+      const [request] = (await clientResult(workflowClient(args))).doc.requests;
+      expect(request.requestId).toBe(preview.requestId);
+      if (prompt.length < 2000) {
+        expect(request.inspection).toBe("complete");
+        expect(request.action.command).toBe(prompt);
+      } else {
+        expect(request.inspection).toBe("unavailable");
+        expect(request.action.truncated).toBe(true);
+        expect(request.hint).toContain("shorter");
+      }
+      expect(
+        (await clientResult(workflowClient(answerArgs(id, request, "reject"))))
+          .code,
+      ).toBe(0);
+      await clientResult(workflowClient(["workflow", "wait", id]));
+      expect((await clientResult(workflowClient(args))).doc.requests).toEqual(
+        [],
+      );
+    } finally {
+      await clientResult(workflowClient(["workflow", "stop", id]));
+    }
+  }
+  expect(previews[0]).toBe(previews[1]);
 });

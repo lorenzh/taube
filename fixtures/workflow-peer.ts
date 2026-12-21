@@ -284,6 +284,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue;
     }
     if (
+      prompt.startsWith("git add ") ||
       prompt === "request permission" ||
       prompt.startsWith("supervision permission\n") ||
       (prompt.startsWith("Finish") &&
@@ -295,12 +296,19 @@ for await (const line of createInterface({ input: process.stdin })) {
         method: "session/request_permission",
         params: {
           sessionId: native,
-          toolCall: {
-            toolCallId: "edit",
-            kind: "edit",
-            title: "Edit fixture",
-            locations: [{ path: join(dir, "example.txt") }],
-          },
+          toolCall: prompt.startsWith("git add ")
+            ? {
+                toolCallId: "shell",
+                kind: "execute",
+                title: prompt,
+                rawInput: { command: prompt, cwd: dir },
+              }
+            : {
+                toolCallId: "edit",
+                kind: "edit",
+                title: "Edit fixture",
+                locations: [{ path: join(dir, "example.txt") }],
+              },
           options: [
             { optionId: "edit", kind: "allow_once", name: "Allow edit" },
             { optionId: "reject", kind: "reject_once", name: "Reject edit" },
