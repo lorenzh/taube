@@ -93,6 +93,7 @@ export async function workflowCommand(
         "status",
         "stop",
         "journal",
+        "decision",
         "permissions",
         "questions",
         "wait",
@@ -283,6 +284,11 @@ async function readCommand(command: string, args: string[], help: string) {
     return workflowWatch(args);
   }
   if (command === "wait") return waitCommand(args);
+  if (command === "decision") {
+    const { workflowDecision } = await import("./workflow-decisions.ts");
+    console.log(JSON.stringify(await workflowDecision(args)));
+    return 0;
+  }
   if (command === "permissions" || command === "questions") {
     const { workflowPermissions, WorkflowChannelUnavailable } = await import(
       "./workflow-permissions.ts"

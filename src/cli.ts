@@ -62,6 +62,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "  taube workflow status [RUN] [--values] [--mine | --all | --dispatcher ID] [--limit N]",
       "  taube workflow stop RUN [--epoch N]",
       "  taube workflow wait RUN",
+      "  taube workflow decision RUN (--wait | --ack ID) [--dispatcher RUN]",
       "  taube workflow permissions RUN [--wait] [--include-action] [--dispatcher RUN]",
       "  taube workflow questions RUN [--wait] [--dispatcher RUN]",
       "  taube workflow continue RUN",

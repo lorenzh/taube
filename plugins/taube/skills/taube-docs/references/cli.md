@@ -818,3 +818,15 @@ Use `taube workflow status RUN --values` for step values by path. Without a run 
 `taube workflow journal RUN --tail N` prints the last N events in sequence order. Omit the tail to read the complete journal. If the result error ends with `[terminal diagnostic truncated]`, the journal reached its size budget for that message. Check the failed step’s earlier events for the full diagnostic. `taube workflow stop RUN` requests interruption through the verified control channel. For a known dead engine, stop cleans up its sessions. An unknown owner prevents stop. Dead-engine detection on non-Linux platforms is unverified.
 
 Add `--epoch N` to bind the stop to the epoch you observed, for example the `epoch` of `taube workflow status RUN` or the `journalEpoch` of a watch summary. A client that keeps a list or detail view open while an operator confirms the stop binds the confirmation to that view. When the run has reached another epoch, stop refuses with `{"stopping":false,"stale":true,"epoch":N}` and names the epoch the run reached; it contacts no control channel of the successor epoch and stops none of its sessions. Taube also checks the condition again under the writer lock, so a continuation between your observation and the cleanup of a dead engine's children refuses as well. Observe the run again and repeat the stop with the new epoch. An accepted stop prints `{"stopping":true}` and an already terminal epoch prints `{"stopping":false}` without `stale`. All three exit with 0. Omit `--epoch` to keep the unconditional behavior of earlier versions.
+
+### Collect a workflow decision
+
+For a technical choice after a successful workflow, return a final output with an explicit decision. For example, use the following JSONata expression in the workflow's `output` field after executing step `review`.
+
+```json
+{"status":"needs_decision","decision":{"step":"review","question":"Which release should receive this change?"}}
+```
+
+As the initiating caller, keep `taube workflow decision RUN --wait` active alongside the permission waiter. This blocking command returns at completion, including after a detached run. A completed engine status can carry a pending decision. A normal result returns `decision: null`. A disconnected waiter can run the same command later. It returns the same ID, step and question until acknowledged. There is no background notification to an idle harness.
+
+Show the user the run ID, step and question. Save the answer as the corresponding input to the next run, then use `taube workflow decision RUN --ack ID` with that decision ID. Only the first acknowledgement reports `acknowledged: true`. The original result remains available through `taube workflow wait RUN`. An answer grants no tool access. Handle pending tool permissions separately with `taube workflow permissions RUN --wait`.
