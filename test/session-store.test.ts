@@ -137,6 +137,47 @@ test("session updates retain the ACP ID, selection, context and outcome under co
   }
 });
 
+test("cost stays with one run and identical usage reports skip the write", async () => {
+  const home = await mkdtemp(join(tmpdir(), "taube-cost-"));
+  const previous = process.env.LOSOFT_TAUBE_HOME;
+  process.env.LOSOFT_TAUBE_HOME = home;
+  try {
+    const context = { used: 0, size: 128 };
+    const cost = { amount: 0, currency: "credits" };
+    const first = await startSession("grok", home, null);
+    await first.attach("agent-session");
+    await first.reportContextWindow(context);
+    await first.reportContextWindow({ ...context, cost });
+    expect(
+      first.reportContextWindow({ ...context, cost: { ...cost } }),
+    ).toBeUndefined();
+    expect(
+      first.reportContextWindow({ ...context, cost: null }),
+    ).toBeUndefined();
+    expect(first.reportContextWindow(context)).toBeUndefined();
+    await first.finish("completed", 0);
+
+    const second = await startSession("grok", home, null);
+    await second.attach("agent-session");
+    await second.reportContextWindow(context);
+    await second.finish("completed", 0);
+    const sessions = await listSessions();
+    expect(sessions.find(({ id }) => id === first.id)?.contextWindow).toEqual({
+      ...context,
+      cost,
+    });
+    expect(
+      JSON.stringify(
+        sessions.find(({ id }) => id === second.id)?.contextWindow,
+      ),
+    ).toBe('{"used":0,"size":128}');
+  } finally {
+    if (previous === undefined) delete process.env.LOSOFT_TAUBE_HOME;
+    else process.env.LOSOFT_TAUBE_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("a session error keeps its start and end only beyond the limit", async () => {
   const home = await mkdtemp(join(tmpdir(), "taube-error-"));
   const previous = process.env.LOSOFT_TAUBE_HOME;
