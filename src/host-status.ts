@@ -450,6 +450,21 @@ export async function hostList(
   const file = join(taubeHome(), "host-status.json");
   const key = JSON.stringify([4, config]);
   const prior = await readInventoryCache(file, key);
+  let sanitized = false;
+  for (const { observation } of prior) {
+    const status = observation.status;
+    if (!status) continue;
+    status.repositories = Array.isArray(status.repositories)
+      ? status.repositories.map((value) => {
+          const url =
+            typeof value === "string"
+              ? redactRepositoryUrl(value)
+              : "[redacted]";
+          if (value !== url) sanitized = true;
+          return url;
+        })
+      : [];
+  }
   const entries: [string, HostConfig?][] = [
     ["local"],
     ...Object.entries(config),
@@ -466,7 +481,7 @@ export async function hostList(
     )
   ).filter((row) => row !== undefined);
   const checkedAt = new Date().toISOString();
-  if (mode === "active" && rows.some((row) => row.refreshed)) {
+  if (mode === "active" && (sanitized || rows.some((row) => row.refreshed))) {
     await mkdir(dirname(file), { recursive: true, mode: 0o700 });
     await publishJson(file, {
       key,

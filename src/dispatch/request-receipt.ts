@@ -25,6 +25,7 @@ import {
 } from "../sessions.ts";
 import { isRecord } from "../shared/record.ts";
 import type { Target } from "../targets.ts";
+import type { RepositoryClaim } from "../worktrees/repository-owner.ts";
 
 export const ignoredLauncherNotice =
   "taube: ignored .acpxrc.json in the managed checkout. Use --allow-project-launcher only if you trust its adapter command.";
@@ -134,6 +135,7 @@ export type RequestRegistration = {
   owner?: number;
   routeGeneration?: string;
   checkoutStarted?: true;
+  repositoryClaim?: RepositoryClaim;
   checkoutIdentity?: { common: string; device: string; inode: string };
   provisionalOwner?: StoredSession["owner"];
   caller?: DispatchProvenance["caller"];

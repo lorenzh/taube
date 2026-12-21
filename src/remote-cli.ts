@@ -43,6 +43,7 @@ import { errorMessage } from "./shared/errors.ts";
 import { fixCommand, fixHint } from "./shared/host-fix.ts";
 import { bindSshHost, prepareRelay, type SshHostConfig } from "./ssh.ts";
 import { defaultsTarget } from "./targets.ts";
+import { validateRepositoryUrl } from "./worktrees/repository-git.ts";
 
 export type RemoteRequest = {
   defaults: Defaults;
@@ -64,7 +65,7 @@ function repository(parsed: Parsed) {
     throw new Error(
       "Use --repo URL and --ref REF together as the dispatch worktree.",
     );
-  return { url, ref };
+  return { url: validateRepositoryUrl(url), ref };
 }
 function format(cmd: string, p: Parsed, d: DispatchDefaults) {
   if (cmd === "surfaces") return "raw";
@@ -208,6 +209,7 @@ function dispatchArguments<T>(read: () => T): T {
   try {
     return read();
   } catch (error) {
+    if (error instanceof DispatchError) throw error;
     throw new RemotePreflightError(errorMessage(error), "invalid_arguments");
   }
 }

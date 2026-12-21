@@ -120,6 +120,10 @@ async function load(id: string, path = record(id)) {
   )
     unsafe();
   const state = value as Stored;
+  validateState(state, id, path);
+  return state;
+}
+function validateState(state: Stored, id: string, path: string) {
   if (state.source === "url") {
     if (!state.url || repositoryId(validateRepositoryUrl(state.url)) !== id)
       unsafe();
@@ -137,7 +141,6 @@ async function load(id: string, path = record(id)) {
     (path === retired(id) && state.phase !== "retiring")
   )
     unsafe();
-  return state;
 }
 async function matches(state: Stored, path: string) {
   if (!state.identity || state.identity !== (await identity(path))) unsafe();

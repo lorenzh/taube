@@ -1669,6 +1669,12 @@ if (import.meta.main ?? true) {
       const request: RemoteRequest = JSON.parse(
         process.env.TAUBE_REMOTE_REQUEST,
       );
+      if (request.repository) {
+        const { validateRepositoryUrl } = await import(
+          "./worktrees/repository-git.ts"
+        );
+        validateRepositoryUrl(request.repository.url);
+      }
       remoteRequest = { ...request, origin: parseOrigin(request.origin) };
       delete process.env.TAUBE_REMOTE_REQUEST;
     }

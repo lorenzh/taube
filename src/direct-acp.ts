@@ -165,6 +165,12 @@ import {
   checkoutStore,
   recoverCheckout,
 } from "./worktrees/recover-checkout.ts";
+import { finishClaim, verifyClaim } from "./worktrees/repository-owner.ts";
+import {
+  createManaged,
+  type Preparation,
+  rollbackPreparation,
+} from "./worktrees/repository-registration.ts";
 
 type SessionHandle = Awaited<ReturnType<typeof startSession>>;
 type TurnJournal = Awaited<ReturnType<typeof openTurnJournal>>;
@@ -349,6 +355,7 @@ type Dispatch = {
   admitted: boolean;
   registered: boolean;
   requestRegistration?: RequestRegistration;
+  preparation?: Preparation;
 };
 
 // Where and how the dispatch registers its session.
@@ -357,7 +364,7 @@ type Placement = {
   cwd: string;
   originalCwd: string;
   plan?: WorktreePlan;
-  remotePlan?: WorktreePlan;
+  remotePlan?: Preparation;
   tree?: Worktree;
   limits: Limits;
 };
@@ -740,12 +747,12 @@ async function markCheckoutStarted(
 async function prepareRemote(
   run: Dispatch,
   placement: Placement,
-  plan: WorktreePlan,
+  plan: Preparation,
 ) {
   const handle = await publishSession(run, placement);
   run.record = handle;
   await markCheckoutStarted(run.options, run.requestRegistration);
-  await createWorktree(plan.tree, plan.common);
+  await createManaged(plan);
   const adapter = await dispatchAdapter(run, placement);
   run.controller.signal.throwIfAborted();
   resolveEditMode(run, adapter);
@@ -881,6 +888,34 @@ async function initializeTurn(
   return journal;
 }
 
+async function planDispatchCheckout(
+  run: Dispatch,
+  id: string,
+  originalCwd: string,
+) {
+  const { options } = run;
+  if (options.repository)
+    return planRemoteWorktree(
+      options.repository.url,
+      options.repository.ref,
+      id,
+      { signal: run.controller.signal },
+    );
+  return options.worktree === undefined
+    ? undefined
+    : await planWorktree(
+        originalCwd,
+        options.worktree,
+        options.requestId,
+        id,
+        options.worktreeBase,
+        {
+          snapshot: options.worktreeSnapshot,
+          sshForwarded: options.sshForwarded,
+        },
+      );
+}
+
 async function registerDispatch(
   run: Dispatch,
   id: string,
@@ -888,26 +923,11 @@ async function registerDispatch(
   limits: Limits,
 ) {
   const { options } = run;
-  const plan = options.repository
-    ? await planRemoteWorktree(
-        options.repository.url,
-        options.repository.ref,
-        id,
-      )
-    : options.worktree === undefined
-      ? undefined
-      : await planWorktree(
-          originalCwd,
-          options.worktree,
-          options.requestId,
-          id,
-          options.worktreeBase,
-          {
-            snapshot: options.worktreeSnapshot,
-            sshForwarded: options.sshForwarded,
-          },
-        );
+  const plan = await planDispatchCheckout(run, id, originalCwd);
+  const managed = plan && "claim" in plan ? plan : undefined;
+  run.preparation = managed;
   if (plan && run.requestRegistration) {
+    run.requestRegistration.repositoryClaim = managed?.claim;
     run.requestRegistration.checkoutIdentity = await checkoutStore(plan.common);
     await saveRequestRegistration(options, run.requestRegistration);
   }
@@ -917,15 +937,13 @@ async function registerDispatch(
   if (tree?.repository)
     tree.delivery = pendingDelivery(tree.repository.source, id);
   const cwd = plan ? plan.cwd : originalCwd;
-  const deferredCheckout = options.repository && run.requestRegistration;
-  if (options.repository && plan && !deferredCheckout)
-    await createWorktree(plan.tree, plan.common);
+  if (managed && !run.requestRegistration) await createManaged(managed);
   const placement = {
     id,
     cwd,
-    originalCwd: options.repository ? cwd : originalCwd,
-    plan: options.repository ? undefined : plan,
-    remotePlan: deferredCheckout ? plan : undefined,
+    originalCwd: managed ? cwd : originalCwd,
+    plan: managed ? undefined : plan,
+    remotePlan: run.requestRegistration ? managed : undefined,
     tree,
     limits,
   };
@@ -933,6 +951,24 @@ async function registerDispatch(
   return { adapter, handle, cwd: placement.cwd };
 }
 
+async function recoverPreparation(
+  run: Dispatch,
+  registration: RequestRegistration,
+  session: SessionRecord,
+) {
+  const { id, worktree: tree } = session;
+  const { options } = run;
+  const claim = registration.repositoryClaim;
+  if (claim && tree) {
+    if (claim.sessionId !== id) throw startUncertain();
+    await verifyClaim(claim);
+    run.preparation = { tree, claim };
+  } else if (
+    registration.phase === "reserved" &&
+    (options.repository || options.verifiedTransfer)
+  )
+    throw startUncertain();
+}
 async function recoverUnstarted(
   run: Dispatch,
   session: SessionRecord,
@@ -948,8 +984,10 @@ async function recoverUnstarted(
     cwd,
     tree,
     limits,
-    originalCwd: options.repository ? cwd : originalCwd,
+    originalCwd:
+      options.repository || options.verifiedTransfer ? cwd : originalCwd,
   };
+  await recoverPreparation(run, registration, session);
   await lockResume(run, placement);
   if (tree && !options.resume?.worktree) {
     const canBegin =
@@ -995,6 +1033,7 @@ async function recoverUnstarted(
     });
   run.requestRegistration = {
     ...run.requestRegistration,
+    repositoryClaim: undefined,
     receipt: recoveredReceipt,
     phase: "registered",
   };
@@ -1028,6 +1067,15 @@ async function recoverReservation(
   if (pending.fingerprint !== proposed.fingerprint)
     throw requestConflict(options.requestId);
   await removeSessionEndpoint(await proveUnclaimedOwner(pending));
+  if (pending.repositoryClaim) {
+    if (
+      pending.checkoutStarted ||
+      pending.sessionId !== pending.repositoryClaim.sessionId
+    )
+      throw startUncertain();
+    await finishClaim(pending.repositoryClaim);
+    pending.repositoryClaim = undefined;
+  }
   return pending;
 }
 
@@ -1122,7 +1170,11 @@ async function openDispatch(
       queue: run.queue?.position,
     });
     if (run.requestRegistration) {
-      Object.assign(run.requestRegistration, { receipt, phase: "registered" });
+      Object.assign(run.requestRegistration, {
+        receipt,
+        phase: "registered",
+        repositoryClaim: undefined,
+      });
       await saveRequestRegistration(options, run.requestRegistration);
     }
     return { run: { adapter, handle, cwd, journal }, receipt };
@@ -1180,7 +1232,14 @@ async function dispatch(run: Dispatch): Promise<Outcome> {
     options,
     !!options.repository,
   );
-  const opening = await openDispatch(run, instruction, originalCwd);
+  const opening = await openDispatch(run, instruction, originalCwd).catch(
+    async (error) => {
+      if (run.preparation)
+        await rollbackPreparation(run.preparation).catch(() => undefined);
+      throw error;
+    },
+  );
+  if (run.preparation) await finishClaim(run.preparation.claim);
   if (onRegistered) {
     controller.signal.throwIfAborted();
     await onRegistered(opening.receipt);
