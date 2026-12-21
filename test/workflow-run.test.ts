@@ -2580,21 +2580,30 @@ function workflowClient(
   args: string[],
   caller: string | null = "fixture-caller",
   dispatcher = "codex:fixture-caller",
+  preload?: string,
 ) {
-  return Bun.spawn([node, resolve(import.meta.dir, "../src/cli.ts"), ...args], {
-    cwd,
-    env: {
-      ...process.env,
-      ...noCaller,
-      CODEX_THREAD_ID: caller ?? undefined,
-      TAUBE_DISPATCHER: dispatcher,
-      HOME: cwd,
-      LOSOFT_TAUBE_HOME: cwd,
-      TAUBE_OFFLINE: "1",
+  return Bun.spawn(
+    [
+      node,
+      ...(preload ? ["--require", preload] : []),
+      resolve(import.meta.dir, "../src/cli.ts"),
+      ...args,
+    ],
+    {
+      cwd,
+      env: {
+        ...process.env,
+        ...noCaller,
+        CODEX_THREAD_ID: caller ?? undefined,
+        TAUBE_DISPATCHER: dispatcher,
+        HOME: cwd,
+        LOSOFT_TAUBE_HOME: cwd,
+        TAUBE_OFFLINE: "1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
     },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  );
 }
 async function clientResult(
   proc: Pick<ReturnType<typeof workflowClient>, "stdout" | "stderr" | "exited">,
@@ -3561,3 +3570,59 @@ test.each([
     expect(result.error).toBe(`ask: Placeholder 2: ${detail}`);
   },
 );
+
+test("read-only workflow wait follows a live writer and verifies the published result", async () => {
+  const id = await detachedPeer({ ask: askingStep });
+  const preload = join(cwd, "read-only.cjs");
+  await writeFile(
+    preload,
+    `
+    const fs = require("node:fs/promises");
+    const link = fs.link;
+    fs.link = async (path,...args) => {
+      if (path.endsWith("writer.lock")) {
+        await fs.writeFile("observed-link", "");
+        throw Object.assign(Error("read-only store"),{code:"EROFS"});
+      }
+      return link(path,...args);
+    };
+    require("node:module").syncBuiltinESMExports();
+  `,
+  );
+  const observe = () =>
+    workflowClient(["workflow", "wait", id], undefined, undefined, preload);
+  const [request] = (await requestsFor(id)).doc.requests;
+  const observer = observe();
+  try {
+    for (
+      let i = 0;
+      i < 100 && !(await Bun.file(join(cwd, "observed-link")).exists());
+      i++
+    )
+      await Bun.sleep(25);
+    expect(await Bun.file(join(cwd, "observed-link")).exists()).toBe(true);
+    expect(observer.exitCode).toBeNull();
+    expect((await requestsFor(id)).doc.requests[0].requestId).toBe(
+      request.requestId,
+    );
+    expect(
+      (await clientResult(workflowClient(answerArgs(id, request)))).code,
+    ).toBe(0);
+    const result = await clientResult(observer);
+    expect(result.code, JSON.stringify(result.doc)).toBe(0);
+    expect(result.doc.status).toBe("completed");
+    expect((await clientResult(observe())).doc).toEqual(result.doc);
+    await rm(join(cwd, "workflows", id, "result-1.json"));
+    const failed = await clientResult(observe());
+    expect(failed.code).toBe(1);
+    expect(failed.doc).toMatchObject({
+      runId: id,
+      errorCode: "observation_failed",
+    });
+    expect(failed.doc.status).toBeUndefined();
+    expect(failed.doc.error).toContain("write access");
+  } finally {
+    observer.kill();
+    await clientResult(workflowClient(["workflow", "stop", id]));
+  }
+});

@@ -284,11 +284,24 @@ async function readCommand(command: string, args: string[], help: string) {
   }
   if (command === "wait") {
     if (args.length !== 1) throw Error("Supply one workflow run ID.");
-    const { recoverResult } = await import("./workflow-result.ts");
-    const result = await recoverResult(args[0], Infinity);
-    if (!result) throw Error("Workflow has no terminal result.");
-    console.log(JSON.stringify(result));
-    return runExit(result.status);
+    const { isWorkflowRunId } = await import("./workflow-journal.ts");
+    if (!isWorkflowRunId(args[0])) throw Error("Invalid workflow run ID.");
+    const { waitResult } = await import("./workflow-result.ts");
+    try {
+      const result = await waitResult(args[0]);
+      if (!result) throw Error("Workflow has no terminal result.");
+      console.log(JSON.stringify(result));
+      return runExit(result.status);
+    } catch (error) {
+      console.log(
+        JSON.stringify({
+          runId: args[0],
+          errorCode: "observation_failed",
+          error: errorMessage(error),
+        }),
+      );
+      return exitCodes.failure;
+    }
   }
   if (command === "permissions" || command === "questions") {
     const { workflowPermissions } = await import("./workflow-permissions.ts");
