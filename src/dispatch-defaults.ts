@@ -34,6 +34,7 @@ export type HostConfig = {
 export type Config = Record<string, unknown> & {
   maxPendingQuestions?: number;
   defaults?: Defaults;
+  setupProfiles?: Record<string, import("./worktrees/setup.ts").SetupProfile>;
   hosts?: Record<string, HostConfig>;
   hostPolicies?: Record<string, { autoConnect?: boolean }>;
 };
@@ -48,6 +49,10 @@ export class ConfigError extends Error {
 }
 
 type Kind =
+  | "profiles"
+  | "profile"
+  | "setupEnv"
+  | "envValue"
   | "hostPolicies"
   | "hostPolicy"
   | "hosts"
@@ -85,7 +90,23 @@ function hostKind(parent: Kind, key: string): Kind | undefined {
       ["maxSessions", "limit"],
     ]).get(key);
 }
+function profileKind(parent: Kind, key: string): Kind | undefined {
+  if (parent === "profiles")
+    return /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(key) ? "profile" : undefined;
+  if (parent === "profile")
+    return new Map<string, Kind>([
+      ["argv", "command"],
+      ["timeoutMs", "integer"],
+      ["env", "setupEnv"],
+    ]).get(key);
+  if (parent === "setupEnv")
+    return /^[a-zA-Z_][a-zA-Z_0-9]*$/.test(key) && key.toUpperCase() !== "PATH"
+      ? "envValue"
+      : undefined;
+}
 function childKind(parent: Kind, key: string): Kind | undefined {
+  if (parent === "profile" || parent === "profiles" || parent === "setupEnv")
+    return profileKind(parent, key);
   if (parent.startsWith("host")) return hostKind(parent, key);
   if (parent === "limits") return "integer";
   if (parent === "targets") return "overrides";
@@ -101,6 +122,7 @@ function childKind(parent: Kind, key: string): Kind | undefined {
 }
 export function configKind(parts: string[]): Kind {
   const roots = new Map<string, Kind>([
+    ["setupProfiles", "profiles"],
     ["defaults", "settings"],
     ["hosts", "hosts"],
     ["hostPolicies", "hostPolicies"],
@@ -115,6 +137,8 @@ export function configKind(parts: string[]): Kind {
 }
 function validateObject(kind: Kind, value: unknown, path: string) {
   if (!isRecord(value)) throw new ConfigError(path, "expected an object");
+  if (kind === "profile" && !Object.hasOwn(value, "argv"))
+    throw new ConfigError(`${path}.argv`, "required");
   if (kind === "host" && !Object.hasOwn(value, "ssh"))
     throw new ConfigError(`${path}.ssh`, "required");
   for (const [key, child] of Object.entries(value)) {
@@ -140,6 +164,7 @@ function strings(v: unknown): v is string[] {
   );
 }
 const scalars: Partial<Record<Kind, (value: unknown) => boolean>> = {
+  envValue: (v) => typeof v === "string" && !v.includes("\0"),
   labels: strings,
   command: (v) => strings(v) && v.length > 0,
   limit: (v) => v === null || !!scalars.integer?.(v),
@@ -154,6 +179,9 @@ const scalars: Partial<Record<Kind, (value: unknown) => boolean>> = {
 export function validateValue(kind: Kind, value: unknown, path: string) {
   if (
     [
+      "profiles",
+      "profile",
+      "setupEnv",
       "hostPolicies",
       "hostPolicy",
       "hosts",
@@ -185,6 +213,8 @@ export async function readConfig(): Promise<Config> {
   }
   if (!isRecord(config))
     throw new ConfigError("config.json", "expected an object");
+  if (Object.hasOwn(config, "setupProfiles"))
+    validateValue("profiles", config.setupProfiles, "setupProfiles");
   const capacity = config.maxPendingQuestions;
   if (
     capacity !== undefined &&

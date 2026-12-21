@@ -32,6 +32,7 @@ function remoteOptionSchema() {
     "caller-harness",
     "caller-session-id",
     "worktree",
+    "setup",
     "worktree-base",
     "queue-timeout-ms",
     "result-file",
@@ -128,7 +129,7 @@ export function parseRemoteOptions(argv: string[]) {
   const order = targetFirst(
     argv,
     target,
-    values.has("allow-project-launcher"),
+    ["allow-project-launcher", "setup"].some((key) => values.has(key)),
   ).filter((i) => !remove.has(i));
   const stripped = order.map((i) => argv[i]);
   const forwarded = order.filter((i) => !localOnly.has(i)).map((i) => argv[i]);

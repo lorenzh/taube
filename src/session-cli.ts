@@ -510,6 +510,7 @@ async function runResumedSession(
       interruptNote: source.interruptNote ?? true,
       ...provenance,
       resume: {
+        setup: source.setup,
         worktree: source.worktree,
         sourceId: source.id,
         sourceTarget: source.target,

@@ -44,6 +44,7 @@ export type DirectOptions = DispatchProvenance & {
   remoteAnswers?: true;
   sshForwarded?: boolean;
   repository?: { url: string; ref: string };
+  setup?: string;
   allowProjectLauncher?: boolean;
   // Populated only by a receiver that has verified the transferred commit.
   verifiedTransfer?: { oid: string; objectFormat: "sha1" | "sha256" };
@@ -69,6 +70,7 @@ export type DirectOptions = DispatchProvenance & {
   requestId?: string;
   requestIdScope?: "caller-project";
   resume?: {
+    setup?: SessionRecord["setup"];
     worktree?: SessionRecord["worktree"];
     sourceId: string;
     sourceTarget: string;

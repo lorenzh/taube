@@ -476,6 +476,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "shared-cwd",
       "result-dir",
       "worktree",
+      "setup",
       "worktree-base",
       "session-mode",
       "dispatcher",
@@ -854,6 +855,7 @@ function parseDispatchArgs(
       group: { type: "string" },
       "result-dir": { type: "string" },
       "shared-cwd": { type: "boolean" },
+      setup: { type: "string" },
       worktree: { type: "string" },
       "queue-timeout-ms": { type: "string" },
       "question-deadline": { type: "string" },
@@ -1082,6 +1084,7 @@ async function dispatchGroupCommand(
       ...request.source,
       installedOnly: settings["installed-only"],
       repository: remoteRequest?.repository,
+      setup: settings.setup,
       allowProjectLauncher: settings["allow-project-launcher"],
       remote: !!remoteRequest,
       remoteAnswers: remoteRequest?.remoteAnswers,
@@ -1230,6 +1233,7 @@ async function routeDispatch(context: DispatchContext) {
     relayResult: remoteRequest?.relayResult,
     resultFile: request.resultFile,
     repository: remoteRequest?.repository,
+    setup: settings.setup,
     allowProjectLauncher: settings["allow-project-launcher"],
     remote: sshForwarded || !!remoteRequest,
     remoteAnswers: remoteRequest?.remoteAnswers,
@@ -1333,6 +1337,10 @@ async function prepareLocalDispatch(
     };
     selected();
     errorCode = undefined;
+    await (await import("./worktrees/setup.ts")).checkSetup(
+      parsed.values,
+      !!remoteRequest?.repository,
+    );
     const target = parsed.values["installed-only"]
       ? await offlineDispatchTarget(parsed.values, targetArg, selected)
       : await findTarget(targetArg, { required: true });
@@ -1440,11 +1448,17 @@ function resolveDispatchCaller(
 
 async function dispatchCommand(
   _command: string,
-  targetId: string | undefined,
-  args: string[],
+  first: string | undefined,
+  rest: string[],
   automaticGroup = false,
 ) {
   const sessionCli = await import("./session-cli.ts");
+  const { parseRemoteOptions } = await import("./commands/remote-options.ts");
+  const reordered = first?.startsWith("--setup")
+    ? parseRemoteOptions([first, ...rest]).args
+    : undefined;
+  const targetId = reordered?.[0] ?? first;
+  const args = reordered?.slice(1) ?? rest;
   const targetArg = targetId?.startsWith("-") ? undefined : targetId;
   const prepared = await prepareLocalDispatch(
     targetArg,

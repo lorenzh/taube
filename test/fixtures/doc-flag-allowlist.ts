@@ -10,12 +10,15 @@ const grok = "a flag of grok plugin install";
 export const otherToolFlags: Record<string, Record<string, string>> = {
   "README.md": { "--trust": grok, "--demo": monitor, "--yes": npx },
   [`${skills}/taube-dispatch/SKILL.md`]: {
+    "--ignore-scripts": "an option of bun install",
     "--yes": npx,
     "--test": "a flag of node inside an --allow pattern",
     "--require": "a flag of node inside an --allow pattern",
   },
   [`${skills}/taube-docs/SKILL.md`]: { "--yes": npx },
   [`${refs}/cli.md`]: {
+    "--ignore-scripts": "an option of bun install",
+    "--frozen-lockfile": "an option of bun install",
     "--yes": npx,
     "--demo": monitor,
     "--stdio": "an argument of a private adapter command",

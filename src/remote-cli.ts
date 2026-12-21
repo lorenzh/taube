@@ -35,6 +35,7 @@ import {
   type Selection,
   selectHost,
 } from "./remote/replay-select.ts";
+import { checkSetupHost } from "./remote/setup-profile.ts";
 import { channelRefusalFix, SshProbeError } from "./remote/ssh-errors.ts";
 import { remoteResults } from "./remote-results.ts";
 import { parseOrigin } from "./sessions.ts";
@@ -312,6 +313,7 @@ async function prepareDispatch(
   if (host === "local") return () => local([command, ...p.args], req);
   if (!Object.hasOwn(hosts, host))
     throw new RemotePreflightError(`Unknown host ${host}.`, "unknown_host");
+  await checkSetupHost(p.get("setup"), host, hosts[host]);
   return prepareNamed(
     command,
     p,

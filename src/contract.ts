@@ -149,6 +149,9 @@ type CallerFailure = {
 }[CallerFailureCode];
 
 export type DispatchFailure =
+  | {
+      code: `setup_${"failed" | "timeout" | "profile_unknown" | "tool_missing"}`;
+    }
   | CallerFailure
   | {
       code:
@@ -280,6 +283,13 @@ export interface SessionRecord
     hostname: string;
   };
   /** Since 0.6.0. */
+  setup?: {
+    profile: string;
+    status: "pending" | "running" | "completed" | "failed" | "interrupted";
+    exitCode: number | null;
+    durationMs: number;
+    errorCode: string | null;
+  };
   worktree?: Worktree;
   /** Since 0.6.0. */
   adapterProcess?: null | "starting" | { pid: number; pgid: number };
@@ -477,6 +487,13 @@ export type SelectionEvent = {
   model?: SelectionChange;
   effort?: SelectionChange;
 };
+type PermissionDecision =
+  | "caller"
+  | "deny"
+  | "expiry"
+  | "allowance"
+  | DecisionSource;
+type DecisionSource = "adapter" | "runner" | "interrupt";
 export type PermissionEvent = {
   type: "permission";
   requestId: string;
@@ -491,15 +508,7 @@ export type PermissionEvent = {
   outcome: "pending" | "selected" | "denied" | "expired" | "cancelled";
   optionId: string | null;
   optionKind: PermissionOptionKind | null;
-  decidedBy:
-    | "caller"
-    | "deny"
-    | "expiry"
-    | "allowance"
-    | "adapter"
-    | "runner"
-    | "interrupt"
-    | null;
+  decidedBy: PermissionDecision | null;
   allowance?: string;
 };
 export type TurnEvent =

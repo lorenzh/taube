@@ -115,6 +115,7 @@ With this flag, Taube skips adapter downloads, repairs, and background update ch
 | `--dispatcher ID` | Dispatcher from the environment, when available | Group dispatches and scope request IDs and session lookups. |
 | `--session-mode ID` | Configured target `sessionMode`, otherwise the adapter default | Request an advertised session mode, independently of `--permission-mode`. See [Session mode and permission mode](permissions.md#session-mode-and-permission-mode). Choose one of `--session-mode`, `--accept-edits` and `--no-accept-edits`. The deprecated `--mode ID` is still accepted as an alias: it warns on stderr, and a different value next to `--session-mode` fails. |
 | `--result-file PATH` | Unset | Save the latest turn’s answer to PATH. See [Wait and collect results](parallel-jobs.md#wait-and-collect-results). |
+| `--setup PROFILE` | Off | Run an approved setup profile in each new worktree before launching the adapter. |
 | `--worktree [NAME]` | Off | Run the new conversation in its own Git worktree. See [Dispatch in a git worktree](#dispatch-in-a-git-worktree). |
 | `--host NAME\|auto` | Local | [**Experimental**](remote-hosts.md#remote-hosts). Run on a configured SSH host. Use `auto` with a positional target to let Taube pick a host. |
 | `--host-label LABEL`, `--host-wait-ms MS` | No label, `0` | [**Experimental**](remote-hosts.md#remote-hosts). With `--host auto`, require a host label (repeatable) or wait for a free slot. |
@@ -854,3 +855,12 @@ leaves the estimate unknown. Measurements are cached outside the repositories.
 `taube hosts --json` reads the last measurement as `status.repositoryDetails`
 without scanning. A null size is unknown. A missing details field indicates an
 older host. `status.repositories` remains a list of redacted URL strings.
+### Worktree setup profiles
+
+On the machine that runs the adapter, define a named profile with
+`taube config set setupProfiles.install '{"argv":["bun","install","--frozen-lockfile","--ignore-scripts"],"timeoutMs":300000,"env":{"CI":"1"}}'`.
+Run `taube dispatch TARGET --worktree --setup install --prompt TEXT`. For a named host, define the profile on that host. Host info lists only its name. Automatic placement is unavailable with setup.
+
+Each fresh worktree runs its profile once after admission. The process receives a filtered PATH and the configured environment. Its private log in `~/.taube/setup-logs/SESSION_ID.log` holds up to 1 MiB and is pruned with the session. The default timeout is five minutes. Follow-ups retain the setup record.
+
+A profile provides no sandbox. Lifecycle scripts, Git filters and project launchers can execute code with the account's rights even under deny. Use an isolated account for untrusted repositories. Prefer `--ignore-scripts` when possible. Install the tool separately on the executing machine.

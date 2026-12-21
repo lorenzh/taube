@@ -94,6 +94,7 @@ async function registerDetached(
         ? registration
         : registrationReceipt(target, options, {
             sessionId: registration.sessionId,
+            setup: registration.setup,
             worktree: registration.worktree,
             queue: registration.queue,
           }),

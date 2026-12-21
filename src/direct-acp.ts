@@ -672,6 +672,15 @@ async function publishSession(
       workflow: options.workflow,
       group: options.group,
       queued: !!limits,
+      setup: options.setup
+        ? {
+            profile: options.setup,
+            status: "pending",
+            exitCode: null,
+            durationMs: 0,
+            errorCode: null,
+          }
+        : options.resume?.setup,
       worktree: tree,
       launcher: adapter && recordedLauncher(options, adapter, target),
       requestRegistration,
@@ -1107,6 +1116,7 @@ async function openDispatch(
     const journal = await initializeTurn(run, id, handle, limits);
     const receipt = registrationReceipt(target, options, {
       sessionId: id,
+      setup: handle.setup,
       worktree: handle.worktree,
       queue: run.queue?.position,
     });
@@ -1165,6 +1175,10 @@ async function dispatch(run: Dispatch): Promise<Outcome> {
         `taube: update ${target.registryId}: ${(error as Error).message}`,
       ),
     );
+  await (await import("./worktrees/setup.ts")).checkSetup(
+    options,
+    !!options.repository,
+  );
   const opening = await openDispatch(run, instruction, originalCwd);
   if (onRegistered) {
     controller.signal.throwIfAborted();
@@ -1181,6 +1195,12 @@ async function dispatch(run: Dispatch): Promise<Outcome> {
   // earlier: a worker killed while queued must stay recoverable.
   if (onRegistered && run.requestRegistration)
     await authorizeRequestStart(options, run.requestRegistration);
+  await (await import("./worktrees/setup.ts")).runSetup(
+    options.setup,
+    cwd,
+    controller.signal,
+    handle,
+  );
   if (run.permissions)
     run.permissionChannel = await openPermissionChannel(
       id,
@@ -1361,6 +1381,7 @@ function printJson(
       dispatchDefaults: options.dispatchDefaults,
       sessionMode: record?.sessionMode,
       warnings: record?.warnings,
+      setup: record?.setup,
       worktree: record?.worktree,
       callerTools: record?.callerTools,
       progress: record?.progress,

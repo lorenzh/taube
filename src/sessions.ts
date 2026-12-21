@@ -500,6 +500,7 @@ export async function startSession(
     dispatcherCwd,
     dispatcherProject,
     group,
+    setup,
     worktree,
     workflow,
     queued = false,
@@ -507,6 +508,7 @@ export async function startSession(
   }: Partial<DispatcherLocation> & {
     mcpServers?: McpServer[];
     group?: Group;
+    setup?: SessionRecord["setup"];
     worktree?: Worktree;
     workflow?: SessionRecord["workflow"];
     queued?: boolean;
@@ -549,6 +551,7 @@ export async function startSession(
   let session: SessionRecord = reclaim ?? {
     workflow,
     group,
+    setup,
     worktree,
     adapterProcess: null,
     promptDelivered: false,
@@ -751,6 +754,12 @@ export async function startSession(
     },
     setPromptDelivered(promptDelivered: boolean | null) {
       return update({ promptDelivered });
+    },
+    get setup() {
+      return session.setup;
+    },
+    setSetup(setup: SessionRecord["setup"]) {
+      return update({ setup });
     },
     get worktree() {
       return session.worktree;

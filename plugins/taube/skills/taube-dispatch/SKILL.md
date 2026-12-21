@@ -255,3 +255,5 @@ npx --yes @losoft/taube@latest dispatch claude --cwd "$PWD" <<'BRIEF'
 Review the README for broken relative links. Return each link and its line number. Leave the files untouched.
 BRIEF
 ```
+
+For a new worktree, use `--setup PROFILE` only with explicit approval for that executing account's profile. Check host-info.setupProfiles on named hosts. Avoid automatic placement. Setup runs before the adapter with the account's rights even under deny. Prefer installs with `--ignore-scripts` and isolate untrusted projects. Inspect session.setup on failure.

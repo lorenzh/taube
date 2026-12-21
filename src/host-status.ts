@@ -144,6 +144,7 @@ export async function hostInfo(
     }),
     ...(await replayInfo(provision)),
     ...(await lookupReplay(lookup)),
+    setupProfiles: Object.keys(config.setupProfiles ?? {}),
     protocolVersion: 1,
     taubeVersion: manifest.version,
     status: {
@@ -250,6 +251,9 @@ function describeInfo(info: Info, config?: HostConfig) {
     limit !== config.maxSessions;
   const capacityError = mismatch ? ("max_sessions_mismatch" as const) : null;
   return {
+    setupProfiles: Array.isArray(info.setupProfiles)
+      ? info.setupProfiles
+      : undefined,
     reachable: true,
     compatible,
     taubeVersion: info.taubeVersion ?? null,

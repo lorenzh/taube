@@ -119,6 +119,8 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `dispatch/route-release.ts` | Persist receiver-side fences for released route generations. |
 | `worktrees/repository-owner.ts` | Bind managed caches to receiver generations and persist preparation, transfer and delivery claims. |
 | `worktrees/repository-git.ts` | Enforce transfer limits, credential handling and Git configuration checks for managed caches. |
+| `remote/setup-profile.ts` | Check receiver setup support before forwarding a dispatch. |
+| `worktrees/setup.ts` | Resolve and run receiver-approved worktree setup profiles after queue admission. |
 | `worktrees/recover-checkout.ts` | Verify a winning checkout or create it from its recorded Git store after an interruption. |
 | `config/receiver-home.ts` | Durable receiver-home identity, bootstrap history and verification. |
 | `remote/replay-route.ts` | Caller-side replay routes and receiver negotiation. |

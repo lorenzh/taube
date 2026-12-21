@@ -32,6 +32,7 @@ export const ignoredLauncherNotice =
 type Placement = {
   sessionId: string;
   queue?: QueuePosition;
+  setup?: SessionRecord["setup"];
   worktree?: Worktree;
 };
 export type RegistrationReceipt = Placement & {
@@ -90,6 +91,7 @@ export function followUpSourceSnapshot(
     permissionMode: source.permissionMode,
     acceptEdits: source.acceptEdits,
     interruptNote: source.interruptNote,
+    setup: source.setup,
     worktree: source.worktree,
     workflow: source.workflow,
     group: source.group,
@@ -115,6 +117,7 @@ export type FollowUpSource = Pick<
   | "permissionMode"
   | "acceptEdits"
   | "interruptNote"
+  | "setup"
   | "worktree"
   | "workflow"
   | "group"
@@ -217,6 +220,7 @@ export function requestRegistration(
         model: options.model ?? null,
         effort: options.effort ?? null,
         context: executionContext(options),
+        setup: options.setup,
         allowProjectLauncher: options.allowProjectLauncher,
         targetProfile: options.resume?.launcher
           ? null

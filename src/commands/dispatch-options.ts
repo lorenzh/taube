@@ -19,6 +19,7 @@ export const flagHelp = {
   "result-file": "  --result-file PATH  Save the latest turn’s answer to PATH.",
   "result-dir":
     "  --result-dir DIR    Save each returned session’s answer in DIR.",
+  setup: "  --setup PROFILE  Run an approved profile in the new worktree.",
   worktree:
     "  --worktree [NAME]  Create an isolated git worktree for this dispatch.",
   "worktree-base": "  --worktree-base REF  Start the worktree at REF.",
@@ -235,6 +236,12 @@ export const dispatchOptionRows: OptionRow[] = [
     option: "`--result-file PATH`",
     default: "Unset",
     doc: "Save the latest turn’s answer to PATH. See [Wait and collect results](parallel-jobs.md#wait-and-collect-results).",
+  },
+  {
+    flags: ["setup"],
+    option: "`--setup PROFILE`",
+    default: "Off",
+    doc: "Run an approved setup profile in each new worktree before launching the adapter.",
   },
   {
     flags: ["worktree"],
