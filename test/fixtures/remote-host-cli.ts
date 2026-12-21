@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, expect } from "bun:test";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { detectedCallerEnv } from "./caller-env.ts";
 
 export const root = resolve(import.meta.dir, "../..");
@@ -115,8 +115,15 @@ export function remoteHostCli() {
       '#!/bin/sh\nprintf "banner before PATH\\n"\nexport PATH="$CHECK_LOGIN_PATH"\nshift\nexec /bin/sh -c "$@"\n',
       { mode: 0o700 },
     );
-    await symlink(Bun.which("node") ?? process.execPath, join(path, "node"));
-    return { path, env: { SHELL: shell, CHECK_LOGIN_PATH: path } };
+    const node = Bun.which("node") ?? process.execPath;
+    await symlink(node, join(path, "node"));
+    // The non-login shell has no Taube until the test supplies a launcher.
+    // Keep an installed CLI on the developer's PATH out of explicit probes.
+    const bin = join(paths.dir, "non-login");
+    await mkdir(bin);
+    await symlink(node, join(bin, "node"));
+    const PATH = [paths.dir, bin, "/usr/bin", "/bin"].join(delimiter);
+    return { path, env: { SHELL: shell, CHECK_LOGIN_PATH: path, PATH } };
   }
   // A host whose login PATH holds Node and a fake npm, so an explicit check
   // reports `taube_missing` and setup can run without a real registry.
