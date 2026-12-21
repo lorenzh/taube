@@ -70,8 +70,17 @@ import {
 import { exitCodes } from "./shared/exit-codes.ts";
 import type { Target } from "./targets.ts";
 import { modeFailure, workflowModeEnvelope } from "./workflow/modes.ts";
+import { repositoryGit, repositoryRoot } from "./worktrees/repository-git.ts";
 
 export function findDispatcherProject(cwd: string): Promise<string> {
+  if (repositoryRoot(cwd)) {
+    return repositoryGit(cwd, ["rev-parse", "--show-toplevel"], {
+      signal: AbortSignal.timeout(1000),
+    }).then(
+      (stdout) => stdout.trimEnd() || cwd,
+      () => cwd,
+    );
+  }
   const env = taubeChildEnv();
   // Discover the repository from the invocation directory.
   delete env.GIT_DIR;

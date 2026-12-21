@@ -99,6 +99,7 @@ function environment() {
   return {
     ...env,
     GIT_TERMINAL_PROMPT: "0",
+    GIT_LFS_SKIP_SMUDGE: "1",
     LC_ALL: "C",
     GIT_ALLOW_PROTOCOL: "file:git:http:https:ssh",
     GIT_NO_REPLACE_OBJECTS: "1",
@@ -236,7 +237,7 @@ async function checkLayout(root: string, cwd: string) {
   ])
     if (await lstat(join(root, name)).catch(absent))
       throw new RepositoryError("repo_config_unsafe");
-  if (cwd === root) return;
+  if (resolve(cwd) === resolve(root)) return;
   const [dir, name] = relative(root, cwd).split(sep);
   if (dir !== ".worktrees" || !name)
     throw new RepositoryError("repo_config_unsafe");
@@ -245,7 +246,8 @@ async function checkLayout(root: string, cwd: string) {
   const admin = file.slice(8);
   if (
     !file.startsWith("gitdir: ") ||
-    !/^[-.\w]+$/.test(relative(join(root, "worktrees"), admin)) ||
+    resolve(admin) !== admin ||
+    !/^\w[-.\w]*$/.test(relative(join(root, "worktrees"), admin)) ||
     !(await lstat(checkout)).isDirectory() ||
     !(await lstat(admin)).isDirectory() ||
     resolve(admin, await metadata(join(admin, "commondir"))) !== root ||

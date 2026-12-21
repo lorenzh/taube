@@ -8,6 +8,7 @@ import type {
   CallerQuestionAnswer,
 } from "../sessions/question.ts";
 import { readQuestion } from "../sessions/question.ts";
+import { repositoryGit, repositoryRoot } from "../worktrees/repository-git.ts";
 
 function requireAttachmentSupport(requested: unknown, enabled: boolean) {
   if (requested && !enabled)
@@ -58,10 +59,27 @@ export function questionContext(
 }
 
 export function diffStat(cwd: string) {
+  const args = [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--stat",
+    "HEAD",
+    "--",
+  ];
+  if (repositoryRoot(cwd)) {
+    return repositoryGit(cwd, args, { signal: AbortSignal.timeout(1000) }).then(
+      (stdout) =>
+        Buffer.byteLength(stdout) <= 256
+          ? stdout.trim() || undefined
+          : undefined,
+      () => undefined,
+    );
+  }
   return new Promise<string | undefined>((done) => {
     execFile(
       "git",
-      ["diff", "--no-ext-diff", "--no-textconv", "--stat", "HEAD", "--"],
+      args,
       { cwd, timeout: 1000, maxBuffer: 256 },
       (error, stdout) => done(error ? undefined : stdout.trim() || undefined),
     );

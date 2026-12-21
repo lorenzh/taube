@@ -136,6 +136,14 @@ With this flag, Taube skips adapter downloads, repairs, and background update ch
 
 <!-- /generated:dispatch-options -->
 
+### Managed repository transfers
+
+With `--repo URL --ref REF`, use a path on the receiver or a Git, HTTP, HTTPS, SSH or file URL. Configure access through the receiver’s credential helper or SSH settings. Omit passwords, tokens, query strings and fragments. The exact URL spelling identifies the cache.
+
+Git fetches the full history of the requested ref with `fetch.fsckObjects` enabled. If Git rejects old objects, inspect the source with `git fsck` and repair the source before retrying. Fetch and push time out after 60 seconds without progress or 30 minutes total. Set `TAUBE_REPO_IDLE_MS` and `TAUBE_REPO_TOTAL_MS` to positive millisecond counts in the receiver environment to adjust these limits.
+
+For `git_missing`, run `taube hosts check NAME` on the caller. For `repo_config_unsafe`, inspect the cache configuration and the corresponding receiver record under `~/.taube/repository-state/`. A failed registration can leave a claim if checkout contents or ownership changed. Preserve those files for recovery. Never copy a marker to establish ownership of a replacement directory.
+
 ### Dispatch in a git worktree
 
 Pass `--worktree [NAME]` on a new dispatch to create `.worktrees/NAME` in the main checkout on branch `taube/NAME`. The start commit defaults to the current checkout’s HEAD. Use `--worktree-base REF` to choose another commit. The agent starts in the same relative subdirectory as `--cwd`. Taube resolves the adapter configuration in the original directory. Uncommitted changes stay there. Taube adds `/.worktrees/` to the local Git exclude file if needed.
