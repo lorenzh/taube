@@ -79,7 +79,6 @@ test("validates file and stdin and prints one report for input, file and usage f
   expect(await invoke(["-"], source)).toEqual(file);
   for (const args of [
     [],
-    ["--bad"],
     ["flow.json", "--stub"],
 
     ["flow.json", "--input", "n=no"],
@@ -98,6 +97,20 @@ test("validates file and stdin and prints one report for input, file and usage f
     expect(rejected.result.problems[0].message).toContain(hint);
   }
 });
+test("validate distinguishes unknown options from invalid definitions at exit 2", async () => {
+  for (const flag of ["--no-such-flag", "--detach"]) {
+    const option = await invoke([flag]);
+    expect(option.code).toBe(2);
+    expect(option.result.problems[0]).toMatchObject({
+      rule: "usage",
+      message: expect.stringContaining(flag),
+    });
+  }
+  const invalid = await invoke(["-"], graph({ bad: { agent: "fixture" } }));
+  expect(invalid.code).toBe(2);
+  expect(invalid.result.problems[0].rule).not.toBe("usage");
+});
+
 test("uses offline resolver and applies safe off mapping to inherited targets at the effective cwd", async () => {
   const cwd = join(home, "workspace");
   await mkdir(cwd);

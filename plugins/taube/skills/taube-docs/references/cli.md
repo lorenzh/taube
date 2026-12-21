@@ -673,9 +673,11 @@ Some adapters put provider errors in the answer and report a complete turn.
 | --- | --- |
 | `0` | The command succeeded. For `dispatch`, the adapter reported `end_turn`. |
 | `1` | Taube rejected the request, the dispatch failed with `permission_required` or `permission_rejected`, or the adapter stopped early, for example at the token limit. |
-| `2` | `sessions send --interrupt` ended in a forced stop (see [Interrupt the running turn](follow-ups.md#interrupt-the-running-turn)), or `workflow list`, `workflow show`, `workflow validate` or `workflow run` found an invalid workflow or invalid workflow input. A usage error exits 1. |
+| `2` | `sessions send --interrupt` ended in a forced stop (see [Interrupt the running turn](follow-ups.md#interrupt-the-running-turn)), or `workflow list`, `workflow show`, `workflow validate` or `workflow run` found an invalid workflow or input, or rejected an option or argument. |
 | `130` | The dispatch was stopped by `sessions stop` or `SIGINT`, the adapter cancelled the turn on its own, the runner lost its session record (`owner_lost`), or an interrupt needed a forced stop (`interrupt_timeout`, as recorded in the session). |
 | Other nonzero status | An adapter exited with an error or the process received another signal. Taube reports signal exits as `128` plus the signal number. |
+
+For example, `--detach` belongs to `workflow run`. The command `taube workflow validate --detach` exits 2 and prints a JSON report with `ok: false` and `problems[0].rule: "usage"`. A workflow that fails validation also exits 2. Inspect `problems` to distinguish the causes. Failure to read the workflow discovery directory exits 1, as does a run that starts and then fails. An interrupted run exits 130.
 
 If an initialized adapter exits with a nonzero status, Taube returns that exit code and keeps any dispatch failure message. If the adapter only disconnects, Taube reports its exit status in the message. If the adapter exits with a nonzero status after its prompt response ended the turn, the dispatch stays `completed` with exit code 0 and Taube writes a warning to stderr. Permission failures keep their own exit code and details.
 
