@@ -156,3 +156,53 @@ test("failed adapter results can be delivered explicitly without changing the ou
     delivery: { partial: true, status: "pushed" },
   });
 });
+
+test("a session stop cancels a blocked Git push without changing the adapter result", async () => {
+  const { args, repo } = await fixture("commit");
+  const ssh = join(paths.dir, "git-transport");
+  const dry = join(paths.dir, "dry");
+  const pushing = join(paths.dir, "pushing");
+  await writeFile(
+    ssh,
+    `#!/bin/sh
+case "$2" in
+git-upload-pack*) exec git-upload-pack "${repo}" ;;
+git-receive-pack*)
+ if [ -e "${dry}" ]; then
+   touch "${pushing}"
+   exec sleep 45
+ fi
+ touch "${dry}"
+ exec git-receive-pack "${repo}" ;;
+*) exit 1 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  args[args.indexOf(repo)] = "fixture:/repo";
+  const dispatch = await invoke([...args, "--detach"], {
+    GIT_SSH: ssh,
+    GIT_SSH_VARIANT: "simple",
+  });
+  expect(dispatch.code, dispatch.err).toBe(0);
+  const { sessionId } = JSON.parse(dispatch.out);
+  const until = Date.now() + 10000;
+  while (!(await Bun.file(pushing).exists()) && Date.now() < until)
+    await Bun.sleep(50);
+  expect(await Bun.file(pushing).exists()).toBe(true);
+  const stop = await invoke(["sessions", "stop", sessionId, "--host", "a"]);
+  expect(stop.code, stop.err).toBe(0);
+  const { sessions } = await call(
+    "sessions",
+    "wait",
+    sessionId,
+    "--host",
+    "a",
+    "--timeout-ms",
+    "5000",
+  );
+  expect(sessions[0]).toMatchObject({
+    status: "completed",
+    worktree: { delivery: { status: "failed", errorCode: "repo_push_failed" } },
+  });
+});

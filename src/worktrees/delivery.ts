@@ -8,7 +8,7 @@ import {
   type StoredSession,
   sessionRecordPath,
 } from "../sessions.ts";
-import { repositoryGit } from "./repository-git.ts";
+import { RepositoryError, repositoryGit } from "./repository-git.ts";
 import {
   beginRepository,
   finishClaim,
@@ -120,11 +120,12 @@ async function alreadyDelivered(
   root: string,
   url: string,
   ref: string,
-  oid: string,
+  { oid, signal }: { oid: string; signal?: AbortSignal },
 ) {
   const tip = (
     await repositoryGit(root, ["ls-remote", "--refs", "--", url, ref], {
       transfer: true,
+      signal,
     })
   )
     .trim()
@@ -134,7 +135,7 @@ async function alreadyDelivered(
   await repositoryGit(
     root,
     ["fetch", "--no-write-fetch-head", "--no-tags", "--", url, ref],
-    { transfer: true },
+    { transfer: true, signal },
   );
   try {
     await repositoryGit(root, ["merge-base", "--is-ancestor", oid, tip]);
@@ -149,6 +150,7 @@ async function push(
   tree: Worktree,
   claim: RepositoryClaim,
   result: Delivery,
+  signal?: AbortSignal,
 ): Promise<Delivery> {
   const root = await checkPin(claim, result);
   const { url } = await verifyClaim(claim);
@@ -157,15 +159,18 @@ async function push(
   try {
     await repositoryGit(root, ["push", "--", url, `${result.oid}:${ref}`], {
       transfer: true,
+      signal,
     });
   } catch (error) {
     const message = (error as { stderr?: string }).stderr ?? "";
     if (/non-fast-forward|fetch first/i.test(message)) {
-      if (!(await alreadyDelivered(root, url, ref, result.oid)))
+      if (
+        !(await alreadyDelivered(root, url, ref, { oid: result.oid, signal }))
+      )
         return failed(result, "repo_push_conflict");
     } else if (/rejected/i.test(message))
       return failed(result, "repo_push_rejected");
-    else return failed(result, "repo_push_failed");
+    else return failed(result, pushFailure(error));
   }
   await checkPin(claim, result);
   return {
@@ -176,10 +181,19 @@ async function push(
   };
 }
 
+function pushFailure(error: unknown) {
+  if (
+    error instanceof RepositoryError &&
+    error.failure.code === "repo_config_unsafe"
+  )
+    return error.failure.code;
+  return "repo_push_failed";
+}
+
 export async function deliverResult(
   id: string,
   tree: Worktree,
-  partial: boolean,
+  { partial, signal }: { partial: boolean; signal: AbortSignal },
   save: (delivery: Delivery) => Promise<unknown>,
 ) {
   const warnings: string[] = [];
@@ -194,10 +208,10 @@ export async function deliverResult(
     claim = await claimDelivery(tree, id);
     result = await pin(tree, claim, result);
     if (!partial && result.mode === "push" && result.status === "ready")
-      result = await push(tree, claim, result);
+      result = await push(tree, claim, result, signal);
     await verifyClaim(claim);
-  } catch {
-    result = failed(result, "repo_push_failed");
+  } catch (error) {
+    result = failed(result, pushFailure(error));
   }
   result.updatedAt = new Date().toISOString();
   await save(result);
@@ -280,8 +294,8 @@ export async function retryPush(session: SessionRecord) {
     throw new Error("This session has no push target.");
   const claim = await claimDelivery(tree, session.id);
   try {
-    const next = await push(tree, claim, result).catch(() =>
-      failed(result, "repo_push_failed"),
+    const next = await push(tree, claim, result).catch((error) =>
+      failed(result, pushFailure(error)),
     );
     await checkPin(claim, result);
     const evidence = await recordEvidence(session, next);

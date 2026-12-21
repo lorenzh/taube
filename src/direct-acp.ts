@@ -337,6 +337,7 @@ type Dispatch = {
   onRegistered?: OnRegistered;
   controller: AbortController;
   requestedStop: Error;
+  delivering?: boolean;
   ownerLost: Outcome;
   followUps: FollowUpQueue;
   interrupts: InterruptControl;
@@ -425,6 +426,14 @@ async function acceptFollowUp(
   request: SessionRequest,
   messageId: string,
 ) {
+  if (
+    run.delivering &&
+    request.type === "stop" &&
+    !run.controller.signal.aborted
+  ) {
+    run.controller.abort(run.requestedStop);
+    return true;
+  }
   if (request.type === "interrupt")
     return acceptInterrupt(run, request, messageId);
   const writer = await run.journalReady.promise;
@@ -1407,21 +1416,29 @@ function modelReport({ journal }: Dispatch) {
 type ModelReport = ReturnType<typeof modelReport>;
 
 async function finishRecord(
-  { record, interrupts }: Dispatch,
+  run: Dispatch,
   outcome: Outcome,
   models: ModelReport,
   file: ResultFileOutcome,
 ) {
+  const { record, interrupts } = run;
   try {
     await record?.sample(null, outcome.status);
-    if (record?.worktree?.repository)
+    if (record?.worktree?.repository) {
+      run.delivering = true;
       for (const warning of await deliverResult(
         record.id,
         record.worktree,
-        outcome.status !== "completed",
+        {
+          partial: outcome.status !== "completed",
+          signal: run.controller.signal,
+        },
         record.saveDelivery,
-      ))
+      ).finally(() => {
+        run.delivering = false;
+      }))
         console.error(warning);
+    }
     await record?.finish(outcome.status, outcome.exitCode, {
       error: outcome.error,
       failure: outcome.failure,
@@ -1562,17 +1579,23 @@ export async function runDirectAcp(
     run.followUps.close();
     run.journalReady.resolve(undefined);
     // An accepted interrupt keeps its socket until the records are final.
-    closing = closeChannels(run);
+    // A managed push can still be stopped after the adapter exits.
+    if (!run.record?.worktree?.repository) closing = closeChannels(run);
   }
   try {
     if (!run.registered || run.record) outcome = await finish(run, outcome);
   } finally {
     run.interrupts.release();
-    await closing;
+    await (closing ?? closeChannels(run));
     run.resumeLock?.close();
     await run.queue?.close();
     for (const signal of signals) process.off(signal, onSignal);
   }
+  return commandExitCode(run, outcome);
+}
+
+// Publishing can fail after a successful adapter outcome has been recorded.
+function commandExitCode(run: Dispatch, outcome: Outcome) {
   return (
     outcome.exitCode ||
     (run.record?.worktree?.delivery?.status === "failed"
