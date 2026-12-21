@@ -1266,15 +1266,51 @@ test
 test.skipIf(process.platform !== "linux")(
   "a timed out element leaves its successful sibling intact",
   async () => {
-    const child = await fixtureRun({
-      fan: {
-        agent: "claude",
-        spread: '["hold","ok"]',
-        prompt: ["$", "{$item}"].join(""),
-        minOk: 1,
-        timeout: 3,
-      },
-    });
+    await installPeer();
+    // With three concurrent runs pinned to one CPU, both deadlines expired
+    // before the fast peer received a prompt. Start the timeout exercise only
+    // once the held process tree and the fast reply are both observable.
+    // Keep the real step timers, cancellation and process cleanup in the CLI.
+    await writeFile(
+      join(cwd, "capture.cjs"),
+      `
+      if (process.argv[2] === "workflow" && process.argv[3] === "run") {
+        const {existsSync} = require("node:fs");
+        const original = global.setTimeout;
+        const timers = new Set();
+        global.setTimeout = (fn, delay, ...args) => {
+          const timer = original(fn, delay, ...args);
+          if (delay === 3000) timers.add(timer);
+          return timer;
+        };
+        const limit = Date.now() + 12000;
+        const gate = setInterval(() => {
+          for (const timer of timers) timer.refresh();
+          if ((existsSync("pids") && existsSync("trace")) || Date.now() >= limit) {
+            clearInterval(gate);
+            global.setTimeout = original;
+            timers.clear();
+          }
+        }, 50);
+        gate.unref();
+      }
+    `,
+    );
+    const child = startCli(
+      ["-"],
+      JSON.stringify({
+        version: 1,
+        steps: {
+          fan: {
+            agent: "claude",
+            spread: '["hold","ok"]',
+            prompt: ["$", "{$item}"].join(""),
+            minOk: 1,
+            timeout: 3,
+          },
+        },
+      }),
+    );
     const { code, result } = await readResult(child);
     if (code !== 0) {
       const events = result.journal
