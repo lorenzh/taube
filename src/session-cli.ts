@@ -2334,7 +2334,37 @@ async function authorizedQuestionSession(
   };
 }
 
+async function pushResult(args: string[], help: string) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      ...scopeOptions,
+      ...callerOptions,
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (values.help) {
+    console.log(help);
+    return 0;
+  }
+  if (positionals.length !== 1)
+    throw new Error("Usage: taube sessions push ID [--host NAME]");
+  const { dispatcher, matchesCaller } = readScope(values);
+  const session = await resolveSession(
+    dispatcher,
+    positionals[0],
+    undefined,
+    matchesCaller,
+    values,
+  );
+  const { retryPush } = await import("./worktrees/delivery.ts");
+  const result = await retryPush(session);
+  console.log(JSON.stringify(result));
+  return result.errorCode ? 1 : 0;
+}
 const sessionsCommands = new Map<string, SessionsCommand>([
+  ["push", pushResult],
   ["questions", questionsCommand("questions")],
   ["answer", questionsCommand("answer")],
   ["attachment", questionsCommand("attachment")],

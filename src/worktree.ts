@@ -465,6 +465,9 @@ export async function verifyCheckout(cwd: string, tree: CheckoutIdentity) {
     throw Error("Workflow checkout marker or base changed.");
 }
 export function freshWorktree({
+  repository,
+  notes,
+  pushCheck,
   path,
   branch,
   base,
@@ -473,6 +476,9 @@ export function freshWorktree({
   rootSessionId,
 }: Worktree): Worktree {
   return {
+    repository,
+    notes,
+    pushCheck,
     path,
     branch,
     base,

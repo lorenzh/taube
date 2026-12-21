@@ -364,6 +364,15 @@ export const commandHelp: Record<string, HelpEntry> = {
       "sessions send queues the message behind the running turn. With --interrupt, it cancels the running turn and starts the message as the next turn of the same run. Every --interrupt result is one JSON line. A forced stop after the grace period exits 2.",
     ],
   },
+  "sessions push": {
+    usage: [
+      "  taube sessions push ID [--host NAME] [--dispatcher ID | --mine]",
+    ],
+    flags: ["dispatcher", "mine", "all", "caller-harness"],
+    prose: [
+      "Retry publishing a finished run's pinned result without starting the agent.",
+    ],
+  },
   "sessions resume": {
     usage: [
       `  taube sessions resume (ID | --request-id NAME) [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID | --mine] ${fallbackUsage}`,

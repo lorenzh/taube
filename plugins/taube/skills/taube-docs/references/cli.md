@@ -27,6 +27,7 @@ This page is the reference for commands, flags, output and exit status. New to T
 | `taube sessions answer ID [options]` | Answers the open question with a choice or text. |
 | `taube sessions attachment ID ATT -o DIR` | Fetches a recorded question or answer attachment. |
 | `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible session records and transcripts. Add `--apply` to remove the selection. [**Experimental**](remote-hosts.md#remote-hosts). Use `--host NAME` to prune on a configured SSH host. |
+| `npx @losoft/taube sessions push ID [--host NAME]` | Retry delivery of the finished run’s pinned commit without starting the agent or forcing an update. |
 | `npx @losoft/taube sessions resume ID --prompt TEXT` | Starts a new Taube run in the completed run’s native ACP conversation. See [Resume a native session](resume.md). |
 | `npx @losoft/taube sessions continue ID` | Continues a failed or interrupted run in its native ACP conversation. Accepts a Taube ID or `--request-id NAME`. See [Continue a failed or interrupted run](resume.md#continue-a-failed-or-interrupted-run). |
 | `npx @losoft/taube sessions send [ID] [options]` | Queues a follow-up for a running dispatch selected by session ID, `--request-id NAME`, or `--alias NAME`. With `--interrupt`, it cancels the running turn and runs the message next in the same run. |
@@ -864,3 +865,8 @@ Run `taube dispatch TARGET --worktree --setup install --prompt TEXT`. For a name
 Each fresh worktree runs its profile once after admission. The process receives a filtered PATH and the configured environment. Its private log in `~/.taube/setup-logs/SESSION_ID.log` holds up to 1 MiB and is pruned with the session. The default timeout is five minutes. Follow-ups retain the setup record.
 
 A profile provides no sandbox. Lifecycle scripts, Git filters and project launchers can execute code with the account's rights even under deny. Use an isolated account for untrusted repositories. Prefer `--ignore-scripts` when possible. Install the tool separately on the executing machine.
+### Repository results
+
+A URL-backed run records the redacted destination in `worktree.repository`. Each runner pins its commit as `refs/taube/results/ID`, including partial results after an interruption or failure. A completed run pushes its branch even without a new commit. Resume and follow-ups keep the branch and destination. Queued prompts only push at the end of the run. Uncommitted files stay on the receiver.
+
+Check `worktree.delivery` on the receipt, completion or `sessions wait`. A failed push returns a nonzero command exit code while preserving the original session status. For `repo_push_rejected`, `repo_push_conflict` or `repo_push_failed`, fix the hook, divergent history or access first, then run `taube sessions push ID --host NAME`. A remote descendant already contains the result. For `repo_result_head_changed`, inspect `headOid` before retrying. An explicit retry publishes the pinned commit, including a partial result. Older records without a stored destination remain resumable and never infer a destination from a path.

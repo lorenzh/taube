@@ -31,12 +31,22 @@ for i in 1 2; do taube dispatch slow --prompt wait --host auto --host-label vm -
 node -e 'const fs=require("fs");if(new Set([1,2].map(n=>JSON.parse(fs.readFileSync("/tmp/receipt-"+n)).host)).size!==2)process.exit(1)'
 echo "PASS $case_name"
 case_name='push completed branch'
-taube dispatch fixture --prompt git --host a --repo git:/repo.git --ref main --output json >/tmp/run.json
+taube dispatch committer --prompt git --host a --repo git:/repo.git --ref main --output json >/tmp/run.json
 branch=$(node -p 'require("/tmp/run.json").worktree.branch')
 ssh git git --git-dir=/repo.git rev-parse --verify "refs/heads/$branch"
 echo "PASS $case_name"
+case_name='resume and push'
+id=$(node -p 'require("/tmp/run.json").sessionId')
+taube sessions resume "$id" --host a --prompt git --output json >/tmp/resume.json
+id=$(node -p 'require("/tmp/resume.json").sessionId')
+taube sessions push "$id" --host a | node -e 'if(JSON.parse(require("fs").readFileSync(0)).delivery.status!=="pushed") process.exit(1)'
+echo "PASS $case_name"
 case_name='rejected push'
 ssh git 'printf "#!/bin/sh\nexit 1\n" >/repo.git/hooks/pre-receive && chmod 755 /repo.git/hooks/pre-receive'
-if taube dispatch fixture --prompt git --host a --repo git:/repo.git --ref main >/tmp/out 2>/tmp/err; then echo "FAIL $case_name";exit 1;fi
+if taube dispatch committer --prompt git --host a --repo git:/repo.git --ref main --output json >/tmp/rejected.json 2>/tmp/err; then echo "FAIL $case_name";exit 1;fi
 grep -q rejected /tmp/err
 echo "PASS $case_name"
+
+ssh git 'rm /repo.git/hooks/pre-receive'
+id=$(node -p 'require("/tmp/rejected.json").sessionId')
+taube sessions push "$id" --host a | node -e 'if(JSON.parse(require("fs").readFileSync(0)).delivery.status!=="pushed") process.exit(1)'

@@ -53,7 +53,10 @@ export type WorktreeChanges = {
   "commits" | "files" | "added" | "removed" | "uncommitted",
   number | null
 >;
-export type Worktree = {
+export type Worktree = Record<
+  "path" | "branch" | "base" | "rootSessionId",
+  string
+> & {
   repository?: Record<"id" | "generation", string> & {
     source: "url" | "local";
     url: string | null;
@@ -69,12 +72,8 @@ export type Worktree = {
   };
   pushCheck?: "dry_run_passed" | "unsupported";
   notes?: string[];
-  path: string;
-  branch: string;
-  base: string;
   baseRef: string | null;
   dirtyAtStart: boolean;
-  rootSessionId: string;
   changes: WorktreeChanges | null;
   changesSeq: number;
   changesError?: string;
@@ -416,11 +415,8 @@ export type WorkflowEventData = {
     schema: { type: string } | null;
     promptBytes: number | null;
   };
-  dispatch_finished: {
+  dispatch_finished: WorkflowEventData["follow_up"] & {
     harness: string | null;
-    requestId: string | null;
-    sessionId: string | null;
-    acpSessionId: string | null;
     status: string;
     promptDelivered: boolean | null;
     failure: string | null;
@@ -487,30 +483,22 @@ export type SelectionEvent = {
   model?: SelectionChange;
   effort?: SelectionChange;
 };
-type PermissionDecision =
-  | "caller"
-  | "deny"
-  | "expiry"
-  | "allowance"
-  | DecisionSource;
-type DecisionSource = "adapter" | "runner" | "interrupt";
-export type PermissionEvent = {
-  type: "permission";
-  requestId: string;
-  toolCallId?: string;
-  at: string;
-  expiresAt: string | null;
-  decidedAt: string | null;
-  toolKind: ToolKind;
-  toolName?: string;
-  description: string;
-  options: { optionId: string; kind: PermissionOptionKind }[];
-  outcome: "pending" | "selected" | "denied" | "expired" | "cancelled";
-  optionId: string | null;
-  optionKind: PermissionOptionKind | null;
-  decidedBy: PermissionDecision | null;
-  allowance?: string;
-};
+type AutomaticDecision = "adapter" | "allowance" | "runner" | "interrupt";
+export type PermissionEvent = Record<
+  "at" | "requestId" | "description",
+  string
+> &
+  Record<"expiresAt" | "decidedAt" | "optionId", string | null> & {
+    type: "permission";
+    toolCallId?: string;
+    toolKind: ToolKind;
+    toolName?: string;
+    options: { optionId: string; kind: PermissionOptionKind }[];
+    outcome: "pending" | "selected" | "denied" | "expired" | "cancelled";
+    optionKind: PermissionOptionKind | null;
+    decidedBy: "caller" | "deny" | "expiry" | AutomaticDecision | null;
+    allowance?: string;
+  };
 export type TurnEvent =
   | ToolEvent
   | TextEvent

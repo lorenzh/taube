@@ -32,8 +32,9 @@ if [[ ${TAUBE_REMOTE_CHANNEL_LIMIT:-0} == 1 ]]; then
   sshd_options=(-o MaxSessions=2 -o LogLevel=DEBUG1 -E /run/channel-sshd.log)
   printf '%s\n' "${sshd_options[@]}" >/run/channel-sshd-options
 fi
+echo '{"modernDiscovery":true,"sessionEntryPoint":"load","steps":[{"prompt":"git","git":"commit","text":"ok"}]}' >/tmp/commit.json
 cat >/root/.taube/config.json <<JSON
-{"agents":{"fixture":{"argv":["node","/opt/taube/dist/taube-test-acp.js"]},"slow":{"argv":["node","/opt/taube/dist/taube-test-acp.js","--scenario","/fixture/slow.json"]}},"maxSessions":$max_jobs}
+{"agents":{"committer":{"argv":["node","/opt/taube/dist/taube-test-acp.js","--scenario","/tmp/commit.json"]},"fixture":{"argv":["node","/opt/taube/dist/taube-test-acp.js"]},"slow":{"argv":["node","/opt/taube/dist/taube-test-acp.js","--scenario","/fixture/slow.json"]}},"maxSessions":$max_jobs}
 JSON
 for id in slow fixture; do echo '{"authenticated":true,"checkedAt":"2026-01-01T00:00:00Z"}' >"/root/.taube/auth/$id.json"; done
 useradd -m passworduser

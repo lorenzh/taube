@@ -456,7 +456,10 @@ async function reclaimSession(
     });
 }
 
-async function publishCommittedSession(path: string, value: StoredSession) {
+export async function publishCommittedSession(
+  path: string,
+  value: StoredSession,
+) {
   await publishJson(path, value, async (temporary, destination) => {
     const file = await open(temporary, "r+");
     try {
@@ -661,7 +664,8 @@ export async function startSession(
     return checkedWrite(async () => {
       if (
         isTerminal(snapshot.session.status) ||
-        changes.eventWatermark !== undefined
+        changes.eventWatermark !== undefined ||
+        changes.worktree?.delivery !== undefined
       )
         await publishCommittedSession(path, snapshot);
       else await publishJson(path, snapshot);
@@ -760,6 +764,10 @@ export async function startSession(
     },
     setSetup(setup: SessionRecord["setup"]) {
       return update({ setup });
+    },
+    saveDelivery(delivery: NonNullable<Worktree["delivery"]>) {
+      if (!session.worktree) throw new Error("Missing session worktree.");
+      return update({ worktree: { ...session.worktree, delivery } });
     },
     get worktree() {
       return session.worktree;

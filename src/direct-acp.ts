@@ -149,11 +149,9 @@ import {
   supportsMode,
 } from "./workflow/modes.ts";
 import { acknowledgePreparation } from "./workflow/preparation.ts";
-
 import {
   createWorktree,
   freshWorktree,
-  git,
   mainRoot,
   ownsWorktree,
   planRemoteWorktree,
@@ -162,6 +160,7 @@ import {
   withCwdAdmission,
   withWorktreeLock,
 } from "./worktree.ts";
+import { deliverResult, pendingDelivery } from "./worktrees/delivery.ts";
 import {
   checkoutStore,
   recoverCheckout,
@@ -912,9 +911,11 @@ async function registerDispatch(
     run.requestRegistration.checkoutIdentity = await checkoutStore(plan.common);
     await saveRequestRegistration(options, run.requestRegistration);
   }
-  const tree =
+  const tree: Worktree | undefined =
     plan?.tree ??
     (options.resume?.worktree && freshWorktree(options.resume.worktree));
+  if (tree?.repository)
+    tree.delivery = pendingDelivery(tree.repository.source, id);
   const cwd = plan ? plan.cwd : originalCwd;
   const deferredCheckout = options.repository && run.requestRegistration;
   if (options.repository && plan && !deferredCheckout)
@@ -1329,6 +1330,14 @@ async function finishRecord(
 ) {
   try {
     await record?.sample(null, outcome.status);
+    if (record?.worktree?.repository)
+      for (const warning of await deliverResult(
+        record.id,
+        record.worktree,
+        outcome.status !== "completed",
+        record.saveDelivery,
+      ))
+        console.error(warning);
     await record?.finish(outcome.status, outcome.exitCode, {
       error: outcome.error,
       failure: outcome.failure,
@@ -1462,9 +1471,6 @@ export async function runDirectAcp(
   let closing: Promise<void> | undefined;
   try {
     outcome = await dispatch(run);
-    const tree = run.record?.worktree;
-    if (outcome.status === "completed" && options.repository && tree)
-      await git(tree.path, "push", "origin", `refs/heads/${tree.branch}`);
   } catch (error) {
     outcome = failureOutcome(error);
   } finally {
@@ -1482,7 +1488,12 @@ export async function runDirectAcp(
     await run.queue?.close();
     for (const signal of signals) process.off(signal, onSignal);
   }
-  return outcome.exitCode;
+  return (
+    outcome.exitCode ||
+    (run.record?.worktree?.delivery?.status === "failed"
+      ? exitCodes.failure
+      : 0)
+  );
 }
 
 type SessionUpdate = SessionNotification["update"];

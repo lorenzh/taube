@@ -188,6 +188,8 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `worktrees/repository-inventory.ts` | Reads lightweight summaries, joins registrations to session records and publishes explicit measurements. |
 | `worktrees/repository-evidence.ts` | Checks result and branch tips against recorded delivery in one generation. |
 | `worktrees/repository-scan.ts` | Walks managed files within a deadline and counts hard links once. |
+| `worktrees/delivery.ts` | Pins per-session results and records push and fetch acknowledgements. |
+| `dispatch/test-git.ts` | Exercises committing, detaching and uncommitted changes in the scripted test adapter. |
 | `worktree.ts` | Plans and creates a Git worktree for a dispatch, locks it and counts its changes. |
 | `worktree-prune.ts` | Decides whether a worktree is still in use and removes it during prune. |
 
