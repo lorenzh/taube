@@ -54,6 +54,20 @@ export type WorktreeChanges = {
   number | null
 >;
 export type Worktree = {
+  repository?: Record<"id" | "generation", string> & {
+    source: "url" | "local";
+    url: string | null;
+    sourceDirty?: boolean;
+  };
+  delivery?: Record<"oid" | "headOid" | "errorCode", string | null> & {
+    mode: "host" | "push";
+    status: "pending" | "ready" | "pushed" | "failed" | "fetched";
+    ref: string;
+    updatedAt: string;
+    uncommitted: number | null;
+    partial?: boolean;
+  };
+  pushCheck?: "dry_run_passed" | "unsupported";
   notes?: string[];
   path: string;
   branch: string;
