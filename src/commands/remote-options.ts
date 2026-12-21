@@ -1,7 +1,14 @@
 import { parseArgs } from "node:util";
 import { rewriteWorktreeArgs } from "../worktree-args.ts";
 
-const remoteFlags = ["host", "repo", "ref", "host-label", "host-wait-ms"];
+const remoteFlags = [
+  "host",
+  "repo-local",
+  "repo",
+  "ref",
+  "host-label",
+  "host-wait-ms",
+];
 function callerFileOption(name: string, command: string | undefined) {
   if (["result-file", "result-dir", "prompt-file"].includes(name)) return true;
   if (command === "answer") return name === "attach";
@@ -129,7 +136,9 @@ export function parseRemoteOptions(argv: string[]) {
   const order = targetFirst(
     argv,
     target,
-    ["allow-project-launcher", "setup"].some((key) => values.has(key)),
+    ["allow-project-launcher", "setup", "repo-local"].some((key) =>
+      values.has(key),
+    ),
   ).filter((i) => !remove.has(i));
   const stripped = order.map((i) => argv[i]);
   const forwarded = order.filter((i) => !localOnly.has(i)).map((i) => argv[i]);

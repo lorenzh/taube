@@ -171,6 +171,13 @@ export const commandHelp: Record<string, HelpEntry> = {
     flags: [],
     prose: ["auth check queries one ACP adapter and records its login status."],
   },
+  "sessions fetch": {
+    usage: [
+      "  taube sessions fetch ID --host NAME [--into DIR] [--dispatcher ID] [--json]",
+    ],
+    flags: ["host", "into", "dispatcher"],
+    prose: ["Fetch a pinned result into a local Git ref."],
+  },
   "sessions list": {
     usage: [
       `  taube sessions [list] [--group NAME] ${readScopeUsage} [--status STATUS] [--output json|text]`,
@@ -460,6 +467,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "host-label",
       "host-wait-ms",
       "repo",
+      "repo-local",
       "allow-project-launcher",
       "cwd",
       "prompt",
@@ -1092,6 +1100,7 @@ async function dispatchGroupCommand(
     {
       ...request.source,
       installedOnly: settings["installed-only"],
+      verifiedTransfer: remoteRequest?.verifiedTransfer,
       repository: remoteRequest?.repository,
       setup: settings.setup,
       allowProjectLauncher: settings["allow-project-launcher"],
@@ -1241,6 +1250,7 @@ async function routeDispatch(context: DispatchContext) {
     installedOnly: settings["installed-only"],
     relayResult: remoteRequest?.relayResult,
     resultFile: request.resultFile,
+    verifiedTransfer: remoteRequest?.verifiedTransfer,
     repository: remoteRequest?.repository,
     setup: settings.setup,
     allowProjectLauncher: settings["allow-project-launcher"],
@@ -1311,7 +1321,8 @@ function dispatchServers(parsed: DispatchArgs, configured: unknown) {
 function checkProjectLauncher(parsed: DispatchArgs) {
   if (
     parsed.values["allow-project-launcher"] &&
-    (!remoteRequest?.repository || parsed.values["no-project-launcher"])
+    (!(remoteRequest?.repository ?? remoteRequest?.verifiedTransfer) ||
+      parsed.values["no-project-launcher"])
   )
     throw new Error(
       "--allow-project-launcher requires a managed --repo checkout.",
@@ -1348,7 +1359,7 @@ async function prepareLocalDispatch(
     errorCode = undefined;
     await (await import("./worktrees/setup.ts")).checkSetup(
       parsed.values,
-      !!remoteRequest?.repository,
+      !!(remoteRequest?.repository ?? remoteRequest?.verifiedTransfer),
     );
     const target = parsed.values["installed-only"]
       ? await offlineDispatchTarget(parsed.values, targetArg, selected)
@@ -1385,6 +1396,7 @@ async function detachedDispatcher(
     return dispatcher;
   const { classifyReplay } = await import("./dispatch/request-receipt.ts");
   return classifyReplay({
+    localSource: !!remoteRequest?.verifiedTransfer,
     detached: !!request.detach,
     requestId: request.settings["request-id"],
     alias: !!request.alias,
@@ -1429,6 +1441,7 @@ async function rejectLocalRelocation(
     !dispatcher ||
     !requestId ||
     !classifyReplay({
+      localSource: !!remoteRequest?.verifiedTransfer,
       detached: !!request.detach,
       requestId,
       alias: !!request.alias,
@@ -1592,12 +1605,30 @@ function rejectsGenerationFlags(
   );
 }
 
-async function main([command, targetId, ...args]: string[]): Promise<number> {
+function internalCommand(
+  command: string | undefined,
+  targetId: string | undefined,
+  args: string[],
+) {
+  if (command === "_repo-local")
+    return import("./commands/local-transfer-cli.ts").then((m) =>
+      m.receiverTransfer(targetId, args[0]),
+    );
+  if (
+    command === "sessions" &&
+    targetId === "fetch" &&
+    !args.includes("--help")
+  )
+    return import("./commands/fetch-cli.ts").then((m) => m.fetchCommand(args));
   if (command === "_replay-dispatch") return receiverDispatch(targetId, args);
   if (command === "sessions" && targetId === "release-route")
-    return (
-      await import("./commands/release-route-cli.ts")
-    ).releaseRouteCommand(args);
+    return import("./commands/release-route-cli.ts").then((m) =>
+      m.releaseRouteCommand(args),
+    );
+}
+async function main([command, targetId, ...args]: string[]): Promise<number> {
+  const internal = internalCommand(command, targetId, args);
+  if (internal) return internal;
   if (rejectsGenerationFlags(command, targetId, args))
     throw new Error(
       "Generation-bound options require sessions, dispatch --session, or hosts check",
@@ -1608,7 +1639,7 @@ async function main([command, targetId, ...args]: string[]): Promise<number> {
     [targetId, ...args].some(
       (a) =>
         a &&
-        /^--(?:host(?:-wait-ms|-label)?|repo|ref|connected-only|master-generation)(?:=|$)/.test(
+        /^--(?:host(?:-wait-ms|-label)?|repo-local|repo|ref|connected-only|master-generation)(?:=|$)/.test(
           a,
         ),
     )

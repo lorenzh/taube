@@ -1,5 +1,6 @@
 import { hostname } from "node:os";
 import { relayCallerEnv } from "./caller.ts";
+import { forwardSource, localArguments } from "./commands/local-source.ts";
 import {
   admissionDeadline,
   reportAdmission,
@@ -11,6 +12,7 @@ import {
   parseRemoteOptions,
 } from "./commands/remote-options.ts";
 import {
+  format,
   remoteAttachmentRelay,
   validateRemoteWait,
 } from "./commands/remote-relay.ts";
@@ -53,11 +55,13 @@ export type RemoteRequest = {
   singleResult?: boolean;
   resolved?: DispatchDefaults;
   reservation?: string;
+  verifiedTransfer?: import("./worktrees/local-transfer.ts").Transfer;
   repository?: { url: string; ref: string };
   replayBinding?: string;
   routeGeneration?: string;
 };
 function repository(parsed: Parsed) {
+  if (parsed.values.has("repo-local")) return;
   const url = parsed.get("repo"),
     ref = parsed.get("ref");
   if (url === undefined && ref === undefined) return;
@@ -66,22 +70,6 @@ function repository(parsed: Parsed) {
       "Use --repo URL and --ref REF together as the dispatch worktree.",
     );
   return { url: validateRepositoryUrl(url), ref };
-}
-function format(cmd: string, p: Parsed, d: DispatchDefaults) {
-  if (cmd === "surfaces") return "raw";
-  if (cmd === "dispatch")
-    return p.values.has("detach") || d.values.output === "json"
-      ? "json"
-      : "raw";
-  if (p.get("output") === "text") return "raw";
-  if (
-    ["resume", "continue"].includes(p.positionals[0]) &&
-    d.values.output !== "json"
-  )
-    return "raw";
-  return ["watch", "turns", "permissions"].includes(p.positionals[0])
-    ? "lines"
-    : "json";
 }
 class RemotePreflightError extends Error {
   readonly errorCode: string;
@@ -143,7 +131,7 @@ function forwarded(command: string, p: Parsed) {
   // before creating a checkout. Silence would run an unchecked project argv.
   if (
     command === "dispatch" &&
-    p.values.has("repo") &&
+    (p.values.has("repo") || p.values.has("repo-local")) &&
     !p.values.has("allow-project-launcher")
   )
     args.splice(args[1]?.startsWith("-") ? 1 : 2, 0, "--no-project-launcher");
@@ -200,9 +188,15 @@ async function reportRemotePreflight(
 }
 
 function usesReceiverProject(p: Parsed) {
-  return ["repo", "ref", "cwd", "worktree", "session", "alias"].some((key) =>
-    p.values.has(key),
-  );
+  return [
+    "repo-local",
+    "repo",
+    "ref",
+    "cwd",
+    "worktree",
+    "session",
+    "alias",
+  ].some((key) => p.values.has(key));
 }
 
 function dispatchArguments<T>(read: () => T): T {
@@ -267,6 +261,7 @@ async function prepareDispatch(
   preflight: Preflight,
 ) {
   const name = p.get("host") ?? "local";
+  localArguments(command, p);
   const direct = prepareDirectCommand(command, p, local, name);
   if (direct) return direct;
   const configured = await remoteConfig();
@@ -316,11 +311,14 @@ async function prepareDispatch(
   if (!Object.hasOwn(hosts, host))
     throw new RemotePreflightError(`Unknown host ${host}.`, "unknown_host");
   await checkSetupHost(p.get("setup"), host, hosts[host]);
-  return prepareNamed(
-    command,
-    p,
-    { config: hosts[host], host, req, d },
-    preflight.startedAt,
+  const dest = { host, config: hosts[host] };
+  return forwardSource(p, dest, selected, (verifiedTransfer) =>
+    prepareNamed(
+      command,
+      p,
+      { ...dest, req: { ...req, verifiedTransfer }, d },
+      preflight.startedAt,
+    ),
   );
 }
 

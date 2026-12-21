@@ -257,3 +257,5 @@ BRIEF
 ```
 
 For a new worktree, use `--setup PROFILE` only with explicit approval for that executing account's profile. Check host-info.setupProfiles on named hosts. Avoid automatic placement. Setup runs before the adapter with the account's rights even under deny. Prefer installs with `--ignore-scripts` and isolate untrusted projects. Inspect session.setup on failure.
+
+For an approved named receiver, `taube dispatch TARGET --host NAME --repo-local DIR --request-id NAME` sends the selected commit and its history. Keep the same ID on retries. Local edits, submodules and LFS data stay behind. Wait for the session, inspect worktree.delivery and run `taube sessions fetch ID --host NAME --into DIR --json` to collect the pinned result. Review the returned localRef before merging. Treat partial results as incomplete work.

@@ -894,6 +894,11 @@ async function planDispatchCheckout(
   originalCwd: string,
 ) {
   const { options } = run;
+  if (options.verifiedTransfer)
+    return (await import("./worktrees/local-transfer.ts")).planLocalWorktree(
+      options.verifiedTransfer,
+      id,
+    );
   if (options.repository)
     return planRemoteWorktree(
       options.repository.url,
@@ -1179,7 +1184,11 @@ async function openDispatch(
     }
     return { run: { adapter, handle, cwd, journal }, receipt };
   };
-  if (!run.onRegistered || !replayableRequest(options)) return open();
+  if (
+    !(run.onRegistered || options.verifiedTransfer) ||
+    !replayableRequest(options)
+  )
+    return open();
 
   const proposed = requestRegistration(target, options, instruction);
   type Opening =
@@ -1209,6 +1218,26 @@ async function openDispatch(
   return opening;
 }
 
+async function prepareOpening(
+  run: Dispatch,
+  instruction: string | undefined,
+  originalCwd: string,
+) {
+  const opening = await openDispatch(run, instruction, originalCwd).catch(
+    async (error) => {
+      if (run.preparation)
+        await rollbackPreparation(run.preparation).catch(() => undefined);
+      throw error;
+    },
+  );
+  if (run.preparation) await finishClaim(run.preparation.claim);
+  return opening;
+}
+function emitReplay(run: Dispatch, receipt: RegistrationReceipt) {
+  if (run.onRegistered) return;
+  console.log(JSON.stringify(receipt));
+  run.registered = true;
+}
 async function dispatch(run: Dispatch): Promise<Outcome> {
   const { target, options, onRegistered, controller } = run;
   const originalCwd = resolve(options.cwd ?? ".");
@@ -1230,22 +1259,18 @@ async function dispatch(run: Dispatch): Promise<Outcome> {
     );
   await (await import("./worktrees/setup.ts")).checkSetup(
     options,
-    !!options.repository,
+    !!(options.repository ?? options.verifiedTransfer),
   );
-  const opening = await openDispatch(run, instruction, originalCwd).catch(
-    async (error) => {
-      if (run.preparation)
-        await rollbackPreparation(run.preparation).catch(() => undefined);
-      throw error;
-    },
-  );
-  if (run.preparation) await finishClaim(run.preparation.claim);
+  const opening = await prepareOpening(run, instruction, originalCwd);
   if (onRegistered) {
     controller.signal.throwIfAborted();
     await onRegistered(opening.receipt);
     run.registered = true;
   }
-  if (!opening.run) return { status: "completed", exitCode: 0, error: null };
+  if (!opening.run) {
+    emitReplay(run, opening.receipt);
+    return { status: "completed", exitCode: 0, error: null };
+  }
   const { adapter, handle, cwd, journal } = opening.run;
   const id = handle.id;
   controller.signal.throwIfAborted();
@@ -1253,7 +1278,7 @@ async function dispatch(run: Dispatch): Promise<Outcome> {
   run.admitted = true;
   // Start authorization has to be durable before the adapter runs, and no
   // earlier: a worker killed while queued must stay recoverable.
-  if (onRegistered && run.requestRegistration)
+  if (run.requestRegistration)
     await authorizeRequestStart(options, run.requestRegistration);
   await (await import("./worktrees/setup.ts")).runSetup(
     options.setup,

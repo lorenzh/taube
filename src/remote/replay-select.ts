@@ -166,7 +166,7 @@ async function selectReplayHost(
       host,
       config: await routeHostConfig(d, host),
       expected,
-      required: !!d.repo || name === "auto",
+      required: p.values.has("repo-local") || !!d.repo || name === "auto",
       env: {
         ...callerEnv(),
         TAUBE_REPLAY_BOOTSTRAP: JSON.stringify({
@@ -265,6 +265,7 @@ export async function selectHost(
     command === "dispatch" &&
     id &&
     classifyReplay({
+      localSource: p.values.has("repo-local"),
       detached: p.values.has("detach"),
       requestId: id,
       alias: p.values.has("alias"),

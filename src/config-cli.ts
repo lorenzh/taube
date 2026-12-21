@@ -21,7 +21,8 @@ function parseValue(
   raw: string,
 ) {
   if (kind === "allow") return raw === "" ? [] : raw.split(",");
-  if (["string", "permissionMode", "output"].includes(kind)) return raw;
+  if (["envValue", "string", "permissionMode", "output"].includes(kind))
+    return raw;
   try {
     return JSON.parse(raw);
   } catch {

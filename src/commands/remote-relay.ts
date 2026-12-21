@@ -1,3 +1,4 @@
+import type { DispatchDefaults } from "../contract.ts";
 // Relay-only argument handling for a remote session command: attachment
 // framing and the flag combinations the receiver cannot serve.
 import type { RemoteOptions as Parsed } from "./remote-options.ts";
@@ -33,4 +34,21 @@ export function validateRemoteWait(command: string, p: Parsed) {
     throw new Error(
       "--until-question cannot be combined with exact turn or result options.",
     );
+}
+
+export function format(cmd: string, p: Parsed, d: DispatchDefaults) {
+  if (cmd === "surfaces") return "raw";
+  if (cmd === "dispatch")
+    return p.values.has("detach") || d.values.output === "json"
+      ? "json"
+      : "raw";
+  if (p.get("output") === "text") return "raw";
+  if (
+    ["resume", "continue"].includes(p.positionals[0]) &&
+    d.values.output !== "json"
+  )
+    return "raw";
+  return ["watch", "turns", "permissions"].includes(p.positionals[0])
+    ? "lines"
+    : "json";
 }

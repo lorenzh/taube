@@ -120,6 +120,7 @@ With this flag, Taube skips adapter downloads, repairs, and background update ch
 | `--worktree [NAME]` | Off | Run the new conversation in its own Git worktree. See [Dispatch in a git worktree](#dispatch-in-a-git-worktree). |
 | `--host NAME\|auto` | Local | [**Experimental**](remote-hosts.md#remote-hosts). Run on a configured SSH host. Use `auto` with a positional target to let Taube pick a host. |
 | `--host-label LABEL`, `--host-wait-ms MS` | No label, `0` | [**Experimental**](remote-hosts.md#remote-hosts). With `--host auto`, require a host label (repeatable) or wait for a free slot. |
+| `--repo-local DIR [--ref REF]` | Off | Send a committed snapshot and its history to a named host. Defaults to HEAD. |
 | `--repo URL --ref REF` | Unset | [**Experimental**](remote-hosts.md#remote-hosts). Fetch a committed ref into a fresh worktree on the receiving host. Use it in place of `--cwd` and `--worktree`. |
 | `--allow-project-launcher` | Off | [**Experimental**](remote-hosts.md#remote-hosts). Allow `agents.*.argv` in the fetched `.acpxrc.json` to replace the host adapter command for this `--repo` dispatch. Use an isolated account for untrusted repositories. |
 | `--caller-harness NAME --caller-session-id ID` | Automatic detection | Supply the calling harness and its conversation ID together after `caller_required` or `caller_ambiguous`. Also available on `sessions resume` and `sessions continue`. |
@@ -870,3 +871,11 @@ A profile provides no sandbox. Lifecycle scripts, Git filters and project launch
 A URL-backed run records the redacted destination in `worktree.repository`. Each runner pins its commit as `refs/taube/results/ID`, including partial results after an interruption or failure. A completed run pushes its branch even without a new commit. Resume and follow-ups keep the branch and destination. Queued prompts only push at the end of the run. Uncommitted files stay on the receiver.
 
 Check `worktree.delivery` on the receipt, completion or `sessions wait`. A failed push returns a nonzero command exit code while preserving the original session status. For `repo_push_rejected`, `repo_push_conflict` or `repo_push_failed`, fix the hook, divergent history or access first, then run `taube sessions push ID --host NAME`. A remote descendant already contains the result. For `repo_result_head_changed`, inspect `headOid` before retrying. An explicit retry publishes the pinned commit, including a partial result. Older records without a stored destination remain resumable and never infer a destination from a path.
+
+### Transfer an unpushed commit
+
+`taube dispatch TARGET --host NAME --repo-local DIR --request-id NAME --prompt TEXT` resolves HEAD in the caller's repository. Use `--ref REF` for another commit and `--detach` for a background session. This experimental feature requires a named receiver and a complete source history. Choose a trusted account because it receives the committed history. Keep the same request ID and inputs on retry. If omitted, Taube prints the generated ID on stderr.
+
+Staged, unstaged, ignored and untracked files and stashes stay local. The receiver caches the history without an origin. Submodule repositories and Git LFS objects are excluded. A new commit can reuse the previous upload. Each run has its own result ref, including a saved partial result when available.
+
+After waiting, run `taube sessions fetch ID --host NAME --into DIR --json`. The destination defaults to the current directory and must contain the base commit. The result contains `host`, `sessionId`, `oid` and `localRef`. Repeating a fetch of the same commit is safe. A conflicting local ref stops the fetch. Inspect the ref before merging it with `git merge refs/taube/results/ID`. Fetch leaves the branch, index and working files alone.

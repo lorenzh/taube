@@ -9,6 +9,8 @@ export const flagHelp = {
   "installed-only":
     "  --installed-only  Require a verified local launcher. Skip downloads and updates.",
   host: "  --host NAME       Experimental. Run on a configured SSH host. Use auto only with a positional dispatch target.",
+  "repo-local": "  --repo-local DIR  Send a local commit to a named host.",
+  into: "  --into DIR  Fetch into this local repository.",
   repo: "  --repo URL --ref REF   Experimental. Fetch a committed ref into a fresh worktree.",
   "allow-project-launcher":
     "  --allow-project-launcher   Trust the managed checkout’s .acpxrc.json adapter command.",
@@ -260,6 +262,12 @@ export const dispatchOptionRows: OptionRow[] = [
     option: "`--host-label LABEL`, `--host-wait-ms MS`",
     default: "No label, `0`",
     doc: "[**Experimental**](remote-hosts.md#remote-hosts). With `--host auto`, require a host label (repeatable) or wait for a free slot.",
+  },
+  {
+    flags: ["repo-local"],
+    option: "`--repo-local DIR [--ref REF]`",
+    default: "Off",
+    doc: "Send a committed snapshot and its history to a named host. Defaults to HEAD.",
   },
   {
     flags: ["repo"],

@@ -47,7 +47,7 @@ export type DirectOptions = DispatchProvenance & {
   setup?: string;
   allowProjectLauncher?: boolean;
   // Populated only by a receiver that has verified the transferred commit.
-  verifiedTransfer?: { oid: string; objectFormat: "sha1" | "sha256" };
+  verifiedTransfer?: import("./worktrees/local-transfer.ts").Transfer;
   followUp?: { selector: string; source: FollowUpSource };
   reservedQueueSeq?: number;
   worktree?: string;

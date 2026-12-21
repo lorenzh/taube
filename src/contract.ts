@@ -1,13 +1,5 @@
-// The wire format of `taube sessions watch` and `taube sessions turns`,
-// published as `@losoft/taube/contract`.
-//
-// This module is public API. It must not import another module of `src/`, so
-// that its emitted declarations stand alone. A change to an exported type is
-// a change for every consumer of the two streams; see "Stream contract" in
-// the CLI guide for the stability rule.
-//
-// A `Since` comment names the first release that wrote a field. An optional
-// field without such a comment may also be absent in output of older releases.
+// Public wire contract of sessions watch and turns. Keep declarations standalone.
+// Optional fields may be absent on older releases. See the CLI stream contract.
 
 /** Raised on every breaking change to a type in this module. */
 export const contractVersion = 1;
@@ -37,11 +29,10 @@ export type CallerIdentity = { host: string; conversationId: string };
 export type ResolvedCaller = CallerIdentity & {
   source: "detected" | "provided";
 };
-export type UnknownCaller = {
-  source: "unknown";
-  host: null;
-  conversationId: null;
-};
+export type UnknownCaller = { source: "unknown" } & Record<
+  keyof CallerIdentity,
+  null
+>;
 export type Caller = ResolvedCaller | UnknownCaller;
 
 export type Group = { id: string; index: number; label: string; size: number };
@@ -116,18 +107,13 @@ export type Selection = {
 
 export type ContextWindow = { used: number; size: number };
 
+type ConfiguredLauncher = "user-config" | "worktree-override" | "path";
+type PackageLauncher = "registry-install" | "pinned-npx";
+type InstalledLauncher = PackageLauncher | "managed" | "npx" | "uvx";
 export type SessionLauncher = {
   /** Null if the original registry identity of a restored launcher is unknown. */
   registryId?: string | null;
-  source:
-    | "user-config"
-    | "worktree-override"
-    | "path"
-    | "registry-install"
-    | "pinned-npx"
-    | "managed"
-    | "npx"
-    | "uvx";
+  source: ConfiguredLauncher | InstalledLauncher;
   command: string;
   args: string[];
   version: string | null;
@@ -147,21 +133,20 @@ type CallerFailure = {
   [Code in CallerFailureCode]: { code: Code };
 }[CallerFailureCode];
 
+type SourceFailure = "local_ref_missing" | "source_incomplete";
+type FormatFailure = "object_format_unsupported" | "transfer_incomplete";
+type ResultFailure = `result_${"unavailable" | "ref_conflict"}`;
+type TransferFailure = SourceFailure | FormatFailure | ResultFailure;
+type RepositoryFailure = UrlFailure | GitFailure;
+type UrlFailure = "url_invalid" | "url_has_credentials" | "transport_denied";
+type GitFailure = "config_unsafe" | "transfer_timeout" | "prepare_failed";
 export type DispatchFailure =
+  | { code: `repo_${TransferFailure | "wrong_destination"}` }
   | {
       code: `setup_${"failed" | "timeout" | "profile_unknown" | "tool_missing"}`;
     }
   | CallerFailure
-  | {
-      code:
-        | "git_missing"
-        | "repo_url_invalid"
-        | "repo_url_has_credentials"
-        | "repo_transport_denied"
-        | "repo_config_unsafe"
-        | "repo_transfer_timeout"
-        | "repo_prepare_failed";
-    }
+  | { code: "git_missing" | `repo_${RepositoryFailure}` }
   | {
       code: "required_tool_unavailable";
       tools: Partial<Record<CallerTool, string>>;
@@ -277,10 +262,7 @@ export interface SessionRecord
   /** Since 0.7.0. */
   host?: string;
   /** Since 0.9.0. Display name of the machine that relayed this run over SSH. */
-  origin?: {
-    /** Since 0.9.0. Short hostname reported by the SSH sender. */
-    hostname: string;
-  };
+  origin?: { hostname: string };
   /** Since 0.6.0. */
   setup?: {
     profile: string;
@@ -586,13 +568,9 @@ export type TurnChange =
     }
   | ({ type: "turn_end"; turn: number } & Pick<
       Turn,
-      | "status"
-      | "finishedAt"
-      | "stopReason"
-      | "finalResponse"
-      | "reportedModel"
-      | "interruptedBy"
-    >)
+      "status" | "finishedAt" | "stopReason" | "finalResponse"
+    > &
+      Pick<Turn, "reportedModel" | "interruptedBy">)
   | { type: "message"; message: TurnMessage };
 
 export type TurnSessionState = PendingRequests &

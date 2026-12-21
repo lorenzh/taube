@@ -48,6 +48,8 @@ taube sessions prune --remove-worktree ID --discard-commits --apply
 
 ### Wait and collect results
 
+For a dispatch with `--repo-local`, collect the pinned commit after waiting with `taube sessions fetch ID --host NAME --into DIR --json`. Review the returned localRef before merging.
+
 To process jobs as they finish, add `--any`.
 
 ```sh
