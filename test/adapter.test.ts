@@ -22,6 +22,26 @@ test("workspace launcher overrides preserve argv and reject invalid shapes", asy
       command: argv[0],
       args: argv.slice(1),
     });
+    const managed = {
+      ...grok,
+      projectLauncher: "ignore" as const,
+      detected: {
+        name: "host",
+        command: process.execPath,
+        args: ["host"],
+        env: {},
+        verified: true,
+        onPath: true,
+      },
+    };
+    expect(await resolveAdapter(managed, cwd)).toMatchObject({
+      source: "path",
+      args: ["host"],
+    });
+    await writeFile(path, "not JSON");
+    expect(
+      await resolveAdapter(managed, cwd, { localOnly: true }),
+    ).toMatchObject({ source: "path", args: ["host"] });
     for (const argv of ["command --flag", [], [42], ["command", null]]) {
       await writeFile(
         path,

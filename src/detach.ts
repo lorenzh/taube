@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import type { DispatchFailure } from "./contract.ts";
 import type { DirectOptions } from "./direct-session.ts";
 import {
+  ignoredLauncherNotice,
   type RegistrationReceipt,
   registrationReceipt,
   replayableRequest,
@@ -86,6 +87,8 @@ async function registerDetached(
     }
     if (typeof registration.sessionId !== "string" || !registration.sessionId)
       throw new Error("Missing session ID from dispatch worker.");
+    if (registration.worktree?.notes?.includes("project_launcher_ignored"))
+      process.stderr.write(`${ignoredLauncherNotice}\n`);
     return {
       receipt: replayableRequest(options)
         ? registration

@@ -26,6 +26,9 @@ import {
 import { isRecord } from "../shared/record.ts";
 import type { Target } from "../targets.ts";
 
+export const ignoredLauncherNotice =
+  "taube: ignored .acpxrc.json in the managed checkout. Use --allow-project-launcher only if you trust its adapter command.";
+
 type Placement = {
   sessionId: string;
   queue?: QueuePosition;
@@ -214,6 +217,7 @@ export function requestRegistration(
         model: options.model ?? null,
         effort: options.effort ?? null,
         context: executionContext(options),
+        allowProjectLauncher: options.allowProjectLauncher,
         targetProfile: options.resume?.launcher
           ? null
           : (target.typedId ?? target.id),

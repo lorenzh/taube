@@ -119,6 +119,7 @@ With this flag, Taube skips adapter downloads, repairs, and background update ch
 | `--host NAME\|auto` | Local | [**Experimental**](remote-hosts.md#remote-hosts). Run on a configured SSH host. Use `auto` with a positional target to let Taube pick a host. |
 | `--host-label LABEL`, `--host-wait-ms MS` | No label, `0` | [**Experimental**](remote-hosts.md#remote-hosts). With `--host auto`, require a host label (repeatable) or wait for a free slot. |
 | `--repo URL --ref REF` | Unset | [**Experimental**](remote-hosts.md#remote-hosts). Fetch a committed ref into a fresh worktree on the receiving host. Use it in place of `--cwd` and `--worktree`. |
+| `--allow-project-launcher` | Off | [**Experimental**](remote-hosts.md#remote-hosts). Allow `agents.*.argv` in the fetched `.acpxrc.json` to replace the host adapter command for this `--repo` dispatch. Use an isolated account for untrusted repositories. |
 | `--caller-harness NAME --caller-session-id ID` | Automatic detection | Supply the calling harness and its conversation ID together after `caller_required` or `caller_ambiguous`. Also available on `sessions resume` and `sessions continue`. |
 | `--installed-only` | Off | Require a local launcher and skip downloads, repairs and background update checks. The text above the table lists what counts as installed. |
 | `--session ID` | Unset | Send a follow-up to an existing Taube conversation. Give no target and choose one of `--session` and `--alias`. See [Follow-ups and interrupts](follow-ups.md#send-a-prompt-to-an-existing-conversation). |
@@ -548,7 +549,9 @@ Run `taube registry add ID` to pin the current catalog entry in the user overlay
 
 When you pin a partial entry, Taube saves its distribution overrides under `x-taube.pinOverrides`. On refresh, Taube applies overrides to matching catalog distributions and platforms. A complete override can also supply its own distribution or platform. If a partial override needs a missing catalog entry, Taube keeps it for future refreshes. If all saved distribution overrides are inactive, Taube uses the catalog version.
 
-A configured `x-taube.argv` supplies the launcher. Otherwise Taube checks `.acpxrc.json` in the working directory, then an install receipt, PATH and off-PATH user directories, then the registry distribution.
+For local `--cwd` and `--worktree` runs, a configured `x-taube.argv` supplies the launcher. Otherwise Taube checks `.acpxrc.json` in the working directory, then an install receipt, PATH and off-PATH user directories, then the registry distribution.
+
+For `--repo`, Taube skips the fetched `.acpxrc.json` and reports `project_launcher_ignored` in `worktree.notes` when the file is present. Pass `--allow-project-launcher` only to run a reviewed adapter command from that ref. Approval does not make an untrusted repository safe. Use an isolated account. Older receivers that cannot enforce this policy reject the dispatch.
 
 When no local launcher is available for an npm distribution, the first dispatch, auth check or model probe runs npm and writes a receipt under `~/.taube/adapters/ID`. Later launches execute the installed bin directly from the version directory. The install prints a short progress line on stderr. On Windows Taube uses `npx --yes --package SPEC -- BIN` with the registry arguments. For Python distributions Taube uses `uvx --from NAME==VERSION TOOL` with the registry arguments and requires uvx on PATH. Binary-only distributions require an explicit `taube install ID binary`.
 

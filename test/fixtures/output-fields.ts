@@ -114,6 +114,7 @@ export const outputFields: OutputFields = {
       "reportedModel",
       "resumedFromSessionId",
       "worktree.dirtyAtStart",
+      "worktree.notes",
     ),
     callerState,
     cliOnly("the receipt of a detached dispatch", "sessionId", "requestId"),

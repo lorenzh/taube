@@ -41,10 +41,7 @@ export type PermissionOptionKind = `${"allow" | "reject"}_${"once" | "always"}`;
 
 // Session record
 
-export type CallerIdentity = {
-  host: string;
-  conversationId: string;
-};
+export type CallerIdentity = { host: string; conversationId: string };
 export type ResolvedCaller = CallerIdentity & {
   source: "detected" | "provided";
 };
@@ -65,6 +62,7 @@ export type WorktreeChanges = {
   number | null
 >;
 export type Worktree = {
+  notes?: string[];
   path: string;
   branch: string;
   base: string;

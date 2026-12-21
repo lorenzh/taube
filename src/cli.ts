@@ -447,6 +447,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "host-label",
       "host-wait-ms",
       "repo",
+      "allow-project-launcher",
       "cwd",
       "prompt",
       "prompt-file",
@@ -843,6 +844,8 @@ function parseDispatchArgs(
     options: {
       ...callerOptions,
       "installed-only": { type: "boolean" },
+      "allow-project-launcher": { type: "boolean" },
+      "no-project-launcher": { type: "boolean" },
       target: { type: "string", multiple: true },
       group: { type: "string" },
       "result-dir": { type: "string" },
@@ -1075,6 +1078,7 @@ async function dispatchGroupCommand(
       ...request.source,
       installedOnly: settings["installed-only"],
       repository: remoteRequest?.repository,
+      allowProjectLauncher: settings["allow-project-launcher"],
       remote: !!remoteRequest,
       remoteAnswers: remoteRequest?.remoteAnswers,
       origin: remoteRequest?.origin,
@@ -1184,7 +1188,8 @@ async function newDispatchProvenance(
   if (request.settings["installed-only"] && request.alias) {
     const { installedAdapter } = await import("./installed-target.ts");
     try {
-      await installedAdapter(target, resolve(request.settings.cwd ?? "."));
+      if (!request.settings["allow-project-launcher"])
+        await installedAdapter(target, resolve(request.settings.cwd ?? "."));
       return await sessionCli.confirmedProject(provenance, true);
     } catch (error) {
       if (dispatchDefaults.values.output === "json")
@@ -1221,6 +1226,7 @@ async function routeDispatch(context: DispatchContext) {
     relayResult: remoteRequest?.relayResult,
     resultFile: request.resultFile,
     repository: remoteRequest?.repository,
+    allowProjectLauncher: settings["allow-project-launcher"],
     remote: sshForwarded || !!remoteRequest,
     remoteAnswers: remoteRequest?.remoteAnswers,
     questionDeadlineMs: request.questionDeadlineMs,
@@ -1262,13 +1268,14 @@ async function offlineDispatchTarget(
     selected(target);
     if (
       !values.alias &&
+      !values["allow-project-launcher"] &&
       !workflowModeEnvelope(values.dispatcher, values["request-id"])
     )
       await installedAdapter(target, cwd);
   }
   for (const spec of values.target ?? []) {
     const member = await installedTarget(spec.split(",")[0], cwd);
-    await installedAdapter(member, cwd);
+    if (!values["allow-project-launcher"]) await installedAdapter(member, cwd);
   }
   return target;
 }
@@ -1282,6 +1289,16 @@ function dispatchServers(parsed: DispatchArgs, configured: unknown) {
       "--mcp-server requires a local dispatch outside workflows.",
     );
   return restricted ? undefined : cliMcpServers(external, configured);
+}
+
+function checkProjectLauncher(parsed: DispatchArgs) {
+  if (
+    parsed.values["allow-project-launcher"] &&
+    (!remoteRequest?.repository || parsed.values["no-project-launcher"])
+  )
+    throw new Error(
+      "--allow-project-launcher requires a managed --repo checkout.",
+    );
 }
 
 async function prepareLocalDispatch(
@@ -1300,6 +1317,7 @@ async function prepareLocalDispatch(
     if (parsed.values.help) return;
     const requested = parsed.values.output;
     output = requested;
+    checkProjectLauncher(parsed);
     const cliOutput =
       requested === "json" || requested === "text" ? requested : undefined;
     errorCode = "invalid_config";

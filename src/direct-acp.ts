@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { rm, stat } from "node:fs/promises";
+import { lstat, rm, stat } from "node:fs/promises";
 import { constants } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -66,6 +66,7 @@ import { CallerTools } from "./dispatch/caller-tools.ts";
 import {
   authorizeRequestStart,
   finishInterruptedRetirement,
+  ignoredLauncherNotice,
   type RegistrationReceipt,
   type RequestRegistration,
   readRequestRegistration,
@@ -490,11 +491,41 @@ async function lockResume(run: Dispatch, { cwd, tree }: Placement) {
   );
 }
 
+async function checkoutTarget(
+  run: Dispatch,
+  placement: Placement,
+  recorded?: SessionRecord["launcher"],
+): Promise<Target> {
+  const { target, options } = run;
+  if (!options.repository && !options.verifiedTransfer) return target;
+  if (options.allowProjectLauncher === true)
+    return { ...target, projectLauncher: "allow" };
+  if (recorded?.source === "worktree-override")
+    throw new Error(
+      "Cannot recover a project launcher without --allow-project-launcher.",
+    );
+  // A checkout can supply a symlink, device or very large file. Never open
+  // the project configuration merely to decide whether to report ignoring it.
+  if (
+    !recorded &&
+    (await lstat(join(placement.originalCwd, ".acpxrc.json")).catch(
+      () => undefined,
+    ))
+  ) {
+    if (placement.tree) placement.tree.notes = ["project_launcher_ignored"];
+    if (!run.onRegistered) console.error(ignoredLauncherNotice);
+  }
+  return { ...target, projectLauncher: "ignore" };
+}
+
 async function dispatchAdapter(
-  { target, options, controller }: Dispatch,
-  { originalCwd }: Placement,
-  recorded = options.resume?.launcher,
+  run: Dispatch,
+  placement: Placement,
+  recorded = run.options.resume?.launcher,
 ) {
+  const { options, controller } = run;
+  const { originalCwd } = placement;
+  const target = await checkoutTarget(run, placement, recorded);
   if (options.installedOnly)
     return localDispatchAdapter(target, options, originalCwd, recorded);
   const current =
@@ -545,9 +576,13 @@ async function localDispatchAdapter(
   }
   const current = recorded
     ? target
-    : await installedTarget(target.typedId ?? target.id, originalCwd);
+    : await installedTarget(
+        target.typedId ?? target.id,
+        originalCwd,
+        target.projectLauncher !== "ignore",
+      );
   return installedAdapter(
-    current,
+    { ...current, projectLauncher: target.projectLauncher },
     originalCwd,
     recorded,
     options.resume?.sourceTargetId,

@@ -199,7 +199,10 @@ async function configuredLauncher(
   fields: ReturnType<typeof targetTaubeFields>,
 ): Promise<SessionLauncher | undefined> {
   const path = join(cwd, ".acpxrc.json");
-  const agents = target.argv ? undefined : await readAgentConfig(path);
+  const useProject =
+    target.projectLauncher === "allow" ||
+    (target.projectLauncher === undefined && !target.argv);
+  const agents = useProject ? await readAgentConfig(path) : undefined;
   const profile =
     agents &&
     [

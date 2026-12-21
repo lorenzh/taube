@@ -10,6 +10,8 @@ export const flagHelp = {
     "  --installed-only  Require a verified local launcher. Skip downloads and updates.",
   host: "  --host NAME       Experimental. Run on a configured SSH host. Use auto only with a positional dispatch target.",
   repo: "  --repo URL --ref REF   Experimental. Fetch a committed ref into a fresh worktree.",
+  "allow-project-launcher":
+    "  --allow-project-launcher   Trust the managed checkout’s .acpxrc.json adapter command.",
   "host-label":
     "  --host-label LABEL   Experimental. Require this label for placement (repeatable).",
   "host-wait-ms":
@@ -257,6 +259,12 @@ export const dispatchOptionRows: OptionRow[] = [
     option: "`--repo URL --ref REF`",
     default: "Unset",
     doc: "[**Experimental**](remote-hosts.md#remote-hosts). Fetch a committed ref into a fresh worktree on the receiving host. Use it in place of `--cwd` and `--worktree`.",
+  },
+  {
+    flags: ["allow-project-launcher"],
+    option: "`--allow-project-launcher`",
+    default: "Off",
+    doc: "[**Experimental**](remote-hosts.md#remote-hosts). Allow `agents.*.argv` in the fetched `.acpxrc.json` to replace the host adapter command for this `--repo` dispatch. Use an isolated account for untrusted repositories.",
   },
   {
     flags: ["caller-harness"],

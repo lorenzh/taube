@@ -15,10 +15,14 @@ import { errorMessage } from "./shared/errors.ts";
 import type { LauncherSource } from "./targets/availability.ts";
 import { findTarget, type Target } from "./targets.ts";
 
-export async function installedTarget(id: string, cwd: string) {
+export async function installedTarget(
+  id: string,
+  cwd: string,
+  allowProject = true,
+) {
   const target = await findTarget(id, { tolerateBrokenReceipt: true });
   if (target) return target;
-  if (targetIdPattern.test(id)) {
+  if (allowProject && targetIdPattern.test(id)) {
     const agents = await readAgentConfig(resolve(cwd, ".acpxrc.json"));
     if (agents && Object.hasOwn(agents, id)) return { id, launcher: id };
   }

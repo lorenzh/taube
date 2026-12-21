@@ -60,6 +60,7 @@ function remoteOptionSchema() {
       strings.map((n) => [n, { type: "string", multiple: true } as const]),
     ),
     out: { type: "string", multiple: true, short: "o" } as const,
+    "allow-project-launcher": { type: "boolean" } as const,
     "connected-only": { type: "boolean", multiple: true } as const,
     "until-question": { type: "boolean" } as const,
     "include-attachments": { type: "boolean" } as const,
@@ -67,6 +68,26 @@ function remoteOptionSchema() {
     "include-response": { type: "boolean" } as const,
     "include-final-response": { type: "boolean" } as const,
   };
+}
+
+// The receiver takes its target from argv[0]. A consent switch before
+// that target must also reach an older receiver as an option it will reject.
+function targetFirst(
+  argv: string[],
+  index: number | undefined,
+  consent: boolean,
+) {
+  const order = argv.map((_, i) => i);
+  if (
+    consent &&
+    index !== undefined &&
+    index > 0 &&
+    !argv[index].startsWith("-")
+  ) {
+    order.splice(index, 1);
+    order.unshift(index);
+  }
+  return order;
 }
 
 export function parseRemoteOptions(argv: string[]) {
@@ -103,8 +124,14 @@ export function parseRemoteOptions(argv: string[]) {
     indexes.add(t.index);
     if (!t.inlineValue && t.value !== undefined) indexes.add(t.index + 1);
   }
-  const stripped = argv.filter((_, i) => !remove.has(i));
-  const forwarded = argv.filter((_, i) => !remove.has(i) && !localOnly.has(i));
+  const target = tokens.find((t) => t.kind === "positional")?.index;
+  const order = targetFirst(
+    argv,
+    target,
+    values.has("allow-project-launcher"),
+  ).filter((i) => !remove.has(i));
+  const stripped = order.map((i) => argv[i]);
+  const forwarded = order.filter((i) => !localOnly.has(i)).map((i) => argv[i]);
   const get = (k: string) => values.get(k)?.at(-1);
   return {
     get,

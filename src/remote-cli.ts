@@ -137,6 +137,14 @@ function placementArgs(p: Parsed, name: string) {
 }
 function forwarded(command: string, p: Parsed) {
   const args = [command, ...p.forwarded];
+  // A receiver that predates launcher consent must reject the new switch
+  // before creating a checkout. Silence would run an unchecked project argv.
+  if (
+    command === "dispatch" &&
+    p.values.has("repo") &&
+    !p.values.has("allow-project-launcher")
+  )
+    args.splice(args[1]?.startsWith("-") ? 1 : 2, 0, "--no-project-launcher");
   if (!p.values.has("prompt-file")) return { args };
   const file = p.get("prompt-file");
   if (!file || p.values.has("prompt"))
