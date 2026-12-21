@@ -1274,12 +1274,39 @@ test.skipIf(process.platform !== "linux")(
         timeout: 3,
       },
     });
-    const [row] = await peerPids();
     const { code, result } = await readResult(child);
-    expect(code).toBe(0);
+    if (code !== 0) {
+      const events = result.journal
+        ? await peerRows(join(result.journal, "events.jsonl"))
+        : [];
+      const fan = events.find((e) => e.type === "spread_joined")?.data;
+      // Report only classifications. Raw errors can include prompts and paths.
+      const items = [0, 1].map((index) => {
+        if (fan?.ok.some((r: { index: number }) => r.index === index))
+          return "success";
+        const failure = fan?.errors.find(
+          (r: { index: number }) => r.index === index,
+        );
+        if (!failure) return "no outcome";
+        return failure.error.includes("step timeout")
+          ? "step timeout"
+          : "failed";
+      });
+      const delivered = await Bun.file(join(cwd, "trace")).exists();
+      expect(
+        code,
+        JSON.stringify({
+          status: result.status,
+          items,
+          fastPromptReceived: delivered,
+        }),
+      ).toBe(0);
+    }
+    const [row] = await peerPids();
     expect(result.output.fan.ok.map((r: { index: number }) => r.index)).toEqual(
       [1],
     );
+    expect(result.output.fan.errors[0].index).toBe(0);
     expect(result.output.fan.errors[0].error).toContain("step timeout");
     await expectStopped(row, result.runId);
   },

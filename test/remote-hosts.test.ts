@@ -2592,11 +2592,17 @@ test(
       "--prompt",
       "hold initial turn",
     ];
-    const receipts = await Promise.all(
+    const admissions = await Promise.allSettled(
       Array.from({ length: 10 }, () => call(...args)),
     );
-    let waiting: ReturnType<typeof call>;
+    const receipts = admissions.flatMap((result) =>
+      result.status === "fulfilled" ? [result.value] : [],
+    );
+    let waiting: ReturnType<typeof call> | undefined;
+    let drained: PromiseSettledResult<void>[];
     try {
+      const failure = admissions.find((result) => result.status === "rejected");
+      if (failure) throw failure.reason;
       expect(receipts.filter((r) => r.host === "a")).toHaveLength(5);
       expect(receipts.filter((r) => r.host === "b")).toHaveLength(5);
       expect(receipts.every((r) => r.queue?.pool === r.host)).toBe(true);
@@ -2611,6 +2617,8 @@ test(
         "--output",
         "json",
       );
+      // Observe a rejection immediately, even while the file watcher waits.
+      void waiting.catch(() => {});
       // The third probe starts a second placement attempt across the two hosts.
       for await (const _event of changes) {
         const probes = (await readFile(calls, "utf8"))
@@ -2624,26 +2632,35 @@ test(
       }
     } finally {
       await writeFile(release, "");
-    }
-    for (const name of ["a", "b"]) {
-      const ids = receipts
-        .filter((r) => r.host === name)
-        .map((r) => r.sessionId);
-      const result = await call(
-        "sessions",
-        "wait",
-        ...ids,
-        "--all",
-        "--host",
-        name,
+      drained = await Promise.allSettled(
+        ["a", "b"].map(async (name) => {
+          const ids = receipts
+            .filter((r) => r.host === name)
+            .map((r) => r.sessionId);
+          if (!ids.length) return;
+          const result = await call(
+            "sessions",
+            "wait",
+            ...ids,
+            "--all",
+            "--host",
+            name,
+            "--timeout-ms",
+            String(scaled(15000)),
+          );
+          expect(result.sessions).toHaveLength(ids.length);
+          expect(
+            result.sessions.every(
+              (s: { status: string }) => s.status === "completed",
+            ),
+          ).toBe(true);
+        }),
       );
-      expect(
-        result.sessions.every(
-          (s: { status: string }) => s.status === "completed",
-        ),
-      ).toBe(true);
+      await waiting?.catch(() => {});
     }
     expect((await waiting).status).toBe("completed");
+    for (const result of drained)
+      if (result.status === "rejected") throw result.reason;
   },
   scaled(60000),
 );
