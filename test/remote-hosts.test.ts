@@ -3847,6 +3847,14 @@ test.skipIf(process.platform !== "linux")(
           setup: { status: "skipped" },
         },
       });
+      for (const check of [JSON.parse(installed), JSON.parse(reused).check]) {
+        expect(check.adapters).toContainEqual(
+          expect.objectContaining({
+            id: "fixture",
+            checkedAt: expect.any(String),
+          }),
+        );
+      }
       const operations = (await readFile(calls, "utf8"))
         .trim()
         .split("\n")
@@ -3857,6 +3865,9 @@ test.skipIf(process.platform !== "linux")(
         ["taube-setup-v1", expect.stringMatching(/^taube-setup-v1:/)],
         ["taube-probe", ""],
         ["taube-setup-v1", expect.stringMatching(/^taube-setup-v1:/)],
+        // Each successful check inspects the launcher then refreshes installed adapter logins.
+        ["taube-probe", ""],
+        ["taube-probe", ""],
         ["taube-probe", ""],
         ["taube-probe", ""],
       ]);
