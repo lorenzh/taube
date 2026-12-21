@@ -61,11 +61,17 @@ Use `taube surfaces --models --cwd DIR` to choose available targets, model IDs a
 
 To spread jobs over configured SSH hosts on request, add `--host auto` and `--repo URL --ref REF` in place of `--cwd` to each positional dispatch, with permission mode `deny`. `--host auto` does not spread a `--group` dispatch. Pass the receipt’s `host` as `--host NAME` and wait once per host.
 
-Use one Taube home and dispatcher for the batch. If Grok supplied `GROK_SESSION_ID` and no dispatcher is set, run `export TAUBE_DISPATCHER="grok:$GROK_SESSION_ID"` before the first dispatch and keep it set for waits and follow-ups. Start each job with a distinct request ID and save the receipt's session ID. For example:
+Choose [modes by job](../taube-docs/references/permissions.md#choose-a-session-mode-and-a-permission-mode) from `taube surfaces TARGET --models`.
+
+For local writers in separate worktrees, use Claude `--session-mode auto` or Codex `--session-mode agent` with `--permission-mode caller` and an authorized waiter. For read-only review or research, use Claude `plan` or Codex `read-only` with `--permission-mode deny --no-allow`. For human decisions, use an advertised `default` with `caller` and clear allowances. Grok Build has no session modes. Avoid `bypassPermissions` and `agent-full-access`.
+
+After launch, compare `sessionMode.applied` with `sessionMode.requested` on each session record. If the requested mode differs or remains unconfirmed, report it and stop before relying on that mode or continuing dependent work.
+
+Use one Taube home and dispatcher for the batch. For these local writer examples, set `mode` to the advertised writer mode and give each job its own worktree. If Grok supplied `GROK_SESSION_ID` and no dispatcher is set, run `export TAUBE_DISPATCHER="grok:$GROK_SESSION_ID"` before the first dispatch and keep it set for waits and follow-ups. Start each job with a distinct request ID and save the receipt's session ID. For example:
 
 ```sh
-taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --detach --request-id api --prompt-file api.md
-taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --detach --request-id tests --prompt-file tests.md
+taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --worktree --session-mode "$mode" --permission-mode caller --detach --request-id api --prompt-file api.md
+taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --worktree --session-mode "$mode" --permission-mode caller --detach --request-id tests --prompt-file tests.md
 ```
 
 Set permissions at launch. Unmatched requests follow the permission mode: the configured default, otherwise `deny`. Check it with `taube config list --effective --target ID`. Use `--permission-mode caller` for authorized decisions.

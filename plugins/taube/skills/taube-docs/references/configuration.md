@@ -9,15 +9,24 @@ Taube reads `$LOSOFT_TAUBE_HOME/config.json`, which defaults to `~/.taube/config
 ```json
 {
   "defaults": {
-    "permissionMode": "caller",
-    "allow": ["read"],
+    "permissionMode": "deny",
     "output": "json",
     "targets": {
-      "claude": {"sessionMode": "auto", "model": "latest", "effort": "high", "allow": ["edit"]}
+      "claude": {"sessionMode": "plan", "model": "latest", "effort": "high"}
     }
   }
 }
 ```
+
+This example favors read-only reviews. Choose defaults for the jobs you actually run. Check advertised modes with `taube surfaces TARGET --models`.
+
+| Local job | Target `sessionMode` | `permissionMode` | Reason |
+| --- | --- | --- | --- |
+| Writer in its own worktree | Claude `auto` or Codex `agent` | `caller` | Allow routine work and keep a waiter for exceptions. |
+| Review or research | Claude `plan` or Codex `read-only` | `deny` | Limit access and cancel unexpected requests. |
+| Human decisions | `default` if advertised | `caller` | Route each unmatched request to the person supervising the job. |
+
+Keep allowances empty for reviews and human decisions. Avoid `bypassPermissions` and `agent-full-access`. For mixed workloads, override both modes per dispatch. Compare `sessionMode.applied` with `sessionMode.requested` and report any mismatch before proceeding. See [Choose a session mode and a permission mode](permissions.md#choose-a-session-mode-and-a-permission-mode).
 
 A CLI flag wins over a target override, then a global default, then the built-in value. Target lookup tries the typed ID, target ID and registry ID in order. Set `permissionMode` (`deny` or `caller`), `allow` and `output` (`text` or `json`) globally or per target. The built-ins are `deny`, an empty allowance list and `text`. Allowances merge in global, target, CLI order with exact duplicates removed. Set `model`, `effort` and `sessionMode` per target. The deprecated key `mode` still reads as `sessionMode` for one minor release. Group member `model=` and `effort=` count as CLI flags. A group with caller permissions, write allowances or a requested session mode needs `--worktree` or `--shared-cwd`.
 

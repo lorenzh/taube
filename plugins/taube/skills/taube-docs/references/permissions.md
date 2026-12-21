@@ -38,6 +38,34 @@ A session mode is not a permission policy: an adapter mode that permits edits st
 
 `--mode ID` is the deprecated alias of `--session-mode ID`. It applies the same session mode and prints one warning on stderr. It stops working in a later release. Both flags together with different values fail.
 
+## Choose a session mode and a permission mode
+
+For a new local dispatch, read `modeIds` from `taube surfaces TARGET --models` in the job directory. Taube cannot add a mode the adapter does not advertise. Grok Build has no session modes. Choose another target when a specific mode is essential. Remote runs require `--permission-mode deny`.
+
+| Job | Adapter session mode | Taube permission mode | Reason |
+| --- | --- | --- | --- |
+| Write code in a dedicated worktree | Claude `auto` or Codex `agent` | `caller` | Routine local work can proceed while an authorized caller handles exceptions. A worktree separates edits but cannot contain network or filesystem access. |
+| Read-only review or research | Claude `plan` or Codex `read-only` | `deny` | Restrict the adapter and cancel unexpected requests. Clear configured allowances with `--no-allow`. |
+| A person decides each request | `default` where advertised | `caller` | Clear allowances and keep the person available for every ACP request. Actions the adapter permits internally never reach Taube. |
+| Avoid for delegated work | `bypassPermissions` or `agent-full-access` | Neither policy restores the adapter's checks | A tool can act without asking Taube. |
+
+For example, after checking the advertised modes, use `taube dispatch codex --session-mode read-only --permission-mode deny --no-allow --prompt-file review.md` for a review. For a required read-only boundary, also restrict access at the filesystem or sandbox level.
+
+**Verify each requested mode.** After dispatch, compare `sessionMode.applied` with `sessionMode.requested` in the session record. A detached receipt arrives too early for this check. Read the updated record through `taube sessions watch --id ID` or `taube sessions wait ID`. If the applied mode differs or remains unknown, report both values and stop before relying on that access or starting dependent work. An unavailable requested mode can leave the adapter default in effect.
+
+### What the caller will see
+
+| Writer | If the action exceeds the mode's limits |
+| --- | --- |
+| Claude `auto` | A classifier block denies that action without forwarding a request. The agent may continue. Ask it to stop and report any blocked step. |
+| Codex `agent` | The agent can request approval for actions such as network access or writes outside the workspace. Keep a permission waiter active. An unanswered request expires after 60 seconds and can fail the job with `permission_required`. |
+
+For Claude, put each authorized outward action and its exact destination in the brief, along with explicit boundaries. For a repeated command, an exact Taube allowance such as `--allow 'execute:bun test'` can approve a matching ACP request on this run and inherited follow-ups. It cannot override a classifier block. Avoid broad patterns. If an action is blocked, review it separately with the user.
+
+Claude Auto requires a supported model and can fall back to manual approval. Classifier calls can consume billable tokens and do not guarantee safety. Claude can resume prompting after three consecutive blocks or twenty total. Whether those prompts reach Taube remains unverified. Keep the waiter active even when the first requests never arrive.
+
+In [one seven-agent comparison](https://github.com/lorenzh/taube/issues/385), Claude `acceptEdits` with `caller` sent 366 requests in about 28 minutes, with about 52 minutes of combined waiting. With `auto` and `caller`, a comparable batch sent zero in about 40 minutes. The comparison counted requests, not tokens. In the follow-up sample, none of 30 Codex `agent` sessions working inside the workspace requested approval. That sample did not exercise actions outside the sandbox.
+
 ## Allow a tool or command up front
 
 Prefer a narrow command such as `--allow 'execute:node --test test/api.test.js'`. The broader `node --test*` also matches `node --test --require=extra.js`. Quote the pattern so your shell passes the asterisk to Taube. Each `*` matches any characters and the pattern must cover the whole command. Commands containing a newline, semicolon, ampersand, pipe, angle bracket, dollar sign, backtick or parenthesis cannot match a command pattern. For an argument array, Taube requires nonempty words without whitespace or control characters and joins them with single spaces.

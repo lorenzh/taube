@@ -62,6 +62,14 @@ Done when the orchestrator has the available choices or the reason discovery cou
 
 ## 2. Dispatch the task
 
+Choose [modes by job](../taube-docs/references/permissions.md#choose-a-session-mode-and-a-permission-mode) from `taube surfaces TARGET --models`.
+
+For local writers in separate worktrees, use Claude `--session-mode auto` or Codex `--session-mode agent` with `--permission-mode caller` and an authorized waiter. For read-only review or research, use Claude `plan` or Codex `read-only` with `--permission-mode deny --no-allow`. For human decisions, use an advertised `default` with `caller` and clear allowances. Grok Build has no session modes. Avoid `bypassPermissions` and `agent-full-access`.
+
+Before a Claude `auto` dispatch, name each authorized outward action and its exact target in the brief. For repeated commands, use a narrow `--allow` for matching ACP requests. Claude denies classifier blocks without forwarding them to the caller. Tell the agent to stop and report a denial without a workaround. Codex `agent` can still ask to leave the workspace sandbox. Answer within 60 seconds.
+
+After launch, compare `sessionMode.applied` with `sessionMode.requested` on each session record. If the requested mode differs or remains unconfirmed, report it and stop before relying on that mode or continuing dependent work.
+
 ### Service caller permissions from launch
 
 For a job started with `--permission-mode caller`, a foreground dispatch prints `taube sessions permissions ID` on stderr when a request is pending. Treat the printed command as shorthand. Reuse the original Taube home, caller identity, and dispatcher for permission commands. Repeat any explicit caller or dispatcher flags from dispatch. For a detached caller-mode job, use the session ID from the receipt and keep a permission waiter active until the run finishes.
@@ -98,7 +106,7 @@ An explicit `--dispatcher ID` takes precedence over `TAUBE_DISPATCHER` and Codex
 
 ```sh
 caller_id="$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
-taube dispatch codex --detach --request-id review --prompt-file review.md \
+taube dispatch codex --session-mode read-only --permission-mode deny --no-allow --detach --request-id review --prompt-file review.md \
   --caller-harness codex --caller-session-id "$caller_id"
 taube sessions wait --dispatcher "codex:$caller_id" --request-id review --include-result
 ```
@@ -182,7 +190,7 @@ Use `taube sessions wait ID --include-result` to collect the result. For live me
 
 For an authorized editing task in Claude, `--accept-edits` requests Claude’s native edit mode. Bash still requires permission. For a registered or managed Codex adapter, on selects `workspace-write`, including sandboxed shell commands. Taube can deny only ACP permission requests. Switch off with `--no-accept-edits` for Claude `default` or Codex `read-only`. Codex still permits sandboxed read commands. On terminal follow-ups either switch applies before the prompt. Running sessions reject both switches and `--no-allow`. PATH and custom launchers lack a trusted off mapping. If the job fails, inspect `failure.code`, `failure.toolKind`, `failure.toolName`, and `failure.toolTitle` where present.
 
-When the calling host’s policy permits delegated permission decisions, use `--permission-mode caller`. In a Claude Code terminal with the native Taube plugin, review a live request with `/taube-permissions SESSION_ID [DISPATCHER]`. Follow-ups inherit the source run’s permission mode. Use `--permission-mode caller` or `--permission-mode deny` to change it when starting a new run. Review any new requests using that run’s Taube ID.
+For a job requiring delegated permission decisions, use `--permission-mode caller` only when the calling host permits it. In a Claude Code terminal with the native Taube plugin, review a live request with `/taube-permissions SESSION_ID [DISPATCHER]`. Follow-ups inherit the source run’s permission mode. Use `--permission-mode caller` or `--permission-mode deny` to change it when starting a new run. Review any new requests using that run’s Taube ID.
 
 In Claude Code, the permission commands run through the Bash tool. Without an allow rule, Claude Code asks for approval on every 15-second poll. If the prompts repeat, tell the user to add both rules to the calling session’s Claude Code settings, for example `.claude/settings.json` in the project. Change settings only when the user asks.
 

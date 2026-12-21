@@ -174,6 +174,25 @@ test.each(workflows)(
   },
 );
 
+test.each(["taube-dispatch", ...workflows, "taube-workflow"])(
+  "%s checks the job's requested and applied mode",
+  (name) => {
+    const skill = readFileSync(
+      join(plugin, "skills", name, "SKILL.md"),
+      "utf8",
+    );
+    expect(skill).toContain(
+      "permissions.md#choose-a-session-mode-and-a-permission-mode",
+    );
+    expect(skill).toContain("sessionMode.requested");
+    expect(skill).toContain("sessionMode.applied");
+    expect(skill).toMatch(/Claude `(?:--session-mode )?auto`/);
+    expect(skill).toMatch(/Codex `(?:--session-mode )?agent`/);
+    expect(skill).toContain("Claude `plan`");
+    expect(skill).toContain("Codex `read-only`");
+  },
+);
+
 test("dispatch collects detached follow-ups together", () => {
   const skill = readFileSync(
     join(plugin, "skills/taube-dispatch/SKILL.md"),

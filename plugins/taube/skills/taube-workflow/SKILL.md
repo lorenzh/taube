@@ -47,6 +47,10 @@ Let the workflow confirm the ACP conversation and effective permissions before s
 2. Run `taube workflow run FILE --cwd DIR --stub REPLIES.json`. Check the output, including empty inputs, joins and loop termination where applicable.
 3. Run the same command with the authorized grants and without the stub. Inspect the result and use the run ID for the journal or step values.
 
+For standalone dispatches, follow the [job recommendations](../taube-docs/references/permissions.md#choose-a-session-mode-and-a-permission-mode). Local writers in separate worktrees use Claude `auto` or Codex `agent` with `caller`. Reviews use Claude `plan` or Codex `read-only` with `deny`.
+
+Workflow steps use edit-mode mappings instead. Keep reviews `readOnly: true`, which disables edits and caller approvals even in a caller-mode run. For authorized writers use an isolated worktree and `--accept-edits` when needed. Add caller mode only with an active supervisor. Check each dispatched session's `sessionMode.applied` against `sessionMode.requested`. Report mismatches and stop dependent work if the requested mode is unconfirmed.
+
 Stub execution checks control flow with zero dispatches and skips launcher-mode checks. Standalone validation checks the default edits-off mode and any stricter read-only steps. Installed Grok Build lacks a trusted edits-off mapping. Use a managed or registry-installed Claude or Codex adapter for read-only steps. Dynamic children can force read-only access for any target in the outer allowlist.
 
 For an implementation-to-review handoff, use an isolated checkout of the exact commit as the run's execution directory or supply minimal numbered source excerpts from the pin. Pass check results for that full commit. Set `readOnly: true` and ask Claude to inspect with native Read, Glob and Grep only. Codex can use sandboxed read commands. Keep the same constraints on follow-ups and ask the reviewer to name missing evidence. A successful implementation can still be awaiting review if the run ends before a verdict. See the [pinned review example and verification steps](../taube-docs/references/workflow.md#pinned-review).

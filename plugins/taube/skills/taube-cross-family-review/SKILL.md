@@ -21,15 +21,20 @@ If no suitable reviewer is available, report the missing family.
 
 Give the reviewer the base and head revisions, acceptance criteria, verification commands and a read-only brief. Ask for findings with a location, observed behavior and evidence, or an explicit clean verdict.
 If Grok supplied `GROK_SESSION_ID` and no dispatcher is set, run `export TAUBE_DISPATCHER="grok:$GROK_SESSION_ID"` before dispatch and keep it set for waits and follow-ups.
+Check `taube config list --effective --target ID --output json`. For the reviewer, set `mode` to the advertised Claude `plan` or Codex `read-only` mode. Use `--permission-mode deny --no-allow` to cancel requests and clear configured allowances. If no read-only mode is available, report the limitation before launching. Grok Build has no session modes.
+
+After launch, compare `sessionMode.applied` with `sessionMode.requested` on each session record. If the requested mode differs or remains unconfirmed, report it and stop before relying on that mode or continuing dependent work.
+
+For a separate local implementation job in its own worktree, use Claude `auto` or Codex `agent` with `--permission-mode caller` and an authorized waiter. Keep the reviewer read-only. See [modes by job](../taube-docs/references/permissions.md#choose-a-session-mode-and-a-permission-mode).
+
+Before a Claude `auto` dispatch, name each authorized outward action and its exact target in the brief. For repeated commands, use a narrow `--allow` for matching ACP requests. Claude denies classifier blocks without forwarding them to the caller. Tell the agent to stop and report a denial without a workaround. Codex `agent` can still ask to leave the workspace sandbox. Answer within 60 seconds.
+
 In the original Taube home and dispatcher scope, launch a fresh conversation and save its ID:
 
 ```sh
-taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --detach --request-id review-1 --prompt-file review.md
+taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --session-mode "$mode" --permission-mode deny --no-allow --detach --request-id review-1 --prompt-file review.md
 ```
 
-Before launch, run `taube config list --effective --target ID --output json`. Configured allowances and session mode apply even with `--permission-mode deny`, and CLI flags cannot remove allowances. For a read-only review, `allow` may contain only read, search, think or fetch, plus narrow verification commands. Override a configured write session mode such as `acceptEdits` with an advertised read-only `--session-mode ID`. If the config still grants writes, report it and ask the user before launch.
-Pass `--permission-mode deny`, or `--permission-mode caller` when the caller can decide. A configured default can otherwise set `caller`.
-Grant only authorized operations. A bare `--allow KIND` covers the whole kind without a path check. Prefer a narrow `--allow execute:GLOB` for a verification command. Follow-ups inherit allowances.
 For each caller-mode receipt, immediately start `taube sessions permissions ID --wait --include-action --report-finished` using its session ID, original Taube home, caller identity, and dispatcher. Keep one wait active per run and handle whichever returns first. Inspect each action, then answer immediately with `taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel` under the caller’s policy. Re-arm the wait immediately after each answer or empty list. On `{"finished":true}`, collect the result. See [Answer a live permission request](https://github.com/lorenzh/taube/blob/main/plugins/taube/skills/taube-docs/references/cli.md#answer-a-live-permission-request).
 
 Collect the completed run or batch:
