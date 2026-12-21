@@ -26,6 +26,18 @@ echo "PASS $case_name"
 case_name='older host protocol and password-only destination'
 taube hosts --json | node -e 'const {hosts}=JSON.parse(require("fs").readFileSync(0));const old=hosts.find(x=>x.name==="old");if(!old.reachable||old.compatible!==false||old.taubeVersion!=="0.6.0"||hosts.find(x=>x.name==="password").error!=="auth_required")process.exit(1)'
 echo "PASS $case_name"
+case_name='upload an unpushed commit and fetch its result over OpenSSH'
+project=$(mktemp -d)
+git init -q -b main "$project"
+git -C "$project" -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m base
+base=$(git -C "$project" rev-parse HEAD)
+taube dispatch committer --host a --repo-local "$project" --prompt git --output json >/tmp/local-run.json
+id=$(node -p 'require("/tmp/local-run.json").sessionId')
+taube sessions fetch "$id" --host a --into "$project" --json >/tmp/local-result.json
+test "$(git -C "$project" rev-parse HEAD)" = "$base"
+test "$(git -C "$project" rev-parse "refs/taube/results/$id^")" = "$base"
+test "$(git -C "$project" rev-parse "refs/taube/results/$id")" = "$(node -p 'require("/tmp/local-result.json").oid')"
+echo "PASS $case_name"
 case_name='automatic placement across two receivers'
 for i in 1 2; do taube dispatch slow --prompt wait --host auto --host-label vm --detach >"/tmp/receipt-$i"; done
 node -e 'const fs=require("fs");if(new Set([1,2].map(n=>JSON.parse(fs.readFileSync("/tmp/receipt-"+n)).host)).size!==2)process.exit(1)'
