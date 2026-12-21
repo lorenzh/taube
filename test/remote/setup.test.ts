@@ -1,8 +1,14 @@
 import { beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { adapter, host, remoteHostCli } from "../fixtures/remote-host-cli.ts";
+import {
+  adapter,
+  host,
+  json,
+  remoteHostCli,
+} from "../fixtures/remote-host-cli.ts";
 
 const cli = remoteHostCli();
 const profile = {
@@ -138,3 +144,60 @@ test("a stopped setup releases its slot before the next setup starts", async () 
       .status,
   ).toBe("completed");
 }, 30000);
+test("an approved tool wins over a program on the checkout PATH, and a follow-up skips setup", async () => {
+  const marker = join(cli.paths.dir, "install-count");
+  const scenario = join(cli.paths.dir, "resume.json");
+  await json(scenario, {
+    sessionEntryPoint: "load",
+    modernDiscovery: true,
+    steps: [{ prompt: "test", text: "ok" }],
+  });
+  await cli.localConfig(
+    {},
+    { agents: { fixture: { argv: [...adapter, "--scenario", scenario] } } },
+  );
+  const shadow = join(cli.paths.dir, "install-shadow");
+  await Bun.write(shadow, "#!/bin/sh\nexit 3\n");
+  await chmod(shadow, 0o700);
+  const trusted = await mkdtemp(join(tmpdir(), "taube-trusted-"));
+  try {
+    const tool = join(trusted, "install-shadow");
+    await Bun.write(tool, '#!/bin/sh\nprintf 1 >> "$MARKER"\n');
+    await chmod(tool, 0o700);
+    const argv = ["install-shadow"];
+    const env = { PATH: [cli.paths.dir, trusted, process.env.PATH].join(":") };
+    await cli.run(
+      [
+        "config",
+        "set",
+        "setupProfiles.once",
+        JSON.stringify({ argv, env: { MARKER: marker } }),
+      ],
+      true,
+      env,
+    );
+    const first = JSON.parse(
+      await cli.run(["dispatch", ...flags, "--setup", "once"], true, env),
+    );
+    expect(first.setup.status).toBe("completed");
+    const second = JSON.parse(
+      await cli.run(
+        [
+          "sessions",
+          "resume",
+          first.sessionId,
+          "--prompt",
+          "test",
+          "--output",
+          "json",
+        ],
+        true,
+        env,
+      ),
+    );
+    expect(second.setup).toEqual(first.setup);
+    expect(await Bun.file(marker).text()).toBe("1");
+  } finally {
+    await rm(trusted, { recursive: true, force: true });
+  }
+}, 20000);

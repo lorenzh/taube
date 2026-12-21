@@ -180,6 +180,7 @@ const upload=op==="upload",download=op==="download";
 const input=upload?fs.readFileSync(0):undefined;
 if(upload)fs.appendFileSync(home+"/sizes",input.length+"\\n");
 const cut=op===process.env.TRUNCATE_TRANSFER;
+if(cut && op==="ack")process.exit(255);
 const child=spawnSync("node",[${JSON.stringify(command[1])},...args],{
 stdio:[upload?"pipe":"inherit",download?"pipe":"inherit","inherit"],
 input:cut&&upload?input.subarray(0,12):input,maxBuffer:8*1024*1024});
@@ -245,7 +246,21 @@ test("truncated uploads and downloads can be retried without losing the pinned r
   expect(
     git(first.worktree.path, "rev-parse", first.worktree.delivery.ref),
   ).toBe(first.worktree.delivery.oid);
+  await failure(fetch, "repo_transfer_incomplete", {
+    TRUNCATE_TRANSFER: "ack",
+  });
+  expect(git(src, "rev-parse", first.worktree.delivery.ref)).toBe(
+    first.worktree.delivery.oid,
+  );
   expect((await call(...fetch)).oid).toBe(first.worktree.delivery.oid);
+  const updated = await call(
+    "sessions",
+    "wait",
+    first.sessionId,
+    "--host",
+    "a",
+  );
+  expect(updated.sessions[0].worktree.delivery.status).toBe("fetched");
   const second = await call(
     "sessions",
     "resume",
