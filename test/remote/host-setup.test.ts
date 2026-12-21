@@ -268,7 +268,7 @@ async function inspectionEvents() {
   );
 }
 
-test("host setup verifies staged and published launchers without package, adapter or filesystem side effects", async () => {
+test("host setup --skip-auth verifies staged and published launchers without package, adapter or filesystem side effects", async () => {
   const { check, path, base, version } = await npmFixture();
   const fakeAdapter = join(path, "fixture-adapter");
   await writeFile(fakeAdapter, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
@@ -302,7 +302,9 @@ test("host setup verifies staged and published launchers without package, adapte
   await unlink(join(dir, "npm-calls"));
   await receiver("pi5", { agents: { fixture: { argv: [fakeAdapter] } } });
   expect(
-    await check(["--install"], { NODE_OPTIONS: inspectionOptions }),
+    await check(["--install", "--skip-auth"], {
+      NODE_OPTIONS: inspectionOptions,
+    }),
   ).toMatchObject({
     code: 0,
     result: { setup: { status: "installed" } },
