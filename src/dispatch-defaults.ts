@@ -35,6 +35,7 @@ export type Config = Record<string, unknown> & {
   maxPendingQuestions?: number;
   defaults?: Defaults;
   hosts?: Record<string, HostConfig>;
+  hostPolicies?: Record<string, { autoConnect?: boolean }>;
 };
 
 export class ConfigError extends Error {
@@ -47,6 +48,8 @@ export class ConfigError extends Error {
 }
 
 type Kind =
+  | "hostPolicies"
+  | "hostPolicy"
   | "hosts"
   | "host"
   | "labels"
@@ -62,12 +65,17 @@ type Kind =
   | "limits"
   | "integer"
   | "boolean";
-function childKind(parent: Kind, key: string): Kind | undefined {
-  if (parent === "hosts")
-    return /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(key) &&
-      !["auto", "local"].includes(key)
-      ? "host"
-      : undefined;
+function hostKind(parent: Kind, key: string): Kind | undefined {
+  if (parent === "hostPolicy")
+    return key === "autoConnect" ? "boolean" : undefined;
+  if (parent === "hosts" || parent === "hostPolicies") {
+    if (
+      !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(key) ||
+      ["auto", "local"].includes(key)
+    )
+      return;
+    return parent === "hosts" ? "host" : "hostPolicy";
+  }
   if (parent === "host")
     return new Map<string, Kind>([
       ["ssh", "string"],
@@ -76,6 +84,9 @@ function childKind(parent: Kind, key: string): Kind | undefined {
       ["command", "command"],
       ["maxSessions", "limit"],
     ]).get(key);
+}
+function childKind(parent: Kind, key: string): Kind | undefined {
+  if (parent.startsWith("host")) return hostKind(parent, key);
   if (parent === "limits") return "integer";
   if (parent === "targets") return "overrides";
   if (parent !== "settings" && parent !== "overrides") return;
@@ -92,6 +103,7 @@ export function configKind(parts: string[]): Kind {
   const roots = new Map<string, Kind>([
     ["defaults", "settings"],
     ["hosts", "hosts"],
+    ["hostPolicies", "hostPolicies"],
     ["maxSessions", "integer"],
     ["queueTimeoutMs", "integer"],
     ["maxSessionsPerTarget", "limits"],
@@ -141,9 +153,16 @@ const scalars: Partial<Record<Kind, (value: unknown) => boolean>> = {
 };
 export function validateValue(kind: Kind, value: unknown, path: string) {
   if (
-    ["hosts", "host", "settings", "targets", "overrides", "limits"].includes(
-      kind,
-    )
+    [
+      "hostPolicies",
+      "hostPolicy",
+      "hosts",
+      "host",
+      "settings",
+      "targets",
+      "overrides",
+      "limits",
+    ].includes(kind)
   )
     return validateObject(kind, value, path);
   if (scalars[kind]?.(value)) return;
@@ -181,6 +200,8 @@ export async function readConfig(): Promise<Config> {
     validateValue("settings", config.defaults, "defaults");
   if (Object.hasOwn(config, "hosts"))
     validateValue("hosts", config.hosts, "hosts");
+  if (Object.hasOwn(config, "hostPolicies"))
+    validateValue("hostPolicies", config.hostPolicies, "hostPolicies");
   return config;
 }
 export function effectiveDefaults(

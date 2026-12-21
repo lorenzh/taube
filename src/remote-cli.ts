@@ -18,7 +18,6 @@ import type { DispatchDefaults, SessionRecord } from "./contract.ts";
 import {
   type Defaults,
   effectiveDefaults,
-  type HostConfig,
   readConfig,
 } from "./dispatch-defaults.ts";
 import { DispatchError } from "./dispatch-error.ts";
@@ -28,6 +27,7 @@ import { type AdmissionRequest, muxQualification } from "./remote/admission.ts";
 import { configIdentity } from "./remote/control.ts";
 import { hostDiagnostic } from "./remote/host-diagnostic.ts";
 import { currentSessionGeneration } from "./remote/mux-probe.ts";
+import { NoEligibleHost, placementHosts } from "./remote/placement-policy.ts";
 import {
   confirmSelection,
   replayRequest,
@@ -151,6 +151,11 @@ function remoteOptions(
   d: DispatchDefaults,
 ) {
   if (!name) throw new Error("Specify --host NAME or --host auto.");
+  if (
+    name === "auto" &&
+    (p.values.has("setup") || p.values.has("setup-profile"))
+  )
+    throw new Error("Setup profiles require a named host or local dispatch.");
   const placement = placementArgs(p, name);
   const repo = repository(p);
   if (command !== "dispatch" && (name === "auto" || repo))
@@ -171,7 +176,9 @@ async function reportRemotePreflight(
   // A replay failure carries a machine-readable code on every command.
   if (error instanceof DispatchError) return printPreflightFailure(error);
   if (command !== "dispatch" || output !== "json") return;
-  if (error instanceof RemotePreflightError)
+  if (error instanceof NoEligibleHost)
+    printPreflightFailure(error, "no_eligible_host", undefined, error.hosts);
+  else if (error instanceof RemotePreflightError)
     printPreflightFailure(error, error.errorCode, error.fix);
   else if (error instanceof SshProbeError)
     printPreflightFailure(
@@ -217,23 +224,15 @@ type LocalCommand = (
 ) => Promise<number>;
 
 async function bindHosts(
-  configured: Record<string, HostConfig>,
+  config: Awaited<ReturnType<typeof readConfig>>,
   name: string,
   labels: string[],
 ) {
-  const relevant = Object.entries(configured).filter(
-    ([host, config]) =>
-      host === name ||
-      (name === "auto" &&
-        labels.every((label) => config.labels?.includes(label))),
-  );
-  return Object.fromEntries(
-    await Promise.all(
-      relevant.map(
-        async ([host, config]) => [host, await bindSshHost(config)] as const,
-      ),
-    ),
-  );
+  if (name === "auto") return placementHosts(config, labels);
+  const hosts: Record<string, SshHostConfig> = Object.create(null);
+  if (config.hosts && Object.hasOwn(config.hosts, name))
+    hosts[name] = await bindSshHost(config.hosts[name]);
+  return { hosts, excluded: [] };
 }
 
 function prepareDirectCommand(
@@ -259,7 +258,8 @@ async function prepareDispatch(
   const name = p.get("host") ?? "local";
   const direct = prepareDirectCommand(command, p, local, name);
   if (direct) return direct;
-  const { hosts: configured = {}, defaults = {} } = await remoteConfig();
+  const configured = await remoteConfig();
+  const { defaults = {} } = configured;
   const id = command === "dispatch" ? p.positionals[0] : undefined;
   const target = id ? await defaultsTarget(id) : undefined;
   const d = effectiveDefaults(
@@ -278,10 +278,14 @@ async function prepareDispatch(
   const { placement, repo } = dispatchArguments(() =>
     remoteOptions(command, p, name, d),
   );
-  const hosts = await bindHosts(configured, name, placement.labels);
+  const { hosts, excluded } = await bindHosts(
+    configured,
+    name,
+    placement.labels,
+  );
   const selected = await selectHost(command, p, name, {
     hosts,
-    placement,
+    placement: { ...placement, excluded },
     repo,
     target: id,
     checkNamedHost: (host) =>

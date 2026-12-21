@@ -144,6 +144,7 @@ export function printPreflightFailure(
   error: unknown,
   errorCode?: string,
   fix?: { message: string; command: string | null } | null,
+  hosts?: readonly { name: string; reason: string; fix: unknown }[],
 ) {
   let failure: { code: string } | undefined;
   if (error instanceof CallerError) failure = { code: error.code };
@@ -159,6 +160,7 @@ export function printPreflightFailure(
       exitCode: exitCodes.failure,
       error: error instanceof Error ? error.message : String(error),
       fix,
+      hosts,
       failure,
       errorCode: failure?.code ?? errorCode ?? "preflight_failed",
       text: "",

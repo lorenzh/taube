@@ -76,7 +76,15 @@ export function remoteHostCli() {
   }
   const call = async (...args: string[]) => JSON.parse(await run(args));
   async function localConfig(hosts: object, extra: object = {}) {
-    await json(join(paths.home, "config.json"), { hosts, ...extra });
+    // These synthetic destinations explicitly allow unattended batch SSH.
+    const hostPolicies = Object.fromEntries(
+      Object.keys(hosts).map((name) => [name, { autoConnect: true }]),
+    );
+    await json(join(paths.home, "config.json"), {
+      hosts,
+      hostPolicies,
+      ...extra,
+    });
   }
   async function receiver(ssh: string, extra: object = {}) {
     const path = join(paths.dir, ssh);

@@ -120,6 +120,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `remote/replay-route.ts` | Caller-side replay routes and receiver negotiation. |
 | `remote/replay-inventory.ts` | Replay capability and registration state for host-info. |
 | `remote/host-diagnostic.ts` | One line of guidance per host failure code. |
+| `remote/placement-policy.ts` | Filters automatic placement candidates by labels and explicit connection authority before probing. |
 | `remote/replay-select.ts` | Host selection, reservation and confirmation for a replayable dispatch. |
 | `dispatch/request-receipt.ts` | Fingerprint explicit detached requests and look up their registration receipts in the dispatcher scope. |
 | `detach.ts` | Detached dispatch: forks the runner, exchanges the registration over IPC and prints the receipt. Also group dispatch with several targets. |

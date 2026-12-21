@@ -4,7 +4,7 @@ export TAUBE_OFFLINE=1 TAUBE_DISPATCHER=fixture CODEX_THREAD_ID=fixture
 export LOSOFT_TAUBE_HOME=/tmp/client
 mkdir -p "$LOSOFT_TAUBE_HOME"
 cat >"$LOSOFT_TAUBE_HOME/config.json" <<'JSON'
-{"hosts":{"a":{"ssh":"pi5","labels":["vm"]},"b":{"ssh":"host-b","labels":["vm"]},"old":{"ssh":"host-b","command":["older-taube"]},"password":{"ssh":"passworduser@host-a"}}}
+{"hostPolicies":{"a":{"autoConnect":true},"b":{"autoConnect":true}},"hosts":{"a":{"ssh":"pi5","labels":["vm"]},"b":{"ssh":"host-b","labels":["vm"]},"old":{"ssh":"host-b","command":["older-taube"]},"password":{"ssh":"passworduser@host-a"}}}
 JSON
 case_name='alias, identity, port and shell quoting'
 trap 'echo "FAIL $case_name" >&2' ERR

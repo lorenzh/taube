@@ -468,7 +468,7 @@ test("an incomplete auto route waits for capacity only on its original receiver"
     await run([...request, "--host-wait-ms", "200"], false, {
       FAKE_SATURATE: ssh,
     }),
-  ).toContain("No eligible host has free global and target slots");
+  ).toContain("No eligible host");
   const receipt = await call(...request);
   expect(receipt.host).toBe(route.host);
   expect(
@@ -1608,7 +1608,7 @@ test("remote dispatch serializes configuration, argument and fallback preflight 
         "never-matches",
       ])
     ).errorCode,
-  ).toBe("preflight_failed");
+  ).toBe("no_eligible_host");
   const { out, code } = await invoke([
     "dispatch",
     "fixture",
