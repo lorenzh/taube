@@ -261,6 +261,21 @@ async function checkLayout(root: string, cwd: string) {
   )
     throw new RepositoryError("repo_config_unsafe");
 }
+// Resolve receiver-relative paths only at the Git boundary. Otherwise a
+// filename like "origin" can select a configured remote and its pushurl.
+// The caller's exact spelling remains the identity of the cache.
+function explicitTarget(args: string[]) {
+  const [command] = args;
+  const separator = args.indexOf("--");
+  if (!["fetch", "push", "ls-remote"].includes(command) || separator < 0)
+    return args;
+  const target = validateRepositoryUrl(args[separator + 1]);
+  const result = [...args];
+  if (!/^[^/]+:/.test(target)) result[separator + 1] = resolve(target);
+  if (command === "push" && !result.includes("--progress"))
+    result.splice(1, 0, "--progress");
+  return result;
+}
 export async function repositoryGit(
   cwd: string,
   args: string[],
@@ -285,7 +300,7 @@ export async function repositoryGit(
     ];
     return await run(
       cwd,
-      [...settings.flatMap((v) => ["-c", v]), ...args],
+      [...settings.flatMap((v) => ["-c", v]), ...explicitTarget(args)],
       options,
     );
   } finally {

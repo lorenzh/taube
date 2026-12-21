@@ -101,6 +101,7 @@ function validClaim(c: unknown, state: Cache) {
     c.source === state.source &&
     c.url === state.url &&
     typeof c.sessionId === "string" &&
+    typeof c.kind === "string" &&
     validReceiverHomeId(c.token) &&
     ["prepare", "delivery", "transfer"].includes(String(c.kind))
   );
@@ -113,6 +114,7 @@ async function load(id: string, path = record(id)) {
     value.id !== id ||
     !validReceiverHomeId(value.generation) ||
     typeof value.identity !== "string" ||
+    typeof value.phase !== "string" ||
     !["marking", "creating", "ready", "retiring"].includes(
       String(value.phase),
     ) ||
@@ -144,6 +146,8 @@ function validateState(state: Stored, id: string, path: string) {
 }
 async function matches(state: Stored, path: string) {
   if (!state.identity || state.identity !== (await identity(path))) unsafe();
+  const info = await lstat(marker(path)).catch(absent);
+  if (info && (!info.isFile() || info.size > 4096)) unsafe();
   const proof = await readPrivateJson(marker(path)).catch(unsafe);
   if (proof === undefined) return false;
   if (
