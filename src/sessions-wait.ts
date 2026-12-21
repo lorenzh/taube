@@ -43,10 +43,17 @@ type WaitSession = SelectedSession & {
   finalResponse?: string | null;
   result?: Awaited<ReturnType<typeof readLatestTurnText>>["result"];
 };
+type PendingRequest = {
+  sessionId: string;
+  requestId: string | null;
+  label: string | null;
+};
+
 type WaitResult<T = WaitSession> = {
   sessions: T[];
   pendingSessionIds?: string[];
   pendingRequestIds?: string[];
+  pendingRequests?: PendingRequest[];
 };
 
 function checkSelectors({
@@ -68,7 +75,7 @@ function checkSelectors({
 }
 
 type SnapshotSelection = {
-  selected: Map<string, SelectedSession>;
+  selected: Map<string, { session: SelectedSession; request: PendingRequest }>;
   unregistered: string[];
 };
 
@@ -83,19 +90,29 @@ async function selectSnapshot(
   const inScope = (s: SessionRecord) =>
     (dispatcher === null || s.dispatcher === dispatcher) &&
     (!matchesCaller || matchesCaller(s));
-  const selected = new Map<string, SelectedSession>();
-  function select(id: string, alias = false) {
+  const selected: SnapshotSelection["selected"] = new Map();
+  function select(id: string, alias = false, requestId: string | null = null) {
     const source = byId.get(id);
     const allowed = (s: SessionRecord) =>
       alias ? !!source && (matchesAlias?.(s, source) ?? true) : inScope(s);
     if (!source || !allowed(source))
       throw new Error(`Session ${id} was not found in the selected scope.`);
     const session = exact ? source : latest(source, allowed);
-    if (!selected.has(session.id))
-      selected.set(
-        session.id,
-        session.id === id ? session : { ...session, followedFrom: id },
-      );
+    const previous = selected.get(session.id);
+    selected.set(session.id, {
+      session:
+        previous?.session ??
+        (session.id === id ? session : { ...session, followedFrom: id }),
+      request: {
+        sessionId: session.id,
+        requestId: previous?.request.requestId ?? requestId,
+        label:
+          session.group?.label ??
+          previous?.request.label ??
+          source.group?.label ??
+          null,
+      },
+    });
   }
   for (const id of new Set(options.ids)) select(id);
   for (const id of new Set(options.aliasIds ?? [])) select(id, true);
@@ -115,7 +132,7 @@ async function selectSnapshot(
           dispatcher: source.dispatcher,
           requestId: name,
         });
-      select(id);
+      select(id, false, name);
       continue;
     }
     await onMissingRequest(sessions, name, options);
@@ -155,18 +172,20 @@ function settle(
 ): { result: WaitResult<SelectedSession> } | { pending: string } {
   const questions: SelectedSession[] = [];
   const finished: SelectedSession[] = [];
-  const running: string[] = [];
-  for (const session of selected.values()) {
+  const running: PendingRequest[] = [];
+  for (const { session, request } of selected.values()) {
     if (untilQuestion && hasLiveQuestion(session)) questions.push(session);
     else if (matchesStatus(session, "finished")) finished.push(session);
-    else running.push(session.id);
+    else running.push(request);
   }
+  const pendingSessionIds = running.map((request) => request.sessionId);
   if (questions.length || (any && finished.length > 0))
     return {
       result: {
         sessions: [...finished, ...questions],
-        pendingSessionIds: running,
+        pendingSessionIds,
         pendingRequestIds: unregistered,
+        pendingRequests: running,
       },
     };
   if (!any && !unregistered.length && !running.length)
@@ -175,7 +194,7 @@ function settle(
     pending: [
       unregistered.length &&
         `request IDs ${unregistered.map((name) => JSON.stringify(name)).join(", ")} to register with dispatcher ${JSON.stringify(dispatcher)}`,
-      running.length && `sessions ${running.join(", ")} to finish`,
+      running.length && `sessions ${pendingSessionIds.join(", ")} to finish`,
     ]
       .filter(Boolean)
       .join(" and "),
@@ -241,6 +260,7 @@ export async function waitForSessions(
     includeResponse: options.includeResponse ?? false,
     includeFinalResponse: options.includeFinalResponse ?? false,
   });
+  if (!options.any) delete result.pendingRequests;
   return { ...result, sessions };
 }
 async function waitEntries(
@@ -344,7 +364,7 @@ function selectGroup(
 async function groupResult(
   name: string,
   selected: (GroupMember | SelectedSession)[],
-  unfinished: { id: string; label: string }[],
+  unfinished: { id: string; label: string; requestId: string }[],
   options: WaitOptions,
 ) {
   const done = selected
@@ -376,6 +396,11 @@ async function groupResult(
       ? {
           pendingSessionIds: unfinished.map((m) => m.id),
           pendingRequestIds: [],
+          pendingRequests: unfinished.map(({ id, requestId, label }) => ({
+            sessionId: id,
+            requestId,
+            label,
+          })),
         }
       : {}),
   };
@@ -424,6 +449,7 @@ export async function waitForGroup(name: string, options: WaitOptions) {
               {
                 id: s && "id" in s ? s.id : claim.members[i].sessionId,
                 label: claim.members[i].label,
+                requestId: claim.members[i].requestId,
               },
             ]
           : [],

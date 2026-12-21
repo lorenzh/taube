@@ -23,6 +23,7 @@ import {
   socketlessFilesystems,
   supportsSockets,
 } from "../src/remote/control.ts";
+import { remoteResults } from "../src/remote-results.ts";
 import { currentOwner } from "../src/sessions.ts";
 import { fixHint } from "../src/shared/host-fix.ts";
 import { probeErrorCode } from "../src/ssh.ts";
@@ -2797,6 +2798,29 @@ test("prompt-file is read by the invoker and SSH relays its exact text", async (
   expect(result).toBe(`test-acp: ${prompt}`);
 });
 
+test("remote wait result collection preserves pending rows and accepts older replies", async () => {
+  const writer = remoteResults(
+    "sessions",
+    ["wait"],
+    new Map([["result-dir", [join(dir, "answers")]]]),
+  );
+  if (!writer) throw new Error("Missing remote result collector.");
+  const sessions = [
+    { id: crypto.randomUUID(), turnNumber: 1, response: "done" },
+  ];
+  const sessionId = crypto.randomUUID();
+  const legacy = {
+    sessions,
+    pendingSessionIds: [sessionId],
+    pendingRequestIds: [],
+  };
+  const pendingRequests = [{ sessionId, requestId: "B", label: null }];
+  expect(await writer.receive({ ...legacy, pendingRequests })).toMatchObject({
+    pendingRequests,
+  });
+  expect(await writer.receive(legacy)).not.toHaveProperty("pendingRequests");
+});
+
 test("remote dispatch and wait write result files in the caller directory", async () => {
   const result = await dispatch(
     "--result-file=answer.md",
@@ -2825,6 +2849,18 @@ test("remote dispatch and wait write result files in the caller directory", asyn
     result.text,
   );
   const second = await dispatch("--request-id", "second");
+  const partial = await call(...wait, "--any", "--result-dir", "answers");
+  expect(partial.pendingRequests).toEqual([]);
+  const failedWait = await invoke([
+    ...wait,
+    "--any",
+    "--result-file",
+    "absent/answer",
+  ]);
+  expect(failedWait.code).toBe(1);
+  const failure = JSON.parse(failedWait.out);
+  expect(failure.sessions[0]).toHaveProperty("resultFileError");
+  expect(failure).not.toHaveProperty("pendingRequests");
   expect(
     await run(
       [...wait, second.sessionId, "--any", "--result-file", "one.md"],
@@ -2939,17 +2975,36 @@ test("automatic placement skips a receiver holding its only slot for a caller qu
       { TAUBE_TEST_CALLER_TOOLS: "1" },
     ),
   );
+  const queued = await call(
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--detach",
+    "--request-id",
+    "queued",
+    "--prompt",
+    "ordinary",
+  );
   const pending = await call(
     "sessions",
     "wait",
     held.sessionId,
+    "--request-id",
+    "queued",
     "--host",
     "a",
+    "--any",
     "--until-question",
     "--timeout-ms",
     "5000",
   );
   expect(pending.sessions[0].questionPending).toBe(true);
+  expect(pending.pendingSessionIds).toEqual([queued.sessionId]);
+  expect(pending.pendingRequests).toEqual([
+    { sessionId: queued.sessionId, requestId: "queued", label: null },
+  ]);
+  await call("sessions", "stop", queued.sessionId, "--host", "a");
   const placed = await call(
     "dispatch",
     "fixture",
