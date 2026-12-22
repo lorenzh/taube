@@ -161,9 +161,15 @@ A forced stop prints `status: "forced_stop"` and `"next":"taube sessions continu
 | `max_sessions_mismatch: maxSessions mismatch for NAME. Check the caller and receiver limits.` | The host entry and the receiver set different global limits. | Make both limits agree. |
 | `Unknown host NAME. Add it with: taube config set hosts.NAME '{"ssh":"DESTINATION"}'` | The host is not configured. | Add it with the printed command. |
 | `Remote dispatch requires --permission-mode deny; caller cannot relay across SSH.` | The effective permission mode is `caller`. | Pass `--permission-mode deny`. |
-| `No eligible host has free global and target slots.` | `--host auto` found no reachable, compatible host with a signed-in adapter and a free slot. | Run `taube hosts --json`. Run `taube auth check TARGET` on the host. Set `--host-wait-ms`, or name the host. |
+| `No eligible host.` | No candidate passed every [placement check](remote-hosts.md#choose-a-host). | With `--output json`, look for `errorCode: "no_eligible_host"`. Inspect each entry in `hosts` for its `name`, `reason` and `fix`. See the steps below. |
 | `Group dispatch does not support --host auto.` | The dispatch uses multiple `--target` specifications. | Use `--host NAME` for the whole group, or dispatch each job separately with a positional target and `--host auto`. |
 | `--host-label and --host-wait-ms require --host auto` | The flags were used with a named host or without `--host`. | Add `--host auto` or drop the flags. |
+
+For a placement failure, address each rejection separately before retrying.
+
+- For `label_mismatch`, compare requested labels with the host configuration. If `hosts` is empty, check whether you requested labels without configuring any remote hosts. Labels exclude the local machine. For `connection_required`, connect the approved destination in a terminal. Allow future automatic connections only with separate consent.
+- For `adapter_missing`, verify the launcher and installed adapters. For `adapter_auth_unknown` or `adapter_unauthenticated`, check the login with `taube auth check TARGET --host NAME`. Sign in on the receiver if needed and check again. For a local candidate omit `--host NAME`.
+- For `no_free_slot`, inspect global and target capacity in `taube hosts --json`. Use `--host-wait-ms 30000` to wait up to 30 seconds for capacity. Waiting cannot correct a host key error, an incompatible receiver or a missing installation.
 
 ## A group does not start
 

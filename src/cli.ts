@@ -41,8 +41,9 @@ const callerPair = "--caller-harness NAME --caller-session-id ID";
 const installedAdaptersHelp = "Installed adapters appear in taube surfaces.";
 const fallbackUsage = `[${callerPair}]`;
 const readScopeUsage = `[--dispatcher ID | --mine | --all | ${callerPair}]`;
-const waitOptionsUsage =
-  "[--any] [--exact] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result] [--result-file PATH | --result-dir DIR]";
+const waitSelectionUsage =
+  "[--any] [--exact] [--timeout-ms MS] [--include-response] [--include-final-response] [--include-result]";
+const waitOptionsUsage = `${waitSelectionUsage} [--result-file PATH | --result-dir DIR]`;
 const permissionModeUsage =
   "[--permission-mode deny|caller] [--allow KIND[:PATTERN] | --no-allow]";
 
@@ -66,20 +67,22 @@ export const commandHelp: Record<string, HelpEntry> = {
       "  taube workflow status [RUN] [--values] [--mine | --all | --dispatcher ID] [--limit N]",
       "  taube workflow stop RUN [--epoch N]",
       "  taube workflow wait RUN",
-      "  taube workflow decision RUN (--wait | --ack ID) [--dispatcher RUN]",
-      "  taube workflow permissions RUN [--wait] [--include-action] [--dispatcher RUN]",
-      "  taube workflow questions RUN [--wait] [--dispatcher RUN]",
-      "  taube workflow continue RUN",
+      `  taube workflow decision RUN (--wait | --ack ID) [--dispatcher RUN] ${fallbackUsage}`,
+      `  taube workflow permissions RUN [--wait] [--include-action] [--dispatcher RUN] ${fallbackUsage}`,
+      `  taube workflow questions RUN [--wait] [--dispatcher RUN] ${fallbackUsage}`,
+      `  taube workflow continue RUN ${fallbackUsage}`,
       "  taube workflow journal RUN [--tail N]",
       "  taube workflow eval EXPRESSION [--values FILE]",
-      "  taube workflow validate (FILE | NAME | -) [--input NAME=VALUE ...] [--set KEY=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits]",
-      "  taube workflow run (FILE | NAME | -) [--input NAME=VALUE ...] [--set KEY=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--detach] [--permission-mode deny|caller] [--stub [FILE]]",
+      "  taube workflow validate (FILE | NAME | -) [--input NAME=VALUE ...] [--set KEY=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--permission-mode deny|caller]",
+      `  taube workflow run (FILE | NAME | -) [--input NAME=VALUE ...] [--set KEY=VALUE ...] [--cwd DIR] [--worktree] [--accept-edits] [--detach] [--permission-mode deny|caller] [--stub [FILE]] ${fallbackUsage}`,
     ],
     prose: [
       "Use lowercase ASCII words separated by single hyphens for new workflow names.",
       "Names search the invocation project’s .taube/workflows before the Taube home’s workflows. Use taube workflow run './flows/mine.json' for an explicit path.",
       "Use workflow show NAME to inspect settings. Override one with --set review.effort=high.",
-      "Create and run a personal and a project workflow from a repository root.",
+      "For caller permissions, validate with --permission-mode caller and run with --detach --permission-mode caller.",
+      "Every run, including --stub, needs a caller. Omit both flags when detected. Otherwise reuse the pair for permissions, questions, decision and caller-mode continue.",
+      "Create and run a personal and a project workflow from a repository root in a plain shell.",
       '    personal="$(taube --print-home)/workflows"',
       '    mkdir -p "$personal" .taube/workflows',
       `    echo '{"version":1,"steps":{"answer":{"transform":"42"}}}' > "$personal/return-answer.json"`,
@@ -87,14 +90,14 @@ export const commandHelp: Record<string, HelpEntry> = {
       "    taube workflow list",
       "    taube workflow show double-number --json",
       "    taube workflow validate double-number --input n=21",
-      "    taube workflow run return-answer",
-      "    taube workflow run double-number --input n=21",
+      "    taube workflow run return-answer --caller-harness shell --caller-session-id workflow-demo",
+      "    taube workflow run double-number --input n=21 --caller-harness shell --caller-session-id workflow-demo",
     ],
     flags: [],
   },
   repositories: {
     usage: [
-      "  taube repositories check URL --ref REF --host NAME [--json] (Experimental)",
+      "  taube repositories check URL --ref REF [--host NAME] [--json] (Experimental)",
       "  taube repositories list [--host NAME] [--json] (Experimental)",
       "  taube repositories prune --id CACHE_ID [--host NAME] [--apply] [--json] (Experimental)",
     ],
@@ -103,12 +106,13 @@ export const commandHelp: Record<string, HelpEntry> = {
   hosts: {
     usage: [
       "  taube hosts [--passive] [--connected] [--json] (Experimental)",
-      "  taube hosts check NAME [--install|--no-install] [--skip-auth] [--json] (Experimental)",
+      "  taube hosts check NAME [--install|--no-install] [--skip-auth] [--connected-only --master-generation GENERATION] [--json] (Experimental)",
       "  taube hosts connect NAME [--add-key] [--copy-key [KEY]] [--persist DURATION|forever] [--no-check] [--install|--no-install] [--skip-auth] [--json] (Experimental)",
       "  taube hosts disconnect NAME [--force] [--json] (Experimental)",
     ],
     flags: [],
     prose: [
+      "Use --skip-auth to skip adapter login probes. On supported runtimes, bind check to the approved masterGeneration from hosts --connected --json.",
       "check discovers and verifies the remote launch environment, and offers to install Taube when the default launcher is missing: --install consents without a prompt and --no-install suppresses the question. connect opens an SSH connection in the terminal and runs check unless --no-check is set. DURATION defaults to 8h of idle time. Use forever to keep the connection until it closes. disconnect lets running commands finish, and --force closes it at once.",
     ],
   },
@@ -134,16 +138,20 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   surfaces: {
     usage: [
-      "  taube surfaces [--full] [--host NAME | --all-hosts]",
-      "  taube surfaces [--full] [--models [--cwd DIR]]",
+      "  taube surfaces [--full] [--host local | --host NAME | --all-hosts]",
+      "  taube surfaces [--full] [--models [--cwd DIR]] [--host local | --host NAME]",
       "  taube surfaces --registry",
       "  taube surfaces --caller",
-      "  taube surfaces <target> --models [--cwd DIR] [--full]",
+      "  taube surfaces <target> --models [--cwd DIR] [--full] [--host local | --host NAME]",
     ],
     flags: ["models", "cwd", "host"],
+    wording: {
+      host: "  --host NAME     Experimental. Query one SSH host or use local to skip SSH discovery.",
+      cwd: "  --cwd DIR       Set the working directory for --models on the selected machine.",
+    },
     prose: [
       "surfaces lists local targets and their last known authentication status.",
-      "Configured hosts appear separately. Use --all-hosts to probe every host or --host local to skip discovery.",
+      "Configured hosts appear separately. By default only approved connections and hosts with autoConnect are probed. Use --host local to skip host discovery, --host NAME for one receiver or --all-hosts to probe every host.",
       "Use --full if you read targets[].registry. It also works with --models.",
       "surfaces --registry browses the stable ACP catalog. registry add saves a pin or a local command.",
       "surfaces --caller prints the caller detected in this shell, or an unknown caller.",
@@ -253,7 +261,7 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   "sessions wait": {
     usage: [
-      "  taube sessions wait --group NAME [--dispatcher ID] [--exact] [--any] [--timeout-ms MS]",
+      `  taube sessions wait --group NAME ${readScopeUsage} ${waitSelectionUsage} [--result-dir DIR]`,
       `  taube sessions wait ID --exact-turn N [--include-result] [--timeout-ms MS] ${readScopeUsage}`,
       `  taube sessions wait (ID ... [--request-id NAME ...] | --request-id NAME ...) [--alias NAME ...] ${readScopeUsage} ${waitOptionsUsage}`,
       `  taube sessions wait --alias NAME [--alias NAME ...] [--dispatcher ID | --mine | --all] ${fallbackUsage} ${waitOptionsUsage}`,
@@ -277,7 +285,7 @@ export const commandHelp: Record<string, HelpEntry> = {
       "result-dir",
     ],
     prose: [
-      "Use --until-question to return when an open question is ready. Add --include-attachments to include authorized files up to 256 KiB in total.",
+      "Use --until-question without result options or --exact-turn to return when an open question is ready. Add --include-attachments to include authorized files up to 256 KiB in total.",
       "sessions wait prints a single JSON result after all selected sessions finish by default.",
       "With --exact-turn N, the entry has exactTurn and result is null for an interrupted or failed turn.",
     ],
@@ -309,7 +317,7 @@ export const commandHelp: Record<string, HelpEntry> = {
     ],
     wording: { output: sessionOutputHelp },
     prose: [
-      "sessions watch --id ID streams live metadata and exits when that run finishes. Use sessions wait --include-result to collect the result.",
+      "sessions watch --id ID streams live metadata, including setup and delivery changes, and exits when that run finishes. Use sessions wait --include-result to collect the result.",
     ],
   },
   "sessions questions": {
@@ -335,7 +343,7 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   "sessions permissions": {
     usage: [
-      "  taube sessions permissions --group NAME [--dispatcher ID] [--wait]",
+      `  taube sessions permissions --group NAME [--dispatcher ID] [--wait] [--include-action] ${fallbackUsage}`,
       `  taube sessions permissions ID [--wait] [--include-action] [--report-finished] [--dispatcher ID] ${fallbackUsage}`,
     ],
     flags: ["group", "dispatcher", "caller-harness"],
@@ -464,7 +472,7 @@ export const commandHelp: Record<string, HelpEntry> = {
   },
   dispatch: {
     usage: [
-      "  taube dispatch --target SPEC --target SPEC ... --detach [--group NAME] [--host NAME] [--worktree | --shared-cwd] [--result-dir DIR]",
+      `  taube dispatch --target SPEC --target SPEC ... --detach [--group NAME] [--host NAME] [--worktree | --shared-cwd] [--result-dir DIR] [--dispatcher ID] ${fallbackUsage}`,
       `  taube dispatch --session ID [--detach] [--result-file PATH] [--request-id NAME] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
       `  taube dispatch [<target>] --alias NAME [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--dispatcher ID] ${fallbackUsage}`,
       `  taube dispatch <target> [--installed-only] [--detach] [--result-file PATH] [--prompt TEXT | --prompt-file FILE] [--output text|json] [--model ID] [--effort LEVEL] [--session-mode ID | --accept-edits | --no-accept-edits] [--queue-timeout-ms MS] ${permissionModeUsage} [--cwd DIR] [--worktree [NAME]] [--worktree-base REF] [--dispatcher ID] [--request-id NAME] ${fallbackUsage}`,
@@ -509,6 +517,8 @@ export const commandHelp: Record<string, HelpEntry> = {
       "request-id",
     ],
     prose: [
+      "Remote dispatch requires --permission-mode deny. Use --host NAME for one receiver or --host auto for placement with a positional target.",
+      "Use --cwd for an existing checkout. Both repository transfers replace --cwd and --worktree. For detached SSH jobs, save files with sessions wait.",
       "dispatch starts a conversation or sends a follow-up with --session or --alias.",
       "Assistant text streams to stdout. Taube writes its own notices to stderr.",
       "Foreground adapter failures can print buffered adapter stderr. Permission denials and interruptions discard the buffer.",

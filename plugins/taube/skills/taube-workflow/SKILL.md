@@ -9,6 +9,8 @@ Use [taube-orchestrating](../taube-orchestrating/SKILL.md) for manually coordina
 
 Read the [workflow reference](../taube-docs/references/workflow.md). Choose inputs, an observable output, installed targets and the smallest grants the task needs. Use an absolute workflow filename when authoring outside the execution directory. Bound loops, spreads and dispatch attempts, including schema corrections.
 
+Check `taube surfaces --caller`. Run examples that omit the caller flags assume a detected conversation. If detection fails or is ambiguous, add `--caller-harness NAME --caller-session-id ID` together to each `workflow run`, including `--stub`. Keep the actual caller pair for `workflow permissions`, `workflow questions`, `workflow decision` and caller-mode `workflow continue`. Omit both flags when detected.
+
 ## Save a reusable workflow
 
 > “I'll want to do this again.”
@@ -43,7 +45,7 @@ Let the workflow confirm the ACP conversation and effective permissions before s
 
 ## Validate and run
 
-1. Run `taube workflow validate FILE --cwd DIR` with the inputs and grants intended for execution. Resolve each reported problem. Exit 2 includes invalid workflows, inputs and usage errors. Check `problems[].rule` for `usage`. Discovery failures and repeated single-value options exit 1.
+1. Run `taube workflow validate FILE --cwd DIR` with the inputs and grants intended for execution. For caller mode, validate with `--permission-mode caller` and add `--detach` only when running. Leave identity flags off validation. Resolve each reported problem. Exit 2 includes invalid workflows, inputs and usage errors. Check `problems[].rule` for `usage`. Discovery failures and repeated single-value options exit 1.
 2. Run `taube workflow run FILE --cwd DIR --stub REPLIES.json`. Check the output, including empty inputs, joins and loop termination where applicable.
 3. Run the same command with the authorized grants and without the stub. Inspect the result and use the run ID for the journal or step values.
 
@@ -98,7 +100,7 @@ For a failed or interrupted run, check partial work, prompt delivery and remaini
 
 ## Discover and configure workflows
 
-From a repository root, create a personal workflow and a project workflow, then inspect and run them.
+In a plain shell at a repository root, use two unused filenames and replace `workflow-demo` with your shell session ID. In a detected conversation omit both caller flags.
 
 ```sh
 personal="$(taube --print-home)/workflows"
@@ -108,8 +110,8 @@ printf '%s\n' '{"version":1,"name":"double-number","description":"Double a numbe
 taube workflow list
 taube workflow show double-number --json
 taube workflow validate double-number --input n=21
-taube workflow run return-answer
-taube workflow run double-number --input n=21
+taube workflow run return-answer --caller-harness shell --caller-session-id workflow-demo
+taube workflow run double-number --input n=21 --caller-harness shell --caller-session-id workflow-demo
 ```
 
 Use lowercase ASCII words separated by single hyphens for new workflow names. Step IDs and expression identifiers follow their existing rules. Short names search the invocation project before the effective Taube home. Outside Git the invocation directory acts as the project. Check shadowed sources with `taube workflow show NAME`. Use `taube workflow run './flows/my-task.json'` for filenames outside the short-name grammar. An explicit `name` must match the filename without `.json`. Existing names with underscores still work. To rename a workflow, rename the file, update its optional `name` field if present, and update callers that use its old short name or path.

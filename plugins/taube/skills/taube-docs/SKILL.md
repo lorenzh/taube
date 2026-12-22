@@ -32,9 +32,14 @@ Use the paths relative to this file. The guides work without a checkout or an in
 | How do I resume a completed run or continue a failed or interrupted one? | [Native session follow-ups](references/resume.md) |
 | How do I set a default model, effort, permission mode or output, use `taube config`, or limit parallel sessions? | [Configuration](references/configuration.md) |
 | How do I run jobs on another machine over SSH, or what do `--host` and `taube hosts` do? | [Remote hosts](references/remote-hosts.md) (**Experimental**) |
-| How do I find launchers, models, and authentication status? | [Surface discovery](references/discovery-notes.md) |
+| How do I verify a launcher or configure SSH keys? | [Connect and check](references/remote-hosts.md#connect-and-check-a-host) · [Public key login](references/remote-hosts.md#ssh-key-login) · [SSH agent](references/remote-hosts.md#ssh-agent-status) |
+| Which hosts can run a job? How do I require a specific open connection? | [Inventory](references/remote-hosts.md#inspect-hosts-and-adapters) · [Placement](references/remote-hosts.md#choose-a-host) · [Connection binding](references/remote-hosts.md#bind-a-command-to-an-open-connection) |
+| Should I use an existing checkout, transfer history or publish a branch? | [Checkout choices](references/remote-hosts.md#choose-a-checkout) · [Local transfer](references/remote-hosts.md#send-an-unpushed-commit) · [Branch delivery](references/remote-hosts.md#deliver-a-branch) |
+| How do I recover a lost remote receipt or release a route? | [Remote recovery](references/remote-hosts.md#recover-a-lost-receipt) · [Follow a remote session](references/remote-hosts.md#follow-a-remote-session) |
+| How do I inspect and remove a receiver cache? | [Receiver cleanup](references/remote-hosts.md#clean-up-receiver-storage) |
+| How do I find launchers, models, and authentication status? | [Surface discovery](references/discovery-notes.md) · [Local overrides](references/discovery-notes.md#configure-a-local-launcher) |
 | How do I register a launcher, pin a version or update an adapter? | [Registry management](references/discovery-notes.md#registry-and-installation) · [Adapter updates](references/discovery-notes.md#update-an-installed-adapter) |
-| How do I test a dispatch without a model or credentials? | [Local test adapter](references/test-adapter.md) |
+| How do I test a dispatch without a model or credentials? | [Local test adapter](references/test-adapter.md) · [Script caller tools](references/test-adapter.md#script-caller-tools) |
 | What does an error message or failure code mean, and what fixes it? | [Troubleshooting](references/troubleshooting.md) |
 
 [**Experimental**](references/remote-hosts.md#remote-hosts). Choose remote execution only when the user explicitly requests it. Report failures as failures of the experimental remote-host feature. Use the receipt’s `host` for subsequent operations and keep follow-ups on that host.

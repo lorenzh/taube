@@ -122,6 +122,14 @@ Choose the first command for complete snapshots or the second for incremental JS
 
 Track turns by number and messages by `messageId`. Append `responseAppend` for text and replace indexed events on updates. A `turn_end` can precede more turns. Follow session status through termination. For client types and field handling, see the [delta events](cli.md#inspect-a-conversation) and [stream contract](cli.md#stream-contract).
 
+For a TypeScript client, use the package’s [stream contract](cli.md#stream-contract). Parse each JSON line and check its shape. The types describe the output and supply no runtime parser.
+
+```ts
+import { contractVersion, type SessionEvent, type TurnsSnapshot, type TurnDelta } from "@losoft/taube/contract";
+```
+
+Use `TurnsSnapshot` for the first command and `TurnDelta` for the second. The package’s `contractVersion` tracks breaking changes. The separate `taube sessions watch` command emits `SessionEvent` lines. On reconnect, use each session’s `eventWatermark` in the snapshot as its replay boundary. Deduplicate sequenced caller events by receiving host, session ID and `seq`. Use one stable local identity when the host is absent. Legacy events without a sequence have no durable key. Skip unknown event variants. Keep these sequences separate from the connection-local delta counter.
+
 ## Compact or stop a session
 
 When [context usage](parallel-jobs.md#inspect-a-running-job) is high, use `taube sessions compact "$session_id"` if the running adapter advertises `compact`. It queues behind the active turn. Verify the recorded turn and next `contextWindow` report. Local turn history stays available.

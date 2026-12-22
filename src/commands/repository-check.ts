@@ -113,7 +113,7 @@ export async function checkRepository(args: string[]) {
   const { host, json, ref } = values;
   if (!ref || positionals.length !== 1 || host === "auto")
     throw new Error(
-      "Usage: taube repositories check URL --ref REF --host NAME [--json]",
+      "Usage: taube repositories check URL --ref REF [--host NAME] [--json]",
     );
   try {
     const url = validateRepositoryUrl(positionals[0]);

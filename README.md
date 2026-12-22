@@ -142,7 +142,7 @@ Your agent runs these features for you. Each link leads to the details.
 
 - [**Experimental**](plugins/taube/skills/taube-docs/references/remote-hosts.md#remote-hosts). [Inspect SSH hosts](plugins/taube/skills/taube-docs/references/remote-hosts.md#inspect-hosts-and-adapters), [connect and install Taube](plugins/taube/skills/taube-docs/references/remote-hosts.md#connect-and-check-a-host), and refresh adapter logins.
 - [Install a public key](plugins/taube/skills/taube-docs/references/remote-hosts.md#ssh-key-login) or [keep a key in your SSH agent](plugins/taube/skills/taube-docs/references/remote-hosts.md#ssh-agent-status). [Choose a host](plugins/taube/skills/taube-docs/references/remote-hosts.md#choose-a-host) by name or let Taube select one with matching labels and capacity.
-- [Send an unpushed commit](plugins/taube/skills/taube-docs/references/remote-hosts.md#send-an-unpushed-commit) and fetch the result for review, or [check Git access and deliver a branch](plugins/taube/skills/taube-docs/references/remote-hosts.md#deliver-a-branch) from the receiver. [Inspect and clean up repository caches](plugins/taube/skills/taube-docs/references/remote-hosts.md#clean-up-receiver-storage).
+- [Send an unpushed commit](plugins/taube/skills/taube-docs/references/remote-hosts.md#send-an-unpushed-commit) and fetch the result for review. With publication approval, [check Git access and deliver a branch](plugins/taube/skills/taube-docs/references/remote-hosts.md#deliver-a-branch) from the receiver. [Inspect and clean up repository caches](plugins/taube/skills/taube-docs/references/remote-hosts.md#clean-up-receiver-storage).
 
 ### Steer a running job
 
@@ -157,6 +157,7 @@ Your agent runs these features for you. Each link leads to the details.
 
 - Wait for jobs to finish, collect their answers and save them to files. [Waiting and collecting](plugins/taube/skills/taube-docs/references/parallel-jobs.md#wait-and-collect-results)
 - [List or watch jobs](plugins/taube/skills/taube-docs/references/cli.md#watch-sessions) for model, effort, context usage, last activity and optional cumulative cost. [Read one caller’s sessions](plugins/taube/skills/taube-docs/references/cli.md#read-sessions-by-caller) across dispatchers.
+- [Follow a remote session](plugins/taube/skills/taube-docs/references/remote-hosts.md#follow-a-remote-session) on the receipt’s host. When recorded, `origin.hostname` identifies the sender. Continuous watch reports setup status and branch delivery changes.
 - Read a job’s [whole conversation](plugins/taube/skills/taube-docs/references/cli.md#inspect-a-conversation) or [stream incremental updates](plugins/taube/skills/taube-docs/references/cli.md#stream-conversation-deltas).
 - Follow jobs and read their conversations in your terminal. [Taube Monitor](plugins/taube/skills/taube-docs/references/cli.md#watch-jobs-in-taube-monitor)
 
@@ -192,7 +193,7 @@ npx --yes @losoft/taube dispatch TARGET --prompt 'Summarize this repository.' \
   --caller-harness shell --caller-session-id quick-start
 ```
 
-Taube streams the reply in your terminal. See the [CLI reference](plugins/taube/skills/taube-docs/references/cli.md) for all commands, [dispatch defaults](plugins/taube/skills/taube-docs/references/configuration.md#configure-dispatch-defaults) and the [caller guide](plugins/taube/skills/taube-docs/references/cli.md#identify-the-calling-conversation).
+Taube streams the reply in your terminal. Plain-shell [workflow runs](plugins/taube/skills/taube-docs/references/workflow.md#validate-and-run) need the same caller flags, even with `--stub`. See the [CLI reference](plugins/taube/skills/taube-docs/references/cli.md) for all commands, [dispatch defaults](plugins/taube/skills/taube-docs/references/configuration.md#configure-dispatch-defaults) and the [caller guide](plugins/taube/skills/taube-docs/references/cli.md#identify-the-calling-conversation).
 
 Programs can import the versioned watch and turn types from `@losoft/taube/contract`. On reconnect, deduplicate sequenced watch events by receiving host, session ID and sequence. Skip unknown event variants and keep reading. Caller question bodies and answers are available through the scoped session commands. [Public stream contract](plugins/taube/skills/taube-docs/references/cli.md#stream-contract)
 
@@ -211,7 +212,7 @@ Read the manual online at [taube.losoft.dev](https://taube.losoft.dev), together
 | [Follow-ups and interrupts](plugins/taube/skills/taube-docs/references/follow-ups.md) | Prompts to an existing conversation, queued messages, and interrupts |
 | [Resume a native session](plugins/taube/skills/taube-docs/references/resume.md) | Resuming completed work and continuing failed or interrupted runs |
 | [Configuration](plugins/taube/skills/taube-docs/references/configuration.md) | Dispatch defaults, external MCP servers and session limits |
-| [Remote hosts](plugins/taube/skills/taube-docs/references/remote-hosts.md) | **Experimental**. SSH keys, host checks, placement, Git transfers, setup, delivery recovery and cleanup |
+| [Remote hosts](plugins/taube/skills/taube-docs/references/remote-hosts.md) | **Experimental**. [SSH and host checks](plugins/taube/skills/taube-docs/references/remote-hosts.md#connect-and-check-a-host), [placement](plugins/taube/skills/taube-docs/references/remote-hosts.md#choose-a-host), [Git transfers and setup](plugins/taube/skills/taube-docs/references/remote-hosts.md#choose-a-checkout), [receipt recovery](plugins/taube/skills/taube-docs/references/remote-hosts.md#recover-a-lost-receipt) and [cleanup](plugins/taube/skills/taube-docs/references/remote-hosts.md#clean-up-receiver-storage) |
 | [Surface discovery](plugins/taube/skills/taube-docs/references/discovery-notes.md) | Adapter discovery, registry pins, installation and updates |
 | [Local test adapter](plugins/taube/skills/taube-docs/references/test-adapter.md) | Echo replies and scripted test scenarios |
 | [CLI reference](plugins/taube/skills/taube-docs/references/cli.md) | Commands, flags, output, and exit status |

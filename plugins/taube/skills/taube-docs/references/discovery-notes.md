@@ -1,6 +1,8 @@
 # Surface discovery
 
-`taube surfaces` lists local targets without starting an adapter. Each entry shows the registry launcher name or configured executable in `launcher.command`. The `launcher.onPath` field reports whether that executable is on `PATH`.
+Use `taube surfaces --host local` to list local targets without starting an adapter or contacting SSH hosts. Plain `taube surfaces` keeps `targets[]` local and reports configured destinations separately in `hosts[]`. It probes approved open connections and hosts whose policy permits fresh connections. For [remote discovery](remote-hosts.md#inspect-hosts-and-adapters), use `taube surfaces --host NAME` for one destination or `taube surfaces --all-hosts` for every configured host. The latter accepts `--full` and cannot be combined with `--models`, `--caller`, `--registry` or `--host`.
+
+Each local entry shows the registry launcher name or configured executable in `launcher.command`. The `launcher.onPath` field reports whether that executable is on `PATH`.
 
 The `name` field shows the registry name or falls back to the target ID. If a target has a registry ID, `registryId` shows it even when you use an alias. Starting in 0.4.0, use `--full` to include `targets[].registry` for targets with a registry entry. This flag also works with `--models`.
 
@@ -21,6 +23,24 @@ The `launcher.source` field shows how dispatch selects its launcher for the dire
 
 The `authenticated` and `checkedAt` fields report the cached authentication check.
 
+## Configure a local launcher
+
+For a registry target, put `.acpxrc.json` directly in the working directory. For example, replace the path below with the trusted Grok executable and save the file in the directory you will pass to `--cwd`.
+
+```json
+{
+  "agents": {
+    "grok-build": { "argv": ["/path/to/grok", "agent", "stdio"] }
+  }
+}
+```
+
+An explicit user-configured `argv` takes priority in an ordinary local checkout. Otherwise Taube tries the ID you typed, each `x-taube.profiles` key in order, then the registry ID. The first matching entry must contain only `argv`. Taube starts its first element directly and passes the remaining strings literally, without shell expansion.
+
+Review the executable and arguments before a model probe, authentication check or dispatch. Each can execute project code with your account’s privileges. In a [managed checkout](remote-hosts.md#choose-a-checkout) the project launcher requires separate approval. From the trusted directory run `taube surfaces --host local` and check that the launcher source is `worktree-override`. Then try `taube surfaces grok-build --models --cwd "$PWD"`.
+
+## Probe models and modes
+
 To probe only Claude for a worktree, run this command.
 
 ```sh
@@ -35,7 +55,7 @@ When the adapter advertises native session modes, `modeIds` lists their IDs. Dis
 
 For example, if you have OpenCode installed, run `taube surfaces opencode --models` to see which models it reports.
 
-[**Experimental**](remote-hosts.md#remote-hosts). To list the targets of a configured remote host, run `taube surfaces --host NAME`. `taube hosts --json` shows which hosts are reachable and the last known authentication status of their adapters.
+[**Experimental**](remote-hosts.md#remote-hosts). To probe the adapter in a directory on one receiver, run `taube surfaces claude --models --cwd /srv/project --host NAME`. `taube hosts --json` shows which hosts are reachable and the last known authentication status of their adapters.
 
 ## Registry and installation
 

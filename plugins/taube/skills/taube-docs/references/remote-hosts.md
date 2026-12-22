@@ -2,7 +2,7 @@
 
 > **Experimental** — Remote-host flags, JSON fields and configuration keys may change without a major version. For unattended use, authenticate with an SSH key loaded into an agent. For interactive authentication, run `taube hosts connect NAME` in a terminal.
 
-Run a job remotely only on explicit request. Confirm the destination and what may leave the caller, including prompts, attachments and Git history. Discovery authorizes no job. If a connection needs interactive authentication or host key confirmation, have the user connect in their terminal.
+Dispatch examples assume a [detected caller](cli.md#identify-the-calling-conversation). In a plain shell add `--caller-harness shell --caller-session-id SHELL_ID` with the same shell session ID on dispatch, replay and route release. Run a job remotely only on explicit request. Confirm the destination and what may leave the caller, including prompts, attachments and Git history. Discovery authorizes no job. If a connection needs interactive authentication or host key confirmation, have the user connect in their terminal.
 
 ## Connect and check a host
 
@@ -68,8 +68,8 @@ taube dispatch codex --host auto --host-label linux --host-wait-ms 5000 \
 ```
 
 - Use one positional target for automatic placement. Repeat `--host-label` to require every label. Without labels, local is also a candidate. Give single values such as `--host`, `--host-wait-ms`, `--repo` and `--ref` only once.
-- Placement requires compatible inspection, an available launcher, a successful login check with `authState` of `authenticated` or `not_required`, and space in both slot pools. Unlimited capacity ranks first, then free slots, free memory and host name. If configured on both sides, global limits must agree. The receiver enforces its own queue.
-- For placement diagnostics, include `--output json` on dispatch. On `no_eligible_host` (`No eligible host.`), inspect each reason and fix under `hosts` before taking action. For `connection_required`, connect explicitly. For `no_free_slot`, increase `--host-wait-ms` from its default of zero. Login denials, host key errors and a missing Taube installation require intervention.
+- Placement requires compatible inspection, an available launcher, a successful login observation with `authenticated: true`, `checkStatus: "ok"` and `authState` of `authenticated` or `not_required`, and space in both slot pools. Unlimited capacity ranks first, then free slots, free memory and host name. If configured on both sides, global limits must agree. The receiver enforces its own queue.
+- For placement diagnostics, include `--output json` on dispatch. On `no_eligible_host` (`No eligible host.`), inspect each host’s [rejection reason and fix](troubleshooting.md#a-remote-host-fails) under `hosts` before taking action. For `connection_required`, connect explicitly. For `no_free_slot`, increase `--host-wait-ms` from its default of zero. Login denials, host key errors and a missing Taube installation require intervention.
 
 ## Choose a checkout
 
@@ -77,7 +77,7 @@ Without a repository option, the receiver resolves `--cwd` on its own filesystem
 
 For a fresh managed checkout, choose one of the transfers below in place of `--cwd` and `--worktree`. Both default to the host launcher. If Taube skips the checkout’s `.acpxrc.json`, look for `project_launcher_ignored` in `worktree.notes`. Use `--allow-project-launcher` only after reviewing and approving the adapter command in that ref. It runs with the receiving account’s privileges. Use an isolated account for untrusted code and upgrade both CLIs if the receiver cannot enforce this policy.
 
-The examples assume a [detected caller](cli.md#identify-the-calling-conversation). Use a fresh dispatcher per batch, keep it for retries and collection, and replace `ID` with the receipt’s `sessionId`.
+Use a fresh dispatcher per batch, keep it for retries and collection, and replace `ID` with the receipt’s `sessionId`.
 
 ### Deliver a branch
 
@@ -89,7 +89,7 @@ repo=git@example.org:team/project.git
 taube repositories check "$repo" --ref main --host build-a --json
 ```
 
-Check fetch and push access before dispatch. The check can populate the cache and creates no upstream branch. A successful dry run cannot guarantee that hooks or branch rules will accept the actual push. For `repo_config_unsafe`, inspect [Git configuration and cache ownership](cli.md#managed-repository-transfers) before retrying.
+Omitting `--host build-a` checks Git access locally. Check fetch and push access on the intended receiver before dispatch. The check can populate the cache and creates no upstream branch. A successful dry run cannot guarantee that hooks or branch rules will accept the actual push. For `repo_config_unsafe`, inspect [Git configuration and cache ownership](cli.md#managed-repository-transfers) before retrying.
 
 ```sh
 taube dispatch codex --host build-a --repo "$repo" --ref main --dispatcher "$batch" \

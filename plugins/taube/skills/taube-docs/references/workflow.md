@@ -51,7 +51,9 @@ To check continuity, capture the outgoing ACP messages and conversation IDs acro
 
 ## Discover definitions
 
-Run these commands from a repository root. The first file is personal. The second can travel with the project in Git.
+Run these commands from a repository root in a plain shell. Replace `workflow-demo` with a stable ID for this shell session. Check `taube surfaces --caller` first. If Taube detects your conversation, omit both caller flags from the examples to avoid `caller_conflict`.
+
+These commands create two files. Choose unused names. The first file is personal. The second can travel with the project in Git.
 
 ```sh
 personal="$(taube --print-home)/workflows"
@@ -61,8 +63,8 @@ printf '%s\n' '{"version":1,"name":"double-number","description":"Double a numbe
 taube workflow list
 taube workflow show double-number --json
 taube workflow validate double-number --input n=21
-taube workflow run return-answer
-taube workflow run double-number --input n=21
+taube workflow run return-answer --caller-harness shell --caller-session-id workflow-demo
+taube workflow run double-number --input n=21 --caller-harness shell --caller-session-id workflow-demo
 ```
 
 Use lowercase ASCII words separated by single hyphens for new workflow names (`[a-z]+(-[a-z]+)*`). Legacy short names matching `[A-Za-z_][A-Za-z0-9_]*` still work. Taube matches names exactly, including case, so `double-number` and `double_number` can coexist. Step IDs and expression identifiers follow their own rules.
@@ -116,15 +118,17 @@ Continuation uses the saved definition and resolved settings, even if the file c
 
 ## Validate and run
 
-Use an installed target. Keep the same execution directory, inputs, settings and grant or worktree flags across commands.
+Every `workflow run` registers a run under a [caller identity](cli.md#identify-the-calling-conversation), even for a transform or `--stub` with zero dispatches. In a plain shell, supply both flags as below. Omit them in a detected conversation. Run examples that omit the pair assume detection. Validation accepts neither caller flags nor `--detach`.
+
+For live prompts use an installed target. Keep the same execution directory, inputs, settings and grant or worktree flags across commands.
 
 ```sh
 taube workflow validate FILE --cwd DIR
-taube workflow run FILE --cwd DIR --stub REPLIES.json
-taube workflow run FILE --cwd DIR
+taube workflow run FILE --cwd DIR --caller-harness shell --caller-session-id workflow-demo --stub REPLIES.json
+taube workflow run FILE --cwd DIR --caller-harness shell --caller-session-id workflow-demo
 ```
 
-Put the workflow argument first and --stub last for generated replies, or follow --stub directly with the reply filename.
+Put the workflow argument first and `--stub` last for generated replies, or follow `--stub` directly with the reply filename relative to `--cwd`. For caller permissions, validate with `--permission-mode caller` and run with `--detach --permission-mode caller` under [active supervision](#supervise-detached-workflows).
 
 A successful validation exits 0. Exit 2 covers both invalid definitions or inputs and usage errors such as `taube workflow validate FILE --detach`. Check `problems[].rule` for `usage`. Discovery failures and repeated single-value options exit 1.
 
@@ -159,6 +163,14 @@ Use `workflow stop RUN` to interrupt and `workflow continue RUN` to recover fail
 
 Session records may carry `workflow:{runId,step}` for the executing step. Manual follow-ups retain the source binding. Use `workflow watch --once --mine` for the launching dispatcher’s snapshot and `workflow watch --id RUN` for detail. Workflow watch lines use version 1 independently of session contractVersion 1. List watch starts with `snapshot`. Detail starts with `tree` followed by a `run` summary, replays journal events in order, and follows live events and summary changes. Apply events beyond `throughSeq` to the tree. The final `run` summary immediately precedes `end`.
 
+For a TypeScript consumer, import the workflow protocol separately from the session stream.
+
+```ts
+import { workflowStreamVersion, type WorkflowStreamLine } from "@losoft/taube/contract";
+```
+
+Check each line’s `version` against `workflowStreamVersion` before interpreting it as a `WorkflowStreamLine`. On reconnect, replace the tree with the new snapshot of nodes. Deduplicate journal entries by `event.runId` and `event.seq`. Events at or below the new tree’s `throughSeq` belong in the journal only. Apply each later event once to the tree.
+
 Both watches use the same summary. Since 0.9.0 each new workflow summary carries `summaryVersion: 1`. The top-level fields `maxDispatches`, `runTimeout` (seconds) and `concurrency` report the effective saved launch budgets. The `cwd` field identifies the invocation directory. The `observedHarnesses` array lists distinct harness names from dispatch receipts in first-seen order across epochs. The `journalEpoch` field identifies the committed journal epoch. Historical data can omit any unknown value. A summary without the version marker still uses the base v1 format. Consumers should display those fields as unavailable, ignore unknown line types and fields, and reject unsupported major versions. Invocation and workflow file paths are visible within the existing run scope, selected by the launching dispatcher or by `--all`.
 
 During continuation, the list retains each admitted run’s last coherent summary until its manifest matches the journal. Six consecutive failed observations produce a delayed warning. Recovery or confirmed removal closes that warning episode. Detail and one-shot list retry after 100, 200, 400, 800 and 1000 ms, then exit unsuccessfully if the observation still fails. Diagnostics use stderr and the prefix `taube.workflow.v1 ` followed by JSON. Reading stdout remains sufficient for workflow data. A scope change immediately revokes the row. Elapsed time is sampled on emitted summaries and by itself does not trigger a new record. Journal records without a public payload mapping appear as `opaque` events with the journal envelope and source type.
@@ -189,6 +201,8 @@ Put inspection constraints in the prompt before Taube appends the schema instruc
 ## Supervise detached workflows
 
 Start a validated workflow with `taube workflow run FILE --detach`. Add `--permission-mode caller` only if you can supervise requests. Caller mode requires detach. Save the registration receipt’s `runId` as `RUN`. Keep the same Taube home, caller host and conversation. For workflow requests, use the implicit launching dispatcher or pass `--dispatcher "$RUN"`.
+
+If you supplied a caller pair, repeat it on `workflow permissions`, `workflow questions`, `workflow decision` (both wait and acknowledgement) and caller-mode `workflow continue`. For example, use `taube workflow questions "$RUN" --wait --caller-harness shell --caller-session-id workflow-demo`. Leave both flags off `workflow wait`.
 
 Start the applicable waits **concurrently**. Keep the caller active so it can respond as each command returns.
 

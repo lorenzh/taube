@@ -13,9 +13,11 @@ Keep the implementation and review in separate conversations. Start, wait for an
 
 [**Experimental**](../taube-docs/references/remote-hosts.md#remote-hosts). Choose remote execution only when the user explicitly requests it. Report failures as failures of the experimental remote-host feature. Use the receipt’s `host` for subsequent operations and keep follow-ups on that host.
 
-Read `hosts[]` in `taube surfaces` and report usable hosts and targets. For `probeStatus: "skipped"`, give the host name and its `fix` to the user. For example, ask them to run `taube hosts connect berry` in a terminal. Never start a connection that would prompt for a passphrase, password or host key. Obtain consent before `taube hosts check NAME --install` or any remote adapter install.
+For remote discovery, read `hosts[]` in `taube surfaces` and report usable hosts and targets. For `probeStatus: "skipped"`, give the host name and its `fix` to the user. For example, ask them to run `taube hosts connect berry` in a terminal. Never start a connection that would prompt for a passphrase, password or host key. Obtain consent before `taube hosts check NAME --install` or any remote adapter install.
 
-Discovery grants no permission to spread jobs. Only on explicit request, choose `--host NAME` or `--host auto`, set `--permission-mode deny` and use `--repo URL --ref REF` for repository work. Follow the receipt’s `host` on every subsequent command.
+Discovery grants no permission to spread jobs. Only on explicit request, use `--host NAME` or a positional target with `--host auto` and `--permission-mode deny`. Follow the receipt’s `host` on every subsequent command. Use `taube surfaces --host local` for local-only discovery. For a remote target, verify the advertised modes and models with `taube surfaces TARGET --models --host NAME --cwd DIR` in a trusted receiver directory.
+
+For a remote review use `--cwd DIR` in a receiver checkout containing both revisions. To send approved committed history without publishing, replace `--cwd` with `--repo-local DIR --ref HEAD` on one named host and verify the base is in that history. Use `--repo URL --ref REF` only with approval to [publish a run branch](../taube-docs/references/remote-hosts.md#deliver-a-branch). Even a read-only review with no new commits pushes on completion. Confirm publication before retrying a partial result.
 
 Read the implementation run's `selection.confirmed` and its concrete `reportedModel` when available. Use these records to establish the family. If the family is unknown, resolve it with the user.
 Run `taube surfaces --models --cwd DIR`. Choose an available model from a different family and a supported effort. Check `installedVersion` and `latestVersion` if adapter capabilities differ.
@@ -33,7 +35,7 @@ For a separate local implementation job in its own worktree, use Claude `auto` o
 
 Before a Claude `auto` dispatch, name each authorized outward action and its exact target in the brief. For repeated commands, use a narrow `--allow` for matching ACP requests. Claude denies classifier blocks without forwarding them to the caller. Tell the agent to stop and report a denial without a workaround. Codex `agent` can still ask to leave the workspace sandbox. Answer within 60 seconds.
 
-In the original Taube home and dispatcher scope, launch a fresh conversation and save its ID:
+For a local review, launch a fresh conversation in the original Taube home and dispatcher scope and save its ID.
 
 ```sh
 taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --session-mode "$mode" --permission-mode deny --no-allow --detach --request-id review-1 --prompt-file review.md

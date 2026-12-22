@@ -9,9 +9,10 @@ export const flagHelp = {
   "installed-only":
     "  --installed-only  Require a verified local launcher. Skip downloads and updates.",
   host: "  --host NAME       Experimental. Run on a configured SSH host. Use auto only with a positional dispatch target.",
-  "repo-local": "  --repo-local DIR  Send a local commit to a named host.",
+  "repo-local":
+    "  --repo-local DIR [--ref REF]  Experimental. Send a commit (default HEAD) and its history to a named host for one new job.",
   into: "  --into DIR  Fetch into this local repository.",
-  repo: "  --repo URL --ref REF   Experimental. Fetch a committed ref into a fresh worktree.",
+  repo: "  --repo URL --ref REF   Experimental. Fetch a ref into a fresh worktree and push the run branch on completion, even without new commits.",
   "allow-project-launcher":
     "  --allow-project-launcher   Trust the managed checkout’s .acpxrc.json adapter command.",
   "host-label":
@@ -74,7 +75,7 @@ export const flagHelp = {
   "request-id":
     "  --request-id NAME  Identify a dispatch by a caller-chosen name unique to its dispatcher. Repeat with sessions wait.",
   once: "  --once           Wait for one matching status event, print it, then exit.",
-  any: "  --any            Return as soon as any selected session finishes. Include all finished selections, pendingSessionIds for running and queued sessions and pendingRequestIds for requests awaiting registration.",
+  any: "  --any            Return all finished selections as soon as one finishes. Track pendingSessionIds and names awaiting registration in pendingRequestIds.\n                   Successful waits include pendingRequests ({sessionId, requestId, label} per pending session ID). Older receivers can omit it.",
   exact:
     "  --exact            Wait for the resolved run without following continuations.",
   "exact-turn":
@@ -273,13 +274,13 @@ export const dispatchOptionRows: OptionRow[] = [
     flags: ["repo"],
     option: "`--repo URL --ref REF`",
     default: "Unset",
-    doc: "[**Experimental**](remote-hosts.md#remote-hosts). Fetch a committed ref into a fresh worktree on the receiving host. Use it in place of `--cwd` and `--worktree`.",
+    doc: "[**Experimental**](remote-hosts.md#remote-hosts). Use only with approval to [publish the run branch](remote-hosts.md#deliver-a-branch), even without new commits. Fetch into a fresh worktree in place of `--cwd` and `--worktree`.",
   },
   {
     flags: ["allow-project-launcher"],
     option: "`--allow-project-launcher`",
     default: "Off",
-    doc: "[**Experimental**](remote-hosts.md#remote-hosts). Allow `agents.*.argv` in the fetched `.acpxrc.json` to replace the host adapter command for this `--repo` dispatch. Use an isolated account for untrusted repositories.",
+    doc: "[**Experimental**](remote-hosts.md#remote-hosts). Allow `agents.*.argv` in the fetched `.acpxrc.json` to replace the host adapter command for this `--repo` or `--repo-local` dispatch. Use an isolated account for untrusted repositories.",
   },
   {
     flags: ["caller-harness"],
