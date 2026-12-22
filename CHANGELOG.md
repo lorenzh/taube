@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.1
+
+<!-- release-pr patch 611e2cf3bd5061ed59c82e18cd138e80035ef548 611e2cf3bd5061ed59c82e18cd138e80035ef548 -->
+
+No changes yet.
+
 ## 0.9.0
 
 <!-- release-pr minor 690c0079aa2f3fc1bfc1ea352bb2f31216f2c632 380fcc5edc96836bf062717da662841746e63e64 -->
