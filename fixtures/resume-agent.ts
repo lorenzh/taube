@@ -38,6 +38,8 @@ const options = [
     options: [{ value: "deep thought", name: "Deep" }],
   },
 ];
+const modelWarning =
+  "Warning: This session was recorded with model `fixture/v1` but is resuming with `fixture/default`. Consider switching back to `fixture/v1` as it may affect Codex performance.";
 const selectionFixture = mode?.startsWith("selection");
 let model = "fixture/default";
 let effort = "low";
@@ -124,13 +126,41 @@ for await (const line of createInterface({ input: process.stdin })) {
       id,
       result: {
         protocolVersion: 1,
-        agentCapabilities:
-          mode === "resume-only" || mode === "selection-resume-only"
+        agentCapabilities: {
+          ...(mode?.startsWith("mcp") && {
+            mcpCapabilities: {
+              http: true,
+              sse: true,
+              acp: mode === "mcp-with-caller",
+            },
+          }),
+          ...(mode === "mcp-resume" ||
+          mode === "resume-only" ||
+          mode === "selection-resume-only"
             ? { sessionCapabilities: { resume: {} } }
-            : { loadSession: mode !== "unsupported" },
+            : { loadSession: mode !== "unsupported" }),
+        },
       },
     });
+  } else if (mode === "mcp-auth" && params?.mcpServers?.length) {
+    const message = JSON.stringify(params.mcpServers);
+    console.error(message);
+    send({ id, error: { code: -32000, message, data: params } });
   } else if (method === "session/new") {
+    if (
+      mode === "mcp-with-caller" &&
+      params.mcpServers.some((s: { name: string }) => s.name === "taube-caller")
+    ) {
+      send({ id, error: { code: -32602, message: "Caller tools rejected" } });
+      continue;
+    }
+    if (mode === "mcp-reject" && params.mcpServers.length) {
+      send({
+        id,
+        error: { code: -32602, message: JSON.stringify(params.mcpServers) },
+      });
+      continue;
+    }
     if (mode === "native-edit-modes")
       send({ id, result: { sessionId: native, ...nativeModes() } });
     else if (selectionFixture) {
@@ -242,6 +272,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else {
       native = params.sessionId;
       chunk("REPLAY");
+      if (mode === "selection-load-warning") chunk(modelWarning);
       send({
         method: "session/update",
         params: {
@@ -274,9 +305,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       } else if (mode !== "hold-load") send({ id, result: {} });
     }
   } else if (method === "session/prompt") {
+    if (mode === "selection-prompt-warning") chunk(modelWarning);
     chunk(
       params.prompt[0].text,
-      mode === "selection-early-text" ? "answer" : undefined,
+      mode === "selection-early-text" || mode?.endsWith("-warning")
+        ? "answer"
+        : undefined,
     );
     if (mode === "selection-change" || mode === "selection-change-fail-turn") {
       model = "fixture/v1";

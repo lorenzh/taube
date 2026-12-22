@@ -1,13 +1,5 @@
-// The wire format of `taube sessions watch` and `taube sessions turns`,
-// published as `@losoft/taube/contract`.
-//
-// This module is public API. It must not import another module of `src/`, so
-// that its emitted declarations stand alone. A change to an exported type is
-// a change for every consumer of the two streams; see "Stream contract" in
-// the CLI guide for the stability rule.
-//
-// A `Since` comment names the first release that wrote a field. An optional
-// field without such a comment may also be absent in output of older releases.
+// Public wire contract of sessions watch and turns. Keep declarations standalone.
+// Optional fields may be absent on older releases. See the CLI stream contract.
 
 /** Raised on every breaking change to a type in this module. */
 export const contractVersion = 1;
@@ -25,31 +17,19 @@ export type SessionStatus = (typeof sessionStatuses)[number];
 export type FinishedStatus = Exclude<SessionStatus, "queued" | "running">;
 
 /** Values of the Agent Client Protocol that pass through unchanged. */
-export type ToolKind =
-  | "read"
-  | "edit"
-  | "delete"
-  | "move"
-  | "search"
-  | "execute"
-  | "think"
-  | "fetch"
-  | "switch_mode"
-  | "other";
+type FileTool = "read" | "edit" | "delete" | "move" | "search";
+type AgentTool = "execute" | "think" | "fetch" | "switch_mode" | "other";
+export type ToolKind = FileTool | AgentTool;
 export type ToolCallStatus = "pending" | "in_progress" | "completed" | "failed";
 export type PermissionOptionKind = `${"allow" | "reject"}_${"once" | "always"}`;
 
 // Session record
 
 export type CallerIdentity = { host: string; conversationId: string };
-export type ResolvedCaller = CallerIdentity & {
-  source: "detected" | "provided";
-};
-export type UnknownCaller = {
-  source: "unknown";
-  host: null;
-  conversationId: null;
-};
+type CallerSource = "detected" | "provided";
+export type ResolvedCaller = CallerIdentity & { source: CallerSource };
+type NoIdentity = Record<keyof CallerIdentity, null>;
+export type UnknownCaller = { source: "unknown" } & NoIdentity;
 export type Caller = ResolvedCaller | UnknownCaller;
 
 export type Group = { id: string; index: number; label: string; size: number };
@@ -61,13 +41,29 @@ export type WorktreeChanges = {
   "commits" | "files" | "added" | "removed" | "uncommitted",
   number | null
 >;
-export type Worktree = {
-  path: string;
-  branch: string;
-  base: string;
+export type Worktree = Record<
+  "path" | "branch" | "base" | "rootSessionId",
+  string
+> & {
+  repository?: {
+    id: string;
+    generation?: string;
+    source: "url" | "local";
+    url: string | null;
+    sourceDirty?: boolean;
+  };
+  delivery?: Record<"oid" | "headOid" | "errorCode", string | null> & {
+    mode: "host" | "push";
+    status: "pending" | "ready" | "pushed" | "failed" | "fetched";
+    ref: string;
+    updatedAt: string;
+    uncommitted: number | null;
+    partial?: boolean;
+  };
+  pushCheck?: "dry_run_passed" | "unsupported";
+  notes?: string[];
   baseRef: string | null;
   dirtyAtStart: boolean;
-  rootSessionId: string;
   changes: WorktreeChanges | null;
   changesSeq: number;
   changesError?: string;
@@ -114,18 +110,13 @@ export type ReportedCost = { amount: number; currency: string };
 /** Since 0.9.0, cost holds the last valid usage_update.cost for this run. */
 export type ContextWindow = { used: number; size: number; cost?: ReportedCost };
 
+type ConfiguredLauncher = "user-config" | "worktree-override" | "path";
+type PackageLauncher = "registry-install" | "pinned-npx";
+type InstalledLauncher = PackageLauncher | "managed" | "npx" | "uvx";
 export type SessionLauncher = {
   /** Null if the original registry identity of a restored launcher is unknown. */
   registryId?: string | null;
-  source:
-    | "user-config"
-    | "worktree-override"
-    | "path"
-    | "registry-install"
-    | "pinned-npx"
-    | "managed"
-    | "npx"
-    | "uvx";
+  source: ConfiguredLauncher | InstalledLauncher;
   command: string;
   args: string[];
   version: string | null;
@@ -143,7 +134,21 @@ type CallerFailureCode =
   `caller_${"required" | "ambiguous" | "conflict" | "invalid"}`;
 type CodeFailure<T extends string> = { [K in T]: { code: K } }[T];
 
+type SourceFailure = "local_ref_missing" | "source_incomplete";
+type FormatFailure = "object_format_unsupported" | "transfer_incomplete";
+type ResultFailure = `result_${"unavailable" | "ref_conflict"}`;
+type TransferFailure = SourceFailure | FormatFailure | ResultFailure;
+type CheckFailure = "ref_not_found" | "auth_failed" | "fetch_failed";
+type AccessFailure = CheckFailure | "push_preflight_failed";
+type RepositoryFailure = UrlFailure | GitFailure | AccessFailure;
+type UrlFailure = "url_invalid" | "url_has_credentials" | "transport_denied";
+type GitFailure = "config_unsafe" | "transfer_timeout" | "prepare_failed";
 export type DispatchFailure =
+  | CodeFailure<
+      | "git_missing"
+      | `repo_${RepositoryFailure | TransferFailure | "wrong_destination"}`
+    >
+  | CodeFailure<`setup_${"failed" | "timeout" | "profile_unknown" | "tool_missing"}`>
   | CodeFailure<CallerFailureCode>
   | {
       code: "required_tool_unavailable";
@@ -166,10 +171,9 @@ export type DispatchFailure =
     }
   | { code: "transport_closed" }
   | { code: "stop_reason"; stopReason?: string }
+  | CodeFailure<"mcp_transport_unsupported" | "mcp_registration_failed">
   | { code: "load_unsupported"; acpErrorCode?: number }
-  | { code: "queue_timeout" }
-  | { code: "owner_lost" }
-  | { code: "interrupt_timeout" }
+  | CodeFailure<"queue_timeout" | "owner_lost" | "interrupt_timeout">
   | ({
       code: "permission_required" | "permission_rejected";
       acpErrorCode?: number;
@@ -263,9 +267,14 @@ export interface SessionRecord
   /** Since 0.7.0. */
   host?: string;
   /** Since 0.9.0. Display name of the machine that relayed this run over SSH. */
-  origin?: {
-    /** Since 0.9.0. Short hostname reported by the SSH sender. */
-    hostname: string;
+  origin?: { hostname: string };
+  /** Since 0.9.0. */
+  setup?: {
+    profile: string;
+    status: "pending" | "running" | "completed" | "failed" | "interrupted";
+    exitCode: number | null;
+    durationMs: number;
+    errorCode: string | null;
   };
   /** Since 0.6.0. */
   worktree?: Worktree;
@@ -396,11 +405,8 @@ export type WorkflowEventData = {
     schema: { type: string } | null;
     promptBytes: number | null;
   };
-  dispatch_finished: {
+  dispatch_finished: WorkflowEventData["follow_up"] & {
     harness: string | null;
-    requestId: string | null;
-    sessionId: string | null;
-    acpSessionId: string | null;
     status: string;
     promptDelivered: boolean | null;
     failure: string | null;
@@ -467,31 +473,22 @@ export type SelectionEvent = {
   model?: SelectionChange;
   effort?: SelectionChange;
 };
-export type PermissionEvent = {
-  type: "permission";
-  requestId: string;
-  toolCallId?: string;
-  at: string;
-  expiresAt: string | null;
-  decidedAt: string | null;
-  toolKind: ToolKind;
-  toolName?: string;
-  description: string;
-  options: { optionId: string; kind: PermissionOptionKind }[];
-  outcome: "pending" | "selected" | "denied" | "expired" | "cancelled";
-  optionId: string | null;
-  optionKind: PermissionOptionKind | null;
-  decidedBy:
-    | "caller"
-    | "deny"
-    | "expiry"
-    | "allowance"
-    | "adapter"
-    | "runner"
-    | "interrupt"
-    | null;
-  allowance?: string;
-};
+type AutomaticDecision = "adapter" | "allowance" | "runner" | "interrupt";
+export type PermissionEvent = Record<
+  "at" | "requestId" | "description",
+  string
+> &
+  Record<"expiresAt" | "decidedAt" | "optionId", string | null> & {
+    type: "permission";
+    toolCallId?: string;
+    toolKind: ToolKind;
+    toolName?: string;
+    options: { optionId: string; kind: PermissionOptionKind }[];
+    outcome: "pending" | "selected" | "denied" | "expired" | "cancelled";
+    optionKind: PermissionOptionKind | null;
+    decidedBy: "caller" | "deny" | "expiry" | AutomaticDecision | null;
+    allowance?: string;
+  };
 export type TurnEvent =
   | ToolEvent
   | TextEvent
@@ -579,13 +576,9 @@ export type TurnChange =
     }
   | ({ type: "turn_end"; turn: number } & Pick<
       Turn,
-      | "status"
-      | "finishedAt"
-      | "stopReason"
-      | "finalResponse"
-      | "reportedModel"
-      | "interruptedBy"
-    >)
+      "status" | "finishedAt" | "stopReason" | "finalResponse"
+    > &
+      Pick<Turn, "reportedModel" | "interruptedBy">)
   | { type: "message"; message: TurnMessage };
 
 export type TurnSessionState = PendingRequests &

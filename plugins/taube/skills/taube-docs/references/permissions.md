@@ -10,7 +10,7 @@ Replace `codex` with any target Taube can dispatch to, such as `claude`. The che
 
 The JSON result includes `target`, `authenticated`, `state`, `method`, and `checkedAt`. The check exits 0 for `authenticated` or `not_required`, and 1 for `unauthenticated`. If a session opens and login remains unverified, Taube reports `authenticated: null` and `state: "unknown"`, prints a note on stderr, and exits 0. `surfaces` shows the last observed value and timestamp.
 
-The ACP probe has a 30-second deadline after launcher resolution. On timeout or another check error, Taube reports the reason on stderr, exits 1, and preserves the previous result.
+The local ACP probe has a 30-second deadline after launcher resolution. On timeout or another check error, Taube reports the reason on stderr and exits 1. A failed check excludes the adapter from automatic placement. The previous observation remains visible under `previous`. Use `taube auth check TARGET --host NAME` to check an installed adapter remotely. The remote deadline includes launcher resolution.
 
 A completed dispatch turn also records `authenticated: true` and refreshes the timestamp. If the adapter returns ACP error `-32000` (authentication required), Taube records `false`. To sign in, use the target CLI.
 
@@ -38,6 +38,34 @@ A session mode is not a permission policy: an adapter mode that permits edits st
 
 `--mode ID` is the deprecated alias of `--session-mode ID`. It applies the same session mode and prints one warning on stderr. It stops working in a later release. Both flags together with different values fail.
 
+## Choose a session mode and a permission mode
+
+For a new local dispatch, read `modeIds` from `taube surfaces TARGET --models` in the job directory. Taube cannot add a mode the adapter does not advertise. Grok Build has no session modes. Choose another target when a specific mode is essential. Remote runs require `--permission-mode deny`.
+
+| Job | Adapter session mode | Taube permission mode | Reason |
+| --- | --- | --- | --- |
+| Write code in a dedicated worktree | Claude `auto` or Codex `agent` | `caller` | Routine local work can proceed while an authorized caller handles exceptions. A worktree separates edits but cannot contain network or filesystem access. |
+| Read-only review or research | Claude `plan` or Codex `read-only` | `deny` | Restrict the adapter and cancel unexpected requests. Clear configured allowances with `--no-allow`. |
+| A person decides each request | `default` where advertised | `caller` | Clear allowances and keep the person available for every ACP request. Actions the adapter permits internally never reach Taube. |
+| Avoid for delegated work | `bypassPermissions` or `agent-full-access` | Neither policy restores the adapter's checks | A tool can act without asking Taube. |
+
+For example, after checking the advertised modes, use `taube dispatch codex --session-mode read-only --permission-mode deny --no-allow --prompt-file review.md` for a review. For a required read-only boundary, also restrict access at the filesystem or sandbox level.
+
+**Verify each requested mode.** After dispatch, compare `sessionMode.applied` with `sessionMode.requested` in the session record. A detached receipt arrives too early for this check. Read the updated record through `taube sessions watch --id ID` or `taube sessions wait ID`. If the applied mode differs or remains unknown, report both values and stop before relying on that access or starting dependent work. An unavailable requested mode can leave the adapter default in effect.
+
+### What the caller will see
+
+| Writer | If the action exceeds the mode's limits |
+| --- | --- |
+| Claude `auto` | A classifier block denies that action without forwarding a request. The agent may continue. Ask it to stop and report any blocked step. |
+| Codex `agent` | The agent can request approval for actions such as network access or writes outside the workspace. Keep a permission waiter active. An unanswered request expires after 60 seconds and can fail the job with `permission_required`. |
+
+For Claude, put each authorized outward action and its exact destination in the brief, along with explicit boundaries. For a repeated command, an exact Taube allowance such as `--allow 'execute:bun test'` can approve a matching ACP request on this run and inherited follow-ups. It cannot override a classifier block. Avoid broad patterns. If an action is blocked, review it separately with the user.
+
+Claude Auto requires a supported model and can fall back to manual approval. Classifier calls can consume billable tokens and do not guarantee safety. Claude can resume prompting after three consecutive blocks or twenty total. Whether those prompts reach Taube remains unverified. Keep the waiter active even when the first requests never arrive.
+
+In [one seven-agent comparison](https://github.com/lorenzh/taube/issues/385), Claude `acceptEdits` with `caller` sent 366 requests in about 28 minutes, with about 52 minutes of combined waiting. With `auto` and `caller`, a comparable batch sent zero in about 40 minutes. The comparison counted requests, not tokens. In the follow-up sample, none of 30 Codex `agent` sessions working inside the workspace requested approval. That sample did not exercise actions outside the sandbox.
+
 ## Allow a tool or command up front
 
 Prefer a narrow command such as `--allow 'execute:node --test test/api.test.js'`. The broader `node --test*` also matches `node --test --require=extra.js`. Quote the pattern so your shell passes the asterisk to Taube. Each `*` matches any characters and the pattern must cover the whole command. Commands containing a newline, semicolon, ampersand, pipe, angle bracket, dollar sign, backtick or parenthesis cannot match a command pattern. For an argument array, Taube requires nonempty words without whitespace or control characters and joins them with single spaces.
@@ -49,6 +77,40 @@ Taube remembers open tool identities across queued messages. A completed or fail
 Accepted kinds are `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `switch_mode` and `other`. A bare kind such as `--allow edit` grants the entire ACP tool kind without a path check. During a prompt, Taube selects the first offered `allow_once` for a match and records the matching allowance in the permission event. All other requests follow the effective permission mode. The adapter’s `--accept-edits` setting grants no Taube allowance.
 
 A new run inherits the source record’s `allowances` list. Supplying any `--allow` options replaces that list for the new run. Use `--no-allow` to clear all configured or inherited allowances. A queued message can repeat the running session’s list in the same order.
+
+## Answer a caller question
+
+Check `callerTools` in the session JSON. Each tool has its own availability. An agent can use `progress` to report its current phase, `brief` to reread the instruction and question history after compaction, and `ask_caller` to request a choice or text answer. Repeat `--require-caller-tool NAME` for tools the job needs. If any are unavailable, dispatch fails before prompting with `required_tool_unavailable`.
+
+For example, on a qualified local Codex ACP 2.15.0 registry install, start a fresh session with default model, effort and session mode, no allowances and a live caller channel.
+
+```sh
+taube dispatch codex --installed-only --detach --permission-mode caller --no-allow \
+  --require-caller-tool ask_caller --prompt 'Ask me which format to use before drafting the example.'
+```
+
+This profile supports text and choices only. Native loads can expose `progress` alone. Native `brief` is unavailable. Check capabilities again on each run. [External MCP registrations](configuration.md#connect-external-mcp-servers) are separate.
+
+Use the receipt’s session ID and keep the original caller, dispatcher and Taube home. Run these waits **concurrently**. Handle [permission requests](#answer-a-live-permission-request) separately, even while deciding how to answer a question.
+
+```sh
+taube sessions wait "$ID" --until-question
+taube sessions permissions "$ID" --wait
+```
+
+On `questionPending: true`, read the context, recommendation and consequences. Answer the open `question.id` using one form that matches its kind.
+
+```sh
+taube sessions questions "$ID"
+taube sessions answer "$ID" --question-id "$QID" --choose B --comment "Matches the existing files"
+taube sessions answer "$ID" --question-id "$QID" --text "Use JSON"
+```
+
+Use comma-separated IDs for multiple choices or `--other TEXT` if offered. On attachment-capable routes, fetch a file with `taube sessions attachment "$ID" "$ATT" -o downloads` or repeat `--attach FILE` on an answer. See [attachment limits and inline retrieval](cli.md#answer-a-callee-question).
+
+Repeat the question wait until the run ends, then [collect the result](parallel-jobs.md#wait-and-collect-results) separately. An answer can arrive as a tool result or a follow-up marked `answersQuestionId`. If the receipt is lost, check question history before retrying the identical answer and files.
+
+One question can be open at a time, up to three per session. It [holds an execution slot](configuration.md#limit-concurrent-sessions). By default it expires after five minutes. Set `--question-deadline 30s` on dispatch only if the live runner should apply the recommendation automatically after 30 seconds without an answer.
 
 ## Answer a live permission request
 

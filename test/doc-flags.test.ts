@@ -151,3 +151,17 @@ test("quoted operators and delimiters leave flags with their command", () => {
     check("`taube dispatch X --prompt 'A & B; C | D -- E' --yes`"),
   ).toEqual(["guide.md:1: --yes is not accepted by taube dispatch."]);
 });
+
+test("setup argv flags are external only inside the profile", () => {
+  const text = `\`taube config set setupProfiles.install '{"argv":["bun","install","--ignore-scripts"]}' --ignore-scripts\``;
+  const used = new Set<string>();
+  const problems = flagProblems(
+    { path: "g.md", text },
+    { "--ignore-scripts": "bun" },
+    used,
+  );
+  expect([...used]).toEqual(["--ignore-scripts"]);
+  expect(problems.map((p) => p.message)).toEqual([
+    "g.md:1: --ignore-scripts is not accepted by taube config.",
+  ]);
+});

@@ -95,15 +95,26 @@ async function reachableReceiver(host: string, config?: HostConfig) {
   return info;
 }
 
+function requireLocalSource(
+  requested: boolean | undefined,
+  info: Awaited<ReturnType<typeof reachableReceiver>>,
+) {
+  if (requested && !("repoLocal" in info && info.repoLocal))
+    throw new DispatchError("Host lacks local transfer support.", {
+      code: "host_too_old",
+    });
+}
 export async function negotiateReplay(input: {
   host: string;
   config?: HostConfig;
   required: boolean;
+  localSource?: boolean;
   env: Record<string, string>;
   expected?: string;
 }) {
   const { host, config, required, env, expected } = input;
   const info = await reachableReceiver(host, config);
+  requireLocalSource(input.localSource, info);
   if (expected === "classic") return { binding: expected, fenced: false };
   if (
     info.receiverHomeError ||

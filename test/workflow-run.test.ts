@@ -5,6 +5,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -1265,21 +1266,84 @@ test
 test.skipIf(process.platform !== "linux")(
   "a timed out element leaves its successful sibling intact",
   async () => {
-    const child = await fixtureRun({
-      fan: {
-        agent: "claude",
-        spread: '["hold","ok"]',
-        prompt: ["$", "{$item}"].join(""),
-        minOk: 1,
-        timeout: 3,
-      },
-    });
-    const [row] = await peerPids();
+    await installPeer();
+    // With three concurrent runs pinned to one CPU, both deadlines expired
+    // before the fast peer received a prompt. Start the timeout exercise only
+    // once the held process tree and the fast reply are both observable.
+    // Keep the real step timers, cancellation and process cleanup in the CLI.
+    await writeFile(
+      join(cwd, "capture.cjs"),
+      `
+      if (process.argv[2] === "workflow" && process.argv[3] === "run") {
+        const {existsSync} = require("node:fs");
+        const original = global.setTimeout;
+        const timers = new Set();
+        global.setTimeout = (fn, delay, ...args) => {
+          const timer = original(fn, delay, ...args);
+          if (delay === 3000) timers.add(timer);
+          return timer;
+        };
+        const limit = Date.now() + 12000;
+        const gate = setInterval(() => {
+          for (const timer of timers) timer.refresh();
+          if ((existsSync("pids") && existsSync("trace")) || Date.now() >= limit) {
+            clearInterval(gate);
+            global.setTimeout = original;
+            timers.clear();
+          }
+        }, 50);
+        gate.unref();
+      }
+    `,
+    );
+    const child = startCli(
+      ["-"],
+      JSON.stringify({
+        version: 1,
+        steps: {
+          fan: {
+            agent: "claude",
+            spread: '["hold","ok"]',
+            prompt: ["$", "{$item}"].join(""),
+            minOk: 1,
+            timeout: 3,
+          },
+        },
+      }),
+    );
     const { code, result } = await readResult(child);
-    expect(code).toBe(0);
+    if (code !== 0) {
+      const events = result.journal
+        ? await peerRows(join(result.journal, "events.jsonl"))
+        : [];
+      const fan = events.find((e) => e.type === "spread_joined")?.data;
+      // Report only classifications. Raw errors can include prompts and paths.
+      const items = [0, 1].map((index) => {
+        if (fan?.ok.some((r: { index: number }) => r.index === index))
+          return "success";
+        const failure = fan?.errors.find(
+          (r: { index: number }) => r.index === index,
+        );
+        if (!failure) return "no outcome";
+        return failure.error.includes("step timeout")
+          ? "step timeout"
+          : "failed";
+      });
+      const delivered = await Bun.file(join(cwd, "trace")).exists();
+      expect(
+        code,
+        JSON.stringify({
+          status: result.status,
+          items,
+          fastPromptReceived: delivered,
+        }),
+      ).toBe(0);
+    }
+    const [row] = await peerPids();
     expect(result.output.fan.ok.map((r: { index: number }) => r.index)).toEqual(
       [1],
     );
+    expect(result.output.fan.errors[0].index).toBe(0);
     expect(result.output.fan.errors[0].error).toContain("step timeout");
     await expectStopped(row, result.runId);
   },
@@ -2553,21 +2617,30 @@ function workflowClient(
   args: string[],
   caller: string | null = "fixture-caller",
   dispatcher = "codex:fixture-caller",
+  preload?: string,
 ) {
-  return Bun.spawn([node, resolve(import.meta.dir, "../src/cli.ts"), ...args], {
-    cwd,
-    env: {
-      ...process.env,
-      ...noCaller,
-      CODEX_THREAD_ID: caller ?? undefined,
-      TAUBE_DISPATCHER: dispatcher,
-      HOME: cwd,
-      LOSOFT_TAUBE_HOME: cwd,
-      TAUBE_OFFLINE: "1",
+  return Bun.spawn(
+    [
+      node,
+      ...(preload ? ["--require", preload] : []),
+      resolve(import.meta.dir, "../src/cli.ts"),
+      ...args,
+    ],
+    {
+      cwd,
+      env: {
+        ...process.env,
+        ...noCaller,
+        CODEX_THREAD_ID: caller ?? undefined,
+        TAUBE_DISPATCHER: dispatcher,
+        HOME: cwd,
+        LOSOFT_TAUBE_HOME: cwd,
+        TAUBE_OFFLINE: "1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
     },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  );
 }
 async function clientResult(
   proc: Pick<ReturnType<typeof workflowClient>, "stdout" | "stderr" | "exited">,
@@ -3533,4 +3606,257 @@ test.each([
     expect(result.status).toBe("failed");
     expect(result.error).toBe(`ask: Placeholder 2: ${detail}`);
   },
+);
+
+test("read-only workflow wait follows a live writer and verifies the published result", async () => {
+  const id = await detachedPeer({ ask: askingStep });
+  const preload = join(cwd, "read-only.cjs");
+  await writeFile(
+    preload,
+    `
+    const fs = require("node:fs/promises");
+    const link = fs.link;
+    fs.link = async (path,...args) => {
+      if (path.endsWith("writer.lock")) {
+        await fs.writeFile("observed-link", "");
+        throw Object.assign(Error("read-only store"),{code:"EROFS"});
+      }
+      return link(path,...args);
+    };
+    require("node:module").syncBuiltinESMExports();
+  `,
+  );
+  const observe = () =>
+    workflowClient(["workflow", "wait", id], undefined, undefined, preload);
+  const [request] = (await requestsFor(id)).doc.requests;
+  const observer = observe();
+  try {
+    for (
+      let i = 0;
+      i < 100 && !(await Bun.file(join(cwd, "observed-link")).exists());
+      i++
+    )
+      await Bun.sleep(25);
+    expect(await Bun.file(join(cwd, "observed-link")).exists()).toBe(true);
+    expect(observer.exitCode).toBeNull();
+    expect((await requestsFor(id)).doc.requests[0].requestId).toBe(
+      request.requestId,
+    );
+    expect(
+      (await clientResult(workflowClient(answerArgs(id, request)))).code,
+    ).toBe(0);
+    const result = await clientResult(observer);
+    expect(result.code, JSON.stringify(result.doc)).toBe(0);
+    expect(result.doc.status).toBe("completed");
+    expect((await clientResult(observe())).doc).toEqual(result.doc);
+    await rm(join(cwd, "workflows", id, "result-1.json"));
+    const failed = await clientResult(observe());
+    expect(failed.code).toBe(1);
+    expect(failed.doc).toMatchObject({
+      runId: id,
+      errorCode: "observation_failed",
+    });
+    expect(failed.doc.status).toBeUndefined();
+    expect(failed.doc.error).toContain("write access");
+  } finally {
+    observer.kill();
+    await clientResult(workflowClient(["workflow", "stop", id]));
+  }
+});
+
+test("workflow wait explains a read-only denial even in caller mode", async () => {
+  const id = await detachedPeer({ review: { ...askingStep, readOnly: true } });
+  const result = await clientResult(workflowClient(["workflow", "wait", id]));
+  expect(result.code).toBe(1);
+  expect(result.doc).toMatchObject({
+    status: "failed",
+    failure: { code: "permission_required" },
+  });
+  expect(result.doc.error).toContain("review is a read-only workflow step");
+  expect(result.doc.error).toContain("caller cannot grant");
+  expect(result.doc.error).toContain("step input");
+  expect(result.doc.error).not.toContain("--permission-mode caller");
+  expect((await requestsFor(id)).doc.requests).toEqual([]);
+});
+
+test("two caller waits distinguish a missing permission channel from no requests and reconnect", async () => {
+  const first = await detachedPeer({ left: askingStep });
+  const firstWait = requestsFor(first);
+  const second = await detachedPeer({ right: askingStep });
+  const ids = [first, second];
+  try {
+    const [a, b] = await Promise.all([firstWait, requestsFor(second)]);
+    const [left] = a.doc.requests;
+    const [right] = b.doc.requests;
+    expect(left).toMatchObject({
+      runId: first,
+      step: "left",
+      expiresAt: expect.any(String),
+    });
+    expect(right).toMatchObject({ runId: second, step: "right" });
+    expect(left.requestId).not.toBe(right.requestId);
+    const list = ["workflow", "permissions", first, "--wait"];
+    const dir = join(cwd, "permissions");
+    await rename(dir, `${dir}-hidden`);
+    try {
+      const lost = await clientResult(workflowClient(list));
+      expect(lost.code).toBe(1);
+      expect(lost.doc).toMatchObject({
+        errorCode: "permission_channel_unavailable",
+        step: "left",
+        sessionId: left.sessionId,
+      });
+      const other = await clientResult(workflowClient(list, "other"));
+      expect(other.code).not.toBe(0);
+      expect(JSON.stringify(other.doc)).not.toContain(left.requestId);
+      expect(other.doc.errorCode).toBeUndefined();
+    } finally {
+      await rename(`${dir}-hidden`, dir);
+    }
+    expect((await requestsFor(first)).doc.requests).toEqual([left]);
+    expect(
+      (await clientResult(workflowClient(answerArgs(second, left)))).code,
+    ).not.toBe(0);
+    expect(
+      (await clientResult(workflowClient(answerArgs(first, left)))).code,
+    ).toBe(0);
+    expect((await requestsFor(second)).doc.requests).toEqual([right]);
+    expect(
+      (await clientResult(workflowClient(answerArgs(second, right)))).code,
+    ).toBe(0);
+    for (const id of ids) {
+      expect(
+        (await clientResult(workflowClient(["workflow", "wait", id]))).code,
+      ).toBe(0);
+      expect((await requestsFor(id)).doc.requests).toEqual([]);
+    }
+  } finally {
+    for (const id of ids)
+      await clientResult(workflowClient(["workflow", "stop", id]));
+  }
+});
+
+test("workflow permissions reveal bounded full commands only to the caller while pending", async () => {
+  const prefix = `git add ${"synthetic.ts ".repeat(80)}`;
+  const commands = [
+    `${prefix}first.ts`,
+    `${prefix}second.ts`,
+    `${prefix.repeat(3)}final.ts`,
+  ];
+  const previews = [];
+  for (const prompt of commands) {
+    const id = await detachedPeer({ stage: { ...askingStep, prompt } });
+    try {
+      const [preview] = (await requestsFor(id)).doc.requests;
+      previews.push(preview.description);
+      expect(preview.action).toBeUndefined();
+      const args = ["workflow", "permissions", id, "--include-action"];
+      const other = await clientResult(workflowClient(args, "other"));
+      expect(other.code).not.toBe(0);
+      expect(JSON.stringify(other.doc)).not.toContain("synthetic.ts");
+      const [request] = (await clientResult(workflowClient(args))).doc.requests;
+      expect(request.requestId).toBe(preview.requestId);
+      if (prompt.length < 2000) {
+        expect(request.inspection).toBe("complete");
+        expect(request.action.command).toBe(prompt);
+      } else {
+        expect(request.inspection).toBe("unavailable");
+        expect(request.action.truncated).toBe(true);
+        expect(request.hint).toContain("shorter");
+      }
+      expect(
+        (await clientResult(workflowClient(answerArgs(id, request, "reject"))))
+          .code,
+      ).toBe(0);
+      await clientResult(workflowClient(["workflow", "wait", id]));
+      expect((await clientResult(workflowClient(args))).doc.requests).toEqual(
+        [],
+      );
+    } finally {
+      await clientResult(workflowClient(["workflow", "stop", id]));
+    }
+  }
+  expect(previews[0]).toBe(previews[1]);
+});
+
+test(
+  "detached decisions survive interruption of the waiter and remain separate from permissions",
+  async () => {
+    await installPeer();
+    await writeFile(join(cwd, "capture.cjs"), "");
+    const { result } = await cli(
+      ["-", "--detach", "--permission-mode", "caller"],
+      JSON.stringify({
+        version: 1,
+        steps: { publish: askingStep },
+        output: JSON.stringify({
+          status: "needs_decision",
+          decision: { step: "publish", question: "Which release?" },
+        }),
+      }),
+    );
+    const id = result.runId;
+    const args = ["workflow", "decision", id, "--wait"];
+    const first = workflowClient(args);
+    try {
+      const pending = await requestsFor(id);
+      const request = pending.doc.requests[0];
+      expect(request.step).toBe("publish");
+      first.kill();
+      await first.exited;
+      const receiving = clientResult(workflowClient(args));
+      const other = await detachedPeer({
+        normal: { agent: "claude", prompt: "start" },
+      });
+      const normal = clientResult(
+        workflowClient(["workflow", "decision", other, "--wait"]),
+      );
+      expect(
+        (await clientResult(workflowClient(answerArgs(id, request)))).code,
+      ).toBe(0);
+      const delivered = await receiving;
+      expect(delivered.doc, delivered.err).toMatchObject({
+        runId: id,
+        status: "completed",
+        decision: { step: "publish", question: "Which release?" },
+      });
+      expect((await normal).doc).toMatchObject({
+        runId: other,
+        decision: null,
+      });
+      expect((await clientResult(workflowClient(args))).doc).toEqual(
+        delivered.doc,
+      );
+      const ack = [
+        "workflow",
+        "decision",
+        id,
+        "--ack",
+        delivered.doc.decision.id,
+      ];
+      for (const cmd of [args, ack]) {
+        const denied = await clientResult(workflowClient(cmd, "outsider"));
+        expect(denied.code).not.toBe(0);
+        expect(JSON.stringify(denied.doc)).not.toContain("Which release?");
+      }
+      const results = await Promise.all(
+        [1, 2].map(() => clientResult(workflowClient(ack))),
+      );
+      expect(results.map((r) => r.doc.acknowledged).sort()).toEqual([
+        false,
+        true,
+      ]);
+      expect(
+        (await clientResult(workflowClient(args))).doc.decision,
+      ).toBeNull();
+      expect(
+        (await clientResult(workflowClient(["workflow", "wait", id]))).doc
+          .output.status,
+      ).toBe("needs_decision");
+    } finally {
+      first.kill();
+      await clientResult(workflowClient(["workflow", "stop", id]));
+    }
+  },
+  scaled(60000),
 );

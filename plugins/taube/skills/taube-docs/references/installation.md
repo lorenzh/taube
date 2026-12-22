@@ -60,7 +60,16 @@ Add the `export PATH` line to your shell startup file to use Taube in future ses
 
 ## Install on a remote host
 
-[**Experimental**](remote-hosts.md#remote-hosts). To run jobs on another machine over SSH, install the CLI there as well, version 0.7.0 or later. Sign in to the target agents on that machine. `--host auto` requires a cached adapter status of `authenticated: true`, which can outlast the login. Until a check, `taube hosts --json` shows `authenticated: null`. Run `taube auth check TARGET` on that machine. Only an `authenticated` or `not_required` result sets the flag. If the check returns `unknown` (`authenticated: null`), finish one successful dispatch with `--host NAME` first; a completed turn sets the flag. By default Taube runs `taube` on the remote host, so put it on the `PATH` of a non-interactive SSH login or set the host's `command`. See [Remote hosts](remote-hosts.md).
+[**Experimental**](remote-hosts.md#remote-hosts). [Configure the SSH destination](remote-hosts.md#connect-and-check-a-host) and connect in a terminal. For a configured host named `build-a`, first verify the launcher without installing software or starting adapter login checks.
+
+```sh
+taube hosts connect build-a --no-check
+taube hosts check build-a --no-install --skip-auth --json
+```
+
+With `command` omitted, Taube checks the managed installation for the invoking CLI’s version, then searches the login PATH. It saves the verified launch environment. An explicit command such as `["taube"]` uses the SSH batch environment instead. Recheck after configuration changes. For `taube_missing`, run `taube hosts check build-a --skip-auth` in a terminal to review the installation offer. Only use `--install` with prior approval for that installation. The managed install needs Node.js 22.13+ and npm on the login PATH.
+
+Sign in to the adapter on the receiver. Run `taube auth check codex --host build-a` to refresh Codex, or repeat the host check without `--skip-auth` to probe eligible installed adapters. Inspect `taube hosts --json` for active inventory. [Automatic placement](remote-hosts.md#choose-a-host) needs approval for the connection, compatible read-only inspection, matching labels, an available launcher and free global and target slots. Look for `authenticated: true`, `checkStatus: "ok"` and `authState` of `authenticated` or `not_required`. A legacy boolean alone is insufficient. An unknown check leaves the adapter ineligible. A successful turn on an explicitly requested named host also records a positive observation.
 
 ## Install your host plugin
 

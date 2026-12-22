@@ -19,6 +19,9 @@ test("verified transfers match by commit and object format across checkout and r
   };
   const fingerprint = (options: DirectOptions) =>
     requestRegistration(target, options, "prompt").fingerprint;
+  expect(fingerprint({ ...request, allowProjectLauncher: true })).not.toBe(
+    fingerprint(request),
+  );
   expect(
     fingerprint({
       ...request,

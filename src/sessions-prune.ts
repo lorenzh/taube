@@ -904,6 +904,13 @@ async function deleteSession(
   const remove = async () => {
     pruneCallerStores(id);
     inStore(join(taubeHome(), "worktree-changes"), () => removeJournal(id));
+    inStore(join(taubeHome(), "setup-logs"), () => {
+      try {
+        unlinkSync(`${id}.log`);
+      } catch (error) {
+        if (!missing(error)) throw error;
+      }
+    });
     inStore(turns, () => removeJournal(id));
     inStore(leasesPath, () => {
       try {

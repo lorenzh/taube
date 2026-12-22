@@ -7,6 +7,7 @@ import { listOptions, sessionOptions } from "./session-options.ts";
 
 const transportOptions = {
   host: { type: "string" },
+  "repo-local": { type: "string" },
   repo: { type: "string" },
   ref: { type: "string" },
   "host-label": { type: "string", multiple: true },
@@ -19,6 +20,26 @@ function callerFileOption(name: string, command: string | undefined) {
   if (["result-file", "result-dir", "prompt-file"].includes(name)) return true;
   if (command === "answer") return name === "attach";
   return command === "attachment" && (name === "output" || name === "out");
+}
+
+// The receiver takes its target from argv[0]. A consent switch before
+// that target must also reach an older receiver as an option it will reject.
+function targetFirst(
+  argv: string[],
+  index: number | undefined,
+  consent: boolean,
+) {
+  const order = argv.map((_, i) => i);
+  if (
+    consent &&
+    index !== undefined &&
+    index > 0 &&
+    !argv[index].startsWith("-")
+  ) {
+    order.splice(index, 1);
+    order.unshift(index);
+  }
+  return order;
 }
 
 const dispatch = dispatchOptions(permissionModeOptions);
@@ -74,8 +95,16 @@ export function parseRemoteOptions(command: string, argv: string[]) {
     indexes.add(t.index);
     if (!t.inlineValue && t.value !== undefined) indexes.add(t.index + 1);
   }
-  const stripped = argv.filter((_, i) => !remove.has(i));
-  const forwarded = argv.filter((_, i) => !remove.has(i) && !localOnly.has(i));
+  const target = tokens.find((t) => t.kind === "positional")?.index;
+  const order = targetFirst(
+    argv,
+    target,
+    ["allow-project-launcher", "setup", "repo-local"].some((key) =>
+      values.has(key),
+    ),
+  ).filter((i) => !remove.has(i));
+  const stripped = order.map((i) => argv[i]);
+  const forwarded = order.filter((i) => !localOnly.has(i)).map((i) => argv[i]);
   const get = (k: string) => values.get(k)?.at(-1);
   return {
     get,
@@ -86,3 +115,14 @@ export function parseRemoteOptions(command: string, argv: string[]) {
   };
 }
 export type RemoteOptions = ReturnType<typeof parseRemoteOptions>;
+
+export function placementArgs(p: RemoteOptions, name: string) {
+  const labels = p.values.get("host-label") ?? [];
+  const raw = p.get("host-wait-ms");
+  if (name !== "auto" && (labels.length || raw !== undefined))
+    throw new Error("--host-label and --host-wait-ms require --host auto");
+  const wait = Number(raw ?? 0);
+  if (!Number.isSafeInteger(wait) || wait < 0)
+    throw new Error("invalid --host-wait-ms");
+  return { labels, wait };
+}

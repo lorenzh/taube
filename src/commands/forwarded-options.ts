@@ -2,6 +2,7 @@
 import { callerOptions } from "../caller.ts";
 
 export const surfacesOptions = {
+  "all-hosts": { type: "boolean" },
   models: { type: "boolean" },
   full: { type: "boolean" },
   registry: { type: "boolean" },
@@ -16,6 +17,10 @@ export function dispatchOptions(
   return {
     ...callerOptions,
     "installed-only": { type: "boolean" },
+    "allow-project-launcher": { type: "boolean" },
+    "no-project-launcher": { type: "boolean" },
+    setup: { type: "string" },
+    "mcp-server": { type: "string", multiple: true },
     target: { type: "string", multiple: true },
     group: { type: "string" },
     "result-dir": { type: "string" },

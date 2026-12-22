@@ -13,6 +13,12 @@ Keep the implementation and review in separate conversations. Start, wait for an
 
 [**Experimental**](../taube-docs/references/remote-hosts.md#remote-hosts). Choose remote execution only when the user explicitly requests it. Report failures as failures of the experimental remote-host feature. Use the receipt’s `host` for subsequent operations and keep follow-ups on that host.
 
+For remote discovery, read `hosts[]` in `taube surfaces` and report usable hosts and targets. For `probeStatus: "skipped"`, give the host name and its `fix` to the user. For example, ask them to run `taube hosts connect berry` in a terminal. Never start a connection that would prompt for a passphrase, password or host key. Obtain consent before `taube hosts check NAME --install` or any remote adapter install.
+
+Discovery grants no permission to spread jobs. Only on explicit request, use `--host NAME` or a positional target with `--host auto` and `--permission-mode deny`. Follow the receipt’s `host` on every subsequent command. Use `taube surfaces --host local` for local-only discovery. For a remote target, verify the advertised modes and models with `taube surfaces TARGET --models --host NAME --cwd DIR` in a trusted receiver directory.
+
+For a remote review use `--cwd DIR` in a receiver checkout containing both revisions. To send approved committed history without publishing, replace `--cwd` with `--repo-local DIR --ref HEAD` on one named host and verify the base is in that history. Use `--repo URL --ref REF` only with approval to [publish a run branch](../taube-docs/references/remote-hosts.md#deliver-a-branch). Even a read-only review with no new commits pushes on completion. Confirm publication before retrying a partial result.
+
 Read the implementation run's `selection.confirmed` and its concrete `reportedModel` when available. Use these records to establish the family. If the family is unknown, resolve it with the user.
 Run `taube surfaces --models --cwd DIR`. Choose an available model from a different family and a supported effort. Check `installedVersion` and `latestVersion` if adapter capabilities differ.
 If no suitable reviewer is available, report the missing family.
@@ -21,15 +27,20 @@ If no suitable reviewer is available, report the missing family.
 
 Give the reviewer the base and head revisions, acceptance criteria, verification commands and a read-only brief. Ask for findings with a location, observed behavior and evidence, or an explicit clean verdict.
 If Grok supplied `GROK_SESSION_ID` and no dispatcher is set, run `export TAUBE_DISPATCHER="grok:$GROK_SESSION_ID"` before dispatch and keep it set for waits and follow-ups.
-In the original Taube home and dispatcher scope, launch a fresh conversation and save its ID:
+Check `taube config list --effective --target ID --output json`. For the reviewer, set `mode` to the advertised Claude `plan` or Codex `read-only` mode. Use `--permission-mode deny --no-allow` to cancel requests and clear configured allowances. If no read-only mode is available, report the limitation before launching. Grok Build has no session modes.
+
+After launch, compare `sessionMode.applied` with `sessionMode.requested` on each session record. If the requested mode differs or remains unconfirmed, report it and stop before relying on that mode or continuing dependent work.
+
+For a separate local implementation job in its own worktree, use Claude `auto` or Codex `agent` with `--permission-mode caller` and an authorized waiter. Keep the reviewer read-only. See [modes by job](../taube-docs/references/permissions.md#choose-a-session-mode-and-a-permission-mode).
+
+Before a Claude `auto` dispatch, name each authorized outward action and its exact target in the brief. For repeated commands, use a narrow `--allow` for matching ACP requests. Claude denies classifier blocks without forwarding them to the caller. Tell the agent to stop and report a denial without a workaround. Codex `agent` can still ask to leave the workspace sandbox. Answer within 60 seconds.
+
+For a local review, launch a fresh conversation in the original Taube home and dispatcher scope and save its ID.
 
 ```sh
-taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --detach --request-id review-1 --prompt-file review.md
+taube dispatch "$target" --model "$model" --effort "$effort" --cwd "$dir" --session-mode "$mode" --permission-mode deny --no-allow --detach --request-id review-1 --prompt-file review.md
 ```
 
-Before launch, run `taube config list --effective --target ID --output json`. Configured allowances and session mode apply even with `--permission-mode deny`, and CLI flags cannot remove allowances. For a read-only review, `allow` may contain only read, search, think or fetch, plus narrow verification commands. Override a configured write session mode such as `acceptEdits` with an advertised read-only `--session-mode ID`. If the config still grants writes, report it and ask the user before launch.
-Pass `--permission-mode deny`, or `--permission-mode caller` when the caller can decide. A configured default can otherwise set `caller`.
-Grant only authorized operations. A bare `--allow KIND` covers the whole kind without a path check. Prefer a narrow `--allow execute:GLOB` for a verification command. Follow-ups inherit allowances.
 For each caller-mode receipt, immediately start `taube sessions permissions ID --wait --include-action --report-finished` using its session ID, original Taube home, caller identity, and dispatcher. Keep one wait active per run and handle whichever returns first. Inspect each action, then answer immediately with `taube sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel` under the caller’s policy. Re-arm the wait immediately after each answer or empty list. On `{"finished":true}`, collect the result. See [Answer a live permission request](https://github.com/lorenzh/taube/blob/main/plugins/taube/skills/taube-docs/references/cli.md#answer-a-live-permission-request).
 
 Collect the completed run or batch:

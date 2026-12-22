@@ -16,6 +16,7 @@ import type {
   SelectionConfigIds,
   SessionRecord,
 } from "./contract.ts";
+import { checkTransports } from "./dispatch/mcp-servers.ts";
 import type { FollowUpSource } from "./dispatch/request-receipt.ts";
 import { DispatchError } from "./dispatch-error.ts";
 import { ModeError } from "./permission.ts";
@@ -24,6 +25,7 @@ import { isRecord } from "./shared/record.ts";
 import type { Target } from "./targets.ts";
 
 export type DirectOptions = DispatchProvenance & {
+  mcpServers?: McpServer[];
   requiredCallerTools?: readonly CallerTool[];
   questionDeadlineMs?: number;
   origin?: SessionRecord["origin"];
@@ -41,9 +43,11 @@ export type DirectOptions = DispatchProvenance & {
   routeGeneration?: string;
   remoteAnswers?: true;
   sshForwarded?: boolean;
-  repository?: { url: string; ref: string };
+  repository?: { url: string; ref: string; host?: string };
+  setup?: string;
+  allowProjectLauncher?: boolean;
   // Populated only by a receiver that has verified the transferred commit.
-  verifiedTransfer?: { oid: string; objectFormat: "sha1" | "sha256" };
+  verifiedTransfer?: import("./worktrees/local-transfer.ts").Transfer;
   followUp?: { selector: string; source: FollowUpSource };
   reservedQueueSeq?: number;
   worktree?: string;
@@ -66,6 +70,7 @@ export type DirectOptions = DispatchProvenance & {
   requestId?: string;
   requestIdScope?: "caller-project";
   resume?: {
+    setup?: SessionRecord["setup"];
     worktree?: SessionRecord["worktree"];
     sourceId: string;
     sourceTarget: string;
@@ -124,7 +129,9 @@ async function openWithRegistration<T>(
 export class GenericAcpClient implements AcpClient {
   private agent: ClientContext;
   initialized = false;
-  constructor(agent: ClientContext) {
+  private readonly servers: McpServer[];
+  constructor(agent: ClientContext, servers: McpServer[] = []) {
+    this.servers = servers;
     this.agent = agent;
   }
   async initialize() {
@@ -139,10 +146,36 @@ export class GenericAcpClient implements AcpClient {
     this.initialized = true;
     return init;
   }
+  private openingFailed(error: unknown): never {
+    if (!this.servers.length || !(error instanceof RequestError)) throw error;
+    // Both message and data can echo credentials. Rebuild known errors so
+    // dispatch can still recognize auth failures and invalidate cached auth.
+    switch (error.code) {
+      case -32000:
+        throw RequestError.authRequired();
+      case -32002:
+        throw RequestError.resourceNotFound();
+      case -32800:
+        throw RequestError.requestCancelled();
+      case -32603:
+        throw RequestError.internalError();
+      case -32601:
+        throw new RequestError(error.code, "Method not found");
+      case -32600:
+        throw RequestError.invalidRequest();
+      case -32700:
+        throw RequestError.parseError();
+      default:
+        throw new DispatchError(
+          "Adapter rejected the session with external MCP servers.",
+          { code: "mcp_registration_failed" },
+        );
+    }
+  }
   async newSession(cwd: string, mcpServers: McpServer[] = []) {
     const session = await this.agent.request("session/new", {
       cwd,
-      mcpServers,
+      mcpServers: [...this.servers, ...mcpServers],
     });
     if (typeof session?.sessionId !== "string" || !session.sessionId)
       throw new Error("The adapter did not return an ACP session ID.");
@@ -160,6 +193,7 @@ export class GenericAcpClient implements AcpClient {
   ) {
     const init = await this.initialize();
     const capabilities = init.agentCapabilities;
+    checkTransports(this.servers, capabilities);
     const method = sessionOpenMethod(acpSessionId, capabilities);
     const mcpServers =
       (await advertise?.(capabilities, {
@@ -181,17 +215,26 @@ export class GenericAcpClient implements AcpClient {
         (servers) =>
           this.agent.request(
             method === "session/load" ? "session/load" : "session/resume",
-            { cwd, mcpServers: servers, sessionId: acpSessionId },
+            {
+              cwd,
+              mcpServers: [...this.servers, ...servers],
+              sessionId: acpSessionId,
+            },
           ),
         mcpServers,
         rejected,
       ).catch((error: unknown) => {
         if (error instanceof RequestError && error.code === -32601)
-          throw new DispatchError(error.message, {
-            code: "load_unsupported",
-            acpErrorCode: error.code,
-          });
-        throw error;
+          throw new DispatchError(
+            this.servers.length
+              ? "Adapter does not support loading the requested session."
+              : error.message,
+            {
+              code: "load_unsupported",
+              acpErrorCode: error.code,
+            },
+          );
+        return this.openingFailed(error);
       });
       if (workflow) verifyLoadedIdentity(loaded, acpSessionId, method);
       return {
@@ -205,7 +248,7 @@ export class GenericAcpClient implements AcpClient {
       (servers) => this.newSession(cwd, servers),
       mcpServers,
       rejected,
-    );
+    ).catch((error) => this.openingFailed(error));
     return {
       ...session,
       agentCapabilities: init.agentCapabilities,

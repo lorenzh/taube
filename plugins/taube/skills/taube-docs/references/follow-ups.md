@@ -111,4 +111,36 @@ A cancelled turn can leave partial edits in the working tree. Taube does not rol
 
 The queue lives in the dispatch process and accepts up to 16 waiting messages of up to 1 MiB of UTF-8 text each. Local senders connect to the dispatch over loopback using a temporary private endpoint file in the Taube home. Taube keeps message text out of that file. Environments that block local connections can still run one-shot dispatches. A failed turn, or a turn ended by a stop request, ends the dispatch and discards any waiting messages. A turn cancelled by `--interrupt` does not end the dispatch. Use `sessions watch --once --id` with the Taube ID to check the final outcome. A finished dispatch is closed to further messages.
 
+## Follow live turns
+
+```sh
+taube sessions turns "$session_id" --watch
+taube sessions turns "$session_id" --watch --deltas
+```
+
+Choose the first command for complete snapshots or the second for incremental JSON lines. Start with the `snapshot` at `seq: 0`. Replace all state on any later snapshot. Expect consecutive sequence numbers on this connection. On a gap or disconnect, restart the command and rebuild from the new snapshot.
+
+Track turns by number and messages by `messageId`. Append `responseAppend` for text and replace indexed events on updates. A `turn_end` can precede more turns. Follow session status through termination. For client types and field handling, see the [delta events](cli.md#inspect-a-conversation) and [stream contract](cli.md#stream-contract).
+
+For a TypeScript client, use the package’s [stream contract](cli.md#stream-contract). Parse each JSON line and check its shape. The types describe the output and supply no runtime parser.
+
+```ts
+import { contractVersion, type SessionEvent, type TurnsSnapshot, type TurnDelta } from "@losoft/taube/contract";
+```
+
+Use `TurnsSnapshot` for the first command and `TurnDelta` for the second. The package’s `contractVersion` tracks breaking changes. The separate `taube sessions watch` command emits `SessionEvent` lines. On reconnect, use each session’s `eventWatermark` in the snapshot as its replay boundary. Deduplicate sequenced caller events by receiving host, session ID and `seq`. Use one stable local identity when the host is absent. Legacy events without a sequence have no durable key. Skip unknown event variants. Keep these sequences separate from the connection-local delta counter.
+
+## Compact or stop a session
+
+When [context usage](parallel-jobs.md#inspect-a-running-job) is high, use `taube sessions compact "$session_id"` if the running adapter advertises `compact`. It queues behind the active turn. Verify the recorded turn and next `contextWindow` report. Local turn history stays available.
+
+To end a job, use the original dispatcher and check the exact run after requesting the stop.
+
+```sh
+taube sessions stop "$session_id"
+taube sessions wait "$session_id" --exact
+```
+
+A queued job can stop before adapter startup. For a running job, `stopping` confirms acceptance. Check for `interrupted` and exit code 130 on the record. Inspect partial edits before [continuing](resume.md#continue-a-failed-or-interrupted-run). To keep the runner and redirect its work, [interrupt the turn](#interrupt-the-running-turn).
+
 [CLI reference](cli.md) · [Resume a native session](resume.md)

@@ -21,7 +21,8 @@ function parseValue(
   raw: string,
 ) {
   if (kind === "allow") return raw === "" ? [] : raw.split(",");
-  if (["string", "permissionMode", "output"].includes(kind)) return raw;
+  if (["envValue", "string", "permissionMode", "output"].includes(kind))
+    return raw;
   try {
     return JSON.parse(raw);
   } catch {
@@ -85,6 +86,8 @@ async function mutate(action: string, key: string, raw: string) {
     const value = changedValue(action, key, kind, raw, previous);
     if (value !== undefined) validateValue(kind, value, key);
     replace(config, parts, value);
+    if (Object.hasOwn(config, "setupProfiles"))
+      validateValue("profiles", config.setupProfiles, "setupProfiles");
     if (Object.hasOwn(config, "hosts"))
       validateValue("hosts", config.hosts, "hosts");
     const tmp = `${path}.${randomUUID()}`;
@@ -102,6 +105,8 @@ async function mutate(action: string, key: string, raw: string) {
 }
 async function inspect(key?: string) {
   const config = await readConfig();
+  // Server URLs, arguments, headers and environment entries can contain secrets.
+  if (Object.hasOwn(config, "mcpServers")) config.mcpServers = "[private]";
   const value =
     key === undefined ? config : key.split(".").reduce<unknown>(own, config);
   if (value === undefined) throw new ConfigError(key ?? "", "missing key");

@@ -89,10 +89,19 @@ function commandFlagUses(text: string, offset: number): FlagUse[] {
   for (const { from, to, command } of regions) {
     const region = text.slice(from, to);
     const checked = checkedPart(region);
+    // A setup profile's JSON argv belongs to the configured tool.
+    const argv =
+      command === "config" && /^\s*config set setupProfiles\./.test(region)
+        ? /"argv"\s*:\s*\[[^\]]*\]/.exec(checked)
+        : null;
     for (const match of checked.matchAll(flagToken)) {
+      const inArgv =
+        argv &&
+        match.index >= argv.index &&
+        match.index < argv.index + argv[0].length;
       uses.push({
         flag: match[0],
-        command,
+        command: inArgv ? undefined : command,
         index: offset + from + match.index,
       });
     }

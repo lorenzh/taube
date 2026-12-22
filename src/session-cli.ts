@@ -16,6 +16,7 @@ import {
   listOptions,
   permissionOptions,
   pruneOptions,
+  pushOptions,
   resumeOptions,
   turnsOptions,
   waitOptions,
@@ -78,8 +79,17 @@ import {
 import { exitCodes } from "./shared/exit-codes.ts";
 import type { Target } from "./targets.ts";
 import { modeFailure, workflowModeEnvelope } from "./workflow/modes.ts";
+import { repositoryGit, repositoryRoot } from "./worktrees/repository-git.ts";
 
 export function findDispatcherProject(cwd: string): Promise<string> {
+  if (repositoryRoot(cwd)) {
+    return repositoryGit(cwd, ["rev-parse", "--show-toplevel"], {
+      signal: AbortSignal.timeout(1000),
+    }).then(
+      (stdout) => stdout.trimEnd() || cwd,
+      () => cwd,
+    );
+  }
   const env = taubeChildEnv();
   // Discover the repository from the invocation directory.
   delete env.GIT_DIR;
@@ -152,6 +162,7 @@ export function printPreflightFailure(
   error: unknown,
   errorCode?: string,
   fix?: { message: string; command: string | null } | null,
+  hosts?: readonly { name: string; reason: string; fix: unknown }[],
 ) {
   let failure: { code: string } | undefined;
   if (error instanceof CallerError) failure = { code: error.code };
@@ -167,6 +178,7 @@ export function printPreflightFailure(
       exitCode: exitCodes.failure,
       error: error instanceof Error ? error.message : String(error),
       fix,
+      hosts,
       failure,
       errorCode: failure?.code ?? errorCode ?? "preflight_failed",
       text: "",
@@ -472,6 +484,7 @@ async function runResumedSession(
     outputSource,
   });
   checkRemoteMode(remote, dispatchDefaults.values.permissionMode);
+  const snapshot = followUpSourceSnapshot(source, remote);
   return runDispatch(
     target,
     {
@@ -484,7 +497,7 @@ async function runResumedSession(
           ? undefined
           : {
               selector: sourceSelector,
-              source: followUpSourceSnapshot(source),
+              source: snapshot,
             },
       installedOnly,
       queueTimeoutMs,
@@ -504,10 +517,12 @@ async function runResumedSession(
       model: dispatchDefaults.values.model ?? undefined,
       effort: dispatchDefaults.values.effort ?? undefined,
       permissionMode: permissionMode ?? source.permissionMode,
+      mcpServers: snapshot.mcpServers,
       allowances: allowances ?? source.allowances,
       interruptNote: source.interruptNote ?? true,
       ...provenance,
       resume: {
+        setup: source.setup,
         worktree: source.worktree,
         sourceId: source.id,
         sourceTarget: source.target,
@@ -2245,7 +2260,33 @@ async function authorizedQuestionSession(
   };
 }
 
+async function pushResult(args: string[], help: string) {
+  const { values, positionals } = parseCommandArgs({
+    args,
+    allowPositionals: true,
+    options: pushOptions,
+  });
+  if (values.help) {
+    console.log(help);
+    return 0;
+  }
+  if (positionals.length !== 1)
+    throw new Error("Usage: taube sessions push ID [--host NAME]");
+  const { dispatcher, matchesCaller } = readScope(values);
+  const session = await resolveSession(
+    dispatcher,
+    positionals[0],
+    undefined,
+    matchesCaller,
+    values,
+  );
+  const { retryPush } = await import("./worktrees/delivery.ts");
+  const result = await retryPush(session);
+  console.log(JSON.stringify(result));
+  return result.errorCode ? 1 : 0;
+}
 const sessionsCommands = new Map<string, SessionsCommand>([
+  ["push", pushResult],
   ["questions", questionsCommand("questions")],
   ["answer", questionsCommand("answer")],
   ["attachment", questionsCommand("attachment")],

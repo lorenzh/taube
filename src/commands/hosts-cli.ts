@@ -8,13 +8,23 @@ import {
 import { type HostConfig, readConfig } from "../dispatch-defaults.ts";
 import { describe, failureFix, hostInfo, hostList } from "../host-status.ts";
 import { admissionFailure, generationPattern } from "../remote/admission.ts";
+import { remoteAuth } from "../remote/auth.ts";
 import { sshConnect, sshDisconnect } from "../remote/connection.ts";
 import { checkEnvironment } from "../remote/host-check.ts";
 import { hostDiagnostic } from "../remote/host-diagnostic.ts";
 import { parseHostInfo } from "../remote/host-info-reader.ts";
 import { setupHost } from "../remote/host-setup.ts";
+import { setupKey } from "../remote/key-copy.ts";
 import { quote } from "../remote/ssh-probe.ts";
 import { fixCommand, fixHint } from "../shared/host-fix.ts";
+import { repositorySummary } from "../worktrees/repository-inventory.ts";
+import {
+  copyArgs,
+  keyConsent,
+  reportAgent,
+  reportSetup,
+  selectKey,
+} from "./key-setup.ts";
 import { parseCommandArgs } from "./parse-args.ts";
 
 // Re-exported so host diagnostics keep their documented import path.
@@ -52,11 +62,25 @@ async function disconnectHost(args: string[]) {
   );
   return 0;
 }
+export async function checkRemoteAuth(host: string, id: string) {
+  const { config } = await hostConfig("auth", [host]);
+  const [{ id: target, ...result }] = await remoteAuth(host, config, [id]);
+  console.log(
+    JSON.stringify(
+      { host, target, state: result.authState, ...result },
+      null,
+      2,
+    ),
+  );
+  return result.errorCode ? 1 : 0;
+}
 const setupFlags = {
+  "skip-auth": { type: "boolean" },
   install: { type: "boolean" },
   "no-install": { type: "boolean" },
 } as const;
 type SetupFlags = {
+  "skip-auth"?: boolean;
   install?: boolean;
   "no-install"?: boolean;
   "no-check"?: boolean;
@@ -132,6 +156,22 @@ function receiverFacts(raw?: string) {
   }
 }
 
+async function refreshHost(
+  host: string,
+  config: HostConfig,
+  plan: import("../remote/launch-state.ts").LaunchPlan,
+  raw: string,
+) {
+  const ids = parseHostInfo(raw)
+    .status.adapters.filter((a) => a.installedOnlyEligible === true)
+    .map((a) => a.id);
+  try {
+    return { adapters: await remoteAuth(host, config, ids, plan) };
+  } catch {
+    return { authErrorCode: "auth_check_failed" };
+  }
+}
+
 async function hostCheck(
   host: string,
   config: HostConfig,
@@ -152,8 +192,13 @@ async function hostCheck(
     setupConsent(config, flags),
     !!flags.install,
   );
+  const auth =
+    result.plan && result.raw && !flags["skip-auth"]
+      ? await refreshHost(host, config, result.plan, result.raw)
+      : { adapters: undefined, authErrorCode: undefined };
   return {
     host,
+    ...auth,
     ...connection,
     ...receiverFacts(result.raw),
     taube: {
@@ -184,7 +229,12 @@ function checkLine(check: Awaited<ReturnType<typeof hostCheck>>) {
       check.taube.inspection === "legacy"
         ? "; legacy inspection, so automatic placement withholds this host"
         : "";
-    return `${check.host}: taube ${check.taube.version} ready${setup}${legacy}`;
+    const auth =
+      check.authErrorCode ??
+      check.adapters
+        ?.map((a) => `${a.id} ${a.errorCode ?? a.authState}`)
+        .join(", ");
+    return `${check.host}: taube ${check.taube.version} ready${setup}${legacy}${auth ? `, ${auth}` : ""}`;
   }
   const line = `${check.host}: check failed (${check.errorCode})${setup}`;
   if (!check.fix) return line;
@@ -225,20 +275,7 @@ async function checkHost(args: string[]) {
   return check.errorCode || check.setup.status === "failed" ? 1 : 0;
 }
 
-async function connectHost(args: string[]) {
-  const { values, positionals } = parseCommandArgs({
-    args,
-    allowPositionals: true,
-    options: {
-      persist: { type: "string" },
-      json: { type: "boolean" },
-      "no-check": { type: "boolean" },
-      ...setupFlags,
-    },
-  });
-  validateSetupFlags(values);
-  const { name, config } = await hostConfig("connect", positionals);
-  const persist = values.persist ?? "8h";
+function persistence(persist = "8h") {
   if (
     persist !== "forever" &&
     (!/^(?:\d+[smhdw]?)+$/i.test(persist) || !/[1-9]/.test(persist))
@@ -246,13 +283,58 @@ async function connectHost(args: string[]) {
     throw new Error(
       "--persist expects a nonzero OpenSSH time such as 30m, 8h or 1d, or forever",
     );
+  return persist;
+}
+async function connectHost(args: string[]) {
+  const { values, positionals } = parseCommandArgs({
+    args: copyArgs(args),
+    allowPositionals: true,
+    options: {
+      persist: { type: "string" },
+      "add-key": { type: "boolean" },
+      "copy-key": { type: "string" },
+      json: { type: "boolean" },
+      "no-check": { type: "boolean" },
+      ...setupFlags,
+    },
+  });
+  validateSetupFlags(values);
+  const { name, config } = await hostConfig("connect", positionals);
+  const persist = persistence(values.persist);
   if (!values.json && !process.stdin.isTTY)
     console.error(
       "taube hosts connect: no terminal; SSH cannot ask for a passphrase or password.",
     );
-  const status = await sshConnect(
+  const copy = values["copy-key"];
+  if (process.platform === "win32" && copy !== undefined) {
+    const keySetup = await setupKey(config, copy, false, selectKey);
+    say(
+      values.json,
+      {
+        host: name,
+        status: "not_connected",
+        errorCode: "multiplexing_unsupported",
+        keySetup,
+      },
+      `${name}: multiplexing_unsupported`,
+    );
+    reportSetup(keySetup, values.json);
+    return 1;
+  }
+  const connected = await sshConnect(
     config,
     persist === "forever" ? "yes" : persist,
+    {
+      ...keyConsent(name, values["add-key"]),
+      copyRequested: copy !== undefined,
+    },
+  );
+  const { status, keyAgent } = connected;
+  const keySetup = await setupKey(
+    config,
+    copy,
+    connected.interactiveLogin,
+    selectKey,
   );
   const check = values["no-check"]
     ? null
@@ -264,14 +346,17 @@ async function connectHost(args: string[]) {
     persist === "forever" ? "it closes" : `it has been idle for ${persist}`;
   say(
     values.json,
-    { host: name, status, persist, check },
+    { host: name, status, persist, check, keyAgent, keySetup },
     status === "connected"
       ? `${name}: connected; Taube reuses this SSH connection until ${until}.`
       : `${name}: already connected`,
   );
+  reportAgent(keyAgent, values.json);
+  reportSetup(keySetup, values.json);
   if (check && !values.json) console.log(checkLine(check));
   // Only an explicitly requested setup turns a visible transport success
   // into a failing exit status.
+  if (copy !== undefined && keySetup.status === "failed") return 1;
   return values.install &&
     (check?.errorCode || check?.setup.status === "failed")
     ? 1
@@ -294,6 +379,7 @@ function hostSummary(h: Host) {
   return [
     `taube ${h.taubeVersion ?? "unknown"}`,
     adapters.join(", "),
+    repositorySummary(h.status.repositoryDetails),
     `slots ${used ?? "?"}/${limit === null ? "∞" : (limit ?? "?")}`,
   ]
     .filter(Boolean)

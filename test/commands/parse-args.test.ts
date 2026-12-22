@@ -70,6 +70,20 @@ test("scalar checks apply across CLI commands and preserve workflow diagnostics"
     ["cwd", "surfaces", "--cwd=.", "--cwd", "."],
     ["target", "config", "list", "--target=a", "--target=b"],
     ["persist", "hosts", "connect", "a", "--persist=1h", "--persist=2h"],
+    ["copy-key", "hosts", "connect", "a", "--copy-key", "--copy-key=key"],
+    ["host", "auth", "check", "fixture", "--host=a", "--host=b"],
+    ["host", "repositories", "list", "--host=a", "--host=b"],
+    ["ref", "repositories", "check", "url", "--ref=a", "--ref=b"],
+    ["id", "repositories", "prune", "--id=a", "--id=b"],
+    ["into", "sessions", "fetch", "id", "--into=a", "--into=b"],
+    [
+      "dispatcher",
+      "sessions",
+      "push",
+      "id",
+      "--dispatcher=a",
+      "--dispatcher=b",
+    ],
     ["cwd", "workflow", "show", "example", "--cwd=.", "--cwd=."],
     [
       "request-id",
@@ -83,11 +97,16 @@ test("scalar checks apply across CLI commands and preserve workflow diagnostics"
     expect(code, err).toBe(1);
     expect(err).toContain(`Use --${name} only once.`);
   }
-  const { code, out } = await invoke(["workflow", "run", "--cwd=.", "--cwd=."]);
-  expect(code).toBe(1);
-  expect(JSON.parse(out).problems).toMatchObject([
-    { message: "Use --cwd only once." },
-  ]);
+  for (const [name, ...args] of [
+    ["cwd", "run", "--cwd=.", "--cwd=."],
+    ["ack", "decision", "run", "--ack=a", "--ack=b"],
+  ]) {
+    const { code, out } = await invoke(["workflow", ...args]);
+    expect(code).toBe(1);
+    expect(JSON.parse(out).problems).toMatchObject([
+      { message: `Use --${name} only once.` },
+    ]);
+  }
 });
 
 test("dispatch rejects duplicate selectors but keeps the distinct selector conflict", async () => {
@@ -123,6 +142,16 @@ test("remote duplicates fail before generation admission, file handling or SSH",
     ["host", "dispatch", "fixture", "--host=other", "--connected-only"],
     ["group", ...groupDispatch, "--group=a", "--group=b"],
     ["request-id", "dispatch", "fixture", "--request-id=a", "--request-id=b"],
+    ["repo-local", "dispatch", "fixture", "--repo-local=a", "--repo-local=b"],
+    ["setup", "dispatch", "--setup=a", "fixture", "--setup=b"],
+    [
+      "dispatcher",
+      "sessions",
+      "push",
+      "id",
+      "--dispatcher=a",
+      "--dispatcher=b",
+    ],
     ["alias", "dispatch", "--alias=a", "--alias=b"],
     [
       "prompt-file",
@@ -187,6 +216,11 @@ test("transport and destination repeatables keep their values and forwarding ord
     "fixture,label=one",
     "fixture,label=two",
   ]);
+  const servers = parseCommandArgs({
+    args: ["--mcp-server=one", "--mcp-server", "two"],
+    options: dispatchOptions(permissionModeOptions),
+  });
+  expect(servers.values["mcp-server"]).toEqual(["one", "two"]);
   const wait = [
     "wait",
     "--request-id=a",
@@ -221,4 +255,34 @@ test("transport and destination repeatables keep their values and forwarding ord
   ]);
   expect(answer.values.get("attach")).toEqual(["x", "y"]);
   expect(answer.forwarded).toEqual(["answer", "id"]);
+});
+
+test("managed dispatch reorders consent and strips caller paths by original token index", () => {
+  const parsed = parseRemoteOptions("dispatch", [
+    "--host",
+    "remote",
+    "--repo-local",
+    "private",
+    "--prompt-file=brief",
+    "--setup",
+    "build",
+    "--allow-project-launcher",
+    "fixture",
+    "--ref=main",
+  ]);
+  expect(parsed.positionals).toEqual(["fixture"]);
+  expect(parsed.get("repo-local")).toBe("private");
+  expect(parsed.args).toEqual([
+    "fixture",
+    "--prompt-file=brief",
+    "--setup",
+    "build",
+    "--allow-project-launcher",
+  ]);
+  expect(parsed.forwarded).toEqual([
+    "fixture",
+    "--setup",
+    "build",
+    "--allow-project-launcher",
+  ]);
 });

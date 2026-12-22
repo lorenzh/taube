@@ -8,6 +8,12 @@ const scopeOptions = {
   all: { type: "boolean" },
 } as const;
 
+export const pushOptions = {
+  ...scopeOptions,
+  ...callerOptions,
+  help: { type: "boolean", short: "h" },
+} as const;
+
 export const resumeOptions = {
   ...callerOptions,
   dispatcher: scopeOptions.dispatcher,
@@ -141,6 +147,7 @@ export const sessionOptions = new Map<
 >([
   ["list", listOptions(false)],
   ["watch", listOptions(true)],
+  ["push", pushOptions],
   ["resume", resumeOptions],
   ["continue", resumeOptions],
   ["send", controlOptions("send")],

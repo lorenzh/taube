@@ -23,7 +23,7 @@ mv "$FIXTURE/$file" "$FIXTURE/candidate.tgz"
 mkdir "$FIXTURE/old"
 git archive v0.6.0 | tar xf - -C "$FIXTURE/old"
 (cd "$FIXTURE/old"; ln -s ../node_modules node_modules; bun run build; file=$(npm pack --offline --ignore-scripts --silent --pack-destination "$FIXTURE"); mv "$FIXTURE/$file" "$FIXTURE/older.tgz")
-for key in client-key server-key; do ssh-keygen -q -t ed25519 -N '' -f "$FIXTURE/$key"; done
+for key in client-key server-key upload-key; do ssh-keygen -q -t ed25519 -N '' -f "$FIXTURE/$key"; done
 read -r type key _ <"$FIXTURE/server-key.pub"
 echo "host-a,[host-a]:2222,host-b,git $type $key" >"$FIXTURE/known_hosts"
 if [[ $TAUBE_REMOTE_CHANNEL_LIMIT == 1 ]]; then

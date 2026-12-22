@@ -18,9 +18,27 @@ import { DispatchError } from "./dispatch-error.ts";
 import { taubeHome } from "./home.ts";
 import { withFileLock } from "./session-lease.ts";
 import { isRecord } from "./shared/record.ts";
+import {
+  RepositoryError,
+  redactRepositoryUrl,
+  repositoryGit,
+  repositoryRoot,
+  validateRepositoryUrl,
+} from "./worktrees/repository-git.ts";
+import {
+  beginRepository,
+  finishClaim,
+  type RepositoryClaim,
+  repositoryId,
+  repositoryPath,
+  verifyClaim,
+} from "./worktrees/repository-owner.ts";
+
+import { dryRunPush, fetchFailure } from "./worktrees/repository-preflight.ts";
 
 const execute = promisify(execFile);
 export async function git(cwd: string, ...args: string[]) {
+  if (repositoryRoot(cwd)) return repositoryGit(cwd, args);
   return (
     await execute("git", args, {
       cwd,
@@ -153,6 +171,8 @@ async function checkout(cwd: string) {
 }
 // Only these probes interpret Git diagnostics. Keep their language predictable.
 async function probeRevision(cwd: string, ...args: string[]) {
+  if (repositoryRoot(cwd))
+    return (await repositoryGit(cwd, ["rev-parse", ...args])).trim();
   const { stdout } = await execute("git", ["rev-parse", ...args], {
     cwd,
     env: { ...process.env, LC_ALL: "C" },
@@ -336,48 +356,90 @@ export async function planCheckout(
 }
 export const repositoriesDirectory = () => join(taubeHome(), "repositories");
 
+export function checkoutPlan(
+  claim: RepositoryClaim,
+  base: string,
+  ref: string | null,
+) {
+  const { id, generation, url, source, sessionId } = claim;
+  const common = repositoryPath(id);
+  const name = `run-${sessionId}`;
+  const path = join(common, ".worktrees", name);
+  const tree = {
+    path,
+    base,
+    branch: `taube/${name}`,
+    baseRef: ref,
+    dirtyAtStart: false,
+    rootSessionId: sessionId,
+    changes: null,
+    changesSeq: 0,
+    repository: {
+      id,
+      generation,
+      source,
+      url: url ? redactRepositoryUrl(url) : null,
+    },
+  };
+  return { tree, common, cwd: path, claim };
+}
 export async function planRemoteWorktree(
   repo: string,
   ref: string,
   id: string,
+  options: {
+    signal?: AbortSignal;
+    check?: (claim: RepositoryClaim, oid: string) => Promise<void>;
+  } = {},
 ) {
-  if (!ref || ref.startsWith("-") || ref.includes(":") || ref.includes("*"))
-    throw new Error("--ref requires a fetchable branch, tag or commit");
-  const common = join(
-    repositoriesDirectory(),
-    createHash("sha256").update(repo).digest("hex"),
-  );
-  return withWorktreeLock(common, async () => {
-    await mkdir(common, { recursive: true, mode: 0o700 });
-    await git(common, "init", "--bare");
-    await git(common, "config", "remote.origin.url", repo);
-    await git(
-      common,
-      "-c",
-      "protocol.ext.allow=never",
-      "fetch",
-      "--no-tags",
-      "--",
-      "origin",
-      ref,
-    );
-    const base = (
-      await git(common, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
-    ).trim();
-    const name = `run-${id}`;
-    const path = join(common, ".worktrees", name);
-    const tree: Worktree = {
-      path,
-      base,
-      branch: `taube/${name}`,
-      baseRef: ref,
-      dirtyAtStart: false,
-      rootSessionId: id,
-      changes: null,
-      changesSeq: 0,
-    };
-    return { tree, common, cwd: path };
+  validateRepositoryUrl(repo);
+  if (
+    !ref ||
+    ref.startsWith("-") ||
+    /[:*\s]/.test(ref) ||
+    !/^[-a-zA-Z0-9_]+$/.test(id)
+  )
+    throw new RepositoryError("repo_prepare_failed");
+  const claim = await beginRepository({
+    id: repositoryId(repo),
+    source: "url",
+    url: repo,
+    kind: "prepare",
+    sessionId: id,
   });
+  const common = repositoryPath(claim.id);
+  const dest = `refs/taube/base/${id}`;
+  try {
+    await verifyClaim(claim);
+    await repositoryGit(
+      common,
+      [
+        "fetch",
+        "--progress",
+        "--no-write-fetch-head",
+        "--no-tags",
+        "--",
+        repo,
+        `${ref}:${dest}`,
+      ],
+      { signal: options.signal, transfer: true },
+    ).catch(fetchFailure);
+    await verifyClaim(claim);
+    const base = (
+      await repositoryGit(common, ["rev-parse", "--verify", `${dest}^{commit}`])
+    ).trim();
+    await options.check?.(claim, base);
+    await dryRunPush(claim, base, options.signal);
+    await verifyClaim(claim);
+    const plan = checkoutPlan(claim, base, ref);
+    return {
+      ...plan,
+      tree: { ...plan.tree, pushCheck: "dry_run_passed" as const },
+    };
+  } catch (error) {
+    await finishClaim(claim);
+    throw error;
+  }
 }
 export async function createWorktree(tree: Worktree, common: string) {
   return createCheckout(tree, common, { rootSessionId: tree.rootSessionId });
@@ -463,6 +525,9 @@ export async function verifyCheckout(cwd: string, tree: CheckoutIdentity) {
     throw Error("Workflow checkout marker or base changed.");
 }
 export function freshWorktree({
+  repository,
+  notes,
+  pushCheck,
   path,
   branch,
   base,
@@ -471,6 +536,9 @@ export function freshWorktree({
   rootSessionId,
 }: Worktree): Worktree {
   return {
+    repository,
+    notes,
+    pushCheck,
     path,
     branch,
     base,

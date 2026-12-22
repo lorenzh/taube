@@ -96,6 +96,7 @@ export async function workflowCommand(
         "status",
         "stop",
         "journal",
+        "decision",
         "permissions",
         "questions",
         "wait",
@@ -286,20 +287,35 @@ async function readCommand(command: string, args: string[], help: string) {
     const { workflowWatch } = await import("./workflow-watch.ts");
     return workflowWatch(args);
   }
-  if (command === "wait") {
-    if (args.length !== 1) throw Error("Supply one workflow run ID.");
-    const { recoverResult } = await import("./workflow-result.ts");
-    const result = await recoverResult(args[0], Infinity);
-    if (!result) throw Error("Workflow has no terminal result.");
-    console.log(JSON.stringify(result));
-    return runExit(result.status);
+  if (command === "wait") return waitCommand(args);
+  if (command === "decision") {
+    const { workflowDecision } = await import("./workflow-decisions.ts");
+    console.log(JSON.stringify(await workflowDecision(args)));
+    return 0;
   }
   if (command === "permissions" || command === "questions") {
-    const { workflowPermissions } = await import("./workflow-permissions.ts");
-    console.log(
-      JSON.stringify(await workflowPermissions(args, command === "questions")),
+    const { workflowPermissions, WorkflowChannelUnavailable } = await import(
+      "./workflow-permissions.ts"
     );
-    return 0;
+    try {
+      console.log(
+        JSON.stringify(
+          await workflowPermissions(args, command === "questions"),
+        ),
+      );
+      return 0;
+    } catch (error) {
+      if (!(error instanceof WorkflowChannelUnavailable)) throw error;
+      console.log(
+        JSON.stringify({
+          errorCode: "permission_channel_unavailable",
+          sessionId: error.sessionId,
+          step: error.step,
+          error: error.message,
+        }),
+      );
+      return exitCodes.failure;
+    }
   }
   const { workflowRead } = await import("./workflow-commands.ts");
   console.log(JSON.stringify(await workflowRead(command, args)));
@@ -328,5 +344,27 @@ async function continueCommand(args: string[], help: string) {
       console.log(JSON.stringify(error.result));
     console.error(errorMessage(error));
     return 1;
+  }
+}
+
+async function waitCommand(args: string[]) {
+  if (args.length !== 1) throw Error("Supply one workflow run ID.");
+  const { isWorkflowRunId } = await import("./workflow-journal.ts");
+  if (!isWorkflowRunId(args[0])) throw Error("Invalid workflow run ID.");
+  const { waitResult } = await import("./workflow-result.ts");
+  try {
+    const result = await waitResult(args[0]);
+    if (!result) throw Error("Workflow has no terminal result.");
+    console.log(JSON.stringify(result));
+    return runExit(result.status);
+  } catch (error) {
+    console.log(
+      JSON.stringify({
+        runId: args[0],
+        errorCode: "observation_failed",
+        error: errorMessage(error),
+      }),
+    );
+    return exitCodes.failure;
   }
 }

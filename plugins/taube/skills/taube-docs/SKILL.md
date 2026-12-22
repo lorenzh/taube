@@ -15,18 +15,31 @@ Use the paths relative to this file. The guides work without a checkout or an in
 | --- | --- |
 | How do I get from installation to a first dispatch and its result? | [Getting started](references/getting-started.md) |
 | What do session, run, turn, dispatcher, caller, request ID, alias, target, adapter, surface and group mean? | [Concepts](references/concepts.md) |
+| How do I find work across dispatchers or interpret an empty list? | [Read sessions by caller](references/concepts.md#read-sessions-by-caller) |
 | How do I install the CLI, a host plugin, or a standalone skill? | [Installation](references/installation.md) |
 | What commands, flags, scopes, output fields, and exit codes does Taube support? | [CLI reference](references/cli.md) |
 | How do I check a login, allow a tool or command, or answer a permission request? | [Authentication and permissions](references/permissions.md) |
+| Which modes fit my job? How do I handle questions, progress or attachments? | [Mode selection](references/permissions.md#choose-a-session-mode-and-a-permission-mode) · [Caller tools](references/permissions.md#answer-a-caller-question) |
+| How do I connect a local HTTP, SSE or stdio server? | [External MCP servers](references/configuration.md#connect-external-mcp-servers) |
 | How do I run jobs in the background, send one brief to a group, or wait and collect results? | [Parallel jobs and groups](references/parallel-jobs.md) |
+| How do I recover a detached receipt or check activity and cost? | [Receipt replay](references/parallel-jobs.md#recover-a-lost-receipt) · [Running jobs](references/parallel-jobs.md#inspect-a-running-job) |
+| How do I set up a worktree or prune old runs? | [Local worktrees](references/parallel-jobs.md#isolate-a-job-in-a-local-worktree) · [Pruning](references/parallel-jobs.md#prune-sessions-and-workflows) |
 | How do I write, validate, stub and run a workflow? | [Workflow reference](references/workflow.md) |
+| How do I find a named workflow or handle a detached run’s decisions? | [Discovery](references/workflow.md#discover-definitions) · [Detached supervision](references/workflow.md#supervise-detached-workflows) |
+| How do I read incremental replies, compact context or stop a job? | [Live turns](references/follow-ups.md#follow-live-turns) · [Compact or stop](references/follow-ups.md#compact-or-stop-a-session) |
 | How do I send another prompt to a conversation or a running job? | [Follow-ups and interrupts](references/follow-ups.md) |
 | How do I redirect a running agent without losing its context? | [Interrupt the running turn](references/follow-ups.md#interrupt-the-running-turn) |
 | How do I resume a completed run or continue a failed or interrupted one? | [Native session follow-ups](references/resume.md) |
 | How do I set a default model, effort, permission mode or output, use `taube config`, or limit parallel sessions? | [Configuration](references/configuration.md) |
 | How do I run jobs on another machine over SSH, or what do `--host` and `taube hosts` do? | [Remote hosts](references/remote-hosts.md) (**Experimental**) |
-| How do I find launchers, models, and authentication status? | [Surface discovery](references/discovery-notes.md) |
-| How do I test a dispatch without a model or credentials? | [Local test adapter](references/test-adapter.md) |
+| How do I verify a launcher or configure SSH keys? | [Connect and check](references/remote-hosts.md#connect-and-check-a-host) · [Public key login](references/remote-hosts.md#ssh-key-login) · [SSH agent](references/remote-hosts.md#ssh-agent-status) |
+| Which hosts can run a job? How do I require a specific open connection? | [Inventory](references/remote-hosts.md#inspect-hosts-and-adapters) · [Placement](references/remote-hosts.md#choose-a-host) · [Connection binding](references/remote-hosts.md#bind-a-command-to-an-open-connection) |
+| Should I use an existing checkout, transfer history or publish a branch? | [Checkout choices](references/remote-hosts.md#choose-a-checkout) · [Local transfer](references/remote-hosts.md#send-an-unpushed-commit) · [Branch delivery](references/remote-hosts.md#deliver-a-branch) |
+| How do I recover a lost remote receipt or release a route? | [Remote recovery](references/remote-hosts.md#recover-a-lost-receipt) · [Follow a remote session](references/remote-hosts.md#follow-a-remote-session) |
+| How do I inspect and remove a receiver cache? | [Receiver cleanup](references/remote-hosts.md#clean-up-receiver-storage) |
+| How do I find launchers, models, and authentication status? | [Surface discovery](references/discovery-notes.md) · [Local overrides](references/discovery-notes.md#configure-a-local-launcher) |
+| How do I register a launcher, pin a version or update an adapter? | [Registry management](references/discovery-notes.md#registry-and-installation) · [Adapter updates](references/discovery-notes.md#update-an-installed-adapter) |
+| How do I test a dispatch without a model or credentials? | [Local test adapter](references/test-adapter.md) · [Script caller tools](references/test-adapter.md#script-caller-tools) |
 | What does an error message or failure code mean, and what fixes it? | [Troubleshooting](references/troubleshooting.md) |
 
 [**Experimental**](references/remote-hosts.md#remote-hosts). Choose remote execution only when the user explicitly requests it. Report failures as failures of the experimental remote-host feature. Use the receipt’s `host` for subsequent operations and keep follow-ups on that host.
@@ -43,7 +56,7 @@ Use the paths relative to this file. The guides work without a checkout or an in
 
 Try dispatch, resume, and continue without caller flags. If Taube returns `caller_required` or `caller_ambiguous`, supply the calling harness and its actual conversation ID with `--caller-harness NAME --caller-session-id ID`. Use a stable job ID in automation without conversations. See [caller and dispatcher rules](references/cli.md#identify-the-calling-conversation).
 
-Use the same pair with `sessions list` or `sessions turns` to query saved work for a specific conversation across dispatchers. See [read sessions by caller](references/cli.md#read-sessions-by-caller).
+Use the same pair with `sessions list`, `sessions turns` or `sessions wait` to query saved work for a specific conversation across dispatchers. See [read sessions by caller](references/concepts.md#read-sessions-by-caller).
 
 For a failed or interrupted run, read the saved `error` in `sessions list`, `sessions wait`, or `sessions watch` when present. See [Concepts](references/concepts.md) for how these terms relate and [Troubleshooting](references/troubleshooting.md) for failure codes.
 

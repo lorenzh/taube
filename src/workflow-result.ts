@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { publishJson } from "./sessions.ts";
+import { ownerState, publishJson } from "./sessions.ts";
 import type { Fields } from "./workflow-format.ts";
 import {
   checkedHistory,
@@ -169,5 +170,37 @@ export async function alreadyPublished(
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw e;
+  }
+}
+
+// A read-only observer cannot pin writer.lock or repair the result projection.
+// A published result is sufficient only if the journal and manifest still agree.
+async function observePublished(id: string) {
+  for (;;) {
+    const manifest = await readManifest(id);
+    const { last, history } = checkedHistory(manifest);
+    const result = terminalResult(manifest, history.events);
+    if (result && (await alreadyPublished(manifest, last, result))) {
+      if (isDeepStrictEqual(manifest, await readManifest(id))) return result;
+      continue;
+    }
+    if ((await ownerState(manifest.owner)) !== "alive") {
+      // The writer can exit after publishing between our two reads.
+      if (!isDeepStrictEqual(manifest, await readManifest(id))) continue;
+      throw Error(
+        "Cannot verify workflow completion. Retry with write access to the workflow store to check the writer lock and recover the result.",
+      );
+    }
+    await delay(250);
+  }
+}
+
+export async function waitResult(id: string) {
+  try {
+    return await recoverResult(id, Infinity);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EROFS" && code !== "EACCES" && code !== "EPERM") throw error;
+    return observePublished(id);
   }
 }

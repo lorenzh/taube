@@ -9,15 +9,24 @@ Taube reads `$LOSOFT_TAUBE_HOME/config.json`, which defaults to `~/.taube/config
 ```json
 {
   "defaults": {
-    "permissionMode": "caller",
-    "allow": ["read"],
+    "permissionMode": "deny",
     "output": "json",
     "targets": {
-      "claude": {"sessionMode": "auto", "model": "latest", "effort": "high", "allow": ["edit"]}
+      "claude": {"sessionMode": "plan", "model": "latest", "effort": "high"}
     }
   }
 }
 ```
+
+This example favors read-only reviews. Choose defaults for the jobs you actually run. Check advertised modes with `taube surfaces TARGET --models`.
+
+| Local job | Target `sessionMode` | `permissionMode` | Reason |
+| --- | --- | --- | --- |
+| Writer in its own worktree | Claude `auto` or Codex `agent` | `caller` | Allow routine work and keep a waiter for exceptions. |
+| Review or research | Claude `plan` or Codex `read-only` | `deny` | Limit access and cancel unexpected requests. |
+| Human decisions | `default` if advertised | `caller` | Route each unmatched request to the person supervising the job. |
+
+Keep allowances empty for reviews and human decisions. Avoid `bypassPermissions` and `agent-full-access`. For mixed workloads, override both modes per dispatch. Compare `sessionMode.applied` with `sessionMode.requested` and report any mismatch before proceeding. See [Choose a session mode and a permission mode](permissions.md#choose-a-session-mode-and-a-permission-mode).
 
 A CLI flag wins over a target override, then a global default, then the built-in value. Target lookup tries the typed ID, target ID and registry ID in order. Set `permissionMode` (`deny` or `caller`), `allow` and `output` (`text` or `json`) globally or per target. The built-ins are `deny`, an empty allowance list and `text`. Allowances merge in global, target, CLI order with exact duplicates removed. Set `model`, `effort` and `sessionMode` per target. The deprecated key `mode` still reads as `sessionMode` for one minor release. Group member `model=` and `effort=` count as CLI flags. A group with caller permissions, write allowances or a requested session mode needs `--worktree` or `--shared-cwd`.
 
@@ -39,9 +48,36 @@ taube config set defaults.interruptNote false
 taube config list --effective --target claude --output json
 ```
 
-Each config command accepts `--output text|json`. Paths start at the file root. Bare `get` and `list` print the whole file. A missing file reads as an empty object. A missing key on `get` exits 1. Mutations validate before replacing the file under a lock, preserving unrelated keys. You can also set queue limits. The `agents` block is read-only through this command. JSON reads and mutations return `{key,value}`, with a null key for the whole file. Validation errors include `error.code`, `error.path` and `error.message`.
+Each config command accepts `--output text|json`. Paths start at the file root. Bare `get` and `list` show the configuration with `mcpServers` masked as `[private]`. A missing file reads as an empty object. A missing key on `get` exits 1. Mutations validate before replacing the file under a lock, preserving unrelated keys. You can also set queue limits. The `agents` block is read-only through this command. JSON reads and mutations return `{key,value}`, with a null key for the whole file. Validation errors include `error.code`, `error.path` and `error.message`.
 
 Effective inspection reports `target`, `values` and `sources`. It keeps `latest` unresolved and starts no adapter. Dispatch JSON, detached receipts and group participants include the same structure as `dispatchDefaults`, with explicit flags marked `cli`.
+
+## Connect external MCP servers
+
+For a new local conversation outside workflows, pass one ACP server object per `--mcp-server`. For example, connect to a trusted HTTP service for one job.
+
+```sh
+taube dispatch claude --mcp-server '{"name":"docs","type":"http","url":"http://localhost:8787/mcp","headers":[]}' --prompt 'Find the setup guide.'
+```
+
+With external MCP servers configured, Taube suppresses adapter stderr after initialization, even with `TAUBE_DEBUG=1`, because an adapter can echo credentials.
+
+For recurring access, edit the top-level `mcpServers` array in `config.json`. This example registers an SSE service and a stdio executable. Replace the addresses and paths with your own.
+
+```json
+{
+  "mcpServers": [
+    {"name":"search","type":"sse","url":"https://search.example.org/sse","headers":[{"name":"Accept","value":"text/event-stream"}]},
+    {"name":"docs","type":"stdio","command":"/opt/bin/docs-mcp","args":["/srv/docs"],"env":[]}
+  ]
+}
+```
+
+Use unique names and reserve `taube-caller` for [caller tools](permissions.md#answer-a-caller-question). Supply `headers` for HTTP and SSE, or an absolute `command`, `args` and `env` for stdio. Headers and environment entries are arrays of name/value pairs. Taube checks advertised HTTP and SSE support before prompting and fails with `mcp_transport_unsupported` if missing. Stdio needs no transport advertisement. If the adapter rejects the session (`mcp_registration_failed`), check the server settings before retrying.
+
+CLI entries replace the entire configured list for that conversation. Queued messages, follow-ups, `sessions resume` and `sessions continue` keep the original registrations even after config changes. Start a new conversation to change access. Remote jobs and workflow steps skip these defaults.
+
+Trust both the adapter and the server. Stdio can run local code. The adapter receives the registrations, and private session files store them in plain text. Protect those files and `config.json`. Keep secrets out of command arguments, process listings and shell history.
 
 ## Limit concurrent sessions
 
@@ -51,8 +87,7 @@ Set positive integers in the Taube home's `config.json`:
 {"maxSessions":8,"maxSessionsPerTarget":{"claude":4},"queueTimeoutMs":600000}
 ```
 
-`maxPendingQuestions` is a nonnegative per-home integer. It defaults to eight. Set it to zero to disable question admission. An open question keeps its session's existing global and target execution slots, so a single-slot target can be occupied by one unanswered question.
-
+`maxPendingQuestions` is a nonnegative per-home integer. It defaults to eight. Set it to zero to disable question admission. An open question keeps its session's existing global and target execution slots, so a single-slot target can be occupied by one [unanswered question](permissions.md#answer-a-caller-question).
 
 Omit a limit for unlimited capacity. Per-target limits match the typed ID, target ID or registry ID. Dispatch, resume and continue accept `--queue-timeout-ms MS` to override the configured timeout. Without a timeout a queued session waits indefinitely. A timeout sets failure code `queue_timeout` and exit code 1.
 

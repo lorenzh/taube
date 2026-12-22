@@ -1,5 +1,9 @@
-// Relay-only argument handling for a remote session command: attachment
-// framing and the flag combinations the receiver cannot serve.
+// Handles argument and result formats at the caller's end of a remote relay.
+
+import type { DispatchDefaults } from "../contract.ts";
+import { gitMissingDiagnostic } from "../dispatch-error.ts";
+import type { Receive } from "../remote/relay-output.ts";
+import { isRecord } from "../shared/record.ts";
 import type { RemoteOptions as Parsed } from "./remote-options.ts";
 
 export async function remoteAttachmentRelay(command: string, p: Parsed) {
@@ -33,4 +37,42 @@ export function validateRemoteWait(command: string, p: Parsed) {
     throw new Error(
       "--until-question cannot be combined with exact turn or result options.",
     );
+}
+
+export function format(cmd: string, p: Parsed, d: DispatchDefaults) {
+  if (cmd === "surfaces") return "raw";
+  if (cmd === "dispatch")
+    return p.values.has("detach") || d.values.output === "json"
+      ? "json"
+      : "raw";
+  if (p.get("output") === "text") return "raw";
+  if (
+    ["resume", "continue"].includes(p.positionals[0]) &&
+    d.values.output !== "json"
+  )
+    return "raw";
+  return ["watch", "turns", "permissions"].includes(p.positionals[0])
+    ? "lines"
+    : "json";
+}
+
+export function repositoryResponse(host: string, receive?: Receive): Receive {
+  return async (value) => {
+    // Bind the fix to the selected host even for older receivers.
+    if (
+      isRecord(value) &&
+      isRecord(value.failure) &&
+      value.failure.code === "git_missing"
+    )
+      Object.assign(value, gitMissingDiagnostic(host));
+    if (
+      isRecord(value) &&
+      typeof value.sessionId === "string" &&
+      value.pushCheck === undefined
+    ) {
+      value.pushCheck = "unsupported";
+      if (isRecord(value.worktree)) value.worktree.pushCheck = "unsupported";
+    }
+    return receive ? receive(value) : value;
+  };
 }

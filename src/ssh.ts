@@ -338,6 +338,7 @@ function usesPromptStdin(argv: string[]) {
 }
 
 type RelayOptions = {
+  timeoutMs?: number;
   host: string;
   argv: string[];
   env: Record<string, string>;
@@ -347,10 +348,12 @@ type RelayOptions = {
   admission?: AdmissionRequest;
 };
 
-function spawnRelay(args: string[], input?: number | Buffer) {
+function spawnRelay(args: string[], input?: number | Buffer, timeout?: number) {
   const frames = Buffer.isBuffer(input) ? input : undefined;
   const descriptor = Buffer.isBuffer(input) ? undefined : input;
   const child = spawn("ssh", args, {
+    timeout,
+    killSignal: "SIGKILL",
     stdio: [frames ? "pipe" : (descriptor ?? "inherit"), "pipe", "pipe"],
   });
   if (frames) {
@@ -452,12 +455,16 @@ function prepareMuxRelay(
 async function prepareSshRelay(
   config: SshHostConfig,
   command: string,
-  { file }: RelayOptions,
+  { file, timeoutMs }: RelayOptions,
   isolated: boolean,
 ): Promise<StartRelay> {
   const { args, master } = await sshArgs(config, command, isolated);
   return (input) => ({
-    connection: spawnRelay(args, Buffer.isBuffer(file) ? file : input?.fd),
+    connection: spawnRelay(
+      args,
+      Buffer.isBuffer(file) ? file : input?.fd,
+      timeoutMs,
+    ),
     async onSshFailure(diagnostic: string) {
       throw (
         (await transportError(config, master, diagnostic)) ??

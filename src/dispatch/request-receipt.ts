@@ -19,18 +19,25 @@ import type { QueuePosition } from "../session-queue.ts";
 import {
   type DispatchProvenance,
   ownerIsDead,
+  privateServers,
   type StoredSession,
   sessionRecordPath,
 } from "../sessions.ts";
 import { isRecord } from "../shared/record.ts";
 import type { Target } from "../targets.ts";
+import type { RepositoryClaim } from "../worktrees/repository-owner.ts";
+
+export const ignoredLauncherNotice =
+  "taube: ignored .acpxrc.json in the managed checkout. Use --allow-project-launcher only if you trust its adapter command.";
 
 type Placement = {
   sessionId: string;
   queue?: QueuePosition;
+  setup?: SessionRecord["setup"];
   worktree?: Worktree;
 };
 export type RegistrationReceipt = Placement & {
+  pushCheck?: Worktree["pushCheck"];
   resumedFromSessionId?: string;
   requestId: string | null;
   target: string;
@@ -48,6 +55,7 @@ export function registrationReceipt(
 ): RegistrationReceipt {
   return {
     ...placement,
+    pushCheck: placement.worktree?.pushCheck,
     resumedFromSessionId: options.resume?.sourceId,
     requestId: options.requestId ?? null,
     target: target.id,
@@ -60,8 +68,15 @@ export function registrationReceipt(
 }
 
 // Keep the inputs inherited from a finished source even if it is pruned first.
-export function followUpSourceSnapshot(source: FollowUpSource): FollowUpSource {
+export function followUpSourceSnapshot(
+  source: FollowUpSource,
+  remote = false,
+): FollowUpSource {
+  const mcpServers = source.mcpServers ?? privateServers.get(source);
+  if (remote && mcpServers)
+    throw new Error("External MCP servers require a local dispatch.");
   return {
+    mcpServers,
     id: source.id,
     status: source.status,
     dispatcher: source.dispatcher,
@@ -79,6 +94,7 @@ export function followUpSourceSnapshot(source: FollowUpSource): FollowUpSource {
     permissionMode: source.permissionMode,
     acceptEdits: source.acceptEdits,
     interruptNote: source.interruptNote,
+    setup: source.setup,
     worktree: source.worktree,
     workflow: source.workflow,
     group: source.group,
@@ -104,10 +120,12 @@ export type FollowUpSource = Pick<
   | "permissionMode"
   | "acceptEdits"
   | "interruptNote"
+  | "setup"
   | "worktree"
   | "workflow"
   | "group"
->;
+> &
+  Pick<DirectOptions, "mcpServers">;
 
 export type RequestRegistration = {
   version: 1;
@@ -119,6 +137,7 @@ export type RequestRegistration = {
   owner?: number;
   routeGeneration?: string;
   checkoutStarted?: true;
+  repositoryClaim?: RepositoryClaim;
   checkoutIdentity?: { common: string; device: string; inode: string };
   provisionalOwner?: StoredSession["owner"];
   caller?: DispatchProvenance["caller"];
@@ -205,6 +224,8 @@ export function requestRegistration(
         model: options.model ?? null,
         effort: options.effort ?? null,
         context: executionContext(options),
+        setup: options.setup,
+        allowProjectLauncher: options.allowProjectLauncher,
         targetProfile: options.resume?.launcher
           ? null
           : (target.typedId ?? target.id),
@@ -216,6 +237,7 @@ export function requestRegistration(
         mode: options.mode ?? null,
         acceptEdits: options.acceptEdits ?? null,
         permissionMode: options.permissionMode ?? "deny",
+        mcpServers: options.mcpServers,
         allowances: options.allowances ?? [],
         interruptNote: options.interruptNote ?? true,
         source: options.resume?.sourceId ?? null,

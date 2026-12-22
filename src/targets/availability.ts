@@ -1,4 +1,5 @@
 // Normalize launch evidence for surfaces and protocol 1 host adapters.
+import { type AuthEvidence, authEvidence } from "../auth-state.ts";
 import type { SessionLauncher } from "../contract.ts";
 
 export type LauncherSource = SessionLauncher["source"] | "unavailable";
@@ -25,27 +26,32 @@ export type HostAdapter = {
   available: boolean;
   authenticated: boolean | null;
   launchError?: string;
-} & Partial<Evidence>;
+} & Partial<Evidence> &
+  Partial<Omit<AuthEvidence, "errorCode">> & {
+    errorCode?: AuthEvidence["errorCode"] | "adapter_missing";
+  };
 
 export function availability(source: LauncherSource) {
   const status = routes[source];
   return { availability: status, available: status !== "install-required" };
 }
 
-export function compactAdapter(surface: {
-  id: string;
-  launcher: { source: LauncherSource };
-  installedOnlyEligible: boolean;
-  authenticated: boolean | null;
-  checkedAt: string | null;
-  launchError?: string;
-}) {
+export function compactAdapter(
+  surface: {
+    id: string;
+    launcher: { source: LauncherSource };
+    installedOnlyEligible: boolean;
+    authenticated: boolean | null;
+    checkedAt: string | null;
+    launchError?: string;
+  } & Partial<AuthEvidence>,
+) {
   return {
     id: surface.id,
     ...availability(surface.launcher.source),
     launcherSource: surface.launcher.source,
     installedOnlyEligible: surface.installedOnlyEligible,
-    authenticated: surface.checkedAt ? surface.authenticated : null,
+    ...authEvidence(surface),
     ...(surface.launchError && { launchError: surface.launchError }),
   };
 }
@@ -60,10 +66,13 @@ export function readHostAdapter(input: HostAdapter): HostAdapter {
     launcherSource,
     installedOnlyEligible,
   } = input;
+  const { errorCode: _, ...auth } = input;
   const legacy = {
     id,
     available,
-    authenticated,
+    ...(input.authState === undefined && input.checkStatus === undefined
+      ? { authenticated }
+      : authEvidence(auth)),
     ...(typeof input.launchError === "string" && {
       launchError: input.launchError,
     }),

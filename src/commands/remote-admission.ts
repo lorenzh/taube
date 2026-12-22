@@ -59,7 +59,7 @@ export async function requestedGeneration(
     name === "local" ||
     name === "auto" ||
     p.values.get("host")?.length !== 1 ||
-    ["repo", "ref", "host-label", "host-wait-ms"].some((flag) =>
+    ["repo", "repo-local", "ref", "host-label", "host-wait-ms"].some((flag) =>
       p.values.has(flag),
     )
   )

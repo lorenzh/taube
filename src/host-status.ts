@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, statfs } from "node:fs/promises";
+import { mkdir, readFile, statfs } from "node:fs/promises";
 import { availableParallelism, freemem, loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import manifest from "../package.json" with { type: "json" };
@@ -25,7 +25,11 @@ import {
   readHostAdapter,
 } from "./targets/availability.ts";
 import { sessionTargetAliases, surfaces } from "./targets.ts";
-import { optionalGit, repositoriesDirectory } from "./worktree.ts";
+import { redactRepositoryUrl } from "./worktrees/repository-git.ts";
+import {
+  type RepositoryDetail,
+  repositoryDetails,
+} from "./worktrees/repository-inventory.ts";
 
 function slots(limit: number | null, used: number) {
   return {
@@ -33,29 +37,6 @@ function slots(limit: number | null, used: number) {
     used,
     free: limit === null ? null : Math.max(0, limit - used),
   };
-}
-async function repositories() {
-  const dir = repositoriesDirectory();
-  const names = await readdir(dir).catch((e) => {
-    if (e.code === "ENOENT") return [] as string[];
-    throw e;
-  });
-  const urls = await Promise.all(
-    names
-      .filter((n) => /^[a-f0-9]{64}$/.test(n))
-      .map(async (n) =>
-        (
-          await optionalGit(
-            join(dir, n),
-            1,
-            "config",
-            "--get",
-            "remote.origin.url",
-          )
-        )?.trimEnd(),
-      ),
-  );
-  return urls.filter((url): url is string => url !== undefined);
 }
 function spellings(
   t: { id: string; registryId?: string },
@@ -131,10 +112,10 @@ export async function hostInfo(
 ) {
   const [config, { targets }, sessions, aliases, repos] = await Promise.all([
     readConfig(),
-    surfaces(),
+    surfaces({ hostAuth: true }),
     listSessions(),
     sessionTargetAliases(),
-    repositories(),
+    repositoryDetails(),
   ]);
   const disk = await homeDisk();
   const limits = (config.maxSessionsPerTarget ?? {}) as Record<string, number>;
@@ -163,6 +144,8 @@ export async function hostInfo(
     }),
     ...(await replayInfo(provision)),
     ...(await lookupReplay(lookup)),
+    repoLocal: true,
+    setupProfiles: Object.keys(config.setupProfiles ?? {}),
     protocolVersion: 1,
     taubeVersion: manifest.version,
     status: {
@@ -175,15 +158,17 @@ export async function hostInfo(
       freeMemoryBytes: freemem(),
       freeDiskBytes: disk.bavail * disk.bsize,
       adapters,
-      repositories: repos,
+      repositories: repos.flatMap((row) => row.url ?? []),
+      repositoryCheck: true,
+      repositoryDetails: repos,
     },
   };
 }
 type Inspection = Awaited<ReturnType<typeof hostInfo>>;
-type AdapterProjection = HostAdapter &
-  Partial<ReturnType<typeof adapterFinding>>;
+type AdapterProjection = HostAdapter & { fix?: Fix | null };
 export type Info = Omit<Inspection, "status"> & {
-  status: Omit<Inspection["status"], "adapters"> & {
+  status: Omit<Inspection["status"], "adapters" | "repositoryDetails"> & {
+    repositoryDetails?: RepositoryDetail[];
     adapters: AdapterProjection[];
   };
 };
@@ -213,6 +198,26 @@ function publicSlots(value: Info["status"]["slots"]) {
   return { limit, free, used };
 }
 
+function publicRepositories({
+  repositories,
+  repositoryDetails,
+}: Info["status"]) {
+  return {
+    repositories: Array.isArray(repositories)
+      ? repositories
+          .filter((url) => typeof url === "string")
+          .map(redactRepositoryUrl)
+      : [],
+    repositoryDetails: Array.isArray(repositoryDetails)
+      ? repositoryDetails.filter(isRecord).map((row) => ({
+          ...row,
+          url:
+            typeof row.url === "string" ? redactRepositoryUrl(row.url) : null,
+        }))
+      : undefined,
+  };
+}
+
 function readStatus(status: Info["status"]) {
   const adapters = status.adapters.map((input): AdapterProjection => {
     const adapter = readHostAdapter(input);
@@ -229,7 +234,6 @@ function readStatus(status: Info["status"]) {
     loadPerCore,
     freeMemoryBytes,
     freeDiskBytes,
-    repositories,
   } = status;
   return {
     running,
@@ -246,7 +250,8 @@ function readStatus(status: Info["status"]) {
     freeMemoryBytes,
     freeDiskBytes,
     adapters,
-    repositories,
+    repositoryCheck: status.repositoryCheck === true,
+    ...publicRepositories(status),
   };
 }
 
@@ -260,6 +265,10 @@ function describeInfo(info: Info, config?: HostConfig) {
     limit !== config.maxSessions;
   const capacityError = mismatch ? ("max_sessions_mismatch" as const) : null;
   return {
+    repoLocal: info.repoLocal === true,
+    setupProfiles: Array.isArray(info.setupProfiles)
+      ? info.setupProfiles
+      : undefined,
     reachable: true,
     compatible,
     taubeVersion: info.taubeVersion ?? null,
@@ -374,17 +383,43 @@ async function readInventoryCache(
   file: string,
   key: string,
 ): Promise<CacheRow[]> {
+  let prior: unknown;
   try {
-    const prior = JSON.parse(await readFile(file, "utf8"));
-    if (prior.key === key && Array.isArray(prior.rows))
-      return prior.rows.filter((row: CacheRow) => {
-        const age = Date.now() - row?.observedAt;
-        return (
-          age >= 0 && age < 5000 && typeof row.observation?.name === "string"
-        );
-      });
-  } catch {}
-  return [];
+    prior = JSON.parse(await readFile(file, "utf8"));
+  } catch {
+    return [];
+  }
+  // Old result.hosts snapshots and caches for other configurations cannot
+  // be reused. They can still contain private URLs even on a passive read.
+  if (
+    !isRecord(prior) ||
+    prior.key !== key ||
+    !Array.isArray(prior.rows) ||
+    prior.result !== undefined
+  ) {
+    await publishJson(file, { key, rows: [] });
+    return [];
+  }
+  const rows: CacheRow[] = prior.rows;
+  let changed = false;
+  for (const row of rows) {
+    const status = row?.observation?.status;
+    if (!isRecord(status)) continue;
+    const { repositories, repositoryDetails } = status;
+    const clean = publicRepositories(status);
+    if (
+      JSON.stringify({ repositories, repositoryDetails }) !==
+      JSON.stringify(clean)
+    ) {
+      Object.assign(status, clean);
+      changed = true;
+    }
+  }
+  if (changed) await publishJson(file, { key, rows });
+  return rows.filter((row) => {
+    const age = Date.now() - row?.observedAt;
+    return age >= 0 && age < 5000 && typeof row.observation?.name === "string";
+  });
 }
 
 function unobserved(name: string, config?: HostConfig) {

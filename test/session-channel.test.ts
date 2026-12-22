@@ -254,7 +254,10 @@ test(
     const received: unknown[] = [];
     const channel = await openSessionChannel(id, async (request, messageId) => {
       received.push(request);
-      await new Promise((resolve) => setTimeout(resolve, scaled(5_500)));
+      // Keep the simulated reply past the ordinary 5s send deadline and within
+      // the interrupt cleanup window even on slow test hosts.
+      const delay = Math.min(scaled(5_500), 10_000);
+      await new Promise((resolve) => setTimeout(resolve, delay));
       return {
         status: "delivered",
         turn: 2,

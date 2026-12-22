@@ -10,6 +10,7 @@ import {
   RequestError,
 } from "@agentclientprotocol/sdk";
 import manifest from "../package.json" with { type: "json" };
+import { playGit } from "./dispatch/test-git.ts";
 import { modernMeta, probeModernDiscovery } from "./dispatch/test-mcp.ts";
 import { isRecord } from "./shared/record.ts";
 
@@ -30,6 +31,7 @@ export type TestScenario = {
   steps: readonly (Reply & {
     prompt: string;
     delayMs?: number;
+    git?: "commit" | "detach" | "dirty";
     permission?: boolean;
     onCancel?: CancelBehavior;
     toolCalls?: readonly TestToolCall[];
@@ -145,6 +147,7 @@ function readStep(step: unknown, index: number) {
       "chunks",
       "error",
       "delayMs",
+      "git",
       "permission",
       "onCancel",
       "toolCalls",
@@ -166,6 +169,7 @@ function readStep(step: unknown, index: number) {
     throw new Error(`${label} needs onCancel cancelled, ignore or error.`);
   return {
     prompt,
+    git: step.git,
     promptPrefix: step.promptPrefix === true,
     toolCalls: readToolCalls(step.toolCalls ?? []),
     delayMs: readDelay(delayMs, label),
@@ -349,6 +353,7 @@ async function playStep(
   text: string,
   turnSignal: AbortSignal,
 ) {
+  if (step?.git) await playGit(step.git);
   if (step?.permission) {
     const outcome = await requestPermission(client, sessionId);
     turnSignal.throwIfAborted();

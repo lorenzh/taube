@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { rm, stat } from "node:fs/promises";
+import { lstat, rm, stat } from "node:fs/promises";
 import { constants } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -66,6 +66,7 @@ import { CallerTools } from "./dispatch/caller-tools.ts";
 import {
   authorizeRequestStart,
   finishInterruptedRetirement,
+  ignoredLauncherNotice,
   type RegistrationReceipt,
   type RequestRegistration,
   readRequestRegistration,
@@ -82,9 +83,10 @@ import {
   assertRouteOpen,
   proveUnclaimedOwner,
 } from "./dispatch/route-release.ts";
-import { readConfig } from "./dispatch-defaults.ts";
+import { isHostName, readConfig } from "./dispatch-defaults.ts";
 import {
   DispatchError,
+  gitMissingDiagnostic,
   isWorktreeFailure,
   requestConflict,
 } from "./dispatch-error.ts";
@@ -152,11 +154,9 @@ import {
   supportsMode,
 } from "./workflow/modes.ts";
 import { acknowledgePreparation } from "./workflow/preparation.ts";
-
 import {
   createWorktree,
   freshWorktree,
-  git,
   mainRoot,
   ownsWorktree,
   planRemoteWorktree,
@@ -165,10 +165,17 @@ import {
   withCwdAdmission,
   withWorktreeLock,
 } from "./worktree.ts";
+import { deliverResult, pendingDelivery } from "./worktrees/delivery.ts";
 import {
   checkoutStore,
   recoverCheckout,
 } from "./worktrees/recover-checkout.ts";
+import { finishClaim, verifyClaim } from "./worktrees/repository-owner.ts";
+import {
+  createManaged,
+  type Preparation,
+  rollbackPreparation,
+} from "./worktrees/repository-registration.ts";
 
 type SessionHandle = Awaited<ReturnType<typeof startSession>>;
 type TurnJournal = Awaited<ReturnType<typeof openTurnJournal>>;
@@ -177,6 +184,7 @@ type Outcome = {
   exitCode: number;
   error: string | null;
   failure?: DispatchFailure;
+  fix?: ReturnType<typeof gitMissingDiagnostic>["fix"];
 };
 
 import {
@@ -302,12 +310,17 @@ function signalOutcome(signal: NodeJS.Signals): Outcome {
   };
 }
 
-async function rememberAuth(target: Target, authenticated: boolean) {
+async function rememberAuth(
+  target: Target,
+  authenticated: boolean,
+  checkedAt: string,
+) {
   try {
     await recordAuth(
       target.id,
       authenticated ? "authenticated" : "unauthenticated",
       "dispatch",
+      { registryId: target.registryId, checkedAt },
     );
   } catch (error) {
     console.error(
@@ -330,6 +343,7 @@ type Dispatch = {
   onRegistered?: OnRegistered;
   controller: AbortController;
   requestedStop: Error;
+  delivering?: boolean;
   ownerLost: Outcome;
   followUps: FollowUpQueue;
   interrupts: InterruptControl;
@@ -348,6 +362,7 @@ type Dispatch = {
   admitted: boolean;
   registered: boolean;
   requestRegistration?: RequestRegistration;
+  preparation?: Preparation;
 };
 
 // Where and how the dispatch registers its session.
@@ -356,7 +371,7 @@ type Placement = {
   cwd: string;
   originalCwd: string;
   plan?: WorktreePlan;
-  remotePlan?: WorktreePlan;
+  remotePlan?: Preparation;
   tree?: Worktree;
   limits: Limits;
 };
@@ -417,6 +432,14 @@ async function acceptFollowUp(
   request: SessionRequest,
   messageId: string,
 ) {
+  if (
+    run.delivering &&
+    request.type === "stop" &&
+    !run.controller.signal.aborted
+  ) {
+    run.controller.abort(run.requestedStop);
+    return true;
+  }
   if (request.type === "interrupt")
     return acceptInterrupt(run, request, messageId);
   const writer = await run.journalReady.promise;
@@ -489,11 +512,41 @@ async function lockResume(run: Dispatch, { cwd, tree }: Placement) {
   );
 }
 
+async function checkoutTarget(
+  run: Dispatch,
+  placement: Placement,
+  recorded?: SessionRecord["launcher"],
+): Promise<Target> {
+  const { target, options } = run;
+  if (!options.repository && !options.verifiedTransfer) return target;
+  if (options.allowProjectLauncher === true)
+    return { ...target, projectLauncher: "allow" };
+  if (recorded?.source === "worktree-override")
+    throw new Error(
+      "Cannot recover a project launcher without --allow-project-launcher.",
+    );
+  // A checkout can supply a symlink, device or very large file. Never open
+  // the project configuration merely to decide whether to report ignoring it.
+  if (
+    !recorded &&
+    (await lstat(join(placement.originalCwd, ".acpxrc.json")).catch(
+      () => undefined,
+    ))
+  ) {
+    if (placement.tree) placement.tree.notes = ["project_launcher_ignored"];
+    if (!run.onRegistered) console.error(ignoredLauncherNotice);
+  }
+  return { ...target, projectLauncher: "ignore" };
+}
+
 async function dispatchAdapter(
-  { target, options, controller }: Dispatch,
-  { originalCwd }: Placement,
-  recorded = options.resume?.launcher,
+  run: Dispatch,
+  placement: Placement,
+  recorded = run.options.resume?.launcher,
 ) {
+  const { options, controller } = run;
+  const { originalCwd } = placement;
+  const target = await checkoutTarget(run, placement, recorded);
   if (options.installedOnly)
     return localDispatchAdapter(target, options, originalCwd, recorded);
   const current =
@@ -544,9 +597,13 @@ async function localDispatchAdapter(
   }
   const current = recorded
     ? target
-    : await installedTarget(target.typedId ?? target.id, originalCwd);
+    : await installedTarget(
+        target.typedId ?? target.id,
+        originalCwd,
+        target.projectLauncher !== "ignore",
+      );
   return installedAdapter(
-    current,
+    { ...current, projectLauncher: target.projectLauncher },
     originalCwd,
     recorded,
     options.resume?.sourceTargetId,
@@ -636,6 +693,15 @@ async function publishSession(
       workflow: options.workflow,
       group: options.group,
       queued: !!limits,
+      setup: options.setup
+        ? {
+            profile: options.setup,
+            status: "pending",
+            exitCode: null,
+            durationMs: 0,
+            errorCode: null,
+          }
+        : options.resume?.setup,
       worktree: tree,
       launcher: adapter && recordedLauncher(options, adapter, target),
       requestRegistration,
@@ -648,6 +714,7 @@ async function publishSession(
       requestIdScope: options.requestIdScope,
       resumedFromSessionId: options.resume?.sourceId,
       permissionMode: options.permissionMode,
+      mcpServers: options.mcpServers,
       allowances: options.allowances,
       dispatchDefaults: options.dispatchDefaults,
       interruptNote: options.interruptNote,
@@ -695,12 +762,12 @@ async function markCheckoutStarted(
 async function prepareRemote(
   run: Dispatch,
   placement: Placement,
-  plan: WorktreePlan,
+  plan: Preparation,
 ) {
   const handle = await publishSession(run, placement);
   run.record = handle;
   await markCheckoutStarted(run.options, run.requestRegistration);
-  await createWorktree(plan.tree, plan.common);
+  await createManaged(plan);
   const adapter = await dispatchAdapter(run, placement);
   run.controller.signal.throwIfAborted();
   resolveEditMode(run, adapter);
@@ -836,6 +903,22 @@ async function initializeTurn(
   return journal;
 }
 
+async function planManagedCheckout(run: Dispatch, id: string) {
+  const { options } = run;
+  if (options.verifiedTransfer)
+    return (await import("./worktrees/local-transfer.ts")).planLocalWorktree(
+      options.verifiedTransfer,
+      id,
+    );
+  if (options.repository)
+    return planRemoteWorktree(
+      options.repository.url,
+      options.repository.ref,
+      id,
+      { signal: run.controller.signal },
+    );
+}
+
 async function registerDispatch(
   run: Dispatch,
   {
@@ -846,30 +929,27 @@ async function registerDispatch(
   }: Pick<Placement, "id" | "originalCwd" | "limits" | "plan">,
 ) {
   const { options } = run;
-  const plan = options.repository
-    ? await planRemoteWorktree(
-        options.repository.url,
-        options.repository.ref,
-        id,
-      )
-    : localPlan;
+  const managed = await planManagedCheckout(run, id);
+  const plan = managed ?? localPlan;
+  run.preparation = managed;
   if (plan && run.requestRegistration) {
+    run.requestRegistration.repositoryClaim = managed?.claim;
     run.requestRegistration.checkoutIdentity = await checkoutStore(plan.common);
     await saveRequestRegistration(options, run.requestRegistration);
   }
-  const tree =
+  const tree: Worktree | undefined =
     plan?.tree ??
     (options.resume?.worktree && freshWorktree(options.resume.worktree));
+  if (tree?.repository)
+    tree.delivery = pendingDelivery(tree.repository.source, id);
   const cwd = plan ? plan.cwd : originalCwd;
-  const deferredCheckout = options.repository && run.requestRegistration;
-  if (options.repository && plan && !deferredCheckout)
-    await createWorktree(plan.tree, plan.common);
+  if (managed && !run.requestRegistration) await createManaged(managed);
   const placement = {
     id,
     cwd,
-    originalCwd: options.repository ? cwd : originalCwd,
-    plan: options.repository ? undefined : plan,
-    remotePlan: deferredCheckout ? plan : undefined,
+    originalCwd: managed ? cwd : originalCwd,
+    plan: localPlan,
+    remotePlan: run.requestRegistration ? managed : undefined,
     tree,
     limits,
   };
@@ -877,6 +957,24 @@ async function registerDispatch(
   return { adapter, handle, cwd: placement.cwd };
 }
 
+async function recoverPreparation(
+  run: Dispatch,
+  registration: RequestRegistration,
+  session: SessionRecord,
+) {
+  const { id, worktree: tree } = session;
+  const { options } = run;
+  const claim = registration.repositoryClaim;
+  if (claim && tree) {
+    if (claim.sessionId !== id) throw startUncertain();
+    await verifyClaim(claim);
+    run.preparation = { tree, claim };
+  } else if (
+    registration.phase === "reserved" &&
+    (options.repository || options.verifiedTransfer)
+  )
+    throw startUncertain();
+}
 async function recoverUnstarted(
   run: Dispatch,
   session: SessionRecord,
@@ -892,8 +990,10 @@ async function recoverUnstarted(
     cwd,
     tree,
     limits,
-    originalCwd: options.repository ? cwd : originalCwd,
+    originalCwd:
+      options.repository || options.verifiedTransfer ? cwd : originalCwd,
   };
+  await recoverPreparation(run, registration, session);
   await lockResume(run, placement);
   if (tree && !options.resume?.worktree) {
     const canBegin =
@@ -939,6 +1039,7 @@ async function recoverUnstarted(
     });
   run.requestRegistration = {
     ...run.requestRegistration,
+    repositoryClaim: undefined,
     receipt: recoveredReceipt,
     phase: "registered",
   };
@@ -972,6 +1073,15 @@ async function recoverReservation(
   if (pending.fingerprint !== proposed.fingerprint)
     throw requestConflict(options.requestId);
   await removeSessionEndpoint(await proveUnclaimedOwner(pending));
+  if (pending.repositoryClaim) {
+    if (
+      pending.checkoutStarted ||
+      pending.sessionId !== pending.repositoryClaim.sessionId
+    )
+      throw startUncertain();
+    await finishClaim(pending.repositoryClaim);
+    pending.repositoryClaim = undefined;
+  }
   return pending;
 }
 
@@ -1042,7 +1152,9 @@ async function openDispatch(
       run.requestRegistration?.sessionId ?? options.memberId ?? randomUUID();
     // Only a new dispatch needs the source repository. Replays bypass open.
     const plan =
-      options.worktree !== undefined && !options.repository
+      options.worktree !== undefined &&
+      !options.repository &&
+      !options.verifiedTransfer
         ? await planWorktree(
             originalCwd,
             options.worktree,
@@ -1076,16 +1188,25 @@ async function openDispatch(
     const journal = await initializeTurn(run, id, handle, limits);
     const receipt = registrationReceipt(target, options, {
       sessionId: id,
+      setup: handle.setup,
       worktree: handle.worktree,
       queue: run.queue?.position,
     });
     if (run.requestRegistration) {
-      Object.assign(run.requestRegistration, { receipt, phase: "registered" });
+      Object.assign(run.requestRegistration, {
+        receipt,
+        phase: "registered",
+        repositoryClaim: undefined,
+      });
       await saveRequestRegistration(options, run.requestRegistration);
     }
     return { run: { adapter, handle, cwd, journal }, receipt };
   };
-  if (!run.onRegistered || !replayableRequest(options)) return open();
+  if (
+    !(run.onRegistered || options.verifiedTransfer) ||
+    !replayableRequest(options)
+  )
+    return open();
 
   const proposed = requestRegistration(target, options, instruction);
   type Opening =
@@ -1115,6 +1236,26 @@ async function openDispatch(
   return opening;
 }
 
+async function prepareOpening(
+  run: Dispatch,
+  instruction: string | undefined,
+  originalCwd: string,
+) {
+  const opening = await openDispatch(run, instruction, originalCwd).catch(
+    async (error) => {
+      if (run.preparation)
+        await rollbackPreparation(run.preparation).catch(() => undefined);
+      throw error;
+    },
+  );
+  if (run.preparation) await finishClaim(run.preparation.claim);
+  return opening;
+}
+function emitReplay(run: Dispatch, receipt: RegistrationReceipt) {
+  if (run.onRegistered) return;
+  console.log(JSON.stringify(receipt));
+  run.registered = true;
+}
 async function dispatch(run: Dispatch): Promise<Outcome> {
   const { target, options, onRegistered, controller } = run;
   const originalCwd = resolve(options.cwd ?? ".");
@@ -1134,13 +1275,20 @@ async function dispatch(run: Dispatch): Promise<Outcome> {
         `taube: update ${target.registryId}: ${(error as Error).message}`,
       ),
     );
-  const opening = await openDispatch(run, instruction, originalCwd);
+  const setup = await (await import("./worktrees/setup.ts")).checkSetup(
+    options,
+    !!(options.repository ?? options.verifiedTransfer),
+  );
+  const opening = await prepareOpening(run, instruction, originalCwd);
   if (onRegistered) {
     controller.signal.throwIfAborted();
     await onRegistered(opening.receipt);
     run.registered = true;
   }
-  if (!opening.run) return { status: "completed", exitCode: 0, error: null };
+  if (!opening.run) {
+    emitReplay(run, opening.receipt);
+    return { status: "completed", exitCode: 0, error: null };
+  }
   const { adapter, handle, cwd, journal } = opening.run;
   const id = handle.id;
   controller.signal.throwIfAborted();
@@ -1148,8 +1296,14 @@ async function dispatch(run: Dispatch): Promise<Outcome> {
   run.admitted = true;
   // Start authorization has to be durable before the adapter runs, and no
   // earlier: a worker killed while queued must stay recoverable.
-  if (onRegistered && run.requestRegistration)
+  if (run.requestRegistration)
     await authorizeRequestStart(options, run.requestRegistration);
+  await (await import("./worktrees/setup.ts")).runSetup(
+    setup,
+    cwd,
+    controller.signal,
+    handle,
+  );
   if (run.permissions)
     run.permissionChannel = await openPermissionChannel(
       id,
@@ -1271,13 +1425,29 @@ function modelReport({ journal }: Dispatch) {
 type ModelReport = ReturnType<typeof modelReport>;
 
 async function finishRecord(
-  { record, interrupts }: Dispatch,
+  run: Dispatch,
   outcome: Outcome,
   models: ModelReport,
   file: ResultFileOutcome,
 ) {
+  const { record, interrupts } = run;
   try {
     await record?.sample(null, outcome.status);
+    if (record?.worktree?.repository) {
+      run.delivering = true;
+      for (const warning of await deliverResult(
+        record.id,
+        record.worktree,
+        {
+          partial: outcome.status !== "completed",
+          signal: run.controller.signal,
+        },
+        record.saveDelivery,
+      ).finally(() => {
+        run.delivering = false;
+      }))
+        console.error(warning);
+    }
     await record?.finish(outcome.status, outcome.exitCode, {
       error: outcome.error,
       failure: outcome.failure,
@@ -1334,7 +1504,9 @@ function printJson(
       dispatchDefaults: options.dispatchDefaults,
       sessionMode: record?.sessionMode,
       warnings: record?.warnings,
+      setup: record?.setup,
       worktree: record?.worktree,
+      pushCheck: record?.worktree?.pushCheck,
       callerTools: record?.callerTools,
       progress: record?.progress,
       eventWatermark: record?.eventWatermark,
@@ -1358,6 +1530,11 @@ async function finish(run: Dispatch, result: Outcome) {
   outcome = await finishRecord(run, outcome, models, file);
   // The final write can itself discover that a reader closed the record.
   if (run.controller.signal.reason === run.ownerLost) outcome = run.ownerLost;
+  if (outcome.failure?.code === "git_missing") {
+    const host = run.options.repository?.host;
+    const name = isHostName(host) ? host : undefined;
+    outcome = { ...outcome, ...gitMissingDiagnostic(name) };
+  }
   if (run.onRegistered && !run.registered) {
     const message = outcome.error ?? "Dispatch registration failed.";
     if (outcome.failure) throw new DispatchError(message, outcome.failure);
@@ -1414,27 +1591,35 @@ export async function runDirectAcp(
   let closing: Promise<void> | undefined;
   try {
     outcome = await dispatch(run);
-    const tree = run.record?.worktree;
-    if (outcome.status === "completed" && options.repository && tree)
-      await git(tree.path, "push", "origin", `refs/heads/${tree.branch}`);
   } catch (error) {
     outcome = failureOutcome(error);
   } finally {
     run.followUps.close();
     run.journalReady.resolve(undefined);
     // An accepted interrupt keeps its socket until the records are final.
-    closing = closeChannels(run);
+    // A managed push can still be stopped after the adapter exits.
+    if (!run.record?.worktree?.repository) closing = closeChannels(run);
   }
   try {
     if (!run.registered || run.record) outcome = await finish(run, outcome);
   } finally {
     run.interrupts.release();
-    await closing;
+    await (closing ?? closeChannels(run));
     run.resumeLock?.close();
     await run.queue?.close();
     for (const signal of signals) process.off(signal, onSignal);
   }
-  return outcome.exitCode;
+  return commandExitCode(run, outcome);
+}
+
+// Publishing can fail after a successful adapter outcome has been recorded.
+function commandExitCode(run: Dispatch, outcome: Outcome) {
+  return (
+    outcome.exitCode ||
+    (run.record?.worktree?.delivery?.status === "failed"
+      ? exitCodes.failure
+      : 0)
+  );
 }
 
 type SessionUpdate = SessionNotification["update"];
@@ -1477,15 +1662,21 @@ function launchFailure(error: unknown) {
   });
 }
 
+type AdapterStartOptions = {
+  fail: (error: unknown) => void;
+  installedOnly?: boolean;
+  bufferStderr: boolean;
+};
+
 function launchAdapter(
   adapter: Adapter,
   cwd: string,
   record: SessionHandle,
-  fail: (error: unknown) => void,
+  { fail, bufferStderr }: AdapterStartOptions,
 ) {
   let spawned: ReturnType<typeof spawnAdapter>;
   try {
-    spawned = spawnAdapter(adapter, cwd, {
+    const env = {
       ...adapter.env,
       ...(process.env.TAUBE_WORKFLOW_DEPTH && {
         TAUBE_WORKFLOW_DEPTH: process.env.TAUBE_WORKFLOW_DEPTH,
@@ -1499,7 +1690,8 @@ function launchAdapter(
       TAUBE_DISPATCHER: record.id,
       ...(process.platform === "linux" && { TAUBE_PROCESS_OWNER: record.id }),
       TAUBE_INHERITED_CALLER_SIGNALS: adapterCallerBaseline(adapter.env),
-    });
+    };
+    spawned = spawnAdapter(adapter, cwd, env, bufferStderr);
   } catch (error) {
     throw launchFailure(error);
   }
@@ -1520,15 +1712,14 @@ async function startAdapter(
   record: SessionHandle,
   signal: AbortSignal,
   queue: Queue | undefined,
-  fail: (error: unknown) => void,
   target: Target,
-  installedOnly?: boolean,
+  options: AdapterStartOptions,
 ) {
   let spawned: ReturnType<typeof launchAdapter> | undefined;
   try {
     await record.checkedWrite(async () => {
       await queue?.mark("starting");
-      if (installedOnly) {
+      if (options.installedOnly) {
         const { recheckInstalledLauncher, currentInstalledRegistryIdentity } =
           await import("./installed-target.ts");
         await recheckInstalledLauncher(target, cwd, adapter.launcher);
@@ -1538,7 +1729,7 @@ async function startAdapter(
         );
       }
       signal.throwIfAborted();
-      spawned = launchAdapter(adapter, cwd, record, fail);
+      spawned = launchAdapter(adapter, cwd, record, options);
       const pid = spawned.child.pid;
       await queue?.mark(pid ? { pid, pgid: pid } : null);
     });
@@ -1640,6 +1831,17 @@ function restoreError(error: unknown, restore: boolean) {
   );
 }
 
+// Codex can send this load notice either during replay or at the head of
+// the first reply. Match the exact notice and the recorded model only.
+function codexLoadNotice(text: string, model: string | null | undefined) {
+  if (!model || text.length > 1024) return false;
+  const match =
+    /^Warning: This session was recorded with model `([a-zA-Z0-9._:/-]+)` but is resuming with `([a-zA-Z0-9._:/-]+)`. Consider switching back to `\1` as it may affect Codex performance\.$/.exec(
+      text.trim(),
+    );
+  return match?.[1] === model && match[2] !== model;
+}
+
 function followUpText(request: FollowUp) {
   return request.type === "message" ? request.text : "/compact";
 }
@@ -1714,6 +1916,7 @@ function stopOutcome(stopReason: StopReason | undefined): Outcome {
 
 async function turnOutcome(
   target: Target,
+  checkedAt: string,
   stopReason: StopReason | undefined,
   failure: unknown,
   { exitSignal, status }: AdapterExit,
@@ -1722,7 +1925,7 @@ async function turnOutcome(
   // Node also uses negative errno values when the child could not start.
   const failedExitCode = status !== null && status > 0 ? status : undefined;
   if (failure instanceof RequestError && failure.code === -32000) {
-    await rememberAuth(target, false);
+    await rememberAuth(target, false, checkedAt);
     return {
       status: "failed",
       exitCode: failedExitCode ?? 1,
@@ -1865,6 +2068,7 @@ async function runAdapter(
   dispatchState: Dispatch,
 ): Promise<Outcome> {
   signal.throwIfAborted();
+  let authStarted = new Date().toISOString();
   await record.adapterProcess("starting");
   signal.throwIfAborted();
   const { promise: failed, reject: fail } = Promise.withResolvers<never>();
@@ -1907,15 +2111,17 @@ async function runAdapter(
       return caller.call(name, args);
     },
   });
+  // An adapter can echo credentials on stderr as well as in an RPC error.
+  // Buffer even in debug mode and keep diagnostics only until registration.
+  const externalMcp = !!dispatchState.options.mcpServers?.length;
   const { child, finishStderr, exited } = await startAdapter(
     adapter,
     cwd,
     record,
     signal,
     queue,
-    fail,
     target,
-    installedOnly,
+    { fail, installedOnly, bufferStderr: externalMcp },
   );
   updateInBackground(target, adapter, installedOnly);
   const adapterTransportErrors = new WeakSet<Error>();
@@ -2147,9 +2353,30 @@ async function runAdapter(
         return onMessageChunk(id, update);
     }
   }
+  let checkLoadNotice = Boolean(resume);
+  function consumeLoadNotice(id: string, update: SessionUpdate) {
+    if (
+      !checkLoadNotice ||
+      (target.id !== "codex" && target.registryId !== "codex-acp") ||
+      id !== resume?.acpSessionId ||
+      update.sessionUpdate !== "agent_message_chunk" ||
+      update.content.type !== "text" ||
+      isSubagentChunk(update)
+    )
+      return false;
+    const { text } = update.content;
+    if (capture && text.trim()) checkLoadNotice = false;
+    if (!codexLoadNotice(text, resume.sourceSelection?.confirmed.model))
+      return false;
+    checkLoadNotice = false;
+    const warning = text.trim();
+    console.error(`taube: ${warning}`);
+    persist(record.addWarning(warning));
+    return true;
+  }
   function onSessionUpdate({ sessionId: id, update }: SessionNotification) {
     if (finished || (sessionId !== undefined && id !== sessionId)) return;
-    if (!acceptTurnUpdate(update)) return;
+    if (!acceptTurnUpdate(id, update)) return;
     if (isToolUpdate(update)) return onToolUpdate(id, update);
     if (update.sessionUpdate === "available_commands_update")
       return onCommandsUpdate(id, update);
@@ -2160,7 +2387,8 @@ async function runAdapter(
     )
       loadedOptions = update.configOptions;
   }
-  function acceptTurnUpdate(update: SessionUpdate) {
+  function acceptTurnUpdate(id: string, update: SessionUpdate) {
+    if (consumeLoadNotice(id, update)) return false;
     if (!isTurnUpdate(update)) return true;
     if (capture) confirmStart();
     return !hasSentPrompt || !!capture;
@@ -2625,7 +2853,7 @@ async function runAdapter(
   if (child.exitCode !== null || child.signalCode !== null) void onExit();
   else child.once("exit", onExit);
 
-  const acp = new GenericAcpClient(agent);
+  const acp = new GenericAcpClient(agent, dispatchState.options.mcpServers);
   async function attachSession(session: OpenedSession, id: string) {
     sessionOpened.resolve();
     followUps.compactAvailable = earlyCompact.has(id);
@@ -2799,7 +3027,7 @@ async function runAdapter(
       await caller.settleInterrupt(reservation.turn, true);
       return { done: true, stopReason };
     }
-    await rememberAuth(target, true);
+    await rememberAuth(target, true, authStarted);
     // end_turn won: the message becomes an ordinary follow-up.
     const accepted = await followUps.accept(
       { type: "message", text: reservation.request.text },
@@ -2822,6 +3050,7 @@ async function runAdapter(
     messageId: string | undefined,
     followUp: { handoff?: Reservation; answersQuestionId?: string },
   ): Promise<TurnResult> {
+    if (messageId) authStarted = new Date().toISOString();
     const { handoff, answersQuestionId } = followUp;
     if (acceptEdits !== undefined) config.verifyMode(mode);
     const turnCapture = new FinalResponseCapture();
@@ -2865,7 +3094,7 @@ async function runAdapter(
     if (interruption) return interruptedTurn(interruption, result?.stopReason);
     if (result?.stopReason !== "end_turn")
       return { done: true, stopReason: result?.stopReason };
-    await rememberAuth(target, true);
+    await rememberAuth(target, true, authStarted);
     return { done: false, stopReason: result.stopReason };
   }
   // Once the adapter took the replacement prompt: links the cancelled turn,
@@ -3157,7 +3386,8 @@ async function runAdapter(
       child.stdin.destroy();
       child.stdout.destroy();
       await finishStderr(
-        !signal.aborted &&
+        (!externalMcp || !acp.initialized) &&
+          !signal.aborted &&
           !permissionDenied &&
           (!!failure || !!exit.exitSignal || !!exit.status || !stopReason),
       );
@@ -3217,6 +3447,7 @@ async function runAdapter(
   };
   const outcome = await turnOutcome(
     target,
+    authStarted,
     stopReason,
     failure,
     exit,

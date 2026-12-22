@@ -48,6 +48,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `workflow-watch.ts`, `workflow-projection.ts`, `workflow-nodes.ts`, `workflow-public-event.ts` | Stream scoped summaries, step trees and public journal metadata. |
 | `workflow-journal.ts`, `workflow-store.ts`, `workflow-result.ts`, `workflow-commands.ts`, `workflow-trees.ts` (owned run checkouts and spread placement), `workflow-claims.ts`, `workflow-prune.ts` | Persist workflow events, bind worktree claims, publish epoch results and implement run inspection and stop. |
 | `workflow-detach.ts` | Start an independent workflow owner and collect its registration receipt. |
+| `workflow-decisions.ts` | Delivers explicit terminal decisions to the initiating caller and records one acknowledgement per run, epoch and event. |
 | `workflow-permissions.ts` | Authorize the initiating caller and list pending requests across a run’s step sessions. |
 | `workflow-run.ts`, `workflow-dispatch.ts`, `workflow-lifecycle.ts` | Schedule workflow steps and dispatch local conversation turns. |
 | `workflow-replay.ts` | Restore workflow checkpoints and reconcile failed attempts before continuation. |
@@ -64,6 +65,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `commands/remote-options.ts` | Checks original tokens against the destination and transport schemas before stripping caller-only arguments or requesting a connection. |
 | `commands/remote-admission.ts` | Reads the generation-bound options of a remote command and reports admission refusals. |
 | `commands/remote-relay.ts` | Frames session attachments for the receiver and rejects flag combinations it cannot serve. |
+| `commands/repositories-cli.ts` | Routes explicit repository inventory requests locally or to a named receiver. |
 | `commands/hosts-cli.ts` | Renders active and passive host inventory and diagnostics, and handles `host-info`, connect and disconnect. |
 | `worktree-args.ts` | Rewrites a bare `--worktree` flag so that `parseArgs` accepts it. |
 | `prompt.ts` | Reads the prompt from `--prompt`, `--prompt-file` or stdin. |
@@ -111,17 +113,24 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `dispatch/brief-admission.ts` | Bounds the complete serialized brief tool result before profile registration. |
 | `dispatch/caller-progress.ts` | Coalesces caller progress and flushes the last update on shutdown. |
 | `dispatch/caller-mcp.ts` | Registers and serves the caller tools over MCP on the ACP connection. |
+| `dispatch/mcp-servers.ts` | Validates external MCP registrations and transport support before opening a session. |
 | `dispatch/caller-tools.ts` | Owns open questions, answer delivery and coalesced progress updates. |
 | `direct-acp.ts` | The runner. `runDirectAcp` registers the session, waits for a slot, starts the adapter, runs turns, answers permission requests, accepts follow-ups and interrupts, and finishes the record. |
 | `direct-session.ts` | The `DirectOptions` type of a dispatch and the ACP client steps before the first prompt: initialize, open or load a session, set model, effort and mode and verify them. |
 | `acp-process.ts` | Starts and stops the adapter process and keeps the tail of its stderr. |
 | `commands/release-route-cli.ts` | Request receiver evidence before releasing a caller-side route. |
 | `dispatch/route-release.ts` | Persist receiver-side fences for released route generations. |
+| `worktrees/repository-owner.ts` | Bind managed caches to receiver generations and persist preparation, transfer and delivery claims. |
+| `worktrees/repository-registration.ts` | Create managed checkouts and roll back unchanged worktrees on failed registration. |
+| `worktrees/repository-git.ts` | Enforce transfer limits, credential handling and Git configuration checks for managed caches. |
+| `remote/setup-profile.ts` | Check receiver setup support before forwarding a dispatch. |
+| `worktrees/setup.ts` | Resolve and run receiver-approved worktree setup profiles after queue admission. |
 | `worktrees/recover-checkout.ts` | Verify a winning checkout or create it from its recorded Git store after an interruption. |
 | `config/receiver-home.ts` | Durable receiver-home identity, bootstrap history and verification. |
 | `remote/replay-route.ts` | Caller-side replay routes and receiver negotiation. |
 | `remote/replay-inventory.ts` | Replay capability and registration state for host-info. |
 | `remote/host-diagnostic.ts` | One line of guidance per host failure code. |
+| `remote/placement-policy.ts` | Filters automatic placement candidates by labels and explicit connection authority before probing. |
 | `remote/replay-select.ts` | Host selection, reservation and confirmation for a replayable dispatch. |
 | `dispatch/request-receipt.ts` | Fingerprint explicit detached requests and look up their registration receipts in the dispatcher scope. |
 | `detach.ts` | Detached dispatch: forks the runner, exchanges the registration over IPC and prints the receipt. Also group dispatch with several targets. |
@@ -182,6 +191,20 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 
 | File | Owns |
 | --- | --- |
+| `commands/repository-check.ts` | Checks one receiver’s access to a Git ref without starting an adapter. |
+| `worktrees/repository-preflight.ts` | Classifies fetch failures and checks a push with Git’s dry run. |
+| `worktrees/repository-inventory.ts` | Reads lightweight summaries, joins registrations to session records and publishes explicit measurements. |
+| `worktrees/repository-evidence.ts` | Checks result and branch tips against recorded delivery in one generation. |
+| `worktrees/repository-prune.ts` | Recheck receiver ownership, holds, registrations and delivery under the cache lock before retirement. |
+| `worktrees/repository-scan.ts` | Walks managed files within a deadline and counts hard links once. |
+| `worktrees/bundle.ts` | Select commits and stream and verify Git bundles. |
+| `worktrees/local-transfer.ts` | Import local commits and hand claims to registration. |
+| `remote/bundle-relay.ts` | Exchange bundles through the configured SSH launcher. |
+| `commands/local-source.ts` | Validate local sources and check receiver registration before upload. |
+| `commands/local-transfer-cli.ts` | Scope receiver-side uploads, downloads and acknowledgements. |
+| `commands/fetch-cli.ts` | Publish verified results to caller-local refs. |
+| `worktrees/delivery.ts` | Pins per-session results and records push and fetch acknowledgements. |
+| `dispatch/test-git.ts` | Exercises committing, detaching and uncommitted changes in the scripted test adapter. |
 | `worktree.ts` | Plans and creates a Git worktree for a dispatch, locks it and counts its changes. |
 | `worktree-prune.ts` | Decides whether a worktree is still in use and removes it during prune. |
 
@@ -200,10 +223,14 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `remote/mux-driver.py` | Verifies Linux peer identity on the command socket and runs generation-bound requests. |
 | `remote/mux-launch.py` | Starts, approves and supervises a detached master, and holds the driver entry point. |
 | `remote/ssh-errors.ts` | Shares typed SSH failures and channel refusal guidance between transports. |
+| `commands/key-setup.ts` | Requests separate consent for SSH agent retention and public key installation. |
+| `remote/key-copy.ts` | Inspects one public key, delegates installation to ssh-copy-id and verifies fresh public-key authentication. |
+| `remote/key-agent.ts` | Checks the effective SSH agent and verifies an authenticated identity after consent. |
 | `remote/connection.ts` | Opens and closes explicit SSH masters. |
 | `remote/relay-output.ts` | Streams receiver output and tags structured receipts with the host. |
 | `remote/tty.ts` | Resolves the terminal for interactive connect prompts. |
 | `remote/control.ts` | Read-only SSH control inspection and explicit approval records. |
+| `remote/auth.ts` | Runs explicit adapter login checks over the verified SSH route and validates the returned observations. |
 | `ssh.ts` | Prepares SSH transports and runs remote probes and relays. |
 | `remote/environment-probe.ts` | Frames POSIX login environment discovery and candidate verification. |
 | `remote/host-check.ts` | Validates, publishes and revalidates remote launch environments. |
@@ -215,6 +242,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `remote/mux-probe.ts` | Runs bounded discovery and separately framed setup operations with EOF cancellation on admitted mux channels. |
 | `remote/probe-route.ts` | Routes probes through batch SSH or proven master admission. |
 | `remote/ssh-probe.ts` | Runs bounded SSH subprocesses for remote probes. |
+| `remote/surfaces.ts` | Lists configured hosts separately from local targets, using the placement approval policy. |
 | `host-status.ts` | The status of a host: slots, adapters, repositories and disk. `host-info` and the internal read-only entry `_inspect-host-v1` print it for the local machine; `describe` reads it from a remote host. |
 | `placement.ts` | `--host auto`: chooses a host and holds a reservation for it. |
 | `remote-results.ts` | Receives the result that a remote run relays and writes the local result file. |
@@ -307,6 +335,7 @@ The session record, the journal and the worktree of a remote run live in the Tau
 | `slots/local/`, `queue/local/` | Held slots and queue tickets. | `session-queue.ts` |
 | `resume-locks/`, `worktree-locks/`, `adapter-locks/` | Lock files. | `session-resume.ts`, `worktree.ts`, `install.ts` |
 | `repositories/` | Bare repositories and worktrees of `--repo` dispatches. | `worktree.ts` |
+| `repository-sizes.json` | Explicit size estimates tied to each cache directory and generation. | `worktrees/repository-inventory.ts` |
 | `adapters/` | Private adapter installations with `active.json` and `update.json`. | `install.ts`, `adapter-update.ts` |
 | `auth/` | Cached authentication checks per target. | `auth-state.ts` |
 | `registry-v1.json`, `registry.json`, `cache/npm-bins.json` | The cached registry index, the user overlay and the cached npm bin maps. | `registry.ts`, `registry-overlay.ts`, `npm-bins.ts` |

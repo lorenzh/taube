@@ -66,7 +66,77 @@ function checkMaster(path, marker) {
   process.exit(0);
 }
 
-function master(options, flags, destination) {
+function completionRecord(mode, completion, pid) {
+  switch (mode) {
+    case "wrong-pid":
+      return completion.replace(`pid=${pid}`, "pid=0");
+    case "wrong-function":
+      return completion.replace("ssh_userauth2", "userauth_pubkey");
+    case "untagged":
+      return 'Authenticated to fake using "publickey".';
+    case "embedded":
+      return `banner\n${completion}`;
+    default:
+      return completion;
+  }
+}
+
+function traceAuthentication(options, log, pid) {
+  if (!log || !options.some((o) => o.includes("ssh_userauth2():*"))) return;
+  const mode = process.env.FAKE_AGENT_AUTH;
+  const tag = (fn, text) => `sshconnect2.c:${fn}():42 (pid=${pid}): ${text}`;
+  const fingerprint = `SHA256:${"A".repeat(43)}`;
+  const added = mode === "load" || process.env.FAKE_KEYS === "empty";
+  const method = process.env.FAKE_METHOD || "publickey";
+  const completion = tag(
+    "ssh_userauth2",
+    `Authenticated to fake using "${method}".`,
+  );
+  const lines = [
+    tag("userauth_pubkey", "Offering public key: secret.pkm"),
+    tag(
+      "input_userauth_pk_ok",
+      `Server accepts key: secret.pkm ED25519 ${fingerprint} explicit${added || mode === "opaque" ? "" : " agent"}`,
+    ),
+    added &&
+      `debug1: sshconnect.c:maybe_add_key_to_agent():42 (pid=${pid}): identity added to agent: secret.pkm`,
+    (process.env.FAKE_AGENT_ERROR || mode === "fallback") &&
+      `debug1: sshconnect.c:maybe_add_key_to_agent():42 (pid=${pid}): could not add identity to agent: secret.pkm (-27)`,
+    mode === "fallback" &&
+      tag("userauth_pubkey", "Trying private key: other.pkm"),
+    mode === "partial" &&
+      tag(
+        "input_userauth_failure",
+        'Authenticated using "publickey" with partial success.',
+      ),
+    mode === "duplicate" && completion,
+    mode === "oversized" && "x".repeat(256 * 1024),
+    completionRecord(mode, completion, pid),
+  ];
+  fs.writeFileSync(log, `${lines.filter(Boolean).join("\r\n")}\r\n`, {
+    mode: 0o600,
+  });
+}
+
+// Stand in for the detached driver without opening a socket or invoking SSH.
+function fakeDriver(args) {
+  const request = JSON.parse(args.at(-1));
+  const action = args.at(-2);
+  if (action === "stop") return fs.writeSync(3, "not_connected\n");
+  if (!request.argv.includes("/dev/null")) process.exit(2);
+  if (action === "config") return showConfiguration(request.argv);
+  if (action !== "launch") process.exit(2);
+  const { options, log } = parse(request.argv.slice(1));
+  fs.writeFileSync(
+    join(process.env.FAKE_ROOT, "managed-options"),
+    options.join("\n"),
+  );
+  const pid = process.pid + 1;
+  traceAuthentication(options, log, pid);
+  console.log(`ready ${pid}`);
+}
+
+function master(options, flags, destination, log) {
   const path = controlPath(options);
   const marker = join(process.env.FAKE_ROOT, `master-${destination}`);
   if (!path) process.exit(2);
@@ -84,10 +154,22 @@ function master(options, flags, destination) {
     fs.rmSync(marker, { force: true });
     process.exit(0);
   }
+  traceAuthentication(options, log, process.pid);
+  if (flags.includes("-v")) {
+    if (process.env.FAKE_AGENT_ERROR)
+      console.error("Could not add identity secret.pkm to agent");
+    console.error(
+      `debug1: Server accepts key: secret.pkm ED25519 SHA256:${"A".repeat(43)} explicit`,
+    );
+    console.error(
+      `Authenticated to fake using "${process.env.FAKE_METHOD || "publickey"}".`,
+    );
+  }
   event("fresh", destination);
   event("auth", destination);
   if (destination === "denied") {
-    console.error("Permission denied (password).");
+    if (log) fs.appendFileSync(log, "Permission denied (password).\r\n");
+    else console.error("Permission denied (password).");
     process.exit(255);
   }
   bind(path, () => {
@@ -98,12 +180,15 @@ function master(options, flags, destination) {
 function parse(args) {
   const options = [];
   const flags = [];
+  let log;
   for (;;) {
     if (args[0] === "-F") args.splice(0, 2);
+    else if (args[0] === "-E") log = args.splice(0, 2)[1];
     else if (args[0] === "-o") options.push(args.splice(0, 2)[1]);
     else if (args[0] === "-O") flags.push(`-O ${args.splice(0, 2)[1]}`);
+    else if (args[0] === "-v") flags.push(args.shift());
     else if (args[0] === "-N" || args[0] === "-f") flags.push(args.shift());
-    else return { options, flags };
+    else return { options, flags, log };
   }
 }
 function rewriteProbe(text, fixture) {
@@ -268,15 +353,53 @@ function fixtureDestination(destination, command) {
   }
   return false;
 }
+function showConfiguration(args) {
+  if (args.includes("-F") && process.env.FAKE_NO_TRACE) process.exit(255);
+  const policy = process.env.FAKE_AGENT_POLICY ?? "false";
+  console.error("OpenSSH_fixture");
+  if (process.env.FAKE_AGENT_POLICY === "false") {
+    const file = join(process.env.FAKE_ROOT, "ssh-config");
+    fs.writeFileSync(file, "Host *\n  AddKeysToAgent no\n");
+    console.error(`debug1: Reading configuration data ${file}`);
+  }
+  if (process.env.FAKE_SSH_CONFIG)
+    console.error(
+      `debug1: Reading configuration data ${process.env.FAKE_SSH_CONFIG}`,
+    );
+  console.log(`addkeystoagent ${policy}`);
+  console.log(`identityagent ${process.env.FAKE_AGENT_SOCKET || "none"}`);
+  console.log("identitiesonly yes");
+  if (process.env.FAKE_JUMP) console.log("proxyjump gateway");
+}
+function verifyKey(args) {
+  const fresh = [
+    "ControlPath=none",
+    "ControlMaster=no",
+    "BatchMode=yes",
+    "PreferredAuthentications=publickey",
+  ].every((option) => args.includes(option));
+  if (fresh && process.env.FAKE_VERIFY === "mfa") process.exit(255);
+  let key = args[2].endsWith("second") ? "B" : "A";
+  if (process.env.FAKE_VERIFY === "different") key = "Z";
+  console.error(
+    `debug1: Server accepts key: secret ED25519 SHA256:${key.repeat(43)} explicit`,
+  );
+  if (process.env.FAKE_VERIFY === "ambiguous")
+    console.error('Authenticated to jump using "publickey".');
+  console.error('Authenticated to fake using "publickey".');
+}
 function main() {
   const args = process.argv.slice(2);
   fs.appendFileSync(
     join(process.env.FAKE_ROOT, "calls"),
     `${JSON.stringify(args)}\n`,
   );
-  const { options, flags } = parse(args);
+  if (args[0] === "-G") return showConfiguration(args);
+  if (args[0] === "-v" && args[1] === "-i" && args.at(-1) === "true")
+    return verifyKey(args);
+  const { options, flags, log } = parse(args);
   if (args.shift() !== "--") process.exit(2);
-  if (flags.length) return master(options, flags, args[0]);
+  if (flags.length) return master(options, flags, args[0], log);
   if (args.length !== 2) process.exit(2);
   const [destination, command] = args;
   const path = controlPath(options);
@@ -351,4 +474,5 @@ function runRemote(destination, command) {
   if (setup) finishSetupFixture(cwd, child.status);
   process.exit(childResult(child, probeFixture, dropReceipt));
 }
-main();
+if (process.argv[2] === "-I") fakeDriver(process.argv.slice(2));
+else main();

@@ -518,6 +518,7 @@ test(
 test(
   "invalid inputs and a journal setup failure produce no receipt",
   async () => {
+    await adapter(peer);
     for (const args of [
       [...dispatch, "--prompt", " \n"],
       [...dispatch, "--prompt-file", "missing"],
@@ -531,13 +532,21 @@ test(
     }
     expect((await json(["sessions"])).sessions).toEqual([]);
     await writeFile(join(home, "turns"), "");
-    const result = await run([...dispatch, "--prompt", "never delivered"]);
+    const result = await run([...dispatch, "--prompt", "never delivered"], "", {
+      env: { TAUBE_OFFLINE: "1" },
+    });
     expect(result.code).toBe(1);
     expect(result.out).toBe("");
     expect(result.err).toContain("turns");
-    expect((await json(["sessions"])).sessions).toMatchObject([
-      { status: "failed" },
-    ]);
+    const { sessions } = await json(["sessions"]);
+    expect(sessions).toMatchObject([{ status: "failed", exitCode: 1 }]);
+    const { owner } = await Bun.file(
+      join(home, "sessions", `${sessions[0].id}.json`),
+    ).json();
+    const deadline = Date.now() + scaled(5_000);
+    while (!(await ownerIsDead(owner)) && Date.now() < deadline)
+      await delay(25);
+    expect(await ownerIsDead(owner)).toBe(true);
   },
   scaled(20_000),
 );
@@ -621,7 +630,7 @@ test(
         });
         expect(conflict.out + conflict.err).not.toContain(prompt);
       }
-      const [record] = await readdir(join(home, "request-registrations"));
+      const record = await registrationName();
       const { fingerprint } = await Bun.file(
         join(home, "request-registrations", record),
       ).json();
@@ -805,6 +814,13 @@ test("retry recovers the winning session when the worker dies before receipt pub
   ]);
 });
 
+async function registrationName() {
+  const names = await readdir(join(home, "request-registrations"));
+  const records = names.filter((name) => name.endsWith(".json"));
+  expect(records).toHaveLength(1);
+  return records[0];
+}
+
 const registrationCrashPreload = `
   if (process.argv.includes("_dispatch-worker")) {
     const boundary = process.env.FIXTURE_CRASH_BOUNDARY;
@@ -888,7 +904,12 @@ test.each([
       },
     });
     expect(fault.code, fault.err).toBe(boundary === "start" ? 0 : 1);
-    const [name] = await readdir(join(home, "request-registrations"));
+    // A crash can leave an unpublished durableJson write beside the winner.
+    await writeFile(
+      join(home, "request-registrations", "000.json.stale.tmp"),
+      "{",
+    );
+    const name = await registrationName();
     const path = join(home, "request-registrations", name);
     const original = await Bun.file(path).json();
     const deadline = Date.now() + scaled(5_000);
@@ -952,7 +973,7 @@ test("a named request killed while queued keeps its registration recoverable", a
 
     const queued = await json(request);
     expect(queued.queue).toMatchObject({ position: 1, pool: "local" });
-    const [name] = await readdir(join(home, "request-registrations"));
+    const name = await registrationName();
     const registration = await Bun.file(
       join(home, "request-registrations", name),
     ).json();

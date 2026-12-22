@@ -469,7 +469,7 @@ test("an incomplete auto route waits for capacity only on its original receiver"
     await run([...request, "--host-wait-ms", "200"], false, {
       FAKE_SATURATE: ssh,
     }),
-  ).toContain("No eligible host has free global and target slots");
+  ).toContain("No eligible host");
   const receipt = await call(...request);
   expect(receipt.host).toBe(route.host);
   expect(
@@ -1071,6 +1071,8 @@ test("hosts connect opens, reuses and closes an interactive master connection", 
     host: "a",
     status: "connected",
     persist: "8h",
+    keyAgent: { status: "skipped" },
+    keySetup: { status: "skipped" },
     check: null,
   });
   const open = (await log()).find((args) => args.includes("-f")) ?? [];
@@ -1318,6 +1320,10 @@ test("parallel probes, protocol, authentication, cache, deadlines and private co
     installedOnlyEligible: true,
     launcherSource: "user-config",
     authenticated: null,
+    authState: "unknown",
+    checkedAt: null,
+    method: null,
+    checkStatus: "never_checked",
   });
   expect(hosts[1].status.slots).toEqual({ limit: null, free: null, used: 0 });
   expect(hosts[2]).toMatchObject({
@@ -1613,7 +1619,7 @@ test("remote dispatch serializes configuration, argument and fallback preflight 
         "never-matches",
       ])
     ).errorCode,
-  ).toBe("preflight_failed");
+  ).toBe("no_eligible_host");
   const { out, code } = await invoke([
     "dispatch",
     "fixture",
@@ -2629,11 +2635,17 @@ test(
       "--prompt",
       "hold initial turn",
     ];
-    const receipts = await Promise.all(
+    const admissions = await Promise.allSettled(
       Array.from({ length: 10 }, () => call(...args)),
     );
-    let waiting: ReturnType<typeof call>;
+    const receipts = admissions.flatMap((result) =>
+      result.status === "fulfilled" ? [result.value] : [],
+    );
+    let waiting: ReturnType<typeof call> | undefined;
+    let drained: PromiseSettledResult<void>[];
     try {
+      const failure = admissions.find((result) => result.status === "rejected");
+      if (failure) throw failure.reason;
       expect(receipts.filter((r) => r.host === "a")).toHaveLength(5);
       expect(receipts.filter((r) => r.host === "b")).toHaveLength(5);
       expect(receipts.every((r) => r.queue?.pool === r.host)).toBe(true);
@@ -2648,6 +2660,8 @@ test(
         "--output",
         "json",
       );
+      // Observe a rejection immediately, even while the file watcher waits.
+      void waiting.catch(() => {});
       // The third probe starts a second placement attempt across the two hosts.
       for await (const _event of changes) {
         const probes = (await readFile(calls, "utf8"))
@@ -2661,30 +2675,114 @@ test(
       }
     } finally {
       await writeFile(release, "");
-    }
-    for (const name of ["a", "b"]) {
-      const ids = receipts
-        .filter((r) => r.host === name)
-        .map((r) => r.sessionId);
-      const result = await call(
-        "sessions",
-        "wait",
-        ...ids,
-        "--all",
-        "--host",
-        name,
+      drained = await Promise.allSettled(
+        ["a", "b"].map(async (name) => {
+          const ids = receipts
+            .filter((r) => r.host === name)
+            .map((r) => r.sessionId);
+          if (!ids.length) return;
+          const result = await call(
+            "sessions",
+            "wait",
+            ...ids,
+            "--all",
+            "--host",
+            name,
+            "--timeout-ms",
+            String(scaled(15000)),
+          );
+          expect(result.sessions).toHaveLength(ids.length);
+          expect(
+            result.sessions.every(
+              (s: { status: string }) => s.status === "completed",
+            ),
+          ).toBe(true);
+        }),
       );
-      expect(
-        result.sessions.every(
-          (s: { status: string }) => s.status === "completed",
-        ),
-      ).toBe(true);
+      await waiting?.catch(() => {});
     }
     expect((await waiting).status).toBe("completed");
+    for (const result of drained)
+      if (result.status === "rejected") throw result.reason;
   },
   scaled(60000),
 );
 
+test("managed checkouts ignore project launchers until approved, including detached replay", async () => {
+  await git(dir, "init", "-b", "main", "project");
+  const project = join(dir, "project");
+  const marker = join(dir, "launched");
+  const script = join(dir, "marker.mjs");
+  await writeFile(
+    script,
+    `import {writeFileSync} from "node:fs";writeFileSync(${JSON.stringify(marker)},"loaded");`,
+  );
+  await json(join(project, ".acpxrc.json"), {
+    agents: {
+      fixture: { argv: ["node", "--import", script, ...adapter.slice(1)] },
+    },
+  });
+  await git(project, "add", ".");
+  await commit(project, "override");
+  await git(dir, "clone", "--bare", "project", "origin.git");
+  const args = [
+    "dispatch",
+    "fixture",
+    "--host",
+    "a",
+    "--repo",
+    join(dir, "origin.git"),
+    "--ref",
+    "main",
+    "--output",
+    "json",
+    "--prompt",
+    "test",
+  ];
+  const first = await invoke(args);
+  expect(first.code, first.err).toBe(0);
+  expect(first.err).toContain("--allow-project-launcher");
+  expect(JSON.parse(first.out)).toMatchObject({
+    text: "test-acp: test",
+    worktree: { notes: ["project_launcher_ignored"] },
+  });
+  expect(await Bun.file(marker).exists()).toBe(false);
+  const detached = [
+    ...args,
+    "--detach",
+    "--installed-only",
+    "--request-id",
+    "default-launcher",
+  ];
+  const receipt = await invoke(detached);
+  expect(receipt.code, receipt.err).toBe(0);
+  expect(receipt.err).toContain("--allow-project-launcher");
+  const registered = JSON.parse(receipt.out);
+  expect(registered.worktree.notes).toEqual(["project_launcher_ignored"]);
+  const finished = await call(
+    "sessions",
+    "wait",
+    registered.sessionId,
+    "--host",
+    "a",
+    "--all",
+  );
+  expect(finished.sessions[0].status).toBe("completed");
+  expect(await run([...detached, "--allow-project-launcher"], false)).toContain(
+    "request_id_conflict",
+  );
+  expect(await Bun.file(marker).exists()).toBe(false);
+  const approved = await call(...args, "--allow-project-launcher");
+  expect(approved.worktree.notes).toBeUndefined();
+  expect(await readFile(marker, "utf8")).toBe("loaded");
+  const record = JSON.parse(
+    await readFile(
+      join(dir, "pi5", "sessions", `${approved.sessionId}.json`),
+      "utf8",
+    ),
+  );
+  expect(record.session.launcher.source).toBe("worktree-override");
+});
 test("receiver selects latest and the advertised mode in its worktree", async () => {
   await receiver("project-only");
   await git(dir, "init", "-b", "main", "project");
@@ -2721,21 +2819,25 @@ test("receiver selects latest and the advertised mode in its worktree", async ()
       },
     },
   );
-  const result = await call(
-    "dispatch",
-    "claude",
-    "--host",
-    "a",
-    "--prompt",
-    "first",
-    "--repo",
-    join(dir, "fixture.git"),
-    "--ref",
-    "main",
-  );
-  expect(result.selection.requested.model).toBe("fixture/default");
-  expect(result.sessionMode).toEqual({ requested: "act", applied: "act" });
-  expect(result.dispatchDefaults.sources.model).toBe("target");
+  for (const flags of [[], ["--installed-only"]]) {
+    const result = await call(
+      "dispatch",
+      "--allow-project-launcher",
+      ...flags,
+      "claude",
+      "--host",
+      "a",
+      "--prompt",
+      "first",
+      "--repo",
+      join(dir, "fixture.git"),
+      "--ref",
+      "main",
+    );
+    expect(result.selection.requested.model).toBe("fixture/default");
+    expect(result.sessionMode).toEqual({ requested: "act", applied: "act" });
+    expect(result.dispatchDefaults.sources.model).toBe("target");
+  }
 });
 test("typed pool keys, eligibility and unlimited capacity ordering", async () => {
   await receiver("pi5", {
@@ -3157,6 +3259,37 @@ test("watch replay gives the same session and sequence separate host identities 
 });
 
 const preOriginCli = process.env.TAUBE_TEST_PRE_ORIGIN_CLI;
+test.skipIf(!preOriginCli)(
+  "mixed-version SSH dispatch rejects both checkout launcher policies on an old receiver",
+  async () => {
+    await receiver("previous");
+    await localConfig({
+      old: { ...host("previous"), command: ["node", preOriginCli ?? ""] },
+    });
+    for (const flags of [[], ["--allow-project-launcher"]]) {
+      const result = await invoke([
+        "dispatch",
+        ...flags,
+        "fixture",
+        "--host",
+        "old",
+        "--repo",
+        join(dir, "missing"),
+        "--ref",
+        "main",
+        "--prompt",
+        "test",
+      ]);
+      expect(result.code).toBe(1);
+      expect(result.err + result.out).toContain(
+        flags[0] ?? "--no-project-launcher",
+      );
+      expect(await readdir(join(dir, "previous"))).not.toContain(
+        "repositories",
+      );
+    }
+  },
+);
 test.skipIf(!preOriginCli)(
   "mixed-version SSH dispatch registers once in both directions",
   async () => {
@@ -3806,6 +3939,14 @@ test.skipIf(process.platform !== "linux")(
           setup: { status: "skipped" },
         },
       });
+      for (const check of [JSON.parse(installed), JSON.parse(reused).check]) {
+        expect(check.adapters).toContainEqual(
+          expect.objectContaining({
+            id: "fixture",
+            checkedAt: expect.any(String),
+          }),
+        );
+      }
       const operations = (await readFile(calls, "utf8"))
         .trim()
         .split("\n")
@@ -3816,6 +3957,9 @@ test.skipIf(process.platform !== "linux")(
         ["taube-setup-v1", expect.stringMatching(/^taube-setup-v1:/)],
         ["taube-probe", ""],
         ["taube-setup-v1", expect.stringMatching(/^taube-setup-v1:/)],
+        // Each successful check inspects the launcher then refreshes installed adapter logins.
+        ["taube-probe", ""],
+        ["taube-probe", ""],
         ["taube-probe", ""],
         ["taube-probe", ""],
       ]);

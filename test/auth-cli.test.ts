@@ -226,7 +226,7 @@ test.each([
 );
 
 test(
-  "auth check times out and preserves a legacy cached observation",
+  "auth timeout invalidates the login and retains the legacy observation as history",
   async () => {
     expect(DEFAULT_AUTH_PROBE_TIMEOUT_MS).toBe(30_000);
     await mkdir(join(home, "auth"));
@@ -253,7 +253,15 @@ await checkAuth("fixture", 7000).catch((error) => {
       `Could not check fixture authentication: \`${process.execPath} ${authPeer}\` did not finish within 7 s.`,
     );
     expect(await readFile(probeLog, "utf8")).toBe("initialize\nauth/status\n");
-    expect(await surface("fixture")).toEqual(previous);
+    expect(await surface("fixture")).toEqual({
+      authenticated: null,
+      checkedAt: expect.any(String),
+    });
+    expect(JSON.parse(await readFile(cache("fixture"), "utf8"))).toMatchObject({
+      previous,
+      checkStatus: "failed",
+      method: "auth/status",
+    });
   },
   scaled(60_000),
 );
@@ -331,3 +339,52 @@ test.each([
   },
   scaled(20000),
 );
+
+test("late dispatch writes cannot replace a newer login check", async () => {
+  const module = new URL("../src/auth-state.ts", import.meta.url).href;
+  const { status, err } = await runNode([
+    "--input-type=module",
+    "--eval",
+    `
+    import { recordAuth } from ${JSON.stringify(module)};
+    const earlier={checkedAt:"2026-01-01T10:00:00Z"};
+    const later={checkedAt:"2026-01-01T10:00:01Z"};
+    await Promise.all([
+      recordAuth("fixture","unauthenticated","auth/status",later),
+      recordAuth("fixture","authenticated","dispatch",earlier)
+    ]);
+    await recordAuth("fixture","authenticated","dispatch",earlier);
+  `,
+  ]);
+  expect(status, err).toBe(0);
+  expect(await surface("fixture")).toEqual({
+    authenticated: false,
+    checkedAt: "2026-01-01T10:00:01Z",
+  });
+});
+
+test("host refresh shares a deadline and probes a target only once", async () => {
+  const { status, out, err } = await runNode(
+    [
+      "--input-type=module",
+      "--eval",
+      `
+    import { refreshAuth } from ${JSON.stringify(authCheckModule)};
+    console.log(JSON.stringify(await refreshAuth(["fixture","fixture"],1500)));
+  `,
+    ],
+    "",
+    { TAUBE_TEST_AUTH_MODE: "timeout" },
+  );
+  expect(status, err).toBe(0);
+  expect(JSON.parse(out)).toMatchObject([
+    {
+      id: "fixture",
+      authenticated: null,
+      method: "auth/status",
+      checkStatus: "failed",
+      errorCode: "auth_check_failed",
+    },
+  ]);
+  expect(await readFile(probeLog, "utf8")).toBe("initialize\nauth/status\n");
+});

@@ -14,12 +14,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
-import {
-  command,
-  json,
-  remoteHostCli,
-  root,
-} from "../fixtures/remote-host-cli.ts";
+import { command, remoteHostCli, root } from "../fixtures/remote-host-cli.ts";
 import { useCliTestTimeout } from "../fixtures/timeouts.ts";
 
 useCliTestTimeout();
@@ -108,7 +103,12 @@ test("host setup reclaims only identified inactive staging under the destination
     await mkdir(folder, { mode: 0o700 });
     const details = await stat(folder, { bigint: true });
     const stage = [details.dev, details.ino, details.birthtimeNs].join(":");
-    await json(join(lock, name), { schema: 1, stage, group });
+    // The setup transaction ignores group-writable markers, even under umask 0002.
+    await writeFile(
+      join(lock, name),
+      JSON.stringify({ schema: 1, stage, group }),
+      { mode: 0o600 },
+    );
     return { name, folder };
   };
   const owner = Bun.spawn(
@@ -153,7 +153,7 @@ test("host setup reclaims only identified inactive staging under the destination
 
 test("host setup handles destination permissions without npm", async () => {
   const { check, base, version } = await npmFixture();
-  await mkdir(base, { recursive: true });
+  await mkdir(base, { recursive: true, mode: 0o700 });
   const blocker = join(base, `.setup-${version}`);
   const rootUser = process.getuid?.() === 0;
   if (rootUser) await writeFile(blocker, "unrelated");
@@ -179,7 +179,7 @@ test("host setup handles destination permissions without npm", async () => {
 test("host setup leaves an older running process able to load its original split module", async () => {
   const { check, base } = await npmFixture();
   const old = join(base, "0.0.1");
-  await mkdir(old, { recursive: true });
+  await mkdir(old, { recursive: true, mode: 0o700 });
   const chunk = join(old, "chunk.mjs");
   await writeFile(chunk, 'export default "older session chunk";');
   const session = Bun.spawn(
@@ -268,7 +268,7 @@ async function inspectionEvents() {
   );
 }
 
-test("host setup verifies staged and published launchers without package, adapter or filesystem side effects", async () => {
+test("host setup --skip-auth verifies staged and published launchers without package, adapter or filesystem side effects", async () => {
   const { check, path, base, version } = await npmFixture();
   const fakeAdapter = join(path, "fixture-adapter");
   await writeFile(fakeAdapter, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
@@ -302,7 +302,9 @@ test("host setup verifies staged and published launchers without package, adapte
   await unlink(join(dir, "npm-calls"));
   await receiver("pi5", { agents: { fixture: { argv: [fakeAdapter] } } });
   expect(
-    await check(["--install"], { NODE_OPTIONS: inspectionOptions }),
+    await check(["--install", "--skip-auth"], {
+      NODE_OPTIONS: inspectionOptions,
+    }),
   ).toMatchObject({
     code: 0,
     result: { setup: { status: "installed" } },

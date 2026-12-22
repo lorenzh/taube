@@ -1103,3 +1103,32 @@ test(
   },
   scaled(15_000),
 );
+
+test("external MCP servers stay attached to the runner through sessions send", async () => {
+  const spec = { name: "assistant", command: node, args: [], env: [] };
+  const { running, session } = await startHeldDispatch(
+    "json",
+    "--mcp-server",
+    JSON.stringify(spec),
+  );
+  try {
+    const sent = await runCli(
+      ["sessions", "send", session.id, "--prompt", "second"],
+      { dispatcher: owner },
+    );
+    expect(sent.status, sent.err).toBe(0);
+  } finally {
+    await writeFile(release, "");
+  }
+  expect((await result(running)).status).toBe(0);
+  const events = (await readFile(trace, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(events.filter((e) => e.method === "session/new")).toMatchObject([
+    { servers: ["assistant"], sessionId: session.acpSessionId },
+  ]);
+  expect(
+    events.filter((e) => e.method === "session/prompt").map((e) => e.sessionId),
+  ).toEqual([session.acpSessionId, session.acpSessionId]);
+});

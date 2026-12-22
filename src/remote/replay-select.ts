@@ -7,7 +7,13 @@ import { classifyReplay } from "../dispatch/request-receipt.ts";
 import { readConfig } from "../dispatch-defaults.ts";
 import { place } from "../placement.ts";
 import { currentOwner } from "../sessions.ts";
-import { bindSshHost, type SshHostConfig } from "../ssh.ts";
+import type { SshHostConfig } from "../ssh.ts";
+import {
+  approvedHost,
+  connectionRequired,
+  NoEligibleHost,
+  type Rejection,
+} from "./placement-policy.ts";
 import {
   confirmReplayRoute,
   negotiateReplay,
@@ -28,7 +34,7 @@ export const replayUnsupportedNotice =
 
 export type Destination = {
   hosts: Record<string, SshHostConfig>;
-  placement: { labels: string[]; wait: number };
+  placement: { labels: string[]; wait: number; excluded?: Rejection[] };
   repo?: { url: string; ref: string };
   target?: string;
   // Verifies a named receiver. Replay selection decides when a check applies;
@@ -132,12 +138,15 @@ function matchesRoute(
 async function routeHostConfig(d: Destination, host: string) {
   if (host === "local") return undefined;
   if (Object.hasOwn(d.hosts, host)) return d.hosts[host];
-  const config = (await readConfig()).hosts?.[host];
+  const { hosts, hostPolicies } = await readConfig();
+  const config = hosts && Object.hasOwn(hosts, host) ? hosts[host] : undefined;
   if (!config)
     throw new Error(
       `Unknown host ${host}. Add it with: taube config set hosts.${host} '{"ssh":"DESTINATION"}'`,
     );
-  return bindSshHost(config);
+  const bound = await approvedHost(host, config, hostPolicies);
+  if (!bound) throw new NoEligibleHost([connectionRequired(host)]);
+  return bound;
 }
 
 async function selectReplayHost(
@@ -148,11 +157,17 @@ async function selectReplayHost(
 ): Promise<Selection> {
   const scope = await requestScope(p, requestId);
   const negotiate = async (host: string, expected?: string) => {
+    if (name === "auto" && host !== "local" && !Object.hasOwn(d.hosts, host))
+      throw new NoEligibleHost([
+        d.placement.excluded?.find((h) => h.name === host) ??
+          connectionRequired(host),
+      ]);
     return negotiateReplay({
       host,
       config: await routeHostConfig(d, host),
       expected,
-      required: !!d.repo || name === "auto",
+      localSource: p.values.has("repo-local"),
+      required: p.values.has("repo-local") || !!d.repo || name === "auto",
       env: {
         ...callerEnv(),
         TAUBE_REPLAY_BOOTSTRAP: JSON.stringify({
@@ -251,6 +266,7 @@ export async function selectHost(
     command === "dispatch" &&
     id &&
     classifyReplay({
+      localSource: p.values.has("repo-local"),
       detached: p.values.has("detach"),
       requestId: id,
       alias: p.values.has("alias"),

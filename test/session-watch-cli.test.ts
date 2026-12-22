@@ -253,6 +253,24 @@ test(
     const withReportedModel = { ...withEffort, reportedModel: "actual-model" };
     const withAcpId = { ...withReportedModel, acpSessionId: "fixture" };
     const withChangedAcpId = { ...withAcpId, acpSessionId: "fixture-updated" };
+    const withSetup = {
+      ...withChangedAcpId,
+      setup: {
+        profile: "install",
+        status: "running",
+        durationMs: 0,
+        exitCode: null,
+        errorCode: null,
+      },
+    };
+    const withDelivery = {
+      ...withSetup,
+      worktree: {
+        path: workspace,
+        changesSeq: 0,
+        delivery: { mode: "host", status: "ready" },
+      },
+    };
     const expected: unknown[] = [snapshot];
     for (const updated of [
       withModel,
@@ -260,6 +278,15 @@ test(
       withReportedModel,
       withAcpId,
       withChangedAcpId,
+      withSetup,
+      withDelivery,
+      {
+        ...withDelivery,
+        worktree: {
+          ...withDelivery.worktree,
+          delivery: { mode: "host", status: "fetched" },
+        },
+      },
     ]) {
       await writeFile(temporary, JSON.stringify({ session: updated }));
       await rename(temporary, path);

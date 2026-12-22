@@ -38,6 +38,8 @@ export type Target = {
   detectedFrom?: { command: string; verified: false };
   installation?: Registration["installation"];
   argv?: [string, ...string[]];
+  // Set only while resolving a managed checkout. Local precedence is unchanged.
+  projectLauncher?: "allow" | "ignore";
   configError?: string;
   overlayError?: string;
   blockedPath?: boolean;
@@ -375,9 +377,11 @@ async function selectSurfaces(selected: Map<string, Target>) {
 }
 
 export async function surfaces({
+  hostAuth = false,
   full = false,
   probe,
 }: {
+  hostAuth?: boolean;
   full?: boolean;
   probe?: {
     cwd?: string;
@@ -437,7 +441,9 @@ export async function surfaces({
           }),
         ...(target.overlayError && { overlayError: target.overlayError }),
         ...(target.configError && { configError: target.configError }),
-        ...auth,
+        ...(hostAuth
+          ? auth
+          : { authenticated: auth.authenticated, checkedAt: auth.checkedAt }),
         ...details,
       };
     }),
