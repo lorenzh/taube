@@ -1,5 +1,24 @@
 import { expect, test } from "bun:test";
-import { probeCaller, resolveCaller } from "../src/caller.ts";
+import { probeCaller, relayCallerEnv, resolveCaller } from "../src/caller.ts";
+
+test("caller forwarding keeps only nonempty caller signals", () => {
+  const signals = {
+    TAUBE_INHERITED_CALLER_SIGNALS: "{}",
+    TAUBE_DISPATCHER: "example",
+    CODEX_THREAD_ID: "thread",
+    CODEX_TOOL_CALL_ID: "call",
+    CLAUDE_CODE_SESSION_ID: "session",
+    CLAUDECODE: "1",
+    CLAUDE_CODE_CHILD_SESSION: "child",
+    GROK_SESSION_ID: "grok",
+    GROK_HOOK_EVENT: "stop",
+    GROK_EVENT: "done",
+  };
+  expect(relayCallerEnv({ ...signals, UNRELATED: "ignored" })).toEqual(signals);
+  expect(
+    relayCallerEnv({ CODEX_THREAD_ID: "", GROK_EVENT: undefined }),
+  ).toEqual({});
+});
 
 test("missing IDs and conflicting host evidence leave the caller unknown", () => {
   for (const env of [
