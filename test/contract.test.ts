@@ -105,6 +105,9 @@ test("the packed package resolves @losoft/taube/contract for a consumer", async 
   workflowStreamVersion, type WorkflowStreamLine, type RunSummary,
   contractVersion,
   sessionStatuses,
+  type ContextWindow,
+  type DispatchFailure,
+  type ReportedCost,
   type SessionEvent,
   type SessionRecord,
   type SessionStatus,
@@ -132,6 +135,20 @@ export const detailSummary: WorkflowStreamLine = {
 };
 export const version: 1 = contractVersion;
 export const statuses: readonly SessionStatus[] = sessionStatuses;
+export const usage: ContextWindow = { used: 0, size: 128 };
+export const cost: ReportedCost | undefined = usage.cost;
+export const billed: ContextWindow = { ...usage, cost: { amount: 0, currency: "credits" } };
+
+type Failure<C extends DispatchFailure["code"]> = Extract<DispatchFailure, { code: C }>;
+export const caller: Failure<"caller_invalid"> = { code: "caller_invalid" };
+export const base: Failure<"worktree_base_unknown"> = { code: "worktree_base_unknown" };
+export const repo: Failure<"repo_wrong_destination"> = { code: "repo_wrong_destination" };
+export const setup: Failure<"setup_timeout"> = { code: "setup_timeout" };
+export const mcp: Failure<"mcp_registration_failed"> = { code: "mcp_registration_failed" };
+
+export function lastActivity(record: SessionRecord): string | undefined {
+  return record.lastActivityAt;
+}
 
 export function records(event: SessionEvent): SessionRecord[] {
   if (event.type === "snapshot") return event.sessions;

@@ -104,7 +104,11 @@ export type Selection = {
   confirmed: SelectionValues;
 };
 
-export type ContextWindow = { used: number; size: number };
+/** Since 0.9.0. Cumulative session cost in the adapter's own unit. */
+export type ReportedCost = { amount: number; currency: string };
+
+/** Since 0.9.0, cost holds the last valid usage_update.cost for this run. */
+export type ContextWindow = { used: number; size: number; cost?: ReportedCost };
 
 type ConfiguredLauncher = "user-config" | "worktree-override" | "path";
 type PackageLauncher = "registry-install" | "pinned-npx";
@@ -128,9 +132,7 @@ export type ToolSummary = {
 };
 type CallerFailureCode =
   `caller_${"required" | "ambiguous" | "conflict" | "invalid"}`;
-type CallerFailure = {
-  [K in CallerFailureCode]: { code: K };
-}[CallerFailureCode];
+type CodeFailure<T extends string> = { [K in T]: { code: K } }[T];
 
 type SourceFailure = "local_ref_missing" | "source_incomplete";
 type FormatFailure = "object_format_unsupported" | "transfer_incomplete";
@@ -142,18 +144,20 @@ type RepositoryFailure = UrlFailure | GitFailure | AccessFailure;
 type UrlFailure = "url_invalid" | "url_has_credentials" | "transport_denied";
 type GitFailure = "config_unsafe" | "transfer_timeout" | "prepare_failed";
 export type DispatchFailure =
-  | { code: `repo_${TransferFailure | "wrong_destination"}` }
-  | {
-      code: `setup_${"failed" | "timeout" | "profile_unknown" | "tool_missing"}`;
-    }
-  | CallerFailure
-  | { code: "git_missing" | `repo_${RepositoryFailure}` }
+  | CodeFailure<
+      | "git_missing"
+      | `repo_${RepositoryFailure | TransferFailure | "wrong_destination"}`
+    >
+  | CodeFailure<`setup_${"failed" | "timeout" | "profile_unknown" | "tool_missing"}`>
+  | CodeFailure<CallerFailureCode>
   | {
       code: "required_tool_unavailable";
       tools: Partial<Record<CallerTool, string>>;
     }
   | { code: "prompt_empty" | "request_id_conflict" | "request_id_legacy" }
   | { code: "request_start_uncertain" | "receiver_home_unverified" }
+  /** Since 0.9.0. */
+  | CodeFailure<"worktree_not_a_repository" | "worktree_base_unknown">
   | { code: "host_too_old" | "target_unknown" | "target_not_installed" }
   | { code: "auth_required"; acpErrorCode?: number }
   | { code: "model_unavailable"; model?: string; acpErrorCode?: number }
@@ -167,7 +171,7 @@ export type DispatchFailure =
     }
   | { code: "transport_closed" }
   | { code: "stop_reason"; stopReason?: string }
-  | { code: "mcp_transport_unsupported" | "mcp_registration_failed" }
+  | CodeFailure<"mcp_transport_unsupported" | "mcp_registration_failed">
   | { code: "load_unsupported"; acpErrorCode?: number }
   | { code: "queue_timeout" | "owner_lost" | "interrupt_timeout" }
   | ({
@@ -296,6 +300,8 @@ export interface SessionRecord
   selectionConfigIds?: SelectionConfigIds;
   restoreFailed?: true;
   contextWindow?: ContextWindow;
+  /** Since 0.9.0. Latest in-turn activity for this run, in UTC ISO 8601 with milliseconds. */
+  lastActivityAt?: string;
   target: string;
   targetId?: string;
   launcher?: SessionLauncher;

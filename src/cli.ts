@@ -2,18 +2,21 @@
 
 import { constants } from "node:os";
 import { resolve } from "node:path";
-import { parseArgs } from "node:util";
 import manifest from "../package.json" with { type: "json" };
 import {
   CallerError,
   type CallerFlags,
   callerDispatcher,
-  callerOptions,
   currentDispatcher,
   probeCaller,
   resolveCaller,
 } from "./caller.ts";
 import { type Flag, flagHelp } from "./commands/dispatch-options.ts";
+import {
+  dispatchOptions,
+  surfacesOptions,
+} from "./commands/forwarded-options.ts";
+import { parseCommandArgs, requestedOutput } from "./commands/parse-args.ts";
 import type { DispatchDefaults } from "./contract.ts";
 import type { DirectOptions } from "./direct-session.ts";
 import { cliMcpServers } from "./dispatch/mcp-servers.ts";
@@ -24,6 +27,7 @@ import {
   readConfig,
   resolvedOptions,
 } from "./dispatch-defaults.ts";
+import { DispatchError, isWorktreeFailure } from "./dispatch-error.ts";
 import { taubeHome } from "./home.ts";
 import type { RemoteRequest } from "./remote-cli.ts";
 import { questionDeadline } from "./sessions/question.ts";
@@ -537,18 +541,10 @@ export function renderHelp(entries: HelpEntry[], global = false) {
 const help = renderHelp(Object.values(commandHelp), true);
 
 function parseSurfacesArgs(args: string[]) {
-  return parseArgs({
+  return parseCommandArgs({
     args,
     allowPositionals: true,
-    options: {
-      "all-hosts": { type: "boolean" },
-      models: { type: "boolean" },
-      full: { type: "boolean" },
-      registry: { type: "boolean" },
-      caller: { type: "boolean" },
-      cwd: { type: "string" },
-      help: { type: "boolean", short: "h" },
-    },
+    options: surfacesOptions,
   });
 }
 
@@ -815,7 +811,7 @@ async function authCommand(
   targetId: string | undefined,
   args: string[],
 ) {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseCommandArgs({
     args,
     allowPositionals: true,
     options: { host: { type: "string" } },
@@ -864,43 +860,9 @@ function parseDispatchArgs(
   args: string[],
   permissionModeOptions: PermissionModule["permissionModeOptions"],
 ) {
-  return parseArgs({
+  return parseCommandArgs({
     args: rewriteWorktreeArgs(args),
-    tokens: true,
-    options: {
-      ...callerOptions,
-      "installed-only": { type: "boolean" },
-      "allow-project-launcher": { type: "boolean" },
-      "no-project-launcher": { type: "boolean" },
-      target: { type: "string", multiple: true },
-      group: { type: "string" },
-      "result-dir": { type: "string" },
-      "shared-cwd": { type: "boolean" },
-      setup: { type: "string" },
-      worktree: { type: "string" },
-      "queue-timeout-ms": { type: "string" },
-      "question-deadline": { type: "string" },
-      "mcp-server": { type: "string", multiple: true },
-      "require-caller-tool": { type: "string", multiple: true },
-      "require-tool": { type: "string", multiple: true },
-      "worktree-base": { type: "string" },
-      session: { type: "string" },
-      alias: { type: "string" },
-      cwd: { type: "string" },
-      dispatcher: { type: "string" },
-      "result-file": { type: "string" },
-      detach: { type: "boolean" },
-      "request-id": { type: "string" },
-      prompt: { type: "string" },
-      "prompt-file": { type: "string" },
-      output: { type: "string" },
-      model: { type: "string" },
-      effort: { type: "string" },
-      ...permissionModeOptions,
-      "session-mode": { type: "string" },
-      mode: { type: "string" },
-      help: { type: "boolean", short: "h" },
-    },
+    options: dispatchOptions(permissionModeOptions),
   });
 }
 
@@ -914,7 +876,7 @@ const legacyModeNotice =
 
 // Validates dispatch flags in the order the CLI has always reported them.
 function dispatchRequest(
-  { values, tokens }: DispatchArgs,
+  { values }: DispatchArgs,
   targetArg: string | undefined,
   target: Target | undefined,
   modules: {
@@ -978,7 +940,7 @@ function dispatchRequest(
       settings["permission-mode"],
     ),
   } as const;
-  checkDispatchSelectors(request, tokens);
+  checkDispatchSelectors(request);
   return request;
 }
 
@@ -988,25 +950,17 @@ function requiredCallerTool(name: string) {
   throw new Error(`Unknown caller tool: ${name}.`);
 }
 
-function checkDispatchSelectors(
-  {
-    session,
-    alias,
-    settings,
-    targetArg,
-    target,
-  }: Pick<
-    DispatchRequestFields,
-    "session" | "alias" | "settings" | "targetArg" | "target"
-  >,
-  tokens: DispatchArgs["tokens"],
-) {
-  const selectors = tokens.filter(
-    (token) =>
-      token.kind === "option" &&
-      (token.name === "session" || token.name === "alias"),
-  );
-  if (selectors.length > 1)
+function checkDispatchSelectors({
+  session,
+  alias,
+  settings,
+  targetArg,
+  target,
+}: Pick<
+  DispatchRequestFields,
+  "session" | "alias" | "settings" | "targetArg" | "target"
+>) {
+  if (session !== undefined && alias !== undefined)
     throw new Error("Choose one of --session ID or --alias NAME.");
   if (session !== undefined && (!session.trim() || targetArg !== undefined))
     throw new Error("Use --session with a Taube session ID and no target.");
@@ -1333,11 +1287,7 @@ function checkProjectLauncher(parsed: DispatchArgs) {
     );
 }
 
-async function prepareLocalDispatch(
-  targetArg: string | undefined,
-  args: string[],
-  sessionCli: SessionCli,
-) {
+async function prepareLocalDispatch(argv: string[], sessionCli: SessionCli) {
   const { findTarget } = await import("./targets.ts");
   const permission = await import("./permission.ts");
   const { queueTimeout } = await import("./session-queue.ts");
@@ -1345,7 +1295,17 @@ async function prepareLocalDispatch(
   let output: string | undefined;
   let errorCode: string | undefined = "invalid_arguments";
   try {
-    const parsed = parseDispatchArgs(args, permission.permissionModeOptions);
+    const args = argv[0]?.startsWith("--setup")
+      ? (await import("./commands/remote-options.ts")).parseRemoteOptions(
+          "dispatch",
+          argv,
+        ).args
+      : argv;
+    const targetArg = args[0]?.startsWith("-") ? undefined : args[0];
+    const parsed = parseDispatchArgs(
+      targetArg === undefined ? args : args.slice(1),
+      permission.permissionModeOptions,
+    );
     if (parsed.values.help) return;
     const requested = parsed.values.output;
     output = requested;
@@ -1378,14 +1338,7 @@ async function prepareLocalDispatch(
     const mcpServers = dispatchServers(parsed, config?.mcpServers);
     return { parsed, defaults, request: { ...fields, mcpServers }, target };
   } catch (error) {
-    if (output === undefined) {
-      const requested = parseArgs({
-        args,
-        strict: false,
-        options: { output: { type: "string", multiple: true } },
-      }).values.output?.at(-1);
-      if (typeof requested === "string") output = requested;
-    }
+    output ??= requestedOutput(argv);
     if (output === "json") sessionCli.printPreflightFailure(error, errorCode);
     throw error;
   }
@@ -1479,18 +1432,8 @@ async function dispatchCommand(
   automaticGroup = false,
 ) {
   const sessionCli = await import("./session-cli.ts");
-  const { parseRemoteOptions } = await import("./commands/remote-options.ts");
-  const reordered = first?.startsWith("--setup")
-    ? parseRemoteOptions([first, ...rest]).args
-    : undefined;
-  const targetId = reordered?.[0] ?? first;
-  const args = reordered?.slice(1) ?? rest;
-  const targetArg = targetId?.startsWith("-") ? undefined : targetId;
   const prepared = await prepareLocalDispatch(
-    targetArg,
-    targetArg === undefined && targetId !== undefined
-      ? [targetId, ...args]
-      : args,
+    first === undefined ? rest : [first, ...rest],
     sessionCli,
   );
   if (!prepared) {
@@ -1525,15 +1468,26 @@ async function dispatchCommand(
     caller,
     parsed.values["installed-only"] && !!(request.session || request.alias),
   );
-  return routeDispatch({
-    automaticGroup,
-    dispatchDefaults,
-    defaults,
-    request,
-    dispatcher,
-    provenance,
-    sessionCli,
-  });
+  try {
+    return await routeDispatch({
+      automaticGroup,
+      dispatchDefaults,
+      defaults,
+      request,
+      dispatcher,
+      provenance,
+      sessionCli,
+    });
+  } catch (error) {
+    if (
+      !(error instanceof DispatchError) ||
+      !isWorktreeFailure(error.failure) ||
+      dispatchDefaults.values.output !== "json"
+    )
+      throw error;
+    sessionCli.printPreflightFailure(error);
+    return 1;
+  }
 }
 
 type Command = (

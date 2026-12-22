@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 import { relayCallerEnv } from "./caller.ts";
 import { forwardSource, localArguments } from "./commands/local-source.ts";
+import { requestedOutput } from "./commands/parse-args.ts";
 import {
   admissionDeadline,
   reportAdmission,
@@ -10,6 +11,7 @@ import {
 import {
   type RemoteOptions as Parsed,
   parseRemoteOptions,
+  placementArgs,
 } from "./commands/remote-options.ts";
 import {
   format,
@@ -115,16 +117,6 @@ async function checkHost(
       adapter.errorCode,
     );
   }
-}
-function placementArgs(p: Parsed, name: string) {
-  const labels = p.values.get("host-label") ?? [];
-  const raw = p.get("host-wait-ms");
-  if (name !== "auto" && (labels.length || raw !== undefined))
-    throw new Error("--host-label and --host-wait-ms require --host auto");
-  const wait = Number(raw ?? 0);
-  if (!Number.isSafeInteger(wait) || wait < 0)
-    throw new Error("invalid --host-wait-ms");
-  return { labels, wait };
 }
 function forwarded(command: string, p: Parsed) {
   const args = [command, ...p.forwarded];
@@ -489,7 +481,13 @@ export async function remoteCommand(
   local: LocalCommand,
 ) {
   const startedAt = Date.now();
-  const p = parseRemoteOptions(argv);
+  let p: Parsed;
+  try {
+    p = dispatchArguments(() => parseRemoteOptions(command, argv));
+  } catch (error) {
+    await reportRemotePreflight(command, requestedOutput(argv), error);
+    throw error;
+  }
   const name = p.get("host") ?? "local";
   if (name !== "local" && p.values.has("mcp-server"))
     throw new Error("--mcp-server requires a local dispatch.");

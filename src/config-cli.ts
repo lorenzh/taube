@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { rename, rm, writeFile } from "node:fs/promises";
-import { parseArgs } from "node:util";
+import { parseCommandArgs } from "./commands/parse-args.ts";
 import {
   ConfigError,
   configKind,
@@ -161,7 +161,7 @@ export async function configCommand(
   action: string | undefined,
   args: string[],
 ) {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseCommandArgs({
     args,
     allowPositionals: true,
     options: {

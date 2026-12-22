@@ -1,81 +1,25 @@
 import { parseArgs } from "node:util";
+import { permissionModeOptions } from "../permission.ts";
 import { rewriteWorktreeArgs } from "../worktree-args.ts";
+import { dispatchOptions, surfacesOptions } from "./forwarded-options.ts";
+import { rejectRepeatedOptions } from "./parse-args.ts";
+import { listOptions, sessionOptions } from "./session-options.ts";
 
-const remoteFlags = [
-  "host",
-  "repo-local",
-  "repo",
-  "ref",
-  "host-label",
-  "host-wait-ms",
-];
+const transportOptions = {
+  host: { type: "string" },
+  "repo-local": { type: "string" },
+  repo: { type: "string" },
+  ref: { type: "string" },
+  "host-label": { type: "string", multiple: true },
+  "host-wait-ms": { type: "string" },
+  "master-generation": { type: "string" },
+  "connected-only": { type: "boolean" },
+} as const;
+
 function callerFileOption(name: string, command: string | undefined) {
   if (["result-file", "result-dir", "prompt-file"].includes(name)) return true;
   if (command === "answer") return name === "attach";
   return command === "attachment" && (name === "output" || name === "out");
-}
-
-// Every option the CLI forwards or consumes here. A value option is repeatable
-// so that the last one wins the same way the receiver's own parser decides.
-function remoteOptionSchema() {
-  const strings = [
-    ...remoteFlags,
-    "master-generation",
-    "output",
-    "prompt",
-    "prompt-file",
-    "request-id",
-    "session",
-    "alias",
-    "target",
-    "cwd",
-    "dispatcher",
-    "model",
-    "effort",
-    "session-mode",
-    "mode",
-    "allow",
-    "permission-mode",
-    "caller-harness",
-    "caller-session-id",
-    "worktree",
-    "setup",
-    "worktree-base",
-    "queue-timeout-ms",
-    "result-file",
-    "result-dir",
-    "group",
-    "id",
-    "status",
-    "timeout-ms",
-    "exact-turn",
-    "interrupt-timeout-ms",
-    "older-than",
-    "remove-worktree",
-    "question-deadline",
-    "question-id",
-    "mcp-server",
-    "require-caller-tool",
-    "require-tool",
-    "choose",
-    "text",
-    "other",
-    "comment",
-    "attach",
-  ];
-  return {
-    ...Object.fromEntries(
-      strings.map((n) => [n, { type: "string", multiple: true } as const]),
-    ),
-    out: { type: "string", multiple: true, short: "o" } as const,
-    "allow-project-launcher": { type: "boolean" } as const,
-    "connected-only": { type: "boolean", multiple: true } as const,
-    "until-question": { type: "boolean" } as const,
-    "include-attachments": { type: "boolean" } as const,
-    "include-result": { type: "boolean" } as const,
-    "include-response": { type: "boolean" } as const,
-    "include-final-response": { type: "boolean" } as const,
-  };
 }
 
 // The receiver takes its target from argv[0]. A consent switch before
@@ -98,13 +42,36 @@ function targetFirst(
   return order;
 }
 
-export function parseRemoteOptions(argv: string[]) {
+const dispatch = dispatchOptions(permissionModeOptions);
+// Transport flags can precede the subcommand. Collect every known option so
+// its value cannot be mistaken for a subcommand, then use the selected schema.
+const collector = {
+  ...dispatch,
+  ...surfacesOptions,
+  ...Object.fromEntries(
+    [...sessionOptions.values()].flatMap((options) => Object.entries(options)),
+  ),
+  ...transportOptions,
+};
+
+function destinationOptions(command: string, subcommand: string | undefined) {
+  if (command === "dispatch") return dispatch;
+  if (command === "surfaces") return surfacesOptions;
+  return sessionOptions.get(subcommand ?? "list") ?? listOptions(false);
+}
+
+export function parseRemoteOptions(command: string, argv: string[]) {
   const { tokens, positionals } = parseArgs({
     args: rewriteWorktreeArgs(argv),
     allowPositionals: true,
     strict: false,
     tokens: true,
-    options: remoteOptionSchema(),
+    options: collector,
+  });
+  const subcommand = positionals[0];
+  rejectRepeatedOptions(tokens, {
+    ...destinationOptions(command, subcommand),
+    ...transportOptions,
   });
   if (
     tokens.some(
@@ -115,17 +82,13 @@ export function parseRemoteOptions(argv: string[]) {
     )
   )
     throw new Error("--connected-only takes no value");
-  const subcommand = positionals[0];
   const values = new Map<string, string[]>(),
     remove = new Set<number>();
   const localOnly = new Set<number>();
   for (const t of tokens) {
     if (t.kind !== "option") continue;
     values.set(t.name, [...(values.get(t.name) ?? []), t.value ?? ""]);
-    const transportOption =
-      remoteFlags.includes(t.name) ||
-      t.name === "connected-only" ||
-      t.name === "master-generation";
+    const transportOption = Object.hasOwn(transportOptions, t.name);
     const callerFile = callerFileOption(t.name, subcommand);
     if (!transportOption && !callerFile) continue;
     const indexes = transportOption ? remove : localOnly;
@@ -152,3 +115,14 @@ export function parseRemoteOptions(argv: string[]) {
   };
 }
 export type RemoteOptions = ReturnType<typeof parseRemoteOptions>;
+
+export function placementArgs(p: RemoteOptions, name: string) {
+  const labels = p.values.get("host-label") ?? [];
+  const raw = p.get("host-wait-ms");
+  if (name !== "auto" && (labels.length || raw !== undefined))
+    throw new Error("--host-label and --host-wait-ms require --host auto");
+  const wait = Number(raw ?? 0);
+  if (!Number.isSafeInteger(wait) || wait < 0)
+    throw new Error("invalid --host-wait-ms");
+  return { labels, wait };
+}

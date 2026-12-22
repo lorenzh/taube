@@ -39,10 +39,6 @@ export function keyConsent(name: string, requested = false) {
 }
 
 export function copyArgs(args: string[]) {
-  const count = args.filter(
-    (a) => a === "--copy-key" || a.startsWith("--copy-key="),
-  ).length;
-  if (count > 1) throw new Error("Specify --copy-key only once.");
   return args.map((arg, i) =>
     arg === "--copy-key" && (!args[i + 1] || args[i + 1].startsWith("-"))
       ? "--copy-key="

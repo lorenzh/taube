@@ -28,11 +28,14 @@ No daemon exists. All shared state is in the [Taube home](#taube-home).
 
 ### Command line
 
-New command modules go into `commands/` (see [Code structure](code-structure.md)). It holds only `commands/dispatch-options.ts` so far; the other command modules still sit in `src/`.
+New command modules go into `commands/` (see [Code structure](code-structure.md)).
 
 | File | Owns |
 | --- | --- |
 | `cli.ts` | Entry point. Help texts, the command table, the early flags `--version` and `--print-home`, the internal worker entries, argument parsing for `dispatch` and routing to the other modules. |
+| `commands/parse-args.ts` | Checks canonical argument tokens against the command schema. A second occurrence of a single-value string option fails before execution. |
+| `commands/forwarded-options.ts` | Shares dispatch and surfaces option definitions between the local CLI and remote preflight. |
+| `commands/session-options.ts` | Defines the option schema for each sessions subcommand, including which selectors can repeat. |
 | `commands/dispatch-options.ts` | Data only: the help line of every flag and the rows of the dispatch option table in the CLI guide. `cli.ts` renders its help from it, and `bun run docs:generate` writes the table from it. It imports no other module. |
 | `session-cli.ts` | The `sessions` subcommands: list, watch, wait, turns, send, compact, stop, resume, continue, permissions, permission and prune. Also `runDispatch` and `dispatchToSession`, which decide between a foreground run, a detached run, a queued follow-up and a resume. |
 | `commands/workflow-inspect.ts` | Render definition lists and details in text or JSON. |
@@ -59,7 +62,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `commands/session-questions.ts` | Lists and answers questions and retrieves session attachments. |
 | `config-cli.ts` | The `config` command. |
 | `remote-cli.ts` | Routes remote operations and handles caller-side dispatch preflight. |
-| `commands/remote-options.ts` | Parses and separates transport, caller-file and forwarded command arguments. |
+| `commands/remote-options.ts` | Checks original tokens against the destination and transport schemas before stripping caller-only arguments or requesting a connection. |
 | `commands/remote-admission.ts` | Reads the generation-bound options of a remote command and reports admission refusals. |
 | `commands/remote-relay.ts` | Frames session attachments for the receiver and rejects flag combinations it cannot serve. |
 | `commands/repositories-cli.ts` | Routes explicit repository inventory requests locally or to a named receiver. |
@@ -145,6 +148,8 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | --- | --- |
 | `sessions.ts` | The session record: its type, its file name, `startSession` with the owner lease and heartbeat, status updates, orphan detection and `listSessions`. |
 | `sessions/brief-store.ts` | Stores the immutable opening brief for the caller tool and session retention. |
+| `sessions/activity.ts` | Coalesces activity-only record writes and continuous watch updates for each run. |
+| `sessions/context-window.ts` | Validates ACP context usage and cumulative cost, and compares context windows for storage and watch events. |
 | `sessions/correlated-reply.ts` | Selects the terminal reply in an attempt’s correlated answer chain. |
 | `sessions/question-pool.ts` | Reserves a per-home question slot until settlement or process exit. |
 | `sessions/question-recovery.ts` | Commits closure of a pending question after a confirmed terminal session record. |
@@ -354,7 +359,7 @@ For a run with a worktree, the runner appends a sample to `worktree-changes/ID.n
 
 ## Constraints
 
-- **Startup paths.** `--version`, `--print-home`, help and `sessions list`, `watch` and `wait` must not load the ACP SDK, Zod, installation or model discovery. `cli.ts` imports only `caller.ts`, `commands/dispatch-options.ts` (data), `dispatch-defaults.ts`, `home.ts` and `worktree-args.ts` statically; it loads every command module with a dynamic `import()`. Only `direct-acp.ts`, `direct-session.ts`, `auth-check.ts`, `model-discovery.ts`, `test-acp.ts` and `taube-test-acp.ts` import the SDK at run time. Other modules import them with `import type` or dynamically. `test/startup.test.ts` walks the static imports of the built bin and fails when they reach the SDK or Zod. Measure a startup change as described in the [development guide](README.md#measuring-cli-startup).
+- **Startup paths.** `--version`, `--print-home`, help and `sessions list`, `watch` and `wait` must not load the ACP SDK, Zod, installation or model discovery. `cli.ts` loads command handlers dynamically and keeps the shared argument parser and option definitions lightweight. Only `direct-acp.ts`, `direct-session.ts`, `auth-check.ts`, `model-discovery.ts`, `test-acp.ts` and `taube-test-acp.ts` import the SDK at run time. Other modules import them with `import type` or dynamically. `test/startup.test.ts` walks the static imports of the built bin and fails when they reach the SDK or Zod. Measure a startup change as described in the [development guide](README.md#measuring-cli-startup).
 - **Node only.** The published bin runs under Node. `src/` does not use Bun APIs.
 - **One writer per session.** Only the runner that holds the lease writes the session record, the journal and the change samples. Other processes send a request through a channel.
 - **Public contracts.** Other tools read the output of `sessions watch` and `sessions turns`, and the CLI reads records that an older version wrote. `contract.ts` holds the types of both streams and is published as `@losoft/taube/contract`; the producers are typed against it, and `test/contract.test.ts` checks real output against it. The [release checklist](releasing.md#release-checklist) requires a check of downstream consumers when a public contract changes.

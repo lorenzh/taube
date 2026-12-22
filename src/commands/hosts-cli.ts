@@ -1,6 +1,5 @@
 // Formats host inventory and handles explicit SSH connect and disconnect.
 import { createInterface } from "node:readline/promises";
-import { parseArgs } from "node:util";
 import { resolveCaller } from "../caller.ts";
 import {
   receiverHomeError,
@@ -26,6 +25,7 @@ import {
   reportSetup,
   selectKey,
 } from "./key-setup.ts";
+import { parseCommandArgs } from "./parse-args.ts";
 
 // Re-exported so host diagnostics keep their documented import path.
 export { hostDiagnostic };
@@ -46,7 +46,7 @@ async function hostConfig(action: string, positionals: string[]) {
   return { name, config };
 }
 async function disconnectHost(args: string[]) {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseCommandArgs({
     args,
     allowPositionals: true,
     options: { json: { type: "boolean" }, force: { type: "boolean" } },
@@ -247,7 +247,7 @@ function checkLine(check: Awaited<ReturnType<typeof hostCheck>>) {
 }
 
 async function checkHost(args: string[]) {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseCommandArgs({
     args,
     allowPositionals: true,
     options: {
@@ -286,7 +286,7 @@ function persistence(persist = "8h") {
   return persist;
 }
 async function connectHost(args: string[]) {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseCommandArgs({
     args: copyArgs(args),
     allowPositionals: true,
     options: {
@@ -418,7 +418,7 @@ export async function showHosts(command: string, args: string[]) {
     return disconnectHost(args.slice(1));
   if (command === "hosts" && args[0] === "check")
     return checkHostCommand(args.slice(1));
-  const { values } = parseArgs({
+  const { values } = parseCommandArgs({
     args,
     options: {
       json: { type: "boolean" },

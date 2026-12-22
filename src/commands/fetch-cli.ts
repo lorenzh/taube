@@ -1,5 +1,4 @@
 import { resolve } from "node:path";
-import { parseArgs } from "node:util";
 import { readConfig } from "../dispatch-defaults.ts";
 import { DispatchError } from "../dispatch-error.ts";
 import { describe } from "../host-status.ts";
@@ -19,6 +18,7 @@ import {
   scratch,
   validateCommit,
 } from "../worktrees/bundle.ts";
+import { parseCommandArgs } from "./parse-args.ts";
 
 async function install(
   cwd: string,
@@ -92,7 +92,7 @@ async function collect(
   }
 }
 export async function fetchCommand(args: string[]) {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseCommandArgs({
     args,
     allowPositionals: true,
     options: {

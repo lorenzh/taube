@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { parseArgs } from "node:util";
 import { readConfig } from "../dispatch-defaults.ts";
 import { DispatchError } from "../dispatch-error.ts";
 import { describe } from "../host-status.ts";
@@ -17,6 +16,7 @@ import {
   verifyClaim,
 } from "../worktrees/repository-owner.ts";
 import { committerIdentity } from "../worktrees/repository-preflight.ts";
+import { parseCommandArgs } from "./parse-args.ts";
 
 function print(report: Record<string, unknown>, json: boolean) {
   if (json) console.log(JSON.stringify(report));
@@ -96,7 +96,7 @@ async function remote(host: string, url: string, ref: string, json: boolean) {
 }
 
 export async function checkRepository(args: string[]) {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseCommandArgs({
     args,
     allowPositionals: true,
     options: {

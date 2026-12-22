@@ -1,7 +1,6 @@
 // Sends only the selected repository operation to the named receiver.
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { parseArgs } from "node:util";
 import { readConfig } from "../dispatch-defaults.ts";
 import { taubeHome } from "../home.ts";
 import { describe } from "../host-status.ts";
@@ -9,6 +8,7 @@ import { isRecord } from "../shared/record.ts";
 import { bindSshHost, prepareRelay } from "../ssh.ts";
 import { listRepositories } from "../worktrees/repository-inventory.ts";
 import { pruneRepository } from "../worktrees/repository-prune.ts";
+import { parseCommandArgs } from "./parse-args.ts";
 
 type Report =
   | ({ host: string } & Awaited<ReturnType<typeof pruneRepository>>)
@@ -81,7 +81,7 @@ export async function repositoriesCommand(
     return (await import("./repository-check.ts")).checkRepository(args);
   if (sub === "prune") return prune(args);
   if (sub !== "list") throw Error("Expected repositories check, list or prune");
-  const { values } = parseArgs({
+  const { values } = parseCommandArgs({
     args,
     options: {
       host: { type: "string", default: "local" },
@@ -102,18 +102,17 @@ export async function repositoriesCommand(
 }
 
 async function prune(args: string[]) {
-  const { values } = parseArgs({
+  const { values } = parseCommandArgs({
     args,
     options: {
       host: { type: "string", default: "local" },
       json: { type: "boolean", default: false },
       apply: { type: "boolean", default: false },
-      id: { type: "string", multiple: true },
+      id: { type: "string" },
     },
   });
-  const { host, json, apply } = values;
-  if (values.id?.length !== 1) throw Error("Supply exactly one --id CACHE_ID");
-  const [id] = values.id;
+  const { host, json, apply, id } = values;
+  if (!id) throw Error("Supply exactly one --id CACHE_ID");
   let exit: number;
   if (host === "local") {
     const report = await pruneRepository(id, apply);

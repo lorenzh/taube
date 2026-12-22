@@ -611,9 +611,11 @@ test.each(["text", "json"] as const)(
       expect(reply.out).toBe(text);
     }
     await expectExchange(session, instructions);
-    expect(await sessions()).toEqual([
+    const completed = await sessions();
+    expect(completed).toEqual([
       {
         ...session,
+        lastActivityAt: expect.any(String),
         timing: {
           firstOutputAt: expect.any(String),
           permissionWaitMs: 0,
@@ -626,6 +628,8 @@ test.each(["text", "json"] as const)(
         finishedAt: expect.any(String),
       },
     ]);
+    const { lastActivityAt } = completed[0];
+    expect(lastActivityAt).toBe(new Date(lastActivityAt ?? "").toISOString());
     await expectNoPromptOutsideJournal(
       initialPrompt,
       explicit,

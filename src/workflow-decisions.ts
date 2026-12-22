@@ -1,7 +1,7 @@
 import { mkdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { parseArgs } from "node:util";
 import { callerOptions } from "./caller.ts";
+import { parseCommandArgs } from "./commands/parse-args.ts";
 import { isRecord } from "./shared/record.ts";
 import {
   checkedHistory,
@@ -50,7 +50,7 @@ async function acknowledged(path: string, ack: boolean) {
 }
 
 export async function workflowDecision(args: string[]) {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseCommandArgs({
     args,
     allowPositionals: true,
     options: {

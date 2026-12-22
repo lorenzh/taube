@@ -1,10 +1,10 @@
-import { parseArgs } from "node:util";
 import {
   type CallerFlags,
   callerOptions,
   currentDispatcher,
   resolveCaller,
 } from "./caller.ts";
+import { parseCommandArgs } from "./commands/parse-args.ts";
 import type { ResolvedCaller, SessionRecord } from "./contract.ts";
 import {
   PermissionChannelUnavailable,
@@ -124,7 +124,7 @@ function liveQuestions(
 }
 
 export async function workflowPermissions(args: string[], questions = false) {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseCommandArgs({
     args,
     allowPositionals: true,
     options: {

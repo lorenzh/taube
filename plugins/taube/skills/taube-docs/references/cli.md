@@ -267,6 +267,8 @@ The calling harness’s own working directory can differ from both recorded dire
 
 Give each background job a request ID with `--detach --request-id NAME` and collect the jobs with `taube sessions wait`. See [Parallel jobs and groups](parallel-jobs.md#coordinate-parallel-dispatches).
 
+Tell dispatched agents to finish their work and collect background results within their turn. Taube provides no automatic wake-up when an internal job finishes. On Linux, Taube terminates background processes that retain the run marker when the dispatch finishes or stops. Run one blocking `sessions wait` per harness background job. Leave shell `&` out so the job stays active until the command returns.
+
 ### Send the same brief to a group
 
 `taube dispatch --detach --group NAME --target SPEC --target SPEC` sends one prompt to several targets. See [Parallel jobs and groups](parallel-jobs.md#send-the-same-brief-to-a-group).
@@ -274,6 +276,15 @@ Give each background job a request ID with `--detach --request-id NAME` and coll
 ### Wait and collect results
 
 `taube sessions wait` returns terminal session records. It can include the answers or save them with `--result-file` and `--result-dir`. See [Parallel jobs and groups](parallel-jobs.md#wait-and-collect-results).
+
+```sh
+taube sessions wait --any --request-id implementation --request-id tests --alias review
+taube sessions wait --any --group compare
+```
+
+Use at most one `--group` per command. Repeat `--request-id` or `--alias` to select several jobs. With `--any`, running and queued sessions appear in `pendingSessionIds` and names awaiting registration appear only in `pendingRequestIds`. Successful `--any` JSON includes `pendingRequests`, an array of `{ sessionId, requestId, label }` in `pendingSessionIds` order, even when empty. Without `--any` or on an older receiver the field can be absent.
+
+The first explicit request selector that resolves to each session supplies its `requestId`, including after deduplication and follow-ups. A session selected solely by UUID or alias has a null request ID. The selected session's group label takes precedence over its source's label. When neither is known, the label is null. A group wait uses the claim label and `<group>.<label>` request ID, including for pending claim IDs. With `--until-question`, the rows match the existing pending IDs. A selector wait returns an open-question session in `sessions` and a group wait also keeps that unfinished member pending.
 
 ## Stop a session
 
@@ -372,7 +383,7 @@ When both question and permission routes are available, keep `sessions wait --un
 
 Use `taube sessions wait ID --include-result` to collect the result. Use continuous `taube sessions watch --id ID` for live metadata. It exits when that run finishes.
 
-`taube sessions watch` watches your own dispatches by default. In JSON mode it first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. A continuous watch emits updates for changes to status, `acpSessionId`, `permissionPending`, context window, confirmed model, confirmed effort, reported model, or origin hostname. After records are pruned, the watch sends a replacement snapshot. List and wait derive the current status from the record and lease. Watch, stop, and prune also save detected owner losses under the session’s record lock.
+`taube sessions watch` watches your own dispatches by default. In JSON mode it first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. A continuous watch emits updates for changes to status, `acpSessionId`, `permissionPending`, `lastActivityAt`, context window, confirmed model, confirmed effort, reported model, or origin hostname. After records are pruned, the watch sends a replacement snapshot. List and wait derive the current status from the record and lease. Watch, stop, and prune also save detected owner losses under the session’s record lock.
 
 With Claude ACP 0.114.0, `/effort` changes the effort inside the running Claude session, but the adapter does not report that change over ACP. The watch and session record keep the last effort the adapter confirmed.
 
@@ -384,7 +395,13 @@ taube dispatch claude --dispatcher effort-check --effort low --prompt '/effort h
 
 Claude confirms the change to `high`. In the watch output, the completed session still shows `"effort":"low"` under `session.selection.confirmed`.
 
+Since 0.9.0, the JSON session records from `list`, `watch`, and `wait` include `lastActivityAt` once Taube observes activity during a turn. It works even when the adapter sends no usage reports. Older records and runs with no activity omit it. A resumed run starts without a value. Finished runs keep their last observed time.
+
+Taube publishes the first activity immediately. During a burst it groups activity-only writes and continuous watch updates into five-second intervals, publishing the latest time even if the agent goes quiet. Other updates, including cost changes, caller progress and completion, carry the latest time without waiting. Activity alone never triggers `--once`.
+
 Session records from `list`, `watch`, and `wait` include `contextWindow` once an adapter reports valid ACP context usage. The `used` and `size` fields give the current usage and total capacity in tokens. Finished records keep the last reported values.
+
+Since 0.9.0, `contextWindow.cost` holds the cumulative cost the adapter reports in `usage_update.cost`, for example `{"amount":1.25,"currency":"credits"}`. Taube omits the field until the first valid report for that run. It keeps the last value when a later update omits the cost or supplies a null or invalid value. A lower amount or a different unit replaces the previous report. Continuous watch emits a `status` line even when only the cost changes. Taube never estimates or converts costs.
 
 ```sh
 taube sessions watch                            # Stream your dispatches
@@ -489,6 +506,10 @@ import {
 The module also exports two values. `sessionStatuses` lists every session status. `contractVersion` is a number that rises with every breaking change to the contract. The contract has no parser: parse each line with `JSON.parse` and treat the result as the exported type.
 
 The contract covers these two commands in JSON output. It does not cover text output, the results of `sessions list` and `sessions wait`, or the dispatch receipt.
+
+Since 0.9.0, `SessionRecord.lastActivityAt` is an optional UTC ISO 8601 string with milliseconds, for example `2026-03-10T12:34:56.789Z`. It holds the greatest timestamp across this run’s accepted nonempty agent text, tool starts and changes to status or title, permission requests (`at`) and permission decisions (`decidedAt`). Setup, selection and usage updates, duplicate tool reports and omission counts leave it unchanged. It belongs to the session. Turn records and the caller event sequence (`eventWatermark`) are unchanged.
+
+Since 0.9.0, `ContextWindow.cost` is an optional `ReportedCost`. Its `amount` is a finite nonnegative number, including zero. Its case-sensitive `currency` contains 1–16 Unicode letters or numbers, spaces, periods, underscores or hyphens, with no leading or trailing space. Taube ignores the entire update unless `used` and `size` are safe integers with `used >= 0` and `size > 0`.
 
 Session status records and snapshots can carry the last progress, per-tool availability, and pending-question state. Those are projections of the committed session journal. Private briefs, question bodies, answer text and files stay in the scoped question and attachment commands. Pruning eligible sessions removes their caller history and managed files. A prune preview with `--all` can also report aged recordless caller stores when there is no session, lease, journal or retained workflow claim. Unknown ownership is retained.
 

@@ -115,6 +115,7 @@ test(
     ]);
     const [session] = sessions;
     expect(session).not.toHaveProperty("contextWindow");
+    expect(session).not.toHaveProperty("lastActivityAt");
     const once = [...watch, "--once", "--id", session.id];
     const cases: [string[], string?][] = [
       [once, "owner"],
@@ -320,7 +321,69 @@ test(
 );
 
 test(
-  "ACP context usage reaches live list and watch records and the final wait result",
+  "a text burst without usage or caller events flushes after silence and at finish",
+  async () => {
+    const run = await startCli(dispatch, "owner", "activity burst");
+    await waitForOutput(run, (out) => out === "ready");
+    const watching = await startCli(watch, "owner");
+    const initial = await waitForOutput(watching, (out) =>
+      out.includes('"lastActivityAt"'),
+    );
+    const snapshot = JSON.parse(lines(initial).at(-1) ?? "");
+    const first = snapshot.session ?? snapshot.sessions[0];
+    expect(first.lastActivityAt).toMatch(
+      /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/,
+    );
+    expect(first.lastActivityAt).toBe(first.timing.firstOutputAt);
+    const once = await startCli(
+      [...watch, "--once", "--id", first.id],
+      "owner",
+    );
+    await writeFile(join(workspace, "burst"), "");
+    await waitForOutput(run, (out) => out.endsWith("quiet"));
+    const idle = await waitForOutput(
+      watching,
+      (out) => lines(out).length > lines(initial).length,
+    );
+    const { session } = JSON.parse(lines(idle).at(-1) ?? "");
+    expect(session).toEqual({ ...first, lastActivityAt: expect.any(String) });
+    expect(Date.parse(session.lastActivityAt)).toBeGreaterThan(
+      Date.parse(first.lastActivityAt),
+    );
+    expect(session).not.toHaveProperty("contextWindow");
+    const listed = await result(await startCli(["sessions", "list"], "owner"));
+    expect(JSON.parse(listed.out)).toEqual({ sessions: [session] });
+    expect(await once.stdout.text()).toBe("");
+    await writeFile(join(workspace, "finish-turn"), "");
+    expect((await result(run)).status).toBe(0);
+    const terminal = JSON.parse((await result(once)).out).session;
+    expect(terminal.status).toBe("completed");
+    expect(Date.parse(terminal.lastActivityAt)).toBeGreaterThan(
+      Date.parse(session.lastActivityAt),
+    );
+    const waited = await result(
+      await startCli(["sessions", "wait", first.id], "owner"),
+    );
+    expect(JSON.parse(waited.out).sessions[0].lastActivityAt).toBe(
+      terminal.lastActivityAt,
+    );
+    const completed = await waitForOutput(watching, (out) =>
+      out.includes('"status":"completed"'),
+    );
+    expect(
+      lines(completed)
+        .slice(lines(initial).length)
+        .map((line) => JSON.parse(line)),
+    ).toEqual([
+      { type: "status", session },
+      { type: "status", session: terminal },
+    ]);
+  },
+  scaled(25_000),
+);
+
+test(
+  "ACP cost-only changes reach continuous watch, live list and the final wait result",
   async () => {
     const run = await startCli(
       [...dispatch, "--model", "alternate"],
@@ -347,15 +410,27 @@ test(
       "owner",
     );
 
-    await writeFile(join(workspace, "report-context"), "");
-    const live = { ...session, contextWindow: { used: 0, size: 128 } };
-    const changed = await waitForOutput(watching, (out) =>
-      out.includes('"contextWindow":'),
-    );
-    expect(lines(changed).map((line) => JSON.parse(line))).toEqual([
-      ...initialEvents,
-      { type: "status", session: live },
-    ]);
+    const cost = { amount: 0, currency: "credits" };
+    const expected = [...initialEvents];
+    for (const [marker, reported] of [
+      ["report-context", { amount: 1.25, currency: "USD" }],
+      ["change-amount", { amount: 0, currency: "USD" }],
+      ["change-unit", cost],
+    ] as const) {
+      await writeFile(join(workspace, marker), "");
+      expected.push({
+        type: "status",
+        session: {
+          ...session,
+          contextWindow: { used: 0, size: 128, cost: reported },
+        },
+      });
+      const changed = await waitForOutput(watching, (out) =>
+        out.includes(JSON.stringify(reported)),
+      );
+      expect(lines(changed).map((line) => JSON.parse(line))).toEqual(expected);
+    }
+    const live = { ...session, contextWindow: { used: 0, size: 128, cost } };
     const listed = await result(await startCli(["sessions", "list"], "owner"));
     expect(listed.status).toBe(0);
     expect(JSON.parse(listed.out)).toEqual({ sessions: [live] });
@@ -367,7 +442,7 @@ test(
     expect(finished.status).toBe(0);
     const final = {
       ...session,
-      contextWindow: { used: 12, size: 256 },
+      contextWindow: { used: 12, size: 256, cost },
       reportedModelSource: "unavailable",
       status: "completed",
       exitCode: 0,
@@ -586,6 +661,13 @@ test.each([
 test("list and watch preserve default and explicit JSON bytes", async () => {
   await saveRecord(saved);
   const projected = { ...saved, promptDelivered: null };
+  const waited = await result(
+    await startCli(["sessions", "wait", saved.id], "owner"),
+  );
+  expect(waited.status, waited.err).toBe(0);
+  expect(JSON.parse(waited.out).sessions[0]).not.toHaveProperty(
+    "lastActivityAt",
+  );
   for (const flags of [[], ["--output", "json"]]) {
     const commands = [
       {

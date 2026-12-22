@@ -74,6 +74,11 @@ type EndEntry = Extract<Entry, { type: "end" }>;
 
 type JournalFile = Awaited<ReturnType<typeof open>>;
 
+function activityTime(event: Observation) {
+  if (event.type === "text" && event.text.length > 0) return event.at;
+  if (event.type === "permission") return event.decidedAt ?? event.at;
+}
+
 async function writeBatch(file: JournalFile, batch: Entry[]) {
   let lines = "";
   for (const item of batch) {
@@ -394,11 +399,13 @@ export async function openTurnJournal(id: string, requestId?: string) {
         return {
           write: enqueue({ ...event, number }),
           firstOutput: event.type === "text",
+          activityAt: activityTime(event),
         };
       const previous = calls.get(event.toolCallId);
       const change = toolChange(event, previous?.status, calls.size, omitted);
       const title = toolRetitle(event, previous?.title);
-      if (change === "omitted") return { write: omit(1), firstOutput: false };
+      if (change === "omitted")
+        return { write: omit(1), firstOutput: false, activityAt: undefined };
       if (previous || change) kinds.set(event.toolCallId, event.kind);
       if (change === undefined && title === undefined) return;
       const status = change ?? previous?.status ?? "pending";
@@ -419,6 +426,7 @@ export async function openTurnJournal(id: string, requestId?: string) {
       return {
         write: enqueue({ ...tool, number, at: event.at }),
         firstOutput: event.initial,
+        activityAt: event.at,
       };
     },
     // Permission denial or a process failure can override a normal ACP stop.

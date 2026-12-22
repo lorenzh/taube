@@ -14,8 +14,10 @@ import {
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { Worktree, WorktreeChanges } from "./contract.ts";
+import { DispatchError } from "./dispatch-error.ts";
 import { taubeHome } from "./home.ts";
 import { withFileLock } from "./session-lease.ts";
+import { isRecord } from "./shared/record.ts";
 import {
   RepositoryError,
   redactRepositoryUrl,
@@ -167,13 +169,59 @@ async function checkout(cwd: string) {
   } catch {}
   throw new Error(mainError);
 }
-async function checkoutHead(cwd: string) {
+// Only these probes interpret Git diagnostics. Keep their language predictable.
+async function probeRevision(cwd: string, ...args: string[]) {
+  if (repositoryRoot(cwd))
+    return (await repositoryGit(cwd, ["rev-parse", ...args])).trim();
+  const { stdout } = await execute("git", ["rev-parse", ...args], {
+    cwd,
+    env: { ...process.env, LC_ALL: "C" },
+    timeout: 10_000,
+  });
+  return stdout.trim();
+}
+async function requireWorktree(cwd: string) {
   try {
-    return (
-      await git(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-    ).trim();
+    if ((await probeRevision(cwd, "--is-inside-work-tree")) === "true") return;
   } catch (error) {
-    if ((error as { code: unknown }).code !== 1) throw error;
+    // Git uses exit 128 for both failed discovery and unrelated fatal errors.
+    if (
+      !isRecord(error) ||
+      error.code !== 128 ||
+      typeof error.stderr !== "string" ||
+      !error.stderr.startsWith("fatal: not a git repository (or any ")
+    )
+      throw error;
+  }
+  throw new DispatchError(
+    "--worktree needs a Git repository; run it inside one or pass --cwd DIR.",
+    { code: "worktree_not_a_repository" },
+  );
+}
+async function resolveCommit(cwd: string, ref: string) {
+  try {
+    return await probeRevision(
+      cwd,
+      "--verify",
+      "--quiet",
+      "--end-of-options",
+      `${ref}^{commit}`,
+    );
+  } catch (error) {
+    if (
+      !isRecord(error) ||
+      error.code !== 1 ||
+      typeof error.stderr !== "string"
+    )
+      throw error;
+    // --quiet is silent for a missing ref, but reports a type mismatch.
+    if (
+      ref !== "HEAD" &&
+      error.stderr.startsWith(`error: ${ref}^{commit}: expected commit type,`)
+    )
+      return undefined;
+    if (error.stderr) throw error;
+    if (ref !== "HEAD") return undefined;
     const branch = await optionalGit(cwd, 1, "symbolic-ref", "-q", "HEAD");
     // Read the raw ref without peeling it. A missing object or a non-commit
     // still has an object ID, unlike an unborn branch.
@@ -197,15 +245,21 @@ export async function worktreeSnapshot(
   ref?: string,
   sshForwarded?: boolean,
 ) {
-  const base = (
-    await git(
-      cwd,
-      "rev-parse",
-      "--verify",
-      "--end-of-options",
-      `${ref ?? "HEAD"}^{commit}`,
-    )
-  ).trim();
+  await requireWorktree(cwd);
+  const useHead = ref === undefined || ref === "HEAD";
+  const base = await resolveCommit(cwd, ref ?? "HEAD");
+  if (!base) {
+    const repo = (await git(cwd, "rev-parse", "--show-toplevel")).trimEnd();
+    const source = ref === undefined ? "HEAD" : `--worktree-base ${ref}`;
+    const advice = useHead ? " Make a commit or pass --worktree-base REF." : "";
+    throw new DispatchError(
+      `${source} does not name a commit in ${repo}.${advice}`.replace(
+        /[\r\n\u2028\u2029]+/gu,
+        " ",
+      ),
+      { code: "worktree_base_unknown" },
+    );
+  }
   const baseRef =
     ref ??
     (
@@ -213,8 +267,7 @@ export async function worktreeSnapshot(
     )?.trimEnd() ??
     null;
   let head: string | undefined;
-  if (!sshForwarded)
-    head = ref === undefined || ref === "HEAD" ? base : await checkoutHead(cwd);
+  if (!sshForwarded) head = useHead ? base : await resolveCommit(cwd, "HEAD");
   return {
     base,
     baseRef,
@@ -277,10 +330,10 @@ export async function planCheckout(
         : `Invalid worktree name: ${name}.`,
     );
   }
-  const { root, common, top } = await checkout(cwd);
   const snapshot =
     snapshotOptions?.snapshot ??
     (await worktreeSnapshot(cwd, ref, snapshotOptions?.sshForwarded));
+  const { root, common, top } = await checkout(cwd);
   const path = join(root, ".worktrees", name);
   const parent = await present(dirname(path));
   if (parent && !parent.isDirectory())

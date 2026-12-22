@@ -84,7 +84,11 @@ import {
   proveUnclaimedOwner,
 } from "./dispatch/route-release.ts";
 import { readConfig } from "./dispatch-defaults.ts";
-import { DispatchError, requestConflict } from "./dispatch-error.ts";
+import {
+  DispatchError,
+  isWorktreeFailure,
+  requestConflict,
+} from "./dispatch-error.ts";
 import { EarlyBuffer } from "./early-buffer.ts";
 import {
   FinalResponseCapture,
@@ -897,11 +901,7 @@ async function initializeTurn(
   return journal;
 }
 
-async function planDispatchCheckout(
-  run: Dispatch,
-  id: string,
-  originalCwd: string,
-) {
+async function planManagedCheckout(run: Dispatch, id: string) {
   const { options } = run;
   if (options.verifiedTransfer)
     return (await import("./worktrees/local-transfer.ts")).planLocalWorktree(
@@ -915,30 +915,20 @@ async function planDispatchCheckout(
       id,
       { signal: run.controller.signal },
     );
-  return options.worktree === undefined
-    ? undefined
-    : await planWorktree(
-        originalCwd,
-        options.worktree,
-        options.requestId,
-        id,
-        options.worktreeBase,
-        {
-          snapshot: options.worktreeSnapshot,
-          sshForwarded: options.sshForwarded,
-        },
-      );
 }
 
 async function registerDispatch(
   run: Dispatch,
-  id: string,
-  originalCwd: string,
-  limits: Limits,
+  {
+    id,
+    originalCwd,
+    limits,
+    plan: localPlan,
+  }: Pick<Placement, "id" | "originalCwd" | "limits" | "plan">,
 ) {
   const { options } = run;
-  const plan = await planDispatchCheckout(run, id, originalCwd);
-  const managed = plan && "claim" in plan ? plan : undefined;
+  const managed = await planManagedCheckout(run, id);
+  const plan = managed ?? localPlan;
   run.preparation = managed;
   if (plan && run.requestRegistration) {
     run.requestRegistration.repositoryClaim = managed?.claim;
@@ -956,7 +946,7 @@ async function registerDispatch(
     id,
     cwd,
     originalCwd: managed ? cwd : originalCwd,
-    plan: managed ? undefined : plan,
+    plan: localPlan,
     remotePlan: run.requestRegistration ? managed : undefined,
     tree,
     limits,
@@ -1158,6 +1148,23 @@ async function openDispatch(
     const limits = await sessionLimits(target, options.queueTimeoutMs);
     const id =
       run.requestRegistration?.sessionId ?? options.memberId ?? randomUUID();
+    // Only a new dispatch needs the source repository. Replays bypass open.
+    const plan =
+      options.worktree !== undefined &&
+      !options.repository &&
+      !options.verifiedTransfer
+        ? await planWorktree(
+            originalCwd,
+            options.worktree,
+            options.requestId,
+            id,
+            options.worktreeBase,
+            {
+              snapshot: options.worktreeSnapshot,
+              sshForwarded: options.sshForwarded,
+            },
+          )
+        : undefined;
     if (run.requestRegistration) {
       Object.assign(run.requestRegistration, {
         sessionId: id,
@@ -1170,12 +1177,12 @@ async function openDispatch(
     }
     await openFollowUps(run, id);
     controller.signal.throwIfAborted();
-    const { adapter, handle, cwd } = await registerDispatch(
-      run,
+    const { adapter, handle, cwd } = await registerDispatch(run, {
       id,
       originalCwd,
       limits,
-    );
+      plan,
+    });
     const journal = await initializeTurn(run, id, handle, limits);
     const receipt = registrationReceipt(target, options, {
       sessionId: id,
@@ -1458,7 +1465,11 @@ async function finishRecord(
   }
 }
 
-function reportError({ target, options }: Dispatch, outcome: Outcome) {
+function reportError({ target, options, chunks }: Dispatch, outcome: Outcome) {
+  if (isWorktreeFailure(outcome.failure)) {
+    if (!chunks) console.error(`taube: ${outcome.error}`);
+    return;
+  }
   const request =
     options.requestId === undefined
       ? ""
@@ -2151,26 +2162,32 @@ async function runAdapter(
   // Keep setup text and updates racing the prompt write in wire order.
   const early = new EarlyBuffer();
   let queuedAt: string | undefined;
-  function writeEvent(event: Observation, inTurn: boolean) {
+  function writeEvent(event: Observation, observedInTurn = true) {
     const result = journal.observe(event);
     if (result) {
       persist(result.write);
-      const earliest = record.times.timing?.firstOutputAt;
-      if (inTurn && result.firstOutput && (!earliest || event.at < earliest))
-        persist(record.updateTiming({ firstOutputAt: event.at }));
+      if (journal.activeTurn === null) return;
+      const write = record.observeTurn(
+        observedInTurn ? result.activityAt : undefined,
+        result.firstOutput ? event.at : undefined,
+        fail,
+      );
+      if (write) persist(write);
     }
   }
   function observe(id: string, event: Observation) {
     if (sessionId !== undefined && id !== sessionId) return;
-    if (capture && !pendingPrompt) writeEvent(event, true);
+    if (capture && !pendingPrompt) writeEvent(event);
     else if (!firstTurnStarted || capture || event.type === "selection")
-      early.push(id, event);
+      early.push(id, event, !!capture);
   }
   function flush(inTurn: boolean) {
     early.flush(
       sessionId,
-      (event) => {
-        if (inTurn || event.type !== "selection") writeEvent(event, inTurn);
+      (event, observedInTurn) => {
+        // Setup events can join the first turn's history when delivery succeeds.
+        if (inTurn || event.type !== "selection")
+          writeEvent(event, observedInTurn);
       },
       (count) => persist(journal.omit(count)),
       journal.rememberOmission,
@@ -2374,7 +2391,7 @@ async function runAdapter(
       option,
     );
     if (request.expiresAt && !pendingPrompt && firstTurnStarted)
-      writeEvent(event, true);
+      writeEvent(event);
     else observe(id, event);
     if (
       request.expiresAt &&

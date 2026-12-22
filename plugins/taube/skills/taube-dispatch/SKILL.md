@@ -153,15 +153,24 @@ taube sessions wait --dispatcher "$dispatcher" --include-result \
   --request-id review-api --request-id review-tests
 ```
 
-Add `--any` to handle results as they arrive. Process every returned terminal record, then repeat with only `pendingSessionIds` and `pendingRequestIds` until both are empty.
+Add `--any` to handle results as they arrive. Repeat `--request-id` or `--alias` to select several jobs, or wait on one group.
+
+```sh
+taube sessions wait --any --request-id review-api --request-id review-tests --alias review
+taube sessions wait --any --group compare
+```
+
+A running or queued request appears in `pendingSessionIds`. Only names awaiting registration appear in `pendingRequestIds`. Successful `--any` JSON includes `pendingRequests` with one `{ sessionId, requestId, label }` per pending session ID, in the same order, even when empty. The first explicit request selector that resolves to each session supplies its request ID, including after follow-ups and deduplication. The group label comes from the selected session or its source. Group waits use the claim's label and `<group>.<label>` request ID, including for members awaiting registration. Missing labels and request IDs are null. Older receivers can omit the field. Process every returned terminal record, then wait again using the pending selectors.
 
 If the shell tool yields a command session for a still-running waiter, resume that same command session on this turn until the wait returns. A shell time slice gives you a handle to the running command. Completion arrives through the waiter's output.
 
-If `sessions wait` may outlast the harness's foreground limit (for example, 10 minutes), run it as a background job with a long harness timeout. Collect output from that same job and keep only one active waiter per request.
+If `sessions wait` may outlast the harness's foreground limit, run one blocking `sessions wait` command per harness background job with a long harness timeout. Use the wait command as the job itself and leave out shell `&`. Collect output from that same job and keep only one active waiter per request.
+
+Tell the dispatched agent in its brief to finish the work and collect background results before ending its turn. Taube provides no automatic wake-up when an internal job finishes. On Linux, Taube terminates background processes that retain the run marker when the dispatch finishes or stops.
 
 Use `sessions send --request-id NAME` for a targeted follow-up and `sessions turns --request-id NAME` for earlier turns. Match a follow-up receipt's `messageId` to its turn, or check `messages` for queued messages or discarded messages. Later turns respect model and effort changes made in the conversation. Report the latest adapter selection from `selection.confirmed` in `sessions list` or `sessions wait`. When present, `reportedModel` identifies the concrete model reported for the turn.
 
-Done when the foreground dispatch returns, the detached wait has started, or Taube reports a dispatch error. Registration alone suffices only for an explicitly start-only request.
+Done when the foreground dispatch returns, the detached wait returns the requested results, or Taube reports an error that prevents collection. Registration alone suffices only for an explicitly start-only request.
 
 When a dispatch fails, inspect `failure.code` and the attempt’s `promptDelivered` before retrying. For a queued follow-up, check its own message ID in `sessions turns`. A receipt confirms queuing. Only `promptDelivered: false` confirms that the adapter did not receive that prompt.
 
