@@ -153,6 +153,7 @@ test(
           acpSessionId: expect.any(String),
           permissionMode: "deny",
           allowances: [],
+          lastActivityAt: expect.any(String),
           timing: {
             firstOutputAt: expect.any(String),
             permissionWaitMs: 0,
@@ -198,6 +199,7 @@ test(
             ...leftSessions[0].selection,
             confirmedAt: expect.any(String),
           },
+          lastActivityAt: expect.any(String),
           timing: {
             permissionWaitMs: 0,
             queueWaitMs: 0,
@@ -218,6 +220,11 @@ test(
         },
       ]);
       running = [...leftSessions, ...rightSessions];
+      for (const { lastActivityAt, timing } of running) {
+        expect(lastActivityAt).toBe(
+          new Date(timing?.firstOutputAt ?? "").toISOString(),
+        );
+      }
       expect(new Set(running.map(({ id }) => id)).size).toBe(2);
       expect(
         new Set(running.map(({ acpSessionId }) => acpSessionId)).size,
