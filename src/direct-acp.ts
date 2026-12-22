@@ -83,7 +83,11 @@ import {
   proveUnclaimedOwner,
 } from "./dispatch/route-release.ts";
 import { readConfig } from "./dispatch-defaults.ts";
-import { DispatchError, requestConflict } from "./dispatch-error.ts";
+import {
+  DispatchError,
+  isWorktreeFailure,
+  requestConflict,
+} from "./dispatch-error.ts";
 import { EarlyBuffer } from "./early-buffer.ts";
 import {
   FinalResponseCapture,
@@ -834,9 +838,12 @@ async function initializeTurn(
 
 async function registerDispatch(
   run: Dispatch,
-  id: string,
-  originalCwd: string,
-  limits: Limits,
+  {
+    id,
+    originalCwd,
+    limits,
+    plan: localPlan,
+  }: Pick<Placement, "id" | "originalCwd" | "limits" | "plan">,
 ) {
   const { options } = run;
   const plan = options.repository
@@ -845,19 +852,7 @@ async function registerDispatch(
         options.repository.ref,
         id,
       )
-    : options.worktree === undefined
-      ? undefined
-      : await planWorktree(
-          originalCwd,
-          options.worktree,
-          options.requestId,
-          id,
-          options.worktreeBase,
-          {
-            snapshot: options.worktreeSnapshot,
-            sshForwarded: options.sshForwarded,
-          },
-        );
+    : localPlan;
   if (plan && run.requestRegistration) {
     run.requestRegistration.checkoutIdentity = await checkoutStore(plan.common);
     await saveRequestRegistration(options, run.requestRegistration);
@@ -1045,6 +1040,21 @@ async function openDispatch(
     const limits = await sessionLimits(target, options.queueTimeoutMs);
     const id =
       run.requestRegistration?.sessionId ?? options.memberId ?? randomUUID();
+    // Only a new dispatch needs the source repository. Replays bypass open.
+    const plan =
+      options.worktree !== undefined && !options.repository
+        ? await planWorktree(
+            originalCwd,
+            options.worktree,
+            options.requestId,
+            id,
+            options.worktreeBase,
+            {
+              snapshot: options.worktreeSnapshot,
+              sshForwarded: options.sshForwarded,
+            },
+          )
+        : undefined;
     if (run.requestRegistration) {
       Object.assign(run.requestRegistration, {
         sessionId: id,
@@ -1057,12 +1067,12 @@ async function openDispatch(
     }
     await openFollowUps(run, id);
     controller.signal.throwIfAborted();
-    const { adapter, handle, cwd } = await registerDispatch(
-      run,
+    const { adapter, handle, cwd } = await registerDispatch(run, {
       id,
       originalCwd,
       limits,
-    );
+      plan,
+    });
     const journal = await initializeTurn(run, id, handle, limits);
     const receipt = registrationReceipt(target, options, {
       sessionId: id,
@@ -1287,7 +1297,11 @@ async function finishRecord(
   }
 }
 
-function reportError({ target, options }: Dispatch, outcome: Outcome) {
+function reportError({ target, options, chunks }: Dispatch, outcome: Outcome) {
+  if (isWorktreeFailure(outcome.failure)) {
+    if (!chunks) console.error(`taube: ${outcome.error}`);
+    return;
+  }
   const request =
     options.requestId === undefined
       ? ""

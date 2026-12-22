@@ -26,6 +26,7 @@ import {
   readConfig,
   resolvedOptions,
 } from "./dispatch-defaults.ts";
+import { DispatchError, isWorktreeFailure } from "./dispatch-error.ts";
 import { taubeHome } from "./home.ts";
 import type { RemoteRequest } from "./remote-cli.ts";
 import { questionDeadline } from "./sessions/question.ts";
@@ -1353,15 +1354,26 @@ async function dispatchCommand(
     caller,
     parsed.values["installed-only"] && !!(request.session || request.alias),
   );
-  return routeDispatch({
-    automaticGroup,
-    dispatchDefaults,
-    defaults,
-    request,
-    dispatcher,
-    provenance,
-    sessionCli,
-  });
+  try {
+    return await routeDispatch({
+      automaticGroup,
+      dispatchDefaults,
+      defaults,
+      request,
+      dispatcher,
+      provenance,
+      sessionCli,
+    });
+  } catch (error) {
+    if (
+      !(error instanceof DispatchError) ||
+      !isWorktreeFailure(error.failure) ||
+      dispatchDefaults.values.output !== "json"
+    )
+      throw error;
+    sessionCli.printPreflightFailure(error);
+    return 1;
+  }
 }
 
 type Command = (

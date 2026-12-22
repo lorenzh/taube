@@ -6,6 +6,8 @@ Start several dispatches in the background, wait for them and collect their answ
 
 Give each job a request ID before launching it. A name stays reserved while its session record exists, including after the job finishes. Named dispatches require a local session store with hard-link support. Run the following dispatches from a caller Taube can detect. Use the same dispatcher for the dispatches and wait.
 
+Tell the dispatched agent to finish its work and collect its background results before ending its turn. Taube provides no automatic wake-up when an internal job finishes. On Linux, Taube terminates background processes that retain the run marker when the dispatch finishes or stops.
+
 ```sh
 export TAUBE_DISPATCHER="review-$(node -p 'crypto.randomUUID()')"
 taube dispatch codex --detach --request-id implementation --prompt-file implementation.md
@@ -60,7 +62,11 @@ To process jobs as they finish, add `--any`.
 taube sessions wait --any --request-id implementation --request-id tests
 ```
 
-The first qualifying snapshot returns all selected terminal jobs in `sessions`, IDs of running and queued sessions in `pendingSessionIds`, and scoped request names awaiting registration in `pendingRequestIds`. For the next wait, pass only those pending selectors. A job that already finished will otherwise be returned again.
+Run one blocking `sessions wait` command per harness background job when the wait could outlast the harness's foreground limit. Leave shell `&` out of the job so the harness tracks the waiter through completion.
+
+The first qualifying snapshot returns all selected terminal jobs in `sessions`. A running or queued request appears in `pendingSessionIds`, while `pendingRequestIds` holds only scoped names awaiting registration. Successful `--any` JSON also returns `pendingRequests`, with one `{ sessionId, requestId, label }` row per `pendingSessionIds` entry in the same order, including an empty array when none remain. An older remote receiver may omit this field.
+
+For selector waits, `requestId` is the first explicit `--request-id` that resolves to the session, even after following a continuation or deduplicating a UUID or alias. It is `null` when no explicit request selector matches. The label comes from the selected session or its source, or is `null`. Group waits use the claim's label and `<group>.<label>` request ID, including for members awaiting registration. For the next wait, pass only pending selectors so already finished jobs are skipped.
 
 In a dispatcher scope, the wait can start before a named job registers. Use `--timeout-ms` to bound the time spent waiting for registration and completion. A wait by session UUID requires an existing session. To wait for the latest run linked to an alias, pass `--alias NAME` instead of or next to `--request-id`, and repeat it for several aliases. The same caller and project rules apply as for dispatch, and an explicit `--dispatcher ID` must match the alias's dispatcher. The wait resolves an alias when it starts, so the alias must already exist. The wait also returns jobs that finished before it started. Read each record’s `status` and `exitCode` for the outcome. Add `--include-response` to receive the last turn’s answer as `response` on each record. Interrupted turns may contain partial text. An empty recorded reply is `""`. A session without a recorded turn returns `null`. Use `sessions turns` for the complete conversation. A detached `dispatch` prints one JSON receipt with `status: "registered"`, `sessionId`, `requestId`, `target`, and `dispatcher` after the session is registered. For a detached follow-up, it also includes `resumedFromSessionId`, the source run's ID. Inspect its outcome with `sessions wait` and its replies with `sessions turns`. A foreground dispatch writes the answer to its stdout. To send a follow-up to the running implementation job, use `taube sessions send --request-id implementation --prompt 'Include the migration check.'`.
 

@@ -141,18 +141,18 @@ export type ToolSummary = {
 };
 type CallerFailureCode =
   `caller_${"required" | "ambiguous" | "conflict" | "invalid"}`;
-type CallerFailure = {
-  [Code in CallerFailureCode]: { code: Code };
-}[CallerFailureCode];
+type CodeFailure<T extends string> = { [K in T]: { code: K } }[T];
 
 export type DispatchFailure =
-  | CallerFailure
+  | CodeFailure<CallerFailureCode>
   | {
       code: "required_tool_unavailable";
       tools: Partial<Record<CallerTool, string>>;
     }
   | { code: "prompt_empty" | "request_id_conflict" | "request_id_legacy" }
   | { code: "request_start_uncertain" | "receiver_home_unverified" }
+  /** Since 0.9.0. */
+  | CodeFailure<"worktree_not_a_repository" | "worktree_base_unknown">
   | { code: "host_too_old" | "target_unknown" | "target_not_installed" }
   | { code: "auth_required"; acpErrorCode?: number }
   | { code: "model_unavailable"; model?: string; acpErrorCode?: number }

@@ -72,6 +72,13 @@ A permission answer can fail too.
 | `{"error":"stale"}` | An interrupt cancelled the turn and its pending requests. | None. The request no longer exists. |
 | `The session worker is no longer running.` | The dispatch ended and left a permission descriptor. | Read the outcome with `taube sessions wait ID`. |
 
+## Dispatch cannot create a worktree
+
+| Failure code | Cause | Remedy |
+| --- | --- | --- |
+| `worktree_not_a_repository` | The working directory is outside a Git work tree or in a bare repository. | Run inside a checkout or pass `--cwd DIR` pointing to one. With `--host NAME`, use a path on that host. |
+| `worktree_base_unknown` | The requested `--worktree-base REF` does not resolve to a commit, or the current branch has no commits. | Check the ref in that checkout. Make the first commit or pass `--worktree-base REF` with an existing commit. |
+
 ## A name is already taken
 
 | Message | Cause | Remedy |

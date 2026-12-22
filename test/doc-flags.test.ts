@@ -80,6 +80,9 @@ test("flags before a mention, after --argv and after a bare -- are not the comma
     [],
   );
   expect(check("`taube dispatch X -- --bar`")).toEqual([]);
+  expect(
+    check("`taube dispatch X -- taube surfaces --bar && taube surfaces --yes`"),
+  ).toEqual(["guide.md:1: --yes is not accepted by taube surfaces."]);
 });
 
 test("names that only contain taube are no mention", () => {
@@ -91,11 +94,60 @@ test("names that only contain taube are no mention", () => {
   ]);
 });
 
-test("a flag the other tool owns passes through the allowlist", () => {
+test("the same allowlisted flag passes for npx and fails for taube dispatch", () => {
   const used = new Set<string>();
-  const text = "`npx --yes @losoft/taube dispatch X`";
+  const text = "`npx --yes @losoft/taube dispatch X`\n`taube dispatch X --yes`";
   expect(
     flagProblems({ path: "g.md", text }, { "--yes": "npx" }, used),
-  ).toEqual([]);
+  ).toEqual([
+    {
+      path: "g.md",
+      line: 2,
+      message: "g.md:2: --yes is not accepted by taube dispatch.",
+    },
+  ]);
   expect([...used]).toEqual(["--yes"]);
+});
+
+test("exceptions with only command-owned uses are stale", () => {
+  const used = new Set<string>();
+  const text = "`taube dispatch X --prompt text --yes`";
+  const other = { "--prompt": "external tool", "--yes": "npx" };
+  expect(flagProblems({ path: "g.md", text }, other, used)).toEqual([
+    {
+      path: "g.md",
+      line: 1,
+      message: "g.md:1: --yes is not accepted by taube dispatch.",
+    },
+  ]);
+  expect(used.size).toBe(0);
+});
+
+test.each(["&&", "||", ";", "|", "&"])(
+  "shell operator %s resets ownership after Taube, external tools and forwarding",
+  (operator) => {
+    const text = [
+      "`taube sessions wait --any --request-id implementation --request-id tests",
+      "npx --yes example",
+      "taube registry add X --argv example --yes taube surfaces --bogus",
+      "taube dispatch X --yes`",
+    ].join(` ${operator} `);
+    const used = new Set<string>();
+    expect(
+      flagProblems({ path: "g.md", text }, { "--yes": "npx" }, used),
+    ).toEqual([
+      {
+        path: "g.md",
+        line: 1,
+        message: "g.md:1: --yes is not accepted by taube dispatch.",
+      },
+    ]);
+    expect([...used]).toEqual(["--yes"]);
+  },
+);
+
+test("quoted operators and delimiters leave flags with their command", () => {
+  expect(
+    check("`taube dispatch X --prompt 'A & B; C | D -- E' --yes`"),
+  ).toEqual(["guide.md:1: --yes is not accepted by taube dispatch."]);
 });
