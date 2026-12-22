@@ -1,5 +1,5 @@
 // The process exit codes of the CLI, keyed by the cause that sets them. The
-// table in cli.md names each cause, and test/docs/exit-codes.test.ts checks it.
+// table in cli.md names each cause, and test/doc-exit-codes.test.ts checks it.
 export const exitCodes = {
   success: 0,
   // Taube rejected the request, or the dispatch failed for another reason.
