@@ -20,6 +20,7 @@ import {
   validateRemoteWait,
 } from "./commands/remote-relay.ts";
 import type { DispatchDefaults, SessionRecord } from "./contract.ts";
+import type { DirectOptions } from "./direct-session.ts";
 import {
   type Defaults,
   effectiveDefaults,
@@ -59,7 +60,7 @@ export type RemoteRequest = {
   resolved?: DispatchDefaults;
   reservation?: string;
   verifiedTransfer?: import("./worktrees/local-transfer.ts").Transfer;
-  repository?: { url: string; ref: string };
+  repository?: DirectOptions["repository"];
   replayBinding?: string;
   routeGeneration?: string;
 };
@@ -297,7 +298,8 @@ async function prepareDispatch(
     defaults,
     remoteAnswers: true,
     resolved: id ? d : undefined,
-    repository: repo,
+    // Text dispatch streams stderr directly from the receiver.
+    repository: repo && { ...repo, host },
     ...replayRequest(selected),
   };
   if (host === "local") return () => local([command, ...p.args], req);
@@ -368,20 +370,9 @@ async function prepareNamedSession(
 async function prepareForward(
   command: string,
   p: Parsed,
-  {
-    config,
-    host,
-    req,
-    d,
-    admission,
-  }: {
-    config: SshHostConfig;
-    host: string;
-    req: RemoteRequest;
-    d: DispatchDefaults;
-    admission?: AdmissionRequest;
-  },
+  context: HostContext & { admission?: AdmissionRequest },
 ) {
+  const { config, host, req, d, admission } = context;
   const { args, file, results } = dispatchArguments(() => {
     validateRemoteWait(command, p);
     return {
@@ -428,7 +419,7 @@ async function prepareForward(
     format: attachment ? "json" : (results?.format ?? format(command, p, d)),
     file: attachment?.input ?? file,
     receive: req.repository
-      ? repositoryResponse(results?.receive)
+      ? repositoryResponse(host, results?.receive)
       : results?.receive,
     admission,
   });

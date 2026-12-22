@@ -1,4 +1,5 @@
 import type { DispatchFailure } from "./contract.ts";
+import { type CommandFix, fixCommand } from "./shared/host-fix.ts";
 
 export class DispatchError extends Error {
   readonly failure: DispatchFailure;
@@ -21,6 +22,19 @@ export function isWorktreeFailure(failure?: DispatchFailure) {
     failure?.code === "worktree_not_a_repository" ||
     failure?.code === "worktree_base_unknown"
   );
+}
+
+export function gitMissingDiagnostic(host?: string) {
+  const message = "Git is missing. Install it or add it to PATH.";
+  if (!host) {
+    const error = `${message} Run taube hosts check NAME on the caller.`;
+    return { error, fix: { message: error, command: null } };
+  }
+  const fix: CommandFix = {
+    argv: ["taube", "hosts", "check", host],
+    runOn: "local",
+  };
+  return { error: `${message} Run ${fixCommand(fix)} on the caller.`, fix };
 }
 
 export function requestConflict(requestId?: string | null) {

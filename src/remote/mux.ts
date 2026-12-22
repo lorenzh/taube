@@ -32,6 +32,15 @@ type DriverContext = {
   deadline: number;
 };
 
+export function managedConfigCommand(argv: string[]): [string, string[]] {
+  const executable = muxExecutable();
+  if (!executable) throw new Error("admission_unsupported");
+  return [
+    muxPython,
+    ["-I", "-B", "-c", driver, "config", JSON.stringify({ executable, argv })],
+  ];
+}
+
 function spawnDriver(
   action: string,
   request: object,
@@ -193,9 +202,13 @@ export async function launchMux(
         child.once("error", reject).once("spawn", resolve),
       ),
     ]);
-    if (ready.trim() !== "ready")
+    // The driver reports the approved SSH child, so authentication evidence
+    // can be tied to the process that actually logged in.
+    const pid = Number(/^ready ([1-9][0-9]*)\s*$/.exec(ready)?.[1]);
+    if (!Number.isSafeInteger(pid) || pid === child.pid)
       throw new Error(diagnostic.trim() || "Detached SSH startup failed");
     child.unref();
+    return pid;
   } finally {
     clearTimeout(timer);
     (child.stdio[3] as Readable).destroy();

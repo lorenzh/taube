@@ -12,6 +12,12 @@ For a failed or interrupted run, read the saved `error` and `failure.code` in `t
 
 **Remedy:** Run `command -v taube` and `taube --version` to identify the CLI. Check `taube --help` for the command and flags you need. If the feature is missing, check `npx --yes @losoft/taube@latest --help` and use that invocation or update the install. See [Installation](installation.md).
 
+## An option appears twice
+
+A message such as `Use --model only once.` means a single-value flag was repeated, even if both values match. Check wrappers and scripts for duplicate flags. Supply one value and set [model, effort and session mode defaults](configuration.md#configure-dispatch-defaults) per target.
+
+Repeat only options that accept multiple entries, such as `--target`, `--allow`, `--mcp-server` and `--require-caller-tool` on dispatch, `--alias` and `--request-id` on wait, `--attach` on answers, and `--input` and `--set` for distinct workflow keys.
+
 ## Caller errors
 
 Caller errors come from `dispatch`, `sessions resume` and `sessions continue`. They exit with code 1 before a session is registered. With `--output json`, the result includes the code as `errorCode`. Run `taube surfaces --caller` to see what Taube detects. See [Identify the calling conversation](cli.md#identify-the-calling-conversation).

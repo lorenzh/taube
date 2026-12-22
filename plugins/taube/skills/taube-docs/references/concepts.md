@@ -53,6 +53,20 @@ The two are different. The caller says who invoked Taube. The dispatcher says wh
 
 A dispatched agent receives its own Taube session ID as `TAUBE_DISPATCHER`. When it dispatches further work, its default list shows its direct children.
 
+### Read sessions by caller
+
+To find work from one conversation across dispatchers in the same Taube home, supply both caller flags exactly once. Use the full Taube session ID from the list for `ID`.
+
+```sh
+taube sessions list --caller-harness claude --caller-session-id "$CONVERSATION" --status running
+taube sessions turns "$ID" --caller-harness claude --caller-session-id "$CONVERSATION"
+taube sessions wait "$ID" --caller-harness claude --caller-session-id "$CONVERSATION" --exact
+```
+
+For these reads omit `--mine`, `--all` and `--dispatcher`. An existing, unambiguous `--request-id NAME` also works for turns and wait. Use dispatcher scope to wait for registration. Aliases still require the matching project. Session watch by ID and control commands use dispatcher scope.
+
+An empty scoped JSON list includes `outOfScope.sessions`, the number of records matching the status filter outside your scope, and `outOfScope.remote`, the subset with a recorded remote origin. Both can be zero. Confirm the scope before widening a search.
+
 ## Request ID and alias
 
 A **request ID** is a name the caller chooses for one job with `--request-id NAME`. It is unique in its dispatcher scope and stays reserved while the session record exists. Use it in place of the Taube ID with `sessions wait`, `turns`, `send`, `stop` and `watch`. See [Coordinate parallel dispatches](parallel-jobs.md#coordinate-parallel-dispatches).

@@ -198,6 +198,26 @@ function publicSlots(value: Info["status"]["slots"]) {
   return { limit, free, used };
 }
 
+function publicRepositories({
+  repositories,
+  repositoryDetails,
+}: Info["status"]) {
+  return {
+    repositories: Array.isArray(repositories)
+      ? repositories
+          .filter((url) => typeof url === "string")
+          .map(redactRepositoryUrl)
+      : [],
+    repositoryDetails: Array.isArray(repositoryDetails)
+      ? repositoryDetails.filter(isRecord).map((row) => ({
+          ...row,
+          url:
+            typeof row.url === "string" ? redactRepositoryUrl(row.url) : null,
+        }))
+      : undefined,
+  };
+}
+
 function readStatus(status: Info["status"]) {
   const adapters = status.adapters.map((input): AdapterProjection => {
     const adapter = readHostAdapter(input);
@@ -214,7 +234,6 @@ function readStatus(status: Info["status"]) {
     loadPerCore,
     freeMemoryBytes,
     freeDiskBytes,
-    repositories,
   } = status;
   return {
     running,
@@ -231,16 +250,8 @@ function readStatus(status: Info["status"]) {
     freeMemoryBytes,
     freeDiskBytes,
     adapters,
-    repositories: Array.isArray(repositories)
-      ? repositories
-          .filter((url) => typeof url === "string")
-          .map(redactRepositoryUrl)
-      : [],
     repositoryCheck: status.repositoryCheck === true,
-    repositoryDetails: status.repositoryDetails?.map((row) => ({
-      ...row,
-      url: row.url ? redactRepositoryUrl(row.url) : null,
-    })),
+    ...publicRepositories(status),
   };
 }
 
@@ -372,17 +383,43 @@ async function readInventoryCache(
   file: string,
   key: string,
 ): Promise<CacheRow[]> {
+  let prior: unknown;
   try {
-    const prior = JSON.parse(await readFile(file, "utf8"));
-    if (prior.key === key && Array.isArray(prior.rows))
-      return prior.rows.filter((row: CacheRow) => {
-        const age = Date.now() - row?.observedAt;
-        return (
-          age >= 0 && age < 5000 && typeof row.observation?.name === "string"
-        );
-      });
-  } catch {}
-  return [];
+    prior = JSON.parse(await readFile(file, "utf8"));
+  } catch {
+    return [];
+  }
+  // Old result.hosts snapshots and caches for other configurations cannot
+  // be reused. They can still contain private URLs even on a passive read.
+  if (
+    !isRecord(prior) ||
+    prior.key !== key ||
+    !Array.isArray(prior.rows) ||
+    prior.result !== undefined
+  ) {
+    await publishJson(file, { key, rows: [] });
+    return [];
+  }
+  const rows: CacheRow[] = prior.rows;
+  let changed = false;
+  for (const row of rows) {
+    const status = row?.observation?.status;
+    if (!isRecord(status)) continue;
+    const { repositories, repositoryDetails } = status;
+    const clean = publicRepositories(status);
+    if (
+      JSON.stringify({ repositories, repositoryDetails }) !==
+      JSON.stringify(clean)
+    ) {
+      Object.assign(status, clean);
+      changed = true;
+    }
+  }
+  if (changed) await publishJson(file, { key, rows });
+  return rows.filter((row) => {
+    const age = Date.now() - row?.observedAt;
+    return age >= 0 && age < 5000 && typeof row.observation?.name === "string";
+  });
 }
 
 function unobserved(name: string, config?: HostConfig) {
@@ -454,21 +491,6 @@ export async function hostList(
   const file = join(taubeHome(), "host-status.json");
   const key = JSON.stringify([4, config]);
   const prior = await readInventoryCache(file, key);
-  let sanitized = false;
-  for (const { observation } of prior) {
-    const status = observation.status;
-    if (!status) continue;
-    status.repositories = Array.isArray(status.repositories)
-      ? status.repositories.map((value) => {
-          const url =
-            typeof value === "string"
-              ? redactRepositoryUrl(value)
-              : "[redacted]";
-          if (value !== url) sanitized = true;
-          return url;
-        })
-      : [];
-  }
   const entries: [string, HostConfig?][] = [
     ["local"],
     ...Object.entries(config),
@@ -485,7 +507,7 @@ export async function hostList(
     )
   ).filter((row) => row !== undefined);
   const checkedAt = new Date().toISOString();
-  if (mode === "active" && (sanitized || rows.some((row) => row.refreshed))) {
+  if (mode === "active" && rows.some((row) => row.refreshed)) {
     await mkdir(dirname(file), { recursive: true, mode: 0o700 });
     await publishJson(file, {
       key,

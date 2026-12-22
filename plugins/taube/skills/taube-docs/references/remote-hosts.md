@@ -2,79 +2,193 @@
 
 > **Experimental** — Remote-host flags, JSON fields and configuration keys may change without a major version. For unattended use, authenticate with an SSH key loaded into an agent. For interactive authentication, run `taube hosts connect NAME` in a terminal.
 
-Configure a destination under `hosts.NAME` with `taube config set hosts.build-a '{"ssh":"pi5","description":"Linux build","labels":["linux"],"maxSessions":4,"command":["taube"]}'`.
-Only `ssh` is required. Names accept 1–64 ASCII letters, digits, underscores and hyphens, beginning with a letter or digit. Taube reserves `local` and `auto`. The legacy command defaults to `["taube"]`. Omit `command` to let a host check choose a managed or login-PATH launcher. An explicit `["taube"]` uses the ordinary SSH batch lookup for `taube`, then supplies the checked PATH to it.
+Run a job remotely only on explicit request. Confirm the destination and what may leave the caller, including prompts, attachments and Git history. Discovery authorizes no job. If a connection needs interactive authentication or host key confirmation, have the user connect in their terminal.
 
-Taube passes the destination to OpenSSH unchanged. Ordinary probes, dispatches and session commands run in batch mode and cannot prompt for authentication or host key confirmation. A `Host` alias in `~/.ssh/config` can set User, Port, IdentityFile and ProxyJump. Trust the host key for **each jump host**. An authentication denial produces `auth_required`, and an unknown host key produces `host_key_unknown`.
+## Connect and check a host
 
-For a key with a passphrase, a password-only host or a new host key, run `taube hosts connect NAME` in a terminal. OpenSSH asks for what it needs once, even when your SSH config sets `BatchMode yes`, and opens a master connection on Taube's control socket. Probes, dispatches and `sessions` commands reuse it in batch mode until it has been idle for `--persist`: `8h` by default, any nonzero OpenSSH time such as `30m` or `1d`, or `forever` for no idle limit. The connection sends keepalives every 30 seconds and closes after about 90 seconds without an answer. It does not survive a reboot, a suspended machine or a lost network; run `connect` again then. `taube hosts disconnect NAME` lets running commands finish and then closes the connection; `--force` closes it at once. With `--json`, both return `host` and `status`. Connect reports `connected` or `already_connected` and includes `persist` and the result of `hosts check`. Use `--no-check` to skip discovery and return `check: null`. A failed check leaves the SSH connection open. Disconnect reports `disconnected` or `not_connected`.
+First check `taube hosts --passive --json` for existing hosts and the local connection capabilities. The examples below use ordinary OpenSSH with the alias `pi5` from `~/.ssh/config`, where you can set User, Port, IdentityFile and ProxyJump. For a runtime with `generationBoundSessions` enabled, see [managed connections](#bind-a-command-to-an-open-connection).
 
-Run `taube hosts check NAME` to verify the launcher and login PATH. A managed destination uses its approved SSH master on a supported runtime. Legacy destinations use ordinary batch SSH. Unsupported runtimes return `admission_unsupported` for master-bound checks. A validated check stores a private launch plan. Changing the host configuration or failing a recheck makes Taube revalidate before reusing the environment. If automatic recovery cannot establish read-only inspection, run an explicit check. If a checked action depended on a master that was lost, reconnect explicitly first.
+Choose an unused name and run these commands in a terminal. They separate connecting from checking the launcher.
 
-An operation using an explicitly connected master is bound to that connection. If sshd refuses the channel, Taube reports `ssh_channel_refused` and the existing channels can keep running. A full connection can cause this refusal. Free a channel, use `--detach` to release dispatch channels sooner, batch waits, or ask the host administrator to review `MaxSessions`. If the bound connection is lost or replaced, Taube reports `connection_lost`. When a transport failure leaves the remote outcome uncertain, check the session record before submitting the job again.
+```sh
+taube config set hosts.build-a '{"ssh":"pi5","description":"Linux build","labels":["linux"]}'
+taube hosts connect build-a --no-check
+taube hosts check build-a --no-install --skip-auth --json
+```
 
-If the default launcher is missing, a terminal check shows the exact npm command and asks for consent. Use `--install` to consent in scripts or `--no-install` to suppress the prompt. Connect accepts the same flags when it runs a check. Setup uses Node 22.13+ and npm on the checked login PATH. Taube keeps exact-version installations under `~/.taube/cli` so running sessions can keep loading their original files. Disk use can grow with each new version.
+Only `ssh` is required. Names accept 1–64 ASCII letters, digits, underscores and hyphens, beginning with a letter or digit. Taube reserves `local` and `auto`. Omit `command` for managed installation and login PATH discovery. An explicit `["taube"]` uses the ordinary SSH batch lookup for the launcher.
 
-Every remote entry reports its connection: `open` for an explicitly approved live master, `none` without one, or null with a `connectionErrorCode` such as `multiplexing_unsupported` when the local check cannot decide. `local` is always null. A short-lived master from an ordinary probe keeps the state at `none`, and `open` only means the socket accepts requests, so a host without Taube can be `open`. The check runs on every call and ignores the status cache.
+Ordinary SSH commands run in batch mode. For `auth_required` or `host_key_unknown`, connect in a terminal and verify the host key for each hop. For `host_key_changed` or `host_key_verification_failed`, stop and verify the fingerprint independently. Base recovery on [errorCode and the suggested fix](cli.md#remote-hosts).
 
-`taube hosts --passive` lists all hosts from local control checks and eligible cached observations alone; it runs no remote command and writes nothing. `taube hosts --connected` implies that mode and keeps only remotes with an approved live master. A row without an eligible observation reports `probeStatus: "not_probed"` and null status, version and error fields. The text listing prints one line per host, for example `build-a  open  taube 0.8.0  codex ok, claude login  slots 0/∞`.
+Connect opens or reuses an SSH master and normally runs a check. Read `check` separately from `status` in JSON. A failed check can leave the connection open. For `admission_unsupported` on connect, run the explicit check above. The example uses `--no-check` to skip automatic discovery. Key prompts are independent.
 
-Run `taube hosts --json` for local and configured hosts. Each entry reports reachability, host protocol compatibility, cached adapter authentication, load per core, free memory and disk, repositories, and global and per-target capacity. Probes run in parallel with a three-second deadline. Results are cached for five seconds. A null slot limit means unlimited. Use `targetPools[TARGET]` to find the corresponding entry in `targetSlots`. On the receiver, `taube host-info --json` returns the protocol version and status. A missing auth observation gives `authenticated: null`.
+- **Launcher.** Check verifies the remote launcher and login PATH and saves a private launch plan. A changed configuration or failed recheck requires revalidation. For `taube_missing`, run `taube hosts check build-a --skip-auth` in a terminal. Review the destination, exact local CLI version, directory and npm command. Enter declines. The `--no-install` flag suppresses the offer. Only with approval for that installation, run `taube hosts check build-a --install --skip-auth` to install without prompting. It needs Node 22.13+ and npm on the login PATH. Old versions stay under `~/.taube/cli` for running sessions.
+- **Adapter login.** Without `--skip-auth`, a successful check on its own or during connect starts authentication probes for eligible installed adapters. To refresh just one, run `taube auth check codex --host build-a`. This saves an observation on the receiver. For `adapter_auth_required`, sign in there and recheck. For `auth_check_failed`, fix the probe and retry. Failed, unknown and missing checks exclude the adapter from automatic placement. A successful dispatch turn also records a positive observation.
+- **Keys.** [Installing a public key](#ssh-key-login) on the destination and [retaining a key in your agent](#ssh-agent-status) are separate choices. Neither grants permission to open future connections for automatic placement.
 
-The receiver reports whether it can launch each ACP adapter in its inspection directory. `available` is true for `installed`, `npx` and `uvx`, and false for `install-required`. The compact adapter entry gives `availability`, `launcherSource` and `installedOnlyEligible`. See [Surface discovery](discovery-notes.md) for the corresponding launcher sources. Receiver inspection is read-only. The caller caches the host list separately.
+Set `--persist 30m` on a new connection to change the default eight-hour idle limit, or `--persist forever` to remove it. Keepalives run every 30 seconds. After about 90 seconds without a reply, reconnect. Use `taube hosts disconnect build-a` to let active commands finish or add `--force` to close immediately.
 
-Older protocol 1 receivers can send only `id`, `available` and `authenticated`. Taube preserves those values for display. Missing or inconsistent launcher details prevent automatic selection, even with a legacy login flag of true. A legacy false can mean the check never ran. You can still select a compatible host by name.
+## Inspect hosts and adapters
+
+| Goal | Command and effect |
+| --- | --- |
+| See only local targets | `taube surfaces --host local` skips host discovery. |
+| Find configured hosts | `taube surfaces` keeps `targets[]` local. In `hosts[]`, only open approved connections or hosts approved for fresh connections get probes. Skipped and failed probes have null targets. |
+| Probe explicitly | `taube surfaces --host build-a --full` queries one receiver. Use `taube surfaces --all-hosts` only to probe every configured destination. |
+| Check connections locally | `taube hosts --passive --json` checks local control sockets and can reuse cached local status. Remote status stays unprobed. It runs no remote command but can sanitize or invalidate the local cache. `taube hosts --connected` shows only approved open remotes. |
+| Check capacity | `taube hosts --json` actively probes local and configured hosts in parallel with a three-second deadline and reuses eligible results for up to five seconds. Inspect protocol compatibility, load, free memory and disk, and global and target slots. |
+
+`connection` is checked on each inventory call. An `open` master can exist without Taube. A temporary probe leaves `none`. For a null remote connection inspect `connectionErrorCode`. A passive row with no eligible observation reports `probeStatus: "not_probed"`.
+
+On the receiver, `taube host-info --json` shows the protocol and local status. Look up `targetPools[TARGET]` in `targetSlots`. A null limit means unlimited. An adapter can be available via `npx` or `uvx` on demand. Check `installedOnlyEligible` for jobs that require an existing launcher. Older receivers with only a boolean login flag lack the evidence needed for automatic selection.
+
+### Bind a command to an open connection
+
+When the local inventory reports `capabilities.generationBoundSessions: true`, `hosts connect` requires an explicit destination such as `ssh://user@build.example.org`. This managed connection ignores SSH config files. Use it for host checks and existing sessions. A fresh dispatch to this managed destination fails with `admission_unsupported`. The dispatch examples below assume ordinary OpenSSH.
+
+For a managed host named `build-b`, run `taube hosts connect build-b --no-install --skip-auth` in a terminal. Read `masterGeneration` from its approved open row in `taube hosts --connected --json`. Substitute that value for `GENERATION` to require that exact connection.
+
+```sh
+taube sessions list --host build-b --connected-only --master-generation GENERATION
+```
+
+To bind a launcher check, add the same `--connected-only --master-generation GENERATION` pair to `taube hosts check build-b --no-install --skip-auth`.
+
+An unsupported runtime returns `admission_unsupported`. If binding is required, use a supported runtime. For `connection_lost`, reconnect, verify the new generation and inspect any uncertain job before retrying. For `ssh_channel_refused`, other channels can still be active. Free one, batch waits, use detached dispatches or ask the SSH administrator about `MaxSessions`.
+
+## Choose a host
+
+Omit `--host` for local work. Naming `--host build-a` explicitly selects that destination. For `--host auto`, connect to each approved candidate first. Only with separate permission for future connections, run `taube config set hostPolicies.build-a.autoConnect true`. Revoke that policy with `taube config unset hostPolicies.build-a.autoConnect`. Disconnect separately to close an existing master.
+
+Remote dispatch requires effective `--permission-mode deny`, even when automatic placement selects local. The caller supplies defaults. Use `--no-allow` to clear configured allowances and `--installed-only` to prevent adapter downloads. Obtain separate consent for installation. The adapter resolves the model and [session mode](permissions.md#session-mode-and-permission-mode) in its execution directory. Deny governs ACP permission requests. It provides no sandbox.
 
 ```sh
 taube dispatch codex --host auto --host-label linux --host-wait-ms 5000 \
-  --repo git@example.org:team/project.git --ref main --prompt-file task.md --detach
-taube sessions wait ID --host build-a --include-result
-taube sessions watch --host build-a --id ID
-taube surfaces --host build-a
+  --permission-mode deny --detach --request-id review --prompt-file task.md
 ```
 
-Before using `--host auto`, open a connection with `taube hosts connect NAME` or opt in to fresh connections with `taube config set hostPolicies.NAME.autoConnect true`. This includes hosts that use unattended keys. Agent keys alone do not authorize a connection. With a setup profile, choose a named host.
+- Use one positional target for automatic placement. Repeat `--host-label` to require every label. Without labels, local is also a candidate. Give single values such as `--host`, `--host-wait-ms`, `--repo` and `--ref` only once.
+- Placement requires compatible inspection, an available launcher, a successful login check with `authState` of `authenticated` or `not_required`, and space in both slot pools. Unlimited capacity ranks first, then free slots, free memory and host name. If configured on both sides, global limits must agree. The receiver enforces its own queue.
+- For placement diagnostics, include `--output json` on dispatch. On `no_eligible_host` (`No eligible host.`), inspect each reason and fix under `hosts` before taking action. For `connection_required`, connect explicitly. For `no_free_slot`, increase `--host-wait-ms` from its default of zero. Login denials, host key errors and a missing Taube installation require intervention.
 
-If placement fails, read each host’s reason and suggested fix. With `--output json`, look for `errorCode: "no_eligible_host"` and the `hosts` array. For example, `connection_required` means you need to connect or approve the host. During a placement wait Taube skips hosts with a rejected SSH login, a host key error or a missing Taube installation after the first failure. Other placement probes run at most once per second per host.
+## Choose a checkout
 
-Omit `--host` for local execution. Choose a fixed host by name or use `auto` to select a reachable, compatible host with an available adapter and a checked `authState` of `authenticated` or `not_required`. Refresh a login with `taube auth check TARGET --host NAME` or run `taube hosts check NAME` to check all installed adapters. Inconclusive, failed and missing checks exclude the adapter. A successful dispatch turn also records a positive observation. `--host-label` and `--host-wait-ms` require `--host auto`. Without a label, `auto` also considers the local host. Every repeated label must match. Placement reserves capacity in both global and target pools, ranks unlimited capacity first, then free slots, free memory and host name. The placement wait defaults to `0`, so a full pool fails immediately unless you set `--host-wait-ms`. The receiver enforces its own queue. If both global limits are set, they must agree.
+Without a repository option, the receiver resolves `--cwd` on its own filesystem, normally starting in the SSH login directory. Use `--worktree` in an existing checkout to isolate edits from its HEAD or choose `--worktree-base REF`. Uncommitted files stay behind. Forwarded worktrees report `dirtyAtStart: false` even if that checkout is dirty. See [worktree samples](cli.md#dispatch-in-a-git-worktree).
 
-Remote dispatch requires an effective permission mode of `deny`. This also applies to `--host auto` when it picks the local host. If your configured default is `caller`, pass `--permission-mode deny`. The invoking host supplies dispatch defaults. The adapter resolves model and mode in its execution directory.
+For a fresh managed checkout, choose one of the transfers below in place of `--cwd` and `--worktree`. Both default to the host launcher. If Taube skips the checkout’s `.acpxrc.json`, look for `project_launcher_ignored` in `worktree.notes`. Use `--allow-project-launcher` only after reviewing and approving the adapter command in that ref. It runs with the receiving account’s privileges. Use an isolated account for untrusted code and upgrade both CLIs if the receiver cannot enforce this policy.
 
-For a fetched checkout, Taube uses the host adapter by default. When it skips the checkout’s `.acpxrc.json`, the receipt includes `project_launcher_ignored` in `worktree.notes` and stderr names `--allow-project-launcher`. Pass that flag only after reviewing the adapter command in the selected ref. It can run with the receiving account’s privileges even under `--permission-mode deny`. The session records a selected project launcher as `worktree-override`.
+The examples assume a [detected caller](cli.md#identify-the-calling-conversation). Use a fresh dispatcher per batch, keep it for retries and collection, and replace `ID` with the receipt’s `sessionId`.
 
-Upgrade both CLIs before using this feature. A 0.7 receiver rejects the launcher policy for `--repo`. Dispatch in a local `--cwd` or `--worktree` keeps its existing behavior. Launcher approval does not make an untrusted repository safe. Use an isolated account for untrusted code.
+### Deliver a branch
 
-For a commit that exists only on the caller, use [local transfer](cli.md#transfer-an-unpushed-commit) with a named host. To install dependencies in a fresh worktree, choose an approved [setup profile](cli.md#worktree-setup-profiles). See [repository inventory](cli.md#repository-inventory) to inspect receiver storage and preview cleanup.
+Choose this route only if publishing a run branch is intended. Configure Git credentials on the receiver separately from the caller’s SSH login. Use a URL without embedded credentials or a receiver path. The exact spelling identifies the bare cache. Omit HTTPS user information, even a username alone. Set up a credential helper on the receiver instead. Use the final destination directly. Taube rejects destination rewrites and custom executable filters in managed repositories. Git LFS files stay as pointers in managed checkouts.
 
-When you pass `--repo URL --ref REF`, each run gets a worktree from the receiver's bare repository for the URL. When the run completes, Taube pushes its branch. Pass only committed, fetchable refs. Configure Git credentials on the receiver for fetch and push. Taube checks push access with a dry run before launching the agent. If the final push fails, the command exits unsuccessfully and the session retains its original outcome. Check the [delivery record](cli.md#repository-results) and retry with `taube sessions push ID --host NAME`. `--repo` and `--ref` go together and replace `--cwd` and `--worktree`. Without them, Taube creates no worktree from a URL and pushes nothing. The receiver then resolves `--cwd` and `--worktree` on its own file system. A run with neither `--cwd` nor `--worktree` starts in the SSH login directory, usually the remote home. `--worktree` without `--cwd` starts the run in a new worktree of the repository in that directory.
+```sh
+batch="review-$(date +%Y%m%d-%H%M%S)-$$"
+repo=git@example.org:team/project.git
+taube repositories check "$repo" --ref main --host build-a --json
+```
 
-Automatic placement requires a positional target. Taube rejects `--host auto` with repeated `--target` specifications before checking hosts, including when Taube generates the group name. A group runs all members on one named host: `--detach --group NAME --target A --target B --host HOST`. To spread several jobs over hosts, start each job as its own dispatch with a positional target, `--host auto` and a distinct `--request-id`. Create a fresh dispatcher ID for each batch and pass it with `--dispatcher` to every command of that batch, so the wait finds the jobs when Taube cannot detect the calling conversation. Request IDs are unique per dispatcher: a reused dispatcher ID rejects the new launches as duplicates, and its wait returns the earlier batch's jobs. Keep the `host` of each receipt and wait once per host:
+Check fetch and push access before dispatch. The check can populate the cache and creates no upstream branch. A successful dry run cannot guarantee that hooks or branch rules will accept the actual push. For `repo_config_unsafe`, inspect [Git configuration and cache ownership](cli.md#managed-repository-transfers) before retrying.
+
+```sh
+taube dispatch codex --host build-a --repo "$repo" --ref main --dispatcher "$batch" \
+  --permission-mode deny --detach --request-id review --prompt-file task.md
+taube sessions wait --request-id review --host build-a --dispatcher "$batch" --exact --include-result
+```
+
+Taube repeats the access check before launching the adapter. A completed run pushes its branch even without new commits. Follow-ups and resumes reuse the branch. Each run pins its own commit. Check both the session outcome and `worktree.delivery`. Uncommitted files stay on the receiver.
+
+If the final push hangs, `taube sessions stop ID --host build-a --dispatcher "$batch"` can interrupt it. Wait again. The session can remain `completed` with delivery `failed`. Check the upstream branch and the [pinned result](cli.md#repository-results). An explicit retry can publish a partial result from a failed or interrupted run. Review the pinned commit and confirm publication first. After fixing access or a rejection, retry delivery without restarting the agent.
+
+```sh
+taube sessions push ID --host build-a --dispatcher "$batch"
+```
+
+Older records without a stored destination can resume but cannot infer a push target from the worktree path.
+
+### Send an unpushed commit
+
+Choose one positional target and a trusted named host. The receiver gets the selected commit’s history without an origin. Use a complete local clone. The default ref is HEAD. Staged and unstaged changes, untracked and ignored files, stashes, submodule repositories and Git LFS objects stay behind.
+
+```sh
+batch="transfer-$(date +%Y%m%d-%H%M%S)-$$"
+taube dispatch codex --host build-a --repo-local . --ref HEAD --dispatcher "$batch" \
+  --permission-mode deny --detach --request-id patch --prompt-file task.md
+taube sessions wait --request-id patch --host build-a --dispatcher "$batch" --exact --include-result
+taube sessions fetch ID --host build-a --dispatcher "$batch" --into . --json
+```
+
+After a lost dispatch receipt, retry with the same commit, caller, dispatcher, request ID and inputs. Fetch into a repository containing the base commit and using the same Git object format. If the acknowledgement is lost, repeat the fetch. A conflicting ref stops it. Review the returned `localRef` before merging. Fetch leaves your branch, index and working files alone.
+
+### Prepare a fresh worktree
+
+On the receiver, review and define a [setup profile](cli.md#worktree-setup-profiles). For example, with a trusted project and Make installed outside the checkout, use `taube config set setupProfiles.prepare '{"argv":["make","prepare"],"timeoutMs":300000}'`. Review the Makefile first. The profile runs project code even under deny.
+
+After approval, add `--setup prepare` to a new named-host dispatch with `--worktree`, `--repo` or `--repo-local`. Automatic placement is unavailable. Setup runs once after admission and before adapter startup. Follow-ups retain its record. If setup fails, inspect `setup.status`, `setup.errorCode` and the private receiver log under `~/.taube/setup-logs/SESSION_ID.log` when available.
+
+### Clean up receiver storage
+
+```sh
+taube repositories list --host build-a --json
+taube repositories prune --id CACHE_ID --host build-a --json
+```
+
+List measures the caches afresh. Replace `CACHE_ID` with one inventory ID. Host inventory shows cached measurements only. A null size is unknown. A preview can succeed with `action: "kept"`. Check the reasons for active sessions across dispatchers, claims, unverifiable ownership, orphaned worktrees or refs without matching push or fetch evidence.
+
+Resolve delivery first and preserve the session records that prove it. Preview [session and worktree pruning](cli.md#remove-a-dispatch-worktree) separately with `taube sessions prune --host build-a --dispatcher "$batch" --older-than 30d`. Age-based pruning retains dirty or advanced worktrees. Applying explicit `--remove-worktree ID` discards local changes, including untracked files. Only add `--discard-commits` if you also intend to discard commits.
+
+Refresh the inventory and preview again. Only after approving removal, add `--apply` to the repository prune command. Taube [rechecks one generation](cli.md#removing-one-repository) under lock and leaves upstream refs intact.
+
+## Run a batch
+
+Automatic placement rejects groups. A remote group runs together on one named host. Use `--detach --group NAME --target A --target B --host build-a`. To distribute jobs, dispatch each separately with a distinct request ID. Keep each receipt’s host and wait once per host.
 
 ```sh
 batch="batch-$(date +%Y%m%d-%H%M%S)-$$"
-taube dispatch codex --host auto --repo URL --ref main --dispatcher "$batch" --detach --request-id api --prompt-file api.md
-taube dispatch claude --host auto --repo URL --ref main --dispatcher "$batch" --detach --request-id tests --prompt-file tests.md
-# Both receipts named build-a; wait separately for jobs on other hosts.
+taube dispatch codex --host auto --permission-mode deny --dispatcher "$batch" --detach --request-id api --prompt-file api.md
+taube dispatch claude --host auto --permission-mode deny --dispatcher "$batch" --detach --request-id tests --prompt-file tests.md
+# If both receipts name build-a, collect them together.
 taube sessions wait --request-id api --request-id tests --host build-a --dispatcher "$batch" --include-result
 ```
 
-Use the host from the receipt for subsequent `sessions` commands, including send, stop, turns, wait and permission handling. The receiver owns the records. The session key is `(host ?? "local", id)`. Turn snapshots and deltas carry the host, as does the queue pool. Run a separate watch for each host.
+## Recover a lost receipt
 
-A replay-capable receiver reports `request-replay-v1` and an opaque `receiverHomeId`. Inspection uses a read-only identity probe. A first authorized replay registration can initialize a fresh home on its selected receiver, including a home that already has configuration or authentication material. Ordinary named detached jobs can still dispatch to a confirmed protocol-1 receiver that lacks replay support. Taube reports that limitation and keeps the request ID available for `sessions wait --request-id`. An automatic or URL-backed replayable dispatch requires the capability before forwarding.
+For a single detached job with an explicit request ID, [retry the identical dispatch](parallel-jobs.md#recover-a-lost-receipt) from the same caller home, caller identity and dispatcher. While the receiver retains the registration, a matching retry returns the saved receipt without taking another slot. Changed inputs conflict. For `request_start_uncertain`, inspect the original session before considering a new ID.
 
-Automatic placement remembers the selected receiver in the caller's Taube home before forwarding. Retry with the same caller home, dispatcher and request ID. The route survives a failed connection and does not reserve a slot indefinitely. Replaying a receipt consumes no new slot. If an incomplete attempt needs capacity again and the original receiver is full, repeat the same dispatch with `--host-wait-ms 30000` to wait on that receiver. An unavailable original receiver leaves the route in place. Independent caller homes have no shared placement record. Use the original named receiver and matching scope for cross-home recovery, or carry over a trusted copy of the caller's routing state.
+- **Check replay support.** Look for `request-replay-v1` and `receiverHomeId`. The first authorized registration can initialize a fresh receiver home. If an older named host warns that replay is unsupported, collect with `sessions wait --request-id`. Replayable automatic and URL-backed jobs require support before forwarding.
+- **Recover automatic placement.** Taube saves the selected host before forwarding. A lost connection leaves the route in place. If the original host needs capacity to finish an unstarted attempt, add `--host-wait-ms 30000` to the retry. A different caller home has no shared route.
+- **Release an abandoned route.** From the original caller home, run `taube sessions release-route --dispatcher "$batch" --request-id api`. The original receiver must prove pruning or prevent the old attempt from ever starting using `request-route-fence-v1`. Retained registrations, unverifiable leases and changed receiver identities block release. Repeat a lost release request. After success, a new dispatch can select another host.
+- **Resolve identity errors.** For `receiver_home_unverified`, restore the original receiver home and initialization history from an intact backup. A copy retains that identity. Operate only one copy. Give an independent replacement a fresh home and use new request IDs.
 
-To deliberately abandon an uncertain route, run `taube sessions release-route --dispatcher "$batch" --request-id api` from the caller home that selected it. The original receiver must prove the registration was pruned or durably fence the route generation before it can ever register or start. An active or retained registration, an unverifiable lease, or a changed receiver home keeps the route in place. If the release response is lost, repeat the release command. A new dispatch can select a receiver after the release succeeds. Receivers that advertise `request-route-fence-v1` support this release procedure for newly negotiated routes.
+## Follow a remote session
 
-When Taube reports `receiver_home_unverified`, restore the receiver's verified identity and initialization history from an intact backup of that same home, or reconcile the original home before retrying. Copying a home preserves its identity. Operate only one copy as that receiver. Taube cannot detect independent copies or establish continuity after all identity evidence is lost. For an independent replacement, configure a new home and submit new jobs under new request IDs.
+Use the receipt’s `host` and dispatcher for list, watch, turns, wait, send, follow-ups and stop. The receiver owns the session. Pair the receiving host with the session ID when tracking multiple hosts. The optional `origin.hostname` identifies the sender. An empty scoped list can include `outOfScope.sessions` and `outOfScope.remote`, the subset with recorded sender information. [Check scope](cli.md#read-sessions-by-caller) before widening the search.
+
+```sh
+taube sessions watch --host build-a --dispatcher "$batch" --id ID
+```
+
+Watch each host separately. Continuous watch reports setup and delivery changes. Optional `lastActivityAt` and cumulative `contextWindow.cost` describe the run. Missing observations mean unknown. Activity alone never wakes `--once`. With [`wait --any`](cli.md#wait-and-collect-results), track remaining selectors in `pendingRequests` when available. Older receivers may omit it.
+
+### Answer a remote question
+
+Check `callerTools` for `ask_caller`. Wait for a question separately from collecting the result. If the run finishes, skip straight to collection. For a pending text question with an attachment, substitute the returned question and attachment IDs. Send only approved files.
+
+```sh
+taube sessions wait ID --host build-a --dispatcher "$batch" --until-question
+taube sessions questions ID --host build-a --dispatcher "$batch"
+taube sessions attachment ID ATT -o downloads --host build-a --dispatcher "$batch"
+taube sessions answer ID --question-id QID --text "Use this format" --attach example.txt --host build-a --dispatcher "$batch"
+```
+
+Downloads are verified on the caller. Remote answers travel as follow-ups and grant no tool permissions. Repeat the question wait until terminal, then collect with `--include-result`. See [answer forms, deadlines and limits](cli.md#answer-a-callee-question).
+
+### Save the answer locally
 
 For a foreground SSH dispatch, `--result-file PATH` saves the latest turn on the invoking machine. For a detached run or group, collect the answer with `taube sessions wait ID --host NAME --result-file PATH` or `taube sessions wait --group GROUP --host NAME --result-dir DIR`. Detached SSH dispatch rejects result paths because its registration receipt arrives before the answer. Wait resolves relative paths in the caller’s working directory and uses the same filenames and atomic writes as a local wait. The remote session record describes the receiver’s own files.
 
 Taube Monitor follows sessions in its local Taube home. Use `taube sessions wait` or `taube sessions watch` with the receipt’s `--host NAME` to follow a remote session.
-
-[CLI reference](cli.md) · [Installation](installation.md#install-on-a-remote-host)
-
 
 ## SSH key login
 
@@ -86,7 +200,7 @@ Read `keySetup` separately from the connection and agent status. A successful he
 
 ## SSH agent status
 
-To reuse a passphrase-protected key after a connection drops, run `taube hosts connect NAME --add-key`. Taube asks OpenSSH to add the authentication key to the agent selected by `IdentityAgent`. No agent forwarding is required. If the SSH configuration sets `AddKeysToAgent`, its policy and lifetime apply. Otherwise a terminal prompt lets you opt in for a new connection. Press Enter to decline. Without a terminal, omit `--add-key` to leave the choice entirely to your SSH configuration.
+To reuse a passphrase-protected key after a connection drops, run `taube hosts connect NAME --add-key`. Taube asks OpenSSH to add the authentication key to the agent selected by `IdentityAgent`. No agent forwarding is required. On ordinary SSH connections, an explicit `AddKeysToAgent` policy and lifetime take precedence, including an explicit refusal. With no policy and a reachable agent, omitting `--add-key` can trigger a terminal prompt on a new connection. Press Enter to decline. The flag itself requests retention without that prompt.
 
 With `--json`, read `keyAgent.status` separately from the connection result.
 

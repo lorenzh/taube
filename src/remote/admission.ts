@@ -14,6 +14,7 @@ declare const TAUBE_MUX_QUALIFICATION: boolean;
 declare const TAUBE_MUX_SSH_SHA256: string;
 
 export const muxSsh = "/usr/bin/ssh";
+export const muxSshAdd = "/usr/bin/ssh-add";
 export const muxPython = "/usr/bin/python3";
 export const detachedLaunch = "detached-mux-v2";
 // The driver is one Python program in two files, each within the file-size

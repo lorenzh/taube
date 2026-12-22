@@ -145,6 +145,9 @@ export const base: Failure<"worktree_base_unknown"> = { code: "worktree_base_unk
 export const repo: Failure<"repo_wrong_destination"> = { code: "repo_wrong_destination" };
 export const setup: Failure<"setup_timeout"> = { code: "setup_timeout" };
 export const mcp: Failure<"mcp_registration_failed"> = { code: "mcp_registration_failed" };
+export const queued: Failure<"queue_timeout"> = { code: "queue_timeout" };
+export const lost: Failure<"owner_lost"> = { code: "owner_lost" };
+export const interrupted: Failure<"interrupt_timeout"> = { code: "interrupt_timeout" };
 
 export function lastActivity(record: SessionRecord): string | undefined {
   return record.lastActivityAt;

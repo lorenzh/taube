@@ -142,6 +142,10 @@ for await (const line of createInterface({ input: process.stdin })) {
         },
       },
     });
+  } else if (mode === "mcp-auth" && params?.mcpServers?.length) {
+    const message = JSON.stringify(params.mcpServers);
+    console.error(message);
+    send({ id, error: { code: -32000, message, data: params } });
   } else if (method === "session/new") {
     if (
       mode === "mcp-with-caller" &&

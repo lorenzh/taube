@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { lstat, rm } from "node:fs/promises";
+import { lstat, mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
 import type { HostConfig } from "../dispatch-defaults.ts";
 import { withFileLock } from "../session-lease.ts";
 import {
@@ -20,10 +21,13 @@ import {
   publishApproval,
 } from "./control.ts";
 import {
+  agentTraceOptions,
+  authenticationLines,
   type KeyAgent,
   type KeyConsent,
   loginMethod,
   prepareKeyAgent,
+  readEvidence,
 } from "./key-agent.ts";
 import { launchMux, stopMux } from "./mux.ts";
 import { SshProbeError } from "./ssh-errors.ts";
@@ -49,7 +53,7 @@ async function runSsh(args: string[], observe: boolean) {
     child.once("error", reject).once("close", resolve),
   );
   const diagnostic = await stderr;
-  return { code, stderr: truncated ? "" : diagnostic };
+  return { pid: child.pid, code, stderr: truncated ? "" : diagnostic };
 }
 const unsupported =
   "multiplexing_unsupported: set LOSOFT_TAUBE_HOME to a short path on a filesystem that supports Unix sockets.";
@@ -85,13 +89,24 @@ export async function sshConnect(
     );
     if (muxQualification()) {
       const argv = managedSshArgs(config.ssh);
-      argv.splice(1, 0, ...agent.options);
       await stopMux(muxContext(config, socket, 3000), false);
-      await launchMux(muxContext(config, socket, 90_000), persist, argv);
+      const diagnostic = await startWithTrace(
+        socket.directory,
+        agent,
+        async (options) => {
+          argv.splice(1, 0, ...options);
+          const pid = await launchMux(
+            muxContext(config, socket, 90_000),
+            persist,
+            argv,
+          );
+          return { pid, code: 0, stderr: "" };
+        },
+      );
       return {
         status: "connected" as const,
         interactiveLogin: false,
-        keyAgent: await agent.finish(""),
+        keyAgent: await agent.finish(diagnostic),
       };
     }
     const previous = (await legacyBinding(socket))?.socket ?? socket;
@@ -103,11 +118,16 @@ export async function sshConnect(
     // A dead master can leave its pathname behind after an abrupt exit.
     await rm(previous.path, { force: true });
     const next = newLegacySocket(socket);
-    const diagnostic = await startMaster(config, persist, next.socket, {
-      ...agent,
-      observe: agent.observe || !!process.stdin.isTTY,
-      batch: !!consent.copyRequested && !process.stdin.isTTY,
-    });
+    const diagnostic = await startWithTrace(
+      socket.directory,
+      agent,
+      (options) =>
+        startMaster(config, persist, next.socket, {
+          options,
+          observe: agent.observe || !!process.stdin.isTTY,
+          batch: !!consent.copyRequested && !process.stdin.isTTY,
+        }),
+    );
     await publishApproval(socket, next.socket, config, next.name);
     return {
       status: "connected" as const,
@@ -120,18 +140,54 @@ export async function sshConnect(
   if (!status) throw new Error("Could not lock SSH connection state");
   return status;
 }
+// Keep the authentication log separate from banners and stderr. A missing
+// trace must not turn a working connection into a failed one.
+async function startWithTrace(
+  directory: string,
+  agent: Awaited<ReturnType<typeof prepareKeyAgent>>,
+  start: (options: string[]) => ReturnType<typeof runSsh>,
+) {
+  const temporary = agent.observe
+    ? await mkdtemp(join(directory, "agent-")).catch(() => undefined)
+    : undefined;
+  const path = temporary && join(temporary, "ssh.log");
+  try {
+    const options = path
+      ? ["-E", path, ...agentTraceOptions, ...agent.options]
+      : agent.options;
+    const result = await start(options).catch(async (error) => {
+      if (!path) throw error;
+      const log = await readEvidence(path);
+      throw new Error(`${connectionErrorCode(log ?? "")}: SSH startup failed`);
+    });
+    const log = path ? await readEvidence(path) : undefined;
+    if (result.code !== 0) {
+      const detail = log || result.stderr;
+      const reason = detail ? `${connectionErrorCode(detail)}: ` : "";
+      throw new Error(`${reason}ssh exited ${result.code}`);
+    }
+    if (!agent.observe) return result.stderr;
+    return log && result.pid ? authenticationLines(log, result.pid) : "";
+  } finally {
+    if (temporary)
+      await rm(temporary, { recursive: true, force: true }).catch(
+        () => undefined,
+      );
+  }
+}
+
 async function startMaster(
   config: HostConfig,
   persist: string,
   socket: NonNullable<ReturnType<typeof controlSocket>>,
-  agent: Awaited<ReturnType<typeof prepareKeyAgent>> & { batch: boolean },
+  agent: { options: string[]; observe: boolean; batch: boolean },
 ) {
-  const r = await runSsh(
+  return runSsh(
     [
       "-o",
       agent.batch ? "BatchMode=yes" : "BatchMode=no",
       ...agent.options,
-      ...(agent.observe ? ["-v"] : []),
+      ...(agent.observe && !agent.options.includes("-E") ? ["-v"] : []),
       "-o",
       "ControlMaster=yes",
       "-o",
@@ -151,11 +207,6 @@ async function startMaster(
     ],
     agent.observe,
   );
-  if (r.code !== 0) {
-    const reason = r.stderr ? `${connectionErrorCode(r.stderr)}: ` : "";
-    throw new Error(`${reason}ssh exited ${r.code}`);
-  }
-  return r.stderr;
 }
 /**
  * Closes the master connection. Without `force`, running sessions finish

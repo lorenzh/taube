@@ -43,7 +43,7 @@ Let the workflow confirm the ACP conversation and effective permissions before s
 
 ## Validate and run
 
-1. Run `taube workflow validate FILE --cwd DIR` with the inputs and grants intended for execution. Resolve each reported problem.
+1. Run `taube workflow validate FILE --cwd DIR` with the inputs and grants intended for execution. Resolve each reported problem. Exit 2 includes invalid workflows, inputs and usage errors. Check `problems[].rule` for `usage`. Discovery failures and repeated single-value options exit 1.
 2. Run `taube workflow run FILE --cwd DIR --stub REPLIES.json`. Check the output, including empty inputs, joins and loop termination where applicable.
 3. Run the same command with the authorized grants and without the stub. Inspect the result and use the run ID for the journal or step values.
 
@@ -57,41 +57,44 @@ For an implementation-to-review handoff, use an isolated checkout of the exact c
 
 ## Supervise detached workflows
 
-Caller mode requires `--detach`. Start the two validated workflows together in the same Taube home and caller context. In each launch branch, save the registration receipt and use its `runId` immediately. A receipt records registration.
+Caller mode requires `--detach`. For two validated workflows, launch each independently with `taube workflow run FILE --cwd DIR --detach --permission-mode caller`. Save each receipt’s `runId` as `RUN` in its own branch. Keep the initiating caller active in the same Taube home and conversation. Use the implicit launching dispatcher or `--dispatcher "$RUN"` for workflow requests. A receipt alone cannot transfer permission authority or wake an idle caller.
 
-```sh
-# Start these as independent operations in your host.
-taube workflow run "$file_a" --cwd "$dir" --detach --permission-mode caller
-taube workflow run "$file_b" --cwd "$dir" --detach --permission-mode caller
-```
-
-For each receipt, attach both operations below concurrently, with `RUN` set to that receipt’s run ID. Keep one outstanding permission wait per run. Handle events from either workflow as they arrive. The completion waiter also collects results that were saved before it attached.
+As each receipt arrives, start [independent waits](../taube-docs/references/workflow.md#supervise-detached-workflows) concurrently. Always collect completion. Watch permissions in caller mode, questions when the step supports `ask_caller`, and decisions when the workflow can return one.
 
 ```sh
 taube workflow wait "$RUN"
-taube workflow permissions "$RUN" --wait
+taube workflow permissions "$RUN" --wait --include-action
+taube workflow questions "$RUN" --wait
+taube workflow decision "$RUN" --wait
 ```
 
-Keep the original dispatcher active in a host-supported foreground wait through terminal result processing or an acknowledged handoff. If the host cannot wake an idle caller, use its foreground wait and preserve the run and step identifiers for recovery. A receipt, log, or background command alone gives no assurance that a future request will be handled. If the observer disconnects, report a successful handoff only after a capable recipient acknowledges responsibility. Permission authority stays with the original caller identity. The workflow permission listing requires the run scope or the implicit launching dispatcher scope and matching caller host and conversation identity. A receipt cannot convey that authority.
-
-The workflow waiter returns the step, session ID, request ID, expiry, action description and option IDs. When you need the structured action, look up the same pending request with `taube sessions permissions "$ID" --include-action --dispatcher "$RUN"`. Match the request ID and verify the action against the user’s authorization. Once you have verified the session and request IDs, cancel if the action is unclear or exceeds the user’s authorization. Use a verified option ID only when the user has authorized that specific action. Respond before expiry from the original caller context, using the run as dispatcher.
-
-```sh
-taube sessions permission "$ID" "$REQUEST_ID" --option "$OPTION_ID" --dispatcher "$RUN"
-taube sessions permission "$ID" "$REQUEST_ID" --cancel --dispatcher "$RUN"
-```
-
-Choose one response. Re-arm `workflow permissions "$RUN" --wait` immediately after answering while completion is pending. The 15-second wait can return `{"requests":[]}` on timeout or after the workflow stops running. An idle run can take roughly four invocations per minute. After an ordinary timeout, re-arm immediately if completion is pending. For an unexpectedly immediate empty response, check `taube workflow status "$RUN"` before re-arming. If status confirms the run is active, re-arm once. If immediate empties recur while the run is active, or status reconciliation fails, surface the waiter fault and keep completion supervision active. Use event-driven waits without fixed sleep intervals or tight respawn loops.
-
-When completion arrives, stop re-arming and close or cancel that run’s pending permission wait. If an answer is already in flight, collect it independently. Reconcile stale or closed requests against the terminal result and surface other waiter errors. Continue to handle the other run’s events while cleanup finishes. A completion waiter error leaves the terminal outcome unverified.
+- Match each permission to its run, step, session and request. For shell actions require `inspection: "complete"` and verify the command and directory in `action`. Never grant from a preview. Before expiry, use `taube sessions permission "$ID" "$REQUEST_ID" --dispatcher "$RUN" --option "$OPTION_ID"` for an authorized option or replace the option with `--cancel` for unclear or unauthorized actions. On `permission_channel_unavailable`, retry on the runner host with the same home and loopback access.
+- For a live question use the returned session and question IDs, for example `taube sessions answer "$ID" --question-id "$QID" --text "Keep the parser" --dispatcher "$RUN"`. Check [caller tool availability](../taube-docs/references/permissions.md#answer-a-caller-question). The native Codex profile excludes workflow steps.
+- Re-arm each live waiter after answering or a 15-second empty timeout. Check status on unexpectedly immediate empty responses and report persistent faults. Keep the other waits active. On `observation_failed`, retry the completion wait with write access to the workflow store before reporting an outcome.
+- At completion, close that run’s live permission and question waits, reconcile responses in flight and collect its decision. Keep supervising the other run.
 
 ### Collect both outcomes
 
-Suppose A pauses for a file edit and B finishes while that request is pending. B returns engine status `completed` and output `{"status":"needs_decision","decision":"Retain the parser change or the formatter change?"}`. Check the output and preserved work, then ask “Which should B retain, the parser change or the formatter change?” Deliver that outcome immediately. Keep supervising A. If its request matches an edit the user authorized, select the offered one-time option and re-arm the permission wait. When A returns engine status `completed` and output `{"status":"ready","artifact":"checked.txt"}`, inspect the artifact and report that the configuration check is ready. If application output calls for an already authorized next stage, continue that stage.
+Suppose A pauses for an edit and B completes after executing `review`. B’s output is `{"status":"needs_decision","decision":{"step":"review","question":"Which change should we retain?"}}`. Use an executed step path and a nonempty question. Present B’s run ID, step and question immediately. Save the user’s choice for the next run’s input, then use `taube workflow decision "$RUN" --ack "$DECISION_ID"` with B’s `decision.id`. Reconnect with `--wait` to recover a pending decision. Acknowledgement grants no permission.
+
+While B awaits the user, handle A’s edit under the existing authorization. Verify its terminal output and artifact independently.
 
 For a recoverable preparation coverage rejection, report the gate and exact difference, such as “Consumer coverage expected issue IDs [41, 42] and returned [41, 42, 43, 44]. Feasibility was skipped.” Preserve the accepted owner draft, remove unrelated deliverables and resume the missing checks within the authorization already given. Verify engine status, workflow-specific outcome and the worktree or artifact before marking a task ready. Inspect preserved work before retrying a failed run.
 
 For an explicit launch-only request, label the receipt as a registration handoff and include the run ID and collection instructions. Before starting a caller-mode handoff, establish how the original dispatcher will keep receiving and answering requests. If that supervision is unavailable, explain the constraint and obtain an authorized alternative before launch.
+
+## Inspect, stop and continue a run
+
+```sh
+taube workflow watch --once --mine
+taube workflow watch --id "$RUN"
+taube workflow status "$RUN" --values
+taube workflow journal "$RUN" --tail 20
+```
+
+Check the [watch summary](../taube-docs/references/workflow.md#collect-results) for effective budgets, observed harnesses and `journalEpoch`. For an authorized stop use `taube workflow stop "$RUN" --epoch "$EPOCH"` with the observed `journalEpoch` or status `epoch`. On `stale: true`, inspect the successor and reassess authorization before stopping it.
+
+For a failed or interrupted run, check partial work, prompt delivery and remaining budgets. Resolve uncertain delivery first. Run `taube workflow continue "$RUN"` in the original caller context and supervise the new epoch. It restores the saved definition and settings. Completed workflows require a new run.
 
 ## Discover and configure workflows
 

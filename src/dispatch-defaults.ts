@@ -70,15 +70,20 @@ type Kind =
   | "limits"
   | "integer"
   | "boolean";
+
+export function isHostName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value) &&
+    !["auto", "local"].includes(value)
+  );
+}
+
 function hostKind(parent: Kind, key: string): Kind | undefined {
   if (parent === "hostPolicy")
     return key === "autoConnect" ? "boolean" : undefined;
   if (parent === "hosts" || parent === "hostPolicies") {
-    if (
-      !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(key) ||
-      ["auto", "local"].includes(key)
-    )
-      return;
+    if (!isHostName(key)) return;
     return parent === "hosts" ? "host" : "hostPolicy";
   }
   if (parent === "host")

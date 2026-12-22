@@ -2836,6 +2836,59 @@ test("external MCP unsupported transports and rejected parameters fail without e
   expect((await trace()).map((e) => e.method)).not.toContain("session/prompt");
 });
 
+test.each(["new", "load"])(
+  "external MCP auth failure on session/%s clears cached auth without exposing credentials",
+  async (method) => {
+    await configure("mcp");
+    const flags = ["--mcp-server", JSON.stringify(httpServer)];
+    const source = await dispatch("--request-id", "original", ...flags);
+    expect(source.status).toBe("completed");
+    const cache = async () =>
+      JSON.parse(await readFile(join(state, "auth", "claude.json"), "utf8"));
+    expect((await cache()).authenticated).toBe(true);
+
+    await configure("mcp-auth");
+    const args =
+      method === "load"
+        ? resume("--request-id", "original", "--prompt", "second")
+        : [
+            "dispatch",
+            "claude",
+            "--prompt",
+            "second",
+            "--output",
+            "json",
+            ...flags,
+          ];
+    const { code, out, err } = await start(args, "", {
+      TAUBE_DEBUG: method === "load" ? "1" : undefined,
+    }).result;
+    expect(code).toBe(1);
+    const result = JSON.parse(out);
+    expect(result).toMatchObject({
+      status: "failed",
+      failure: { code: "auth_required", acpErrorCode: -32000 },
+      promptDelivered: false,
+    });
+    expect(await cache()).toMatchObject({
+      authenticated: false,
+      state: "unauthenticated",
+      method: "dispatch",
+    });
+    const calls = (await trace()).filter(
+      (e) => e.dispatcher === result.sessionId,
+    );
+    expect(calls.map((e) => e.method)).toEqual([
+      "initialize",
+      `session/${method}`,
+    ]);
+    const { session } = JSON.parse(await record(result.sessionId));
+    expect(
+      out + err + JSON.stringify(session) + (await journal(result.sessionId)),
+    ).not.toContain("synthetic-private");
+  },
+);
+
 test("external MCP servers stay registered when the adapter rejects optional caller tools", async () => {
   await configure("mcp-with-caller");
   const result = await json(

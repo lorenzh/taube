@@ -43,7 +43,7 @@ export type DirectOptions = DispatchProvenance & {
   routeGeneration?: string;
   remoteAnswers?: true;
   sshForwarded?: boolean;
-  repository?: { url: string; ref: string };
+  repository?: { url: string; ref: string; host?: string };
   setup?: string;
   allowProjectLauncher?: boolean;
   // Populated only by a receiver that has verified the transferred commit.
@@ -147,13 +147,30 @@ export class GenericAcpClient implements AcpClient {
     return init;
   }
   private openingFailed(error: unknown): never {
-    // An adapter may echo the registration parameters in its rejection.
-    if (this.servers.length && error instanceof RequestError)
-      throw new DispatchError(
-        "Adapter rejected the session with external MCP servers.",
-        { code: "mcp_registration_failed" },
-      );
-    throw error;
+    if (!this.servers.length || !(error instanceof RequestError)) throw error;
+    // Both message and data can echo credentials. Rebuild known errors so
+    // dispatch can still recognize auth failures and invalidate cached auth.
+    switch (error.code) {
+      case -32000:
+        throw RequestError.authRequired();
+      case -32002:
+        throw RequestError.resourceNotFound();
+      case -32800:
+        throw RequestError.requestCancelled();
+      case -32603:
+        throw RequestError.internalError();
+      case -32601:
+        throw new RequestError(error.code, "Method not found");
+      case -32600:
+        throw RequestError.invalidRequest();
+      case -32700:
+        throw RequestError.parseError();
+      default:
+        throw new DispatchError(
+          "Adapter rejected the session with external MCP servers.",
+          { code: "mcp_registration_failed" },
+        );
+    }
   }
   async newSession(cwd: string, mcpServers: McpServer[] = []) {
     const session = await this.agent.request("session/new", {

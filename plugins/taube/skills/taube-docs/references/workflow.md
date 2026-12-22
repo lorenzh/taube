@@ -4,7 +4,7 @@ Write a JSON object with `version: 1`, a `steps` object keyed by step ID, and op
 
 | Step | Fields and result |
 | --- | --- |
-| Prompt | `prompt`, `agent` for opening a conversation, and optional `model`, `effort`, `timeout`, `continue`, `schema`, `readOnly`. Returns text or schema-checked JSON. |
+| Prompt | `prompt`, `agent` for opening a conversation, and optional `model`, `effort`, `timeout`, `continue`, `followUpPrompt`, `schema`, `readOnly`. Returns text or schema-checked JSON. |
 | Transform | `transform` evaluates one expression and returns its JSON value. |
 | Loop | `repeat: {max, until?, state?}` with sibling `steps`. Returns `{count,done,last}` plus `state` when defined. |
 | Dynamic workflow | `workflow` evaluates to `{steps,output?}`. Returns the output or its top-level step values. |
@@ -126,6 +126,8 @@ taube workflow run FILE --cwd DIR
 
 Put the workflow argument first and --stub last for generated replies, or follow --stub directly with the reply filename.
 
+A successful validation exits 0. Exit 2 covers both invalid definitions or inputs and usage errors such as `taube workflow validate FILE --detach`. Check `problems[].rule` for `usage`. Discovery failures and repeated single-value options exit 1.
+
 Validation reports problems with path, rule and message, plus steps, targets, limits, dispatchBound and warnings. `limits.maxDispatches` caps the workflow dispatches Taube admits, including follow-ups, retries and schema corrections. `dispatchBound` estimates those same dispatches. Provider-internal tools and nested agents run outside this accounting. `readOnly` sets the adapter’s edit and permission modes; the provider may still delegate internally. If every model job must count toward a budget, explicitly prohibit provider-native delegation and independently verify provider activity. A prompt alone cannot enforce that limit. For each prompt, count (1 + retries), multiplied by (1 + schemaRetries) only for schema prompts, by each enclosing loop maximum and by the declared maxItems or effective maxSpread for a spread. Sum across steps including guarded branches. A bound above maxDispatches produces a warning. Dynamic cost is unknown.
 
 | Limit | Default | Maximum |
@@ -151,11 +153,7 @@ For writing spreads choose `worktree:true` with run-level `--worktree`, or expli
 
 The foreground result contains runId, status, output, error, problems, totals, ordered steps and journal. Step summaries nest children; paths use one-based rounds, zero-based elements and / for dynamic children, for example rounds#1.review, inspectDocs[0] and plan/check. An interrupted run has status interrupted; a step that throws records failed and its diagnostic. Use `workflow status RUN --values` for values and `workflow journal RUN --tail N` for events. Without RUN, status returns a JSON array, newest first, scoped to the launching dispatcher (default limit 50). A verified dead engine appears interrupted. Invalid runs return null runId/output/journal. Exit codes are 0 completed, 1 failed, 2 invalid and 130 interrupted.
 
-`workflow run FILE --detach` acknowledges durable registration with runId, running status and journal. `workflow wait RUN` returns the current epoch's foreground result. A read-only waiter follows a verifiably live writer and checks the published result against the journal. If it cannot verify completion or repair an incomplete publication, it exits 1 with `errorCode: observation_failed`. Retry from a context with write access to the workflow store. Caller permissions require detach. List with `workflow permissions RUN --wait`, then use `sessions permission ID REQUEST_ID --option OPTION_ID` or `--cancel` as the original caller with --dispatcher RUN. The run dispatcher is exactly runId.
-
-Run `taube workflow permissions RUN --wait --include-action` as the initiating caller. A blocking wait returns as soon as a request arrives, or an empty list after 15 seconds of inactivity. Repeat while the run is active. Reconnecting can return the same pending request. Match the run, step, session and request IDs before answering. A successful answer acknowledges delivery to that request. If the command exits 1 with `permission_channel_unavailable`, retry on the runner host with the same Taube home and access to its loopback network before expiry.
-
-For shell requests the title and description are previews. Only `inspection: "complete"` identifies a complete command and directory in `action`. This live view may contain sensitive arguments. If the action exceeds the 2 KiB limit or cannot be represented safely, cancel the request and ask for a shorter command. Never authorize from a truncated preview.
+For background runs, [supervise the workflow](#supervise-detached-workflows) from registration through the final result.
 
 Use `workflow stop RUN` to interrupt and `workflow continue RUN` to recover failed or interrupted runs within remaining budgets. Recovering a killed engine requires verified ownership and reconciled delivery; unknown ownership blocks takeover. Stop can clean up a dead engine’s identified children. Add `workflow stop RUN --epoch N` to bind the stop to the observed epoch (`epoch` of status, `journalEpoch` of a watch summary): a run that reached another epoch refuses with `{"stopping":false,"stale":true,"epoch":N}` and keeps the successor and its sessions untouched, while an accepted stop reports `{"stopping":true}` and an already terminal epoch `{"stopping":false}`. Calls without `--epoch` keep their earlier behavior. Completed runs are final.
 
@@ -165,7 +163,7 @@ Both watches use the same summary. Since 0.9.0 each new workflow summary carries
 
 During continuation, the list retains each admitted run’s last coherent summary until its manifest matches the journal. Six consecutive failed observations produce a delayed warning. Recovery or confirmed removal closes that warning episode. Detail and one-shot list retry after 100, 200, 400, 800 and 1000 ms, then exit unsuccessfully if the observation still fails. Diagnostics use stderr and the prefix `taube.workflow.v1 ` followed by JSON. Reading stdout remains sufficient for workflow data. A scope change immediately revokes the row. Elapsed time is sampled on emitted summaries and by itself does not trigger a new record. Journal records without a public payload mapping appear as `opaque` events with the journal envelope and source type.
 
-Watch emits allowlisted metadata. The private journal can contain rendered prompts, replies and step values (0700 run directory, 0600 files). Scoped session turns expose conversations. Preview retention with `taube sessions prune --older-than 30d --mine`. Use `--apply` to remove eligible terminal records. Active dependents, uncertain ownership and dirty or advanced worktrees protect retained resources.
+Watch emits allowlisted metadata. The private journal can contain rendered prompts, replies and step values (0700 run directory, 0600 files). Scoped session turns expose conversations. [Preview pruning](parallel-jobs.md#prune-sessions-and-workflows) before removing journals or worktrees.
 
 ## Executable examples
 
@@ -190,4 +188,33 @@ Put inspection constraints in the prompt before Taube appends the schema instruc
 
 ## Supervise detached workflows
 
-Use the **Supervise detached workflows** section of the installed `taube-workflow` skill for the concurrent completion and permission waiters. It covers caller-scoped responses, terminal cleanup and outcomes that still require a decision.
+Start a validated workflow with `taube workflow run FILE --detach`. Add `--permission-mode caller` only if you can supervise requests. Caller mode requires detach. Save the registration receipt’s `runId` as `RUN`. Keep the same Taube home, caller host and conversation. For workflow requests, use the implicit launching dispatcher or pass `--dispatcher "$RUN"`.
+
+Start the applicable waits **concurrently**. Keep the caller active so it can respond as each command returns.
+
+| Wait | What to do |
+| --- | --- |
+| `taube workflow wait "$RUN"` | Check the current epoch’s terminal status, output and artifacts. A read-only waiter verifies the published result against the journal. On `observation_failed` (exit 1), retry the wait with write access to the workflow store. The outcome is still unverified. |
+| `taube workflow permissions "$RUN" --wait --include-action` | In caller mode, match the step, session, request and expiry. For shell requests require `inspection: "complete"` and verify `action.command` and `action.cwd`. Previews can omit details. Cancel incomplete actions and request a shorter command with an explicit directory if it exceeds 2 KiB. |
+| `taube workflow questions "$RUN" --wait` | For steps with [caller questions](permissions.md#answer-a-caller-question), use the returned `sessionId` and `question.id`. Check the step’s capabilities first. The native Codex profile excludes workflow steps. |
+| `taube workflow decision "$RUN" --wait` | For workflows that can end with a decision, [collect the choice](#collect-a-terminal-decision) even if the engine completed successfully. |
+
+Choose the response that matches the event. Approve only an offered option for an authorized action. The run ID is the step session’s dispatcher.
+
+```sh
+taube sessions permission "$ID" "$REQUEST_ID" --option "$OPTION_ID" --dispatcher "$RUN"
+taube sessions permission "$ID" "$REQUEST_ID" --cancel --dispatcher "$RUN"
+taube sessions answer "$ID" --question-id "$QID" --text "Keep the parser" --dispatcher "$RUN"
+```
+
+Repeat each live permission or question wait after answering or after an empty 15-second timeout while the run is active. Reconnecting can return the same pending request. On `permission_channel_unavailable` (exit 1), retry on the runner host with the same Taube home and loopback access before expiry. At completion close the live waits and collect any outstanding decision.
+
+### Collect a terminal decision
+
+Have the workflow’s `output` expression produce an object like this one. Use the exact path of a step that ran, such as `review` or `rounds#2.review`, and a nonempty question.
+
+```json
+{"status":"needs_decision","decision":{"step":"review","question":"Which change should we retain?"}}
+```
+
+The initiating caller can repeat the decision wait after disconnecting. It returns the same `decision.id` until acknowledged, or `decision: null` when none is pending. Show the run ID, step and question to the user. Save the answer for the next run’s input, then run `taube workflow decision "$RUN" --ack "$DECISION_ID"`. Only the first acknowledgement returns `acknowledged: true`. It records receipt only. Start a new run to use the answer. The original result remains available through `workflow wait`.

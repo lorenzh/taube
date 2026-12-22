@@ -83,9 +83,10 @@ import {
   assertRouteOpen,
   proveUnclaimedOwner,
 } from "./dispatch/route-release.ts";
-import { readConfig } from "./dispatch-defaults.ts";
+import { isHostName, readConfig } from "./dispatch-defaults.ts";
 import {
   DispatchError,
+  gitMissingDiagnostic,
   isWorktreeFailure,
   requestConflict,
 } from "./dispatch-error.ts";
@@ -183,6 +184,7 @@ type Outcome = {
   exitCode: number;
   error: string | null;
   failure?: DispatchFailure;
+  fix?: ReturnType<typeof gitMissingDiagnostic>["fix"];
 };
 
 import {
@@ -1528,6 +1530,11 @@ async function finish(run: Dispatch, result: Outcome) {
   outcome = await finishRecord(run, outcome, models, file);
   // The final write can itself discover that a reader closed the record.
   if (run.controller.signal.reason === run.ownerLost) outcome = run.ownerLost;
+  if (outcome.failure?.code === "git_missing") {
+    const host = run.options.repository?.host;
+    const name = isHostName(host) ? host : undefined;
+    outcome = { ...outcome, ...gitMissingDiagnostic(name) };
+  }
   if (run.onRegistered && !run.registered) {
     const message = outcome.error ?? "Dispatch registration failed.";
     if (outcome.failure) throw new DispatchError(message, outcome.failure);
@@ -1655,15 +1662,21 @@ function launchFailure(error: unknown) {
   });
 }
 
+type AdapterStartOptions = {
+  fail: (error: unknown) => void;
+  installedOnly?: boolean;
+  bufferStderr: boolean;
+};
+
 function launchAdapter(
   adapter: Adapter,
   cwd: string,
   record: SessionHandle,
-  fail: (error: unknown) => void,
+  { fail, bufferStderr }: AdapterStartOptions,
 ) {
   let spawned: ReturnType<typeof spawnAdapter>;
   try {
-    spawned = spawnAdapter(adapter, cwd, {
+    const env = {
       ...adapter.env,
       ...(process.env.TAUBE_WORKFLOW_DEPTH && {
         TAUBE_WORKFLOW_DEPTH: process.env.TAUBE_WORKFLOW_DEPTH,
@@ -1677,7 +1690,8 @@ function launchAdapter(
       TAUBE_DISPATCHER: record.id,
       ...(process.platform === "linux" && { TAUBE_PROCESS_OWNER: record.id }),
       TAUBE_INHERITED_CALLER_SIGNALS: adapterCallerBaseline(adapter.env),
-    });
+    };
+    spawned = spawnAdapter(adapter, cwd, env, bufferStderr);
   } catch (error) {
     throw launchFailure(error);
   }
@@ -1698,15 +1712,14 @@ async function startAdapter(
   record: SessionHandle,
   signal: AbortSignal,
   queue: Queue | undefined,
-  fail: (error: unknown) => void,
   target: Target,
-  installedOnly?: boolean,
+  options: AdapterStartOptions,
 ) {
   let spawned: ReturnType<typeof launchAdapter> | undefined;
   try {
     await record.checkedWrite(async () => {
       await queue?.mark("starting");
-      if (installedOnly) {
+      if (options.installedOnly) {
         const { recheckInstalledLauncher, currentInstalledRegistryIdentity } =
           await import("./installed-target.ts");
         await recheckInstalledLauncher(target, cwd, adapter.launcher);
@@ -1716,7 +1729,7 @@ async function startAdapter(
         );
       }
       signal.throwIfAborted();
-      spawned = launchAdapter(adapter, cwd, record, fail);
+      spawned = launchAdapter(adapter, cwd, record, options);
       const pid = spawned.child.pid;
       await queue?.mark(pid ? { pid, pgid: pid } : null);
     });
@@ -2098,15 +2111,17 @@ async function runAdapter(
       return caller.call(name, args);
     },
   });
+  // An adapter can echo credentials on stderr as well as in an RPC error.
+  // Buffer even in debug mode and keep diagnostics only until registration.
+  const externalMcp = !!dispatchState.options.mcpServers?.length;
   const { child, finishStderr, exited } = await startAdapter(
     adapter,
     cwd,
     record,
     signal,
     queue,
-    fail,
     target,
-    installedOnly,
+    { fail, installedOnly, bufferStderr: externalMcp },
   );
   updateInBackground(target, adapter, installedOnly);
   const adapterTransportErrors = new WeakSet<Error>();
@@ -3371,7 +3386,8 @@ async function runAdapter(
       child.stdin.destroy();
       child.stdout.destroy();
       await finishStderr(
-        !signal.aborted &&
+        (!externalMcp || !acp.initialized) &&
+          !signal.aborted &&
           !permissionDenied &&
           (!!failure || !!exit.exitSignal || !!exit.status || !stopReason),
       );

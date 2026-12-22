@@ -33,6 +33,29 @@ export class RepositoryError extends DispatchError {
     this.stderr = stderr;
   }
 }
+const scheme = /^[\w+.-]+:\/\//;
+const scp = /^(?:([^/@:]*)@)?(\[[^\]]+\]|[^/@:]+):/;
+
+function sshUsername(name: string) {
+  return (
+    /^[a-z_][a-z0-9_.-]{0,31}$/i.test(name) &&
+    !/^(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-)/i.test(name) &&
+    !/(?:^|[-_.])(?:token|secret|credential|password)(?:[-_.]|$)/i.test(name)
+  );
+}
+
+function validateScp(value: string) {
+  if (!/^[^/]+:/.test(value)) return;
+  const remote = scp.exec(value);
+  if (
+    !remote ||
+    (remote[1] !== undefined && !sshUsername(remote[1])) ||
+    value.slice(remote[0].length).includes("@")
+  )
+    throw new RepositoryError("repo_url_has_credentials");
+  if (remote[2].startsWith("-")) throw new RepositoryError("repo_url_invalid");
+}
+
 export function validateRepositoryUrl(value: string) {
   if (
     typeof value !== "string" ||
@@ -45,9 +68,8 @@ export function validateRepositoryUrl(value: string) {
   if (/^[\w+.-]+::/.test(value))
     throw new RepositoryError("repo_transport_denied");
   if (/[?#]/.test(value)) throw new RepositoryError("repo_url_has_credentials");
-  if (!/^[\w+.-]+:\/\//.test(value)) {
-    if (/^[^/]+:[^/]*@/.test(value))
-      throw new RepositoryError("repo_url_has_credentials");
+  if (!scheme.test(value)) {
+    validateScp(value);
     return value;
   }
   let url: URL;
@@ -58,20 +80,32 @@ export function validateRepositoryUrl(value: string) {
   }
   if (!["http:", "https:", "git:", "ssh:", "file:"].includes(url.protocol))
     throw new RepositoryError("repo_transport_denied");
+  const authority = value.slice(value.indexOf("://") + 3).split("/", 1)[0];
   if (
-    url.password ||
-    (url.username && url.protocol !== "ssh:") ||
-    /%|:/.test(url.username)
+    authority.includes("@") &&
+    (url.protocol !== "ssh:" ||
+      !sshUsername(authority.slice(0, authority.lastIndexOf("@"))))
   )
     throw new RepositoryError("repo_url_has_credentials");
+  if (
+    /\\|%40/i.test(authority) ||
+    url.hostname.startsWith("-") ||
+    (url.protocol !== "file:" && (!authority || !url.hostname))
+  )
+    throw new RepositoryError("repo_url_invalid");
   return value;
 }
 export function redactRepositoryUrl(value: string) {
-  const clean = value
-    .split(/[?#]/, 1)[0]
-    .replace(/^([\w+.-]+:\/\/)[^/]*@/, "$1")
-    .replace(/^[^/]+:[^/]*@/, "");
+  const clean = value.split(/[?#]/, 1)[0];
   try {
+    if (scheme.test(clean))
+      return validateRepositoryUrl(
+        clean.replace(/^([\w+.-]+:\/\/)[^/]*@/, "$1"),
+      );
+    // An extra @ after the scp delimiter can be a misplaced password.
+    const remote = scp.exec(clean);
+    if (remote?.[1] !== undefined)
+      return validateRepositoryUrl(clean.slice(remote[1].length + 1));
     return validateRepositoryUrl(clean);
   } catch {
     return "[redacted]";
@@ -193,16 +227,61 @@ async function run(cwd: string, args: string[], options: Options) {
 const absent = (e: NodeJS.ErrnoException) => {
   if (e.code !== "ENOENT") throw e;
 };
-async function checkConfig(root: string, options: Options) {
-  const path = join(root, "config");
-  const config = await lstat(path).catch(absent);
-  if (!config) return;
-  if (!config.isFile() || config.size > 1024 * 1024)
-    throw new RepositoryError("repo_config_unsafe");
+// Managed config is writable from the checkout. Host config may supply
+// credentials and preferences, but must not launch filters or redirect Git.
+const localKey =
+  /^(?:core\.(?:filemode|logallrefupdates|ignorecase|precomposeunicode|fsmonitor|hookspath|symlinks)|remote\.origin\.(?:url|pushurl|fetch|mirror|push)|user\.(?:name|email)|branch\..+\.(?:remote|merge))$/;
+const unsafeHostKey =
+  /^(?:(?:filter|diff|merge)\..*\.(?:clean|smudge|process|textconv|command|driver)|diff\.external|core\.(?:gitproxy|alternaterefscommand|askpass|sshcommand|worktree|bare|repositoryformatversion|sharedrepository)|(?:uploadpack|receive|remote|gpg|extensions)\..*)$/;
+
+function allowedConfig(scope: string, key: string, value: string) {
+  if (scope === "system" || scope === "global") {
+    // Managed commands disable LFS below. Signing preferences and the default
+    // push remote cannot select the explicit transfer destination.
+    if (
+      /^(?:filter\.lfs\.(?:clean|smudge|process)|gpg\.format|remote\.pushdefault)$/.test(
+        key,
+      )
+    )
+      return true;
+    return !unsafeHostKey.test(key);
+  }
+  if (scope !== "local") return false;
+  if (key === "core.repositoryformatversion") return /^[01]$/.test(value);
+  if (key === "core.bare") return value === "true";
+  if (key === "extensions.objectformat")
+    return ["sha1", "sha256"].includes(value);
+  return localKey.test(key);
+}
+
+function checkRewrite(key: string, value: string, args: string[]) {
+  const rule = /^url\.(.*)\.(insteadof|pushinsteadof)$/.exec(key);
+  if (!rule || !["fetch", "push", "ls-remote"].includes(args[0])) return;
+  if (rule[2] === "pushinsteadof" && args[0] !== "push") return;
+  const target = args[args.indexOf("--") + 1];
+  if (!target.startsWith(value)) return;
+  const rewritten = rule[1] + target.slice(value.length);
+  validateRepositoryUrl(rewritten);
+  if (rewritten !== target) throw new RepositoryError("repo_config_unsafe");
+}
+
+async function checkConfig(
+  cwd: string,
+  gitDir: string,
+  args: string[],
+  signal?: AbortSignal,
+) {
   const output = await run(
-    root,
-    ["config", "--no-includes", "--file", path, "--null", "--list"],
-    { signal: options.signal },
+    cwd,
+    [
+      `--git-dir=${gitDir}`,
+      "config",
+      "--includes",
+      "--show-scope",
+      "--null",
+      "--list",
+    ],
+    { signal },
   ).catch((error) => {
     if (
       error instanceof RepositoryError &&
@@ -211,13 +290,14 @@ async function checkConfig(root: string, options: Options) {
       throw new RepositoryError("repo_config_unsafe");
     throw error;
   });
-  for (const entry of output.split("\0").filter(Boolean)) {
-    const key = entry.split("\n", 1)[0];
-    if (
-      !/^(?:core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|fsmonitor|hookspath|symlinks)|extensions\.objectformat|remote\.origin\.(?:url|pushurl|fetch|mirror|push)|user\.(?:name|email)|branch\..+\.(?:remote|merge))$/.test(
-        key,
-      )
-    )
+  const fields = output.split("\0");
+  if (fields.pop() !== "" || fields.length % 2 !== 0)
+    throw new RepositoryError("repo_config_unsafe");
+  for (let i = 0; i < fields.length; i += 2) {
+    const [key, ...lines] = fields[i + 1].split("\n");
+    const value = lines.join("\n");
+    checkRewrite(key, value, args);
+    if (!allowedConfig(fields[i], key, value))
       throw new RepositoryError("repo_config_unsafe");
   }
 }
@@ -242,7 +322,10 @@ async function checkLayout(root: string, cwd: string) {
   ])
     if (await lstat(join(root, name)).catch(absent))
       throw new RepositoryError("repo_config_unsafe");
-  if (resolve(cwd) === resolve(root)) return;
+  const config = await lstat(join(root, "config")).catch(absent);
+  if (config && (!config.isFile() || config.size > 1024 * 1024))
+    throw new RepositoryError("repo_config_unsafe");
+  if (resolve(cwd) === root) return root;
   const [dir, name] = relative(root, cwd).split(sep);
   if (dir !== ".worktrees" || !name)
     throw new RepositoryError("repo_config_unsafe");
@@ -260,19 +343,23 @@ async function checkLayout(root: string, cwd: string) {
     (await lstat(join(admin, "config.worktree")).catch(absent))
   )
     throw new RepositoryError("repo_config_unsafe");
+  return admin;
 }
 // Resolve receiver-relative paths only at the Git boundary. Otherwise a
 // filename like "origin" can select a configured remote and its pushurl.
 // The caller's exact spelling remains the identity of the cache.
-function explicitTarget(args: string[]) {
+function explicitTarget(args: string[], managed: boolean) {
   const [command] = args;
   const separator = args.indexOf("--");
-  if (!["fetch", "push", "ls-remote"].includes(command) || separator < 0)
+  if (!["fetch", "push", "ls-remote"].includes(command)) return args;
+  if (separator < 0) {
+    if (managed) throw new RepositoryError("repo_config_unsafe");
     return args;
+  }
   const target = validateRepositoryUrl(args[separator + 1]);
   const result = [...args];
   if (!/^[^/]+:/.test(target)) result[separator + 1] = resolve(target);
-  if (command === "push" && !result.includes("--progress"))
+  if (command !== "ls-remote" && !result.includes("--progress"))
     result.splice(1, 0, "--progress");
   return result;
 }
@@ -284,15 +371,20 @@ export async function repositoryGit(
   // Only a managed bare store has its Git config directly under this root.
   // Caller worktrees can contain an unrelated file or directory named config.
   const root = repositoryRoot(cwd);
+  const command = explicitTarget(args, !!root);
   if (root) {
-    await checkLayout(root, cwd);
-    await checkConfig(root, options);
+    const gitDir = await checkLayout(root, cwd);
+    await checkConfig(cwd, gitDir, command, options.signal);
   }
   const hooks = await mkdtemp(join(tmpdir(), "taube-hooks-"));
   try {
     const settings = [
       `core.hooksPath=${hooks}`,
       "core.fsmonitor=false",
+      "filter.lfs.clean=",
+      "filter.lfs.smudge=",
+      "filter.lfs.process=",
+      "filter.lfs.required=false",
       "fetch.fsckObjects=true",
       "transfer.fsckObjects=true",
       "gc.auto=0",
@@ -301,12 +393,14 @@ export async function repositoryGit(
       "submodule.recurse=false",
       "push.recurseSubmodules=no",
       "protocol.ext.allow=never",
+      "http.followRedirects=false",
+      "push.followTags=false",
     ];
-    return await run(
-      cwd,
-      [...settings.flatMap((v) => ["-c", v]), ...explicitTarget(args)],
-      options,
-    );
+    return await run(cwd, [...settings.flatMap((v) => ["-c", v]), ...command], {
+      ...options,
+      transfer:
+        options.transfer || ["fetch", "push", "ls-remote"].includes(args[0]),
+    });
   } finally {
     await rm(hooks, { recursive: true, force: true });
   }

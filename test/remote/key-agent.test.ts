@@ -1,7 +1,8 @@
 import { beforeEach, expect, test } from "bun:test";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { remoteHostCli } from "../fixtures/remote-host-cli.ts";
+import { authenticatedFingerprint } from "../../src/remote/key-agent.ts";
+import { host, remoteHostCli } from "../fixtures/remote-host-cli.ts";
 import { useCliTestTimeout } from "../fixtures/timeouts.ts";
 
 useCliTestTimeout();
@@ -16,7 +17,7 @@ beforeEach(async () => {
 echo "$*" >>"$FAKE_ROOT/listings"
 test "$*" = "-l -E sha256" || exit 3
 test "$SSH_AUTH_SOCK" = "$FAKE_ROOT/agent" || exit 2
-if [ "$FAKE_KEYS" = "empty" ] && ! test -e "$FAKE_ROOT/master-pi5"; then
+if [ "$FAKE_KEYS" = "empty" ] && ! test -e "$FAKE_ROOT/master-pi5" && ! test -e "$FAKE_ROOT/managed-options"; then
   echo 'The agent has no identities.'
   exit 1
 fi
@@ -45,7 +46,7 @@ async function connect(
     answer,
   );
   expect(code, err + out).toBe(0);
-  expect(out + err).not.toMatch(/SHA256:|secret\.pkm|private-comment/);
+  expect(out + err).not.toMatch(/SHA256:|\.pkm|private-comment|sshconnect/);
   const result = JSON.parse(out);
   return { ...result, err };
 }
@@ -127,6 +128,163 @@ test("failed addition is visible and leaves a reusable connection", async () => 
   expect(result.keyAgent.errorCode).toBe("key_add_failed");
   expect((await connect([])).status).toBe("already_connected");
 });
+
+test.each(["fallback", "partial"])(
+  "an accepted, listed key cannot prove readiness after %s authentication",
+  async (mode) => {
+    const result = await connect(["--add-key"], { FAKE_AGENT_AUTH: mode });
+    expect(result.status).toBe("connected");
+    expect(result.keyAgent).toEqual({ status: "unknown" });
+    expect((await connect([])).status).toBe("already_connected");
+  },
+);
+
+test("fresh login verification binds acceptance to the final attempt", () => {
+  const first = `SHA256:${"A".repeat(43)}`;
+  const second = `SHA256:${"B".repeat(43)}`;
+  const accepted = `debug1: Server accepts key: first ED25519 ${first} explicit`;
+  const success = 'Authenticated to fake using "publickey".';
+  const next = "debug1: Offering public key: second";
+  for (const boundary of [
+    next,
+    "debug1: Trying private key: second",
+    "sign_and_send_pubkey: signing failed for first",
+    "debug1: Authentications that can continue: publickey",
+    'Authenticated using "publickey" with partial success.',
+  ]) {
+    expect(
+      authenticatedFingerprint([accepted, boundary, success].join("\n")),
+    ).toBeUndefined();
+  }
+  const retry = `debug1: Server accepts key: second ED25519 ${second} agent`;
+  expect(
+    authenticatedFingerprint([accepted, next, retry, success].join("\r\n")),
+  ).toBe(second);
+  expect(authenticatedFingerprint(`${success}\n${accepted}`)).toBeUndefined();
+});
+
+test.each([
+  "wrong-pid",
+  "wrong-function",
+  "untagged",
+  "embedded",
+  "duplicate",
+  "oversized",
+  "opaque",
+])(
+  "untrusted or incomplete %s trace cannot establish retention",
+  async (mode) => {
+    const result = await connect(["--add-key"], { FAKE_AGENT_AUTH: mode });
+    expect(result.keyAgent).toEqual({ status: "unknown" });
+    expect(await master()).toContain("LogVerbose=");
+    await expectTraceRemoved();
+  },
+);
+
+async function expectTraceRemoved() {
+  const files = await readdir(join(cli.paths.home, "ssh"));
+  expect(files.filter((file) => file.startsWith("agent-"))).toEqual([]);
+}
+
+test("an older client can connect without trace support", async () => {
+  const result = await connect(["--add-key"], { FAKE_NO_TRACE: "1" });
+  expect(result.status).toBe("connected");
+  expect(result.keyAgent).toEqual({ status: "unknown" });
+  expect(await master()).not.toContain("LogVerbose=");
+});
+
+test("a traced refusal preserves the transport error and removes private evidence", async () => {
+  await cli.localConfig({ a: host("denied") });
+  const { code, out, err } = await cli.invoke([...args, "--add-key"], {
+    FAKE_AGENT_SOCKET: join(cli.paths.dir, "agent"),
+  });
+  expect(code).toBe(1);
+  expect(out).toBe("");
+  expect(err).toContain("auth_required: ssh exited 255");
+  expect(err).not.toMatch(/SHA256:|\.pkm|private-comment|sshconnect/);
+  await expectTraceRemoved();
+});
+
+test("an unreadable included policy cannot authorize an override", async () => {
+  const result = await connect(["--add-key"], {
+    FAKE_SSH_CONFIG: join(cli.paths.dir, "missing-config"),
+  });
+  expect(result.keyAgent.status).toBe("skipped");
+  expect(await master()).not.toContain("AddKeysToAgent");
+});
+
+// Keep qualification overrides in a disposable process. The fake driver
+// handles config, stop and launch, reporting a distinct SSH child PID.
+const admission = new URL("../../src/remote/admission.ts", import.meta.url);
+const connection = new URL("./connection.ts", admission);
+const fakeAdmission = `
+  export * from ${JSON.stringify(`${admission.href}?original`)};
+  export const muxSsh = process.env.FAKE_ROOT + "/ssh";
+  export const muxPython = muxSsh;
+  export const muxSshAdd = process.env.FAKE_ROOT + "/ssh-add";
+  export const muxExecutable = () => ({ inode: "fixture", sha256: "fixture" });
+  export const muxQualification = () => true;
+`;
+const managedConnect = `
+  import { registerHooks } from "node:module";
+  const admission = ${JSON.stringify(admission.href)};
+  registerHooks({
+    load(url, context, next) {
+      if (url !== admission) return next(url, context);
+      return { shortCircuit: true, format: "module", source: ${JSON.stringify(fakeAdmission)} };
+    },
+  });
+  const { muxPython } = await import(admission);
+  if (muxPython !== process.env.FAKE_ROOT + "/ssh") throw Error("missing fake driver");
+  const { sshConnect } = await import(${JSON.stringify(connection.href)});
+  const result = await sshConnect(
+    { ssh: "ssh://fixture" }, "8h", { name: "a", requested: true },
+  );
+  console.log(JSON.stringify(result));
+`;
+
+test.each([
+  ["load", { status: "ready" }],
+  ["wrong-pid", { status: "unknown" }],
+  ["failure", { status: "unknown", errorCode: "key_add_failed" }],
+] as const)(
+  "managed master verifies its own %s evidence",
+  async (mode, expected) => {
+    const { code, out, err } = await cli.invoke(
+      [],
+      {
+        FAKE_AGENT_SOCKET: join(cli.paths.dir, "agent"),
+        FAKE_AGENT_AUTH: mode,
+        FAKE_AGENT_ERROR: mode === "failure" ? "1" : undefined,
+        FAKE_KEYS: mode === "load" ? "empty" : undefined,
+      },
+      [
+        "node",
+        "--experimental-strip-types",
+        "--input-type=module",
+        "-e",
+        managedConnect,
+      ],
+    );
+    expect(code, err).toBe(0);
+    expect(err + out).not.toMatch(/SHA256:|\.pkm|private-comment|sshconnect/);
+    expect(JSON.parse(out)).toEqual({
+      status: "connected",
+      interactiveLogin: false,
+      keyAgent: expected,
+    });
+    const options = await readFile(
+      join(cli.paths.dir, "managed-options"),
+      "utf8",
+    );
+    expect(options).toContain("AddKeysToAgent=yes");
+    expect(options).toContain("LogVerbose=");
+    expect(options).not.toContain("ForwardAgent");
+    const listings = await readFile(join(cli.paths.dir, "listings"), "utf8");
+    expect(listings).toBe("-l -E sha256\n-l -E sha256\n");
+    await expectTraceRemoved();
+  },
+);
 
 test("a configured key lifetime neither prompts nor follows the master lifetime", async () => {
   const existing = await connect(

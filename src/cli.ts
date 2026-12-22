@@ -1479,10 +1479,11 @@ async function dispatchCommand(
       sessionCli,
     });
   } catch (error) {
+    if (!(error instanceof DispatchError)) throw error;
+    const { failure } = error;
     if (
-      !(error instanceof DispatchError) ||
-      !isWorktreeFailure(error.failure) ||
-      dispatchDefaults.values.output !== "json"
+      dispatchDefaults.values.output !== "json" ||
+      (!isWorktreeFailure(failure) && failure.code !== "git_missing")
     )
       throw error;
     sessionCli.printPreflightFailure(error);
@@ -1661,24 +1662,40 @@ async function admittedReceiverCommand(argv: string[]) {
   return receiveMuxReply(argv.slice(1), import.meta.url);
 }
 
+async function validateReceiverRepository(
+  request: RemoteRequest,
+  argv: string[],
+) {
+  if (!request.repository) return;
+  const git = await import("./worktrees/repository-git.ts");
+  try {
+    git.validateRepositoryUrl(request.repository.url);
+  } catch (error) {
+    // Validation precedes dispatch argument parsing and target lookup.
+    if (argv[0] !== "dispatch" && argv[0] !== "_replay-dispatch") throw error;
+    const output =
+      requestedOutput(argv.slice(1)) ??
+      request.resolved?.values?.output ??
+      request.defaults?.output;
+    if (error instanceof DispatchError && output === "json")
+      (await import("./session-cli.ts")).printPreflightFailure(error);
+    throw error;
+  }
+}
+
 // Older supported Node releases do not expose import.meta.main.
 if (import.meta.main ?? true) {
   try {
+    const argv = process.argv.slice(2);
     if (process.env.TAUBE_REMOTE_REQUEST) {
       const { parseOrigin } = await import("./sessions.ts");
       const request: RemoteRequest = JSON.parse(
         process.env.TAUBE_REMOTE_REQUEST,
       );
-      if (request.repository) {
-        const { validateRepositoryUrl } = await import(
-          "./worktrees/repository-git.ts"
-        );
-        validateRepositoryUrl(request.repository.url);
-      }
+      await validateReceiverRepository(request, argv);
       remoteRequest = { ...request, origin: parseOrigin(request.origin) };
       delete process.env.TAUBE_REMOTE_REQUEST;
     }
-    const argv = process.argv.slice(2);
     const { muxReceiverEntry, runMuxReceiver } = await import(
       "./remote/mux-receiver.ts"
     );

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readConfig } from "../dispatch-defaults.ts";
-import { DispatchError } from "../dispatch-error.ts";
+import { DispatchError, gitMissingDiagnostic } from "../dispatch-error.ts";
 import { describe } from "../host-status.ts";
 import { isRecord } from "../shared/record.ts";
 import { bindSshHost, prepareRelay } from "../ssh.ts";
@@ -63,7 +63,10 @@ async function local(url: string, ref: string) {
     return { ...result, pushCheck: "dry_run_passed", errorCode: null };
   } catch (error) {
     if (!(error instanceof DispatchError)) throw error;
-    return { ...result, errorCode: error.failure.code, error: error.message };
+    const errorCode = error.failure.code;
+    if (errorCode === "git_missing")
+      return { ...result, errorCode, ...gitMissingDiagnostic() };
+    return { ...result, errorCode, error: error.message };
   }
 }
 async function remote(host: string, url: string, ref: string, json: boolean) {
@@ -89,7 +92,9 @@ async function remote(host: string, url: string, ref: string, json: boolean) {
     receive: async (value) => {
       if (!isRecord(value) || value.host !== "local")
         throw new Error("Invalid repository check response.");
-      print({ ...value, host }, json);
+      const diagnostic =
+        value.errorCode === "git_missing" ? gitMissingDiagnostic(host) : {};
+      print({ ...value, host, ...diagnostic }, json);
     },
   });
   return run();

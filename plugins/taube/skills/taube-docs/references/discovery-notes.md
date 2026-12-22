@@ -43,7 +43,7 @@ To start a job using only an existing adapter, run `taube dispatch TARGET --inst
 
 `taube surfaces --registry` prints the stable ACP index as `version` and `agents`. The index supplies target names, descriptions, versions and distributions. Taube caches the validated index under its home. Catalog lookups refresh the index when the cache is missing or at least one hour old. Refresh requests time out after three seconds. After a failed refresh, Taube reuses any stale index and waits five minutes before trying again. Catalog refreshes leave registered versions and installed executables untouched.
 
-Plain discovery and dispatch resolve targets from cached entries of any age and fills missing IDs from the bundled snapshot. After startup, Taube checks eligible adapters for updates in the background at most once per target per day.
+Plain discovery and dispatch resolve targets from cached entries of any age and fill missing IDs from the bundled snapshot. Taube 0.9.0 removes the bundled `agoragentic-acp` launcher. If you still need it, configure a trusted launcher explicitly in your user overlay.
 
 On refresh failure, the catalog lists a `warning`. The local listing uses `registryWarning` for local registry problems. Fetch warnings include a recognized cause code when available, such as `Fetch failed (ENOTFOUND).` If the catalog has a warning and no entries, `surfaces --registry` exits 1. Set `TAUBE_OFFLINE=1` to skip refreshes or `TAUBE_REGISTRY_FILE` to use a local index. Plain `surfaces` and `host-info` always use local or bundled data, even with a cold cache and network access. [Stable ACP Registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json)
 
@@ -69,4 +69,17 @@ Use `taube install TARGET binary` for a host-matching binary. For example, run `
 
 For a uvx distribution, Taube uses `uvx --from NAME==VERSION TOOL` from PATH. On the first use of an npm distribution without a local launcher, Taube installs it into a versioned private directory and records the installation. Windows runs the exact package through npx. Plain discovery reports these options through `availability` without starting a runner. Binary-only entries require an explicit install.
 
-A configured `argv` takes precedence. Taube otherwise checks the worktree profile, active install receipt, PATH, off-PATH user directories, then the available registry distribution. Repeat `registry add` to refresh a pin and run `install` to select a new active executable. A follow-up uses its recorded launcher when available. Older session records follow the same launcher resolution as a new dispatch.
+A configured `argv` takes precedence. Taube otherwise checks the worktree profile, active install receipt, PATH, off-PATH user directories, then the available registry distribution. Removing the overlay leaves an installed launcher active.
+
+### Update an installed adapter
+
+Taube checks eligible adapters in the background at most once a day per target after launch. To check now, run `taube install --update codex` for one installed target or `taube install --update` for all. Check `installedVersion` in `taube surfaces`. A failed update leaves the current installation active. Follow-ups keep their recorded launcher when available.
+
+A catalog pin disables both automatic and manual updates. To advance a pin deliberately, refresh the entry and install its selected distribution.
+
+```sh
+taube registry add codex-acp
+taube install codex-acp npx
+```
+
+Use `taube registry remove codex-acp` to drop the pin and allow updates again.

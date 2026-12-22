@@ -8,6 +8,7 @@ This page is the reference for commands, flags, output and exit status. New to T
 | Command | What it does |
 | --- | --- |
 | `npx @losoft/taube surfaces` | Lists detected adapters, private installs, configured targets and legacy aliases with their availability, launchers and last authentication check. |
+| `taube surfaces [--host NAME \| --all-hosts]` | [**Experimental**](remote-hosts.md#remote-hosts). Inspect [configured hosts](remote-hosts.md#inspect-hosts-and-adapters). Use `--host local` for local targets only. |
 | `taube surfaces --full` | Adds the registry entry for each target that has one. |
 | `taube surfaces --registry` | Prints stable registry metadata. |
 | `taube registry add ID [--argv CMD [ARGS...]]` | Pins a catalog entry or defines a local adapter. `taube adapters add` is an alias. |
@@ -27,7 +28,9 @@ This page is the reference for commands, flags, output and exit status. New to T
 | `taube sessions answer ID [options]` | Answers the open question with a choice or text. |
 | `taube sessions attachment ID ATT -o DIR` | Fetches a recorded question or answer attachment. |
 | `npx @losoft/taube sessions prune --older-than 30d [options]` | Previews eligible session records and transcripts. Add `--apply` to remove the selection. [**Experimental**](remote-hosts.md#remote-hosts). Use `--host NAME` to prune on a configured SSH host. |
-| `npx @losoft/taube sessions push ID [--host NAME]` | Retry delivery of the finished run’s pinned commit without starting the agent or forcing an update. |
+| `taube sessions push ID [--host NAME] [--dispatcher ID]` | [Retry delivery](#repository-results) of the pinned commit without restarting the agent or forcing an update. |
+| `taube sessions fetch ID --host NAME [--into DIR] [--dispatcher ID] [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). [Retrieve a pinned result](#transfer-an-unpushed-commit) into a local Git ref. |
+| `taube sessions release-route --request-id NAME [--dispatcher ID]` | [**Experimental**](remote-hosts.md#remote-hosts). [Release a saved route](remote-hosts.md#recover-a-lost-receipt) after verifying the original receiver. |
 | `npx @losoft/taube sessions resume ID --prompt TEXT` | Starts a new Taube run in the completed run’s native ACP conversation. See [Resume a native session](resume.md). |
 | `npx @losoft/taube sessions continue ID` | Continues a failed or interrupted run in its native ACP conversation. Accepts a Taube ID or `--request-id NAME`. See [Continue a failed or interrupted run](resume.md#continue-a-failed-or-interrupted-run). |
 | `npx @losoft/taube sessions send [ID] [options]` | Queues a follow-up for a running dispatch selected by session ID, `--request-id NAME`, or `--alias NAME`. With `--interrupt`, it cancels the running turn and runs the message next in the same run. |
@@ -35,8 +38,14 @@ This page is the reference for commands, flags, output and exit status. New to T
 | `npx @losoft/taube sessions wait [IDs...] [options]` | Returns terminal records. Use `--until-question` to also return when a selected session has an open question. Use `--any` to return as soon as one finishes. |
 | `npx @losoft/taube sessions turns [ID] [--watch [--deltas]] [options]` | Reads the ordered conversation by session ID, `--request-id NAME`, or `--alias NAME`. |
 | `npx @losoft/taube sessions watch [options]` | Streams session changes as newline-delimited JSON by default. |
+| `taube workflow list`, `taube workflow show NAME` | [Discover workflows](#workflows) and inspect settings before validation or execution. |
+| `taube workflow run FILE --detach`, `taube workflow wait RUN` | [Supervise a detached workflow](workflow.md#supervise-detached-workflows) and collect its result. |
+| `taube workflow decision RUN (--wait \| --ack ID)` | [Collect or acknowledge a terminal decision](#collect-a-workflow-decision). |
+| `taube repositories check URL --ref REF [--host NAME] [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). [Test fetch and push access](#check-repository-access) without starting an agent. |
+| `taube repositories list [--host NAME] [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). [Measure managed caches](#repository-inventory) on the selected machine. |
+| `taube repositories prune --id CACHE_ID [--host NAME] [--apply] [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). [Preview or remove one cache](#removing-one-repository). |
 | `taube config get [KEY]`, `set KEY VALUE`, `unset KEY`, `add KEY VALUE`, `remove KEY VALUE` | Reads or changes `config.json` in the Taube home. See [Configure dispatch defaults](configuration.md#configure-dispatch-defaults). |
-| `taube config list [--effective [--target ID]]` | Prints the file, or the values and sources a dispatch to that target would use. |
+| `taube config list [--effective [--target ID]]` | Shows configuration with MCP registrations masked, or effective dispatch values and their sources. |
 | `taube hosts [--passive] [--connected] [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Lists the local host and configured SSH hosts with reachability, load and free slots. |
 | `taube hosts check NAME [--install\|--no-install] [--skip-auth] [--json]` | [**Experimental**](remote-hosts.md#remote-hosts). Discover and verify the host launch environment. |
 | `taube hosts connect NAME [--add-key] [--copy-key [KEY]] [--persist DURATION\|forever] [--no-check] [--install\|--no-install] [--skip-auth]`, `taube hosts disconnect NAME [--force]` | [**Experimental**](remote-hosts.md#remote-hosts). Open or close a reusable SSH connection to a configured host. Connect can ask in the terminal for a key passphrase, password or host key. |
@@ -44,7 +53,13 @@ This page is the reference for commands, flags, output and exit status. New to T
 | `npx @losoft/taube auth check <target> [--host NAME]` | Checks a target’s login status over ACP and saves the result. |
 | `npx @losoft/taube --version` | Prints the package version. Short form: `-V`. |
 | `npx @losoft/taube --print-home` | Prints the absolute Taube home path on one line. |
-| `npx @losoft/taube --help` | Shows the full CLI reference, as do `taube -h` and `taube sessions --help`. Use `taube sessions <subcommand> --help` or `-h` for one command’s usage and flags, for example `taube sessions wait -h`. |
+| `npx @losoft/taube --help` | Prints the full command reference. Short form `-h`. |
+
+## Help and option syntax
+
+Use `taube --help` for the full listing, including `auth check` and `sessions release-route`. Use `taube hosts --help` for check, connect and disconnect. For narrower help try `taube sessions wait -h`, `taube sessions fetch --help` or `taube repositories check --help`. Use the long form `taube workflow decision --help`. Omit host arguments when asking for help.
+
+Give each single-value option once, even when both values match. For example, two host selections fail with `Use --host only once.` before SSH. Dispatch accepts repeated `--target`, `--host-label`, `--allow`, `--mcp-server` and `--require-caller-tool` where applicable. A dispatch takes one request ID. A wait can repeat `--request-id` or `--alias` to select several jobs.
 
 Starting in 0.4.0, use `--full` if you read `targets[].registry`. The default output includes `name` and, for registry targets, `registryId`.
 
@@ -64,7 +79,7 @@ Taube records the unknown state before writing to the adapter, so a killed dispa
 
 ## Configure dispatch defaults
 
-Set a default model, effort, session mode, permission mode, allowances and output globally or per target in `config.json` or with `taube config`. See [Configuration](configuration.md#configure-dispatch-defaults).
+Set model, effort and session mode under `defaults.targets.ID` only. Permission mode, allowances, interrupt notes and output can be global or per target. Use `taube config list --effective --target codex` to check the resolved values and sources. See [Configuration](configuration.md#configure-dispatch-defaults).
 
 ### Connect external MCP servers
 
@@ -78,7 +93,7 @@ For HTTP or SSE use `type` set to `http` or `sse` and supply `name`, `url` and `
 
 Set the top-level `mcpServers` array in the Taube home’s `config.json` for defaults. CLI entries replace that list for a new conversation. These grants apply to local dispatches outside workflows. An active session keeps its servers for queued messages. Follow-ups, `sessions resume` and `sessions continue` reuse the original registrations even if the defaults change.
 
-Only grant access to trusted adapters and servers. A stdio server can execute a command. Headers and environment values go to the adapter and are stored in private session files in plain text. Taube excludes registrations from public session output and turn journals. Avoid passing secrets on the command line, where shell history and process listings can expose them. Protect your home and config files and avoid sharing raw configuration output.
+Only grant access to trusted adapters and servers. A stdio server can execute a command. Headers and environment values go to the adapter and are stored in private session files in plain text. Taube excludes registrations from public session output and turn journals. Avoid passing secrets on the command line, where shell history and process listings can expose them. The `config get` and `config list` views mask `mcpServers` as `[private]`. Protect the [underlying config and session files](configuration.md#connect-external-mcp-servers).
 
 ## Limit concurrent sessions
 
@@ -138,11 +153,13 @@ With this flag, Taube skips adapter downloads, repairs, and background update ch
 
 ### Managed repository transfers
 
-With `--repo URL --ref REF`, use a path on the receiver or a Git, HTTP, HTTPS, SSH or file URL. Configure access through the receiver’s credential helper or SSH settings. Omit passwords, tokens, query strings and fragments. The exact URL spelling identifies the cache.
+With `--repo URL --ref REF`, use a path on the receiver or a Git, HTTP, HTTPS, SSH or file URL. Configure access through the receiver’s credential helper or SSH settings. Omit passwords, tokens, query strings and fragments. The exact URL spelling identifies the cache. Paths resolve on the executing machine. Use a username only with SSH. Public inventory and session metadata redact URL credentials.
+
+For managed transfers, Taube disables Git hooks, HTTP redirects, the Git `ext` transport and recursive submodule transfers. It clears Git directory, index and object-path overrides and injected configuration entries. In managed caches, it rejects unsafe settings such as executable filters and matching URL rewrites that change the destination. Use the final URL and a trusted receiver account. These checks cover Taube’s Git commands. Setup and agent commands run with the account’s privileges.
 
 Git fetches the full history of the requested ref with `fetch.fsckObjects` enabled. If Git rejects old objects, inspect the source with `git fsck` and repair the source before retrying. Fetch and push time out after 60 seconds without progress or 30 minutes total. Set `TAUBE_REPO_IDLE_MS` and `TAUBE_REPO_TOTAL_MS` to positive millisecond counts in the receiver environment to adjust these limits.
 
-For `git_missing`, run `taube hosts check NAME` on the caller. For `repo_config_unsafe`, inspect the cache configuration and the corresponding receiver record under `~/.taube/repository-state/`. A failed registration can leave a claim if checkout contents or ownership changed. Preserve those files for recovery. Never copy a marker to establish ownership of a replacement directory.
+For `git_missing`, run `taube hosts check NAME` on the caller. For `repo_config_unsafe`, inspect the cache configuration and the corresponding receiver record under `~/.taube/repository-state/`. Taube claims the cache during preparation. If registration fails, rollback can leave a claim when checkout contents or ownership changed. Preserve those files for recovery. Never copy a marker to establish ownership of a replacement directory.
 
 ### Dispatch in a git worktree
 
@@ -154,7 +171,7 @@ Use letters, digits, dots, underscores or hyphens for the name. Start with a let
 
 The detached receipt, foreground JSON result, session record and wait entry include the path, branch, starting commit (`base`), requested ref or original branch (`baseRef`), `dirtyAtStart`, and the creating session’s `rootSessionId`. Follow-ups reuse the worktree and start their own sample sequence. The receipt starts with `changes: null`. At each turn end and at session end Taube measures changed files, lines added and removed, commits since the base, uncommitted entries, merge status and whether the worktree exists. Each Git call has a 10-second timeout. On error the record retains the previous counts and adds `changesError`. Watch emits one ordered status event per sample, including before a replacement snapshot. Status filters apply to each sample.
 
-For a local checkout-based worktree, `dirtyAtStart` is true when the source checkout had uncommitted changes and the worktree starts at that checkout's HEAD commit, leaving those changes behind. Remote worktrees retain `false`.
+For a local checkout-based worktree, `dirtyAtStart` is true when the source checkout had uncommitted changes and the worktree starts at that checkout's HEAD commit, leaving those changes behind. SSH-forwarded and managed repository worktrees report `false`. For `--repo-local`, check `worktree.repository.sourceDirty` for changes left in the caller’s checkout.
 
 The Claude permission pane refuses shell grants outside the caller’s directory. This also applies to worktree shell requests in caller permission mode.
 
@@ -178,7 +195,7 @@ Use `taube sessions [list] --output text` or `taube sessions watch --output text
 
 For runs relayed over SSH, `taube sessions list` and `taube sessions watch` can include `origin.hostname`, the short name of the sending machine. In text output they append it to rows that have it. The list header includes `ORIGIN` when a displayed row has a hostname. Scope and permissions still use the dispatcher and caller.
 
-An empty scoped `taube sessions list` in JSON includes `outOfScope.sessions` and `outOfScope.remote`. The first counts other callers’ sessions matching the status filter. The second counts how many have a valid stored origin. Both counts can be zero. If any sessions match, Taube prints a hint to use `--all`. In JSON mode the hint goes to stderr.
+An empty scoped `taube sessions list` in JSON includes `outOfScope.sessions` and `outOfScope.remote`. The first counts sessions outside the selected scope matching the status filter. The second counts how many have a valid stored origin. Both counts can be zero. A nonzero out-of-scope count prompts a hint to use `--all`. In JSON mode the hint goes to stderr.
 
 Each row shows the time, first eight characters of the session ID, request ID, target, status, model/effort and context usage (used/size). A dash marks a missing value. The model comes from `reportedModel` when available, then the confirmed adapter option (which can be an alias), then the requested model. Effort uses the confirmed value when available and otherwise the requested value. Text formatting is unstable. Programs should use JSON, the default for both commands.
 
@@ -267,6 +284,8 @@ The calling harness’s own working directory can differ from both recorded dire
 
 Give each background job a request ID with `--detach --request-id NAME` and collect the jobs with `taube sessions wait`. See [Parallel jobs and groups](parallel-jobs.md#coordinate-parallel-dispatches).
 
+If registration succeeds but the receipt is lost, [repeat the identical detached request](parallel-jobs.md#recover-a-lost-receipt) with the same caller, dispatcher and request ID. For automatic placement, keep the same caller home so Taube can [recover the receiver](remote-hosts.md#recover-a-lost-receipt). Changed inputs need a fresh request ID.
+
 Tell dispatched agents to finish their work and collect background results within their turn. Taube provides no automatic wake-up when an internal job finishes. On Linux, Taube terminates background processes that retain the run marker when the dispatch finishes or stops. Run one blocking `sessions wait` per harness background job. Leave shell `&` out so the job stays active until the command returns.
 
 ### Send the same brief to a group
@@ -288,7 +307,7 @@ The first explicit request selector that resolves to each session supplies its `
 
 ## Stop a session
 
-Use `taube sessions stop ID` or `taube sessions stop --request-id NAME` with the same dispatcher scope as `sessions send`. On acceptance, stop exits zero and prints `{"sessionId":"…","status":"stopping"}`. The foreground dispatch exits 130 and retains partial output. Its JSON result reports `status: "interrupted"` and `exitCode: 130`. For a detached dispatch, the launcher exits at registration. Read the worker’s terminal record with `taube sessions wait ID` or `taube sessions watch --id ID --status finished --once`. A successful wait exits zero even when a selected job was interrupted. For a lost owner, stop closes the record and prints `{"sessionId":"…","status":"interrupted"}` with exit code zero, including on repeated stops. Stop exits nonzero for other finished sessions, missing sessions, older runners without stop support, or an unconfirmed receipt. If acceptance is uncertain, check the session record.
+To cancel an active or queued job, use `taube sessions stop ID` or `taube sessions stop --request-id NAME` with the same dispatcher scope as `sessions send`. On acceptance, stop exits zero and prints `{"sessionId":"…","status":"stopping"}`. An interrupted foreground dispatch exits 130 and retains partial output. If only the final Git push was interrupted, [check delivery separately](#repository-results). Its JSON result reports `status: "interrupted"` and `exitCode: 130`. For a detached dispatch, the launcher exits at registration. Read the worker’s terminal record with `taube sessions wait ID` or `taube sessions watch --id ID --status finished --once`. A successful wait exits zero even when a selected job was interrupted. For a lost owner, stop closes the record and prints `{"sessionId":"…","status":"interrupted"}` with exit code zero, including on repeated stops. Stop exits nonzero for other finished sessions, missing sessions, older runners without stop support, or an unconfirmed receipt. If acceptance is uncertain, check the session record.
 
 To redirect the agent instead of ending the run, use [`sessions send --interrupt`](follow-ups.md#interrupt-the-running-turn).
 
@@ -384,6 +403,8 @@ When both question and permission routes are available, keep `sessions wait --un
 Use `taube sessions wait ID --include-result` to collect the result. Use continuous `taube sessions watch --id ID` for live metadata. It exits when that run finishes.
 
 `taube sessions watch` watches your own dispatches by default. In JSON mode it first prints one JSON line with `type: "snapshot"` and the matching `sessions` array. After the snapshot, each `type: "status"` line contains one new or updated session in `session`. A continuous watch emits updates for changes to status, `acpSessionId`, `permissionPending`, `lastActivityAt`, context window, confirmed model, confirmed effort, reported model, or origin hostname. After records are pruned, the watch sends a replacement snapshot. List and wait derive the current status from the record and lease. Watch, stop, and prune also save detected owner losses under the session’s record lock.
+
+Continuous watch also reports changes to caller tool availability, pending questions, progress, `setup.status` and `worktree.delivery`. A terminal session can later gain delivery evidence through push or fetch. Read the updated record with `sessions list` after a watch by ID ends.
 
 With Claude ACP 0.114.0, `/effort` changes the effort inside the running Claude session, but the adapter does not report that change over ACP. The watch and session record keep the last effort the adapter confirmed.
 
@@ -583,7 +604,7 @@ When you pin a partial entry, Taube saves its distribution overrides under `x-ta
 
 For local `--cwd` and `--worktree` runs, a configured `x-taube.argv` supplies the launcher. Otherwise Taube checks `.acpxrc.json` in the working directory, then an install receipt, PATH and off-PATH user directories, then the registry distribution.
 
-For `--repo`, Taube skips the fetched `.acpxrc.json` and reports `project_launcher_ignored` in `worktree.notes` when the file is present. Pass `--allow-project-launcher` only to run a reviewed adapter command from that ref. Approval does not make an untrusted repository safe. Use an isolated account. Older receivers that cannot enforce this policy reject the dispatch.
+For `--repo` and `--repo-local`, Taube skips the fetched `.acpxrc.json` and reports `project_launcher_ignored` in `worktree.notes` when the file is present. Pass `--allow-project-launcher` only to run a reviewed adapter command from that ref. Approval does not make an untrusted repository safe. Use an isolated account. Older receivers that cannot enforce this policy reject the dispatch.
 
 When no local launcher is available for an npm distribution, the first dispatch, auth check or model probe runs npm and writes a receipt under `~/.taube/adapters/ID`. Later launches execute the installed bin directly from the version directory. The install prints a short progress line on stderr. On Windows Taube uses `npx --yes --package SPEC -- BIN` with the registry arguments. For Python distributions Taube uses `uvx --from NAME==VERSION TOOL` with the registry arguments and requires uvx on PATH. Binary-only distributions require an explicit `taube install ID binary`.
 
@@ -692,6 +713,8 @@ Taube accepts only the `argv` key in the selected launcher profile. Taube uses t
 
 Taube sends the prompt as one ACP text block in `session/prompt`. For example, `taube dispatch claude --prompt-file task.md` and `taube dispatch claude < task.md` both send the full file contents. Taube preserves line breaks and sends text only. `--prompt` accepts a short instruction directly. By default, Taube streams the target’s answer to stdout. The caller’s shell tool determines when the caller sees that output.
 
+On a Codex follow-up, Taube separates recognized model-load warnings from the answer. Check stderr and the JSON `warnings` array, then verify the confirmed model in `selection`.
+
 Taube writes its own notices and errors to stderr and buffers adapter stderr separately. If the adapter exits abnormally or the ACP exchange fails, a foreground dispatch can print the last 8 KiB of adapter stderr. Taube discards the buffer when it denies a permission request or interrupts the dispatch. An auth check prints buffered adapter stderr on probe failure. Set `TAUBE_DEBUG=1` to stream adapter stderr live during foreground dispatch and auth checks.
 
 ```sh
@@ -741,6 +764,8 @@ If Taube reports an empty instruction, send a non-empty brief on stdin. If the a
 
 > **Experimental** — Remote-host flags, JSON fields and configuration keys may change without a major version. For unattended use, authenticate with an SSH key loaded into an agent. For interactive authentication, run `taube hosts connect NAME` in a terminal.
 
+For [managed connections](remote-hosts.md#bind-a-command-to-an-open-connection), check the local capability and destination requirements first. The following key setup instructions apply to ordinary OpenSSH.
+
 Use `taube hosts connect NAME --copy-key [KEY]` to install one existing public key on the destination. After a password or keyboard-interactive login, Taube can offer this in a terminal. Select a key if prompted, check the SSH alias and SHA256 fingerprint, and answer yes to confirm. Enter skips the copy. Without a terminal, only `--copy-key PATH.pub` authorizes installation. The setup runs in batch mode. Read `keySetup.status` in JSON to distinguish `verified`, `unverified`, `skipped` and `failed`. See [SSH key login](remote-hosts.md#ssh-key-login).
 
 Use `taube hosts connect NAME --add-key` to ask OpenSSH to keep the key it uses in the effective SSH agent. In a terminal, Taube can ask for confirmation when an agent is reachable and no `AddKeysToAgent` policy applies. The default answer is no. In scripts, only `--add-key` requests this change. Existing SSH settings, including a key lifetime or an explicit refusal, take precedence. `--persist forever` affects only the SSH connection. A retained key alone never authorizes `--host auto`.
@@ -749,27 +774,27 @@ For an unavailable agent, check keychain on Linux or WSL, `UseKeychain` on macOS
 
 Configure SSH hosts under `hosts.NAME` in `config.json`, list them with `taube hosts` and dispatch with `--host NAME` or `--host auto`. For remote discovery and session commands, pass the named host with `--host NAME`. See the [remote-host guide](remote-hosts.md#remote-hosts) for setup and placement.
 
-For `--host auto`, approve a remote destination with `taube hosts connect NAME` for the lifetime of that connection, or allow new connections with `taube config set hostPolicies.NAME.autoConnect true`. Revoke that policy with `taube config unset hostPolicies.NAME.autoConnect`. A key in an SSH agent alone grants no permission. A named `--host NAME` works without this policy. Taube 0.7 preserves `hostPolicies` when writing configuration but does not enforce it. Upgrade every invoking CLI before relying on this restriction.
+For `--host auto`, approve a remote destination with `taube hosts connect NAME` for the lifetime of that connection, or allow new connections with `taube config set hostPolicies.NAME.autoConnect true`. Revoke that policy with `taube config unset hostPolicies.NAME.autoConnect`. A key in an SSH agent alone grants no permission. Selecting a host by name needs no automatic placement policy. A discovery probe never authorizes remote execution. Taube 0.7 preserves `hostPolicies` when writing configuration but does not enforce it. Upgrade every invoking CLI before relying on this restriction.
 
-`taube hosts` probes the configured hosts and refreshes the SSH connection state on each call. `taube hosts --passive` lists all hosts using only local control checks and eligible cached observations. `--connected` implies passive mode and lists only remotes with an explicitly approved live master. You can combine the flags. An open connection can belong to a host without Taube, and a short-lived master from an ordinary probe leaves the connection state at `none`.
+`taube hosts` probes the configured hosts and refreshes the SSH connection state on each call. `taube hosts --passive` uses local control checks and eligible cached local status. It runs no remote command but can sanitize or invalidate the local inventory cache. `--connected` implies passive mode and lists only remotes with an explicitly approved live master. You can combine the flags. An open connection can belong to a host without Taube, and a short-lived master from an ordinary probe leaves the connection state at `none`.
 
-JSON inventory includes `schemaVersion: 1`, `checkedAt` and the local CLI's `capabilities.generationBoundSessions`. Each row includes `connection`, `connectionErrorCode`, `masterGeneration` and `probeStatus`. An unobserved passive row has `probeStatus: "not_probed"` and null status and error fields. A passive remote observation requires generation-bound evidence. Check the capability before using `taube sessions list --host NAME --connected-only --master-generation GENERATION`. On a qualified runtime, use the generation from the approved, open connection. Unsupported runtimes return `admission_unsupported` with a null JSON fix. An expired or replaced connection returns `connection_lost`.
+JSON inventory includes `schemaVersion: 1`, `checkedAt` and the local CLI's `capabilities.generationBoundSessions`. Each row includes `connection`, `connectionErrorCode`, `masterGeneration` and `probeStatus`. An unobserved passive row has `probeStatus: "not_probed"` and null status and error fields. Passive inventory leaves remote status unprobed. Check the capability before using `taube sessions list --host NAME --connected-only --master-generation GENERATION`. On a qualified runtime, use the generation from the approved, open connection. Unsupported runtimes return `admission_unsupported` with a null JSON fix. An expired or replaced connection returns `connection_lost`.
 
 An SSH agent can keep an unlocked key available after a connection closes. Configure your platform’s keychain or agent to restore the desired key across logins. A password authenticates one connection and supplies no key for the agent to retain. Reconnect in a terminal if password login is required. An agent key alone never authorizes automatic placement.
 
-The remote command runs without a login shell. Taube probes the login PATH separately and reuses the verified environment. Use `taube hosts check NAME [--json]` to find and verify a remote Taube launcher. Taube tries the configured command first, including an explicit `["taube"]`, then the managed install for the local version, then the login PATH. It excludes incidental npx cache launchers. The verified PATH is passed to the launcher, Node and adapters. Node managers that load only in interactive shells are invisible to this check. Set PATH in the login profile or configure `hosts.NAME.command`. The JSON result reports `host`, `connection`, `connectionErrorCode`, `masterGeneration`, `taube` with `status`, `command`, `version`, `protocolVersion`, `source` and `inspection`, as well as `node`, `platform`, `errorCode` and `fix`. The `source` is `configured`, `versioned` or `login-path`. The `inspection` is `read-only` for the shipped receiver entry, or `legacy` for a verified older receiver that has no such entry.
+The remote command runs without a login shell. Taube probes the login PATH separately and reuses the verified environment. Use `taube hosts check NAME [--json]` to find and verify a remote Taube launcher. An explicit command, including `["taube"]`, overrides discovery. With no command configured, Taube checks the managed install for the local version and then the login PATH. It excludes incidental npx cache launchers. The verified PATH is passed to the launcher, Node and adapters. Node managers that load only in interactive shells are invisible to this check. Set PATH in the login profile or configure `hosts.NAME.command`. The JSON result reports `host`, `connection`, `connectionErrorCode`, `masterGeneration`, `taube` with `status`, `command`, `version`, `protocolVersion`, `source` and `inspection`, as well as `node`, `platform`, `errorCode` and `fix`. The `source` is `configured`, `versioned` or `login-path`. The `inspection` is `read-only` for the shipped receiver entry, or `legacy` when the receiver lacks a verified read-only entry.
+
 Run `taube auth check TARGET --host NAME` to refresh one installed adapter over SSH. A successful `hosts check` refreshes all locally installed, eligible adapters on the receiver, including when `hosts connect` reuses a connection and runs the check. If connect reports `admission_unsupported`, run `hosts check NAME` explicitly. Use `--skip-auth` on check or connect to skip the probes. The remote refresh starts at most two probes at once and gives the batch 30 seconds including launcher resolution. It never installs an adapter.
 
-In JSON, `adapters` lists each checked target with `authenticated`, `authState`, `checkedAt`, `method` and `checkStatus`. A login rejection has `errorCode: "adapter_auth_required"`. A technical failure has `checkStatus: "failed"`, `errorCode: "auth_check_failed"` and the prior observation under `previous` when available. `hosts --json` also distinguishes `never_checked` from an inconclusive check (`ok` with `authState: "unknown"`). Only `authenticated` and `not_required` qualify for automatic placement.
+In JSON, `adapters` lists each checked target with `authenticated`, `authState`, `checkedAt`, `method` and `checkStatus`. A login rejection has `errorCode: "adapter_auth_required"`. A technical failure has `checkStatus: "failed"`, `errorCode: "auth_check_failed"` and the prior observation under `previous` when available. `hosts --json` also distinguishes `never_checked` from an inconclusive check (`ok` with `authState: "unknown"`). Only a successful check with `authenticated` or `not_required` satisfies the login requirement for [automatic placement](remote-hosts.md#choose-a-host).
 
+`taube hosts connect` runs the check after opening or reusing the connection and includes the result under `check` in JSON. A failed check can leave the SSH connection open. Read the check separately from the transport status. Use `--no-check` to skip discovery entirely and return `check: null`. A failed recheck invalidates the previous launch environment. Run `taube hosts check NAME` to repair it after fixing the reported problem.
 
-`taube hosts connect` runs the check after opening or reusing the connection and includes the result under `check` in JSON. A failed check leaves the SSH connection open and keeps the transport status. Use `--no-check` to skip discovery entirely and return `check: null`. A failed recheck invalidates the previous launch environment. Run `taube hosts check NAME` to repair it after fixing the reported problem.
+When the default launcher is missing, a terminal check shows the destination, exact local version, final directory and proposed npm command. The default reply is no. Use `--install` to authorize installation without prompting or `--no-install` to suppress the offer. Connect accepts the same flags when running its check. On [supported runtimes](remote-hosts.md#bind-a-command-to-an-open-connection), `hosts check NAME --connected-only --master-generation GENERATION` binds the check to an approved connection. Installation still requires separate consent. The CLI rejects `--install` together with `--no-check` or `--no-install`.
 
-When the default launcher is missing, a terminal check shows the destination, exact local version, final directory and proposed npm command. The default reply is no. Use `--install` to consent in scripts or `--no-install` to suppress the prompt. Connect accepts the same flags when running its check. The qualification build supports combining setup flags with `hosts check NAME --connected-only --master-generation GENERATION` and separately admits the setup operation. The regular build returns `admission_unsupported` for generation-bound requests. `--no-check` can be combined with `--no-install`.
+Installation needs Node 22.13+ and npm on the checked login PATH. It verifies the staged package before publishing to `~/.taube/cli/VERSION` and checks the published launcher again. JSON reports setup as `setup` with `method`, `status` and `errorCode` for check, and under `check.setup` for connect. The `status` is `skipped`, `installed`, `already_installed` or `failed`, with `node_too_old`, `npm_missing`, `version_unavailable` or `install_failed` as the code. Explicit setup failures exit 1 and preserve an available SSH connection. Published versions remain on disk for running sessions, so disk use can grow with each installed version. Published version cleanup is tracked separately.
 
-Setup needs Node 22.13+ and npm on the checked login PATH. It verifies the staged package before publishing to `~/.taube/cli/VERSION` and checks the published launcher again. JSON reports setup as `setup` with `method`, `status` and `errorCode` for check, and under `check.setup` for connect. The `status` is `skipped`, `installed`, `already_installed` or `failed`, with `node_too_old`, `npm_missing`, `version_unavailable` or `install_failed` as the code. Explicit setup failures exit 1 and preserve an available SSH connection. Published versions remain on disk for running sessions, so disk use can grow with each installed version. Published version cleanup is tracked separately.
-
-Explicit checks can verify older compatible launchers; such a check reports `inspection: "legacy"` and its text line names the limitation. Automatic environment recovery and placement require the shipped read-only receiver entry, identified against the local bundle before invoking it, so `--host auto` skips a host with a legacy inspection. Commands you address to the host by name, including `taube hosts` and `taube dispatch --host NAME`, keep using the verified launcher. With an opaque wrapper or an unrecognized receiver build, run an explicit check to repair the launch environment for ordinary remote commands.
+An explicit check can verify an older compatible launcher. In that case it reports `inspection: "legacy"` and its text line names the limitation. Automatic environment recovery and placement require the shipped read-only receiver entry, identified against the local bundle before invoking it, so `--host auto` skips a host with a legacy inspection. Commands you address to the host by name, including `taube hosts` and `taube dispatch --host NAME`, keep using the verified launcher. With an opaque wrapper or an unrecognized receiver build, run an explicit check to repair the launch environment for ordinary remote commands.
 
 `taube hosts --json` keeps the diagnostic `error` and adds a stable `errorCode` and a nullable `fix` to each host. A command fix contains an `argv` array and `runOn` set to `local` or `host`. The text listing prints the fix command when one is available. Remote dispatch preflight failures with `--output json` report `sessionId: null`, `status: "failed"` and an `errorCode`.
 
@@ -778,7 +803,7 @@ Explicit checks can verify older compatible launchers; such a check reports `ins
 | `auth_required`, `host_key_unknown` | Run `taube hosts connect NAME` locally in a terminal. |
 | `host_key_changed` | Verify the fingerprint independently before accepting a new host key. |
 | `host_key_verification_failed` | SSH rejected the host key without a confirmed cause. |
-| `taube_missing` | Probe evidence confirms the default launcher is absent. Run `taube hosts check NAME --install` locally, or configure `hosts.NAME.command`. |
+| `taube_missing` | Probe evidence confirms the default launcher is absent. With approval to install that version, run `taube hosts check NAME --install` locally. For an existing launcher, configure `hosts.NAME.command`. |
 | `remote_command_failed` | Check the configured launcher in `hosts.NAME.command`. |
 | `taube_failed` | The default launcher failed. Check the SSH diagnostic for startup errors. |
 | `invalid_host_info` | The reply is invalid. Check for output such as a shell startup banner. |
@@ -802,9 +827,9 @@ On a master opened with `taube hosts connect`, a refused session channel reports
 
 `taube workflow list` lists effective definitions. `taube workflow show NAME` includes sources, settings and step selections. Both accept `--output text|json` or `--json`. See [Discover definitions](workflow.md#discover-definitions) for examples.
 
-`taube workflow validate (FILE | NAME | -) [--input NAME=VALUE ...] [--set KEY=VALUE ...] [--cwd DIR]` checks a version-1 JSON workflow. A bare identifier such as `audit` reads `.taube/workflows/audit.json` under the invocation’s Git project root, or its invocation directory outside Git. A missing entry falls back to the effective Taube home’s `workflows/audit.json`. An argument containing `/` or ending in `.json` selects a file path. Relative paths and launcher overrides use `--cwd`. Use `-` to read stdin. Supply each input at most once. Validation allows missing required inputs. Both commands require values for required dispatch settings. Use `--set KEY=VALUE` to override a declared default.
+`taube workflow validate (FILE | NAME | -) [--input NAME=VALUE ...] [--set KEY=VALUE ...] [--cwd DIR]` checks a version-1 JSON workflow. A bare identifier such as `audit` reads `.taube/workflows/audit.json` under the invocation’s Git project root, or its invocation directory outside Git. A missing entry falls back to the effective Taube home’s `workflows/audit.json`. An argument containing `/` or ending in `.json` selects a file path. Relative paths and launcher overrides use `--cwd`. Use `-` to read stdin. Supply each input at most once. Validation allows missing required inputs. Validation and execution both require values for required dispatch settings. Use `--set KEY=VALUE` to override a declared default.
 
-The npm package ships `schemas/workflow-v1.json`. Write steps in execution order. Use JSONata variables such as `$inputs.issue` and `$review` to read declared inputs and earlier steps. A prompt accepts text or lines with `${expression}` placeholders. Write `$${` for a literal opening delimiter. Move placeholder comments and regular expressions containing quotes or braces into a transform.
+The npm package ships `schemas/workflow-v1.json`. Write steps in execution order. On a prompt with `continue`, use [`followUpPrompt`](workflow.md#conversation-ownership) to send a focused update when Taube confirms the conversation was inherited. Keep the complete opening brief in `prompt`. Use JSONata variables such as `$inputs.issue` and `$review` to read declared inputs and earlier steps. A prompt accepts text or lines with `${expression}` placeholders. Write `$${` for a literal opening delimiter. Move placeholder comments and regular expressions containing quotes or braces into a transform.
 
 Validation prints one JSON document. Exit 0 indicates success. Exit 2 includes problems with a path, rule and suggested correction. The dispatch bound includes spreads, loop maxima, retries and schema corrections. A warning identifies a bound above the dispatch budget. Validation checks installed launchers offline. Read-only steps require an explicitly mapped launcher. Eligibility must be checked again at dispatch in its effective working directory.
 
@@ -838,11 +863,17 @@ SIGINT, SIGTERM and SIGHUP interrupt the workflow. A second interrupt or a ten-s
 
 Workflow runs retain the workflow, resolved inputs, prompts, replies and values under `workflows/RUN` in the resolved Taube home. Run directories use mode 0700 and files use mode 0600. The run ID starts stderr progress and running workflows print a heartbeat every 30 seconds.
 
-Use `taube workflow run FILE --detach` to receive `{runId,status:"running",journal}` after registration. The workflow continues when the calling process exits. Collect its current epoch’s result with `taube workflow wait RUN`, or interrupt it with `taube workflow stop RUN`.
+Use `taube workflow run FILE --detach` to receive `{runId,status:"running",journal}` after registration. Add `--permission-mode caller` only when you can supervise live requests. The workflow continues when the calling process exits. Collect its current epoch’s result with `taube workflow wait RUN`, or interrupt it with `taube workflow stop RUN`.
 
 `taube workflow wait RUN` returns the terminal `status` and available `output` or `error`. A follow-up answer continues its originating step. The final correlated reply determines the result. A delivered answer without a completed correlated reply fails the step with `correlated_reply_missing`. Unresolved answer delivery fails with `correlated_delivery_unresolved`.
 
-Add `--permission-mode caller` to a detached run to answer step requests. From the initiating caller and dispatcher, use `taube workflow permissions RUN --wait` to wait up to 15 seconds. Each request includes the step, Taube session ID, permission request ID and offered options. Workflow watch reports `permission_pending`. Read the current requests before answering with `taube sessions permission SESSION REQUEST --dispatcher RUN --option OPTION` or `--cancel`. Requests expire after 60 seconds. Read-only steps retain deny mode.
+A read-only waiter verifies the published result against the journal. If it returns `observation_failed`, the outcome is unverified. Retry the wait with write access to the same workflow store so Taube can repair a missing result.
+
+[Supervise detached runs](workflow.md#supervise-detached-workflows) from the initiating caller. Alongside completion and any [decision wait](#collect-a-workflow-decision), run `taube workflow questions RUN --wait` and, for `--permission-mode caller`, `taube workflow permissions RUN --wait --include-action`. Repeat the live waits after answering or after an empty 15-second timeout while the run is active.
+
+- Answer a step question with `taube sessions answer SESSION --dispatcher RUN --question-id QID --text TEXT` for text or another [offered answer form](#answer-a-callee-question).
+- For execute requests, verify `inspection: "complete"`, the command and its directory. Choose an authorized option with `taube sessions permission SESSION REQUEST --dispatcher RUN --option OPTION`. Replace the option with `--cancel` for incomplete actions. Read-only steps retain deny mode.
+- For `permission_channel_unavailable`, retry on the runner host with the same Taube home and loopback access before the request expires. Permission requests expire after 60 seconds.
 
 `taube workflow continue RUN` continues a failed or interrupted run using its saved inputs, completed values, worktrees and remaining budget. A delivered step resumes its verified native conversation to finish the work or correct its reply. The command reports unresolved delivery and permanent failures before starting an epoch. A run whose engine died can continue after Taube verifies the owner identity. Unknown ownership blocks takeover, including on platforms without Linux process identity. Resolve pending permissions as the initiating caller and let surviving children finish, or stop them, before retrying. Taube can finish from recorded values without sending another prompt. Completed runs, including spreads that met `minOk`, are final. A missing result file can be reconstructed for the same terminal epoch.
 
@@ -858,50 +889,53 @@ Use `taube workflow status RUN --values` for step values by path. Without a run 
 
 `taube workflow journal RUN --tail N` prints the last N events in sequence order. Omit the tail to read the complete journal. If the result error ends with `[terminal diagnostic truncated]`, the journal reached its size budget for that message. Check the failed step’s earlier events for the full diagnostic. `taube workflow stop RUN` requests interruption through the verified control channel. For a known dead engine, stop cleans up its sessions. An unknown owner prevents stop. Dead-engine detection on non-Linux platforms is unverified.
 
-Add `--epoch N` to bind the stop to the epoch you observed, for example the `epoch` of `taube workflow status RUN` or the `journalEpoch` of a watch summary. A client that keeps a list or detail view open while an operator confirms the stop binds the confirmation to that view. When the run has reached another epoch, stop refuses with `{"stopping":false,"stale":true,"epoch":N}` and names the epoch the run reached; it contacts no control channel of the successor epoch and stops none of its sessions. Taube also checks the condition again under the writer lock, so a continuation between your observation and the cleanup of a dead engine's children refuses as well. Observe the run again and repeat the stop with the new epoch. An accepted stop prints `{"stopping":true}` and an already terminal epoch prints `{"stopping":false}` without `stale`. All three exit with 0. Omit `--epoch` to keep the unconditional behavior of earlier versions.
+Add `--epoch N` to bind the stop to the epoch you observed, for example the `epoch` of `taube workflow status RUN` or the `journalEpoch` of a watch summary. A client that keeps a list or detail view open while an operator confirms the stop binds the confirmation to that view. When the run has reached another epoch, stop refuses with `{"stopping":false,"stale":true,"epoch":N}` and names the epoch the run reached; it contacts no control channel of the successor epoch and stops none of its sessions. Taube also checks the condition again under the writer lock, so a continuation between your observation and the cleanup of a dead engine's children refuses as well. Inspect the new epoch and confirm it should stop before issuing another stop. An accepted stop prints `{"stopping":true}` and an already terminal epoch prints `{"stopping":false}` without `stale`. All three exit with 0. Omit `--epoch` to keep the unconditional behavior of earlier versions.
 
 ### Collect a workflow decision
 
-For a technical choice after a successful workflow, return a final output with an explicit decision. For example, use the following JSONata expression in the workflow's `output` field after executing step `review`.
+Have the workflow’s `output` expression produce an object like this one. Use the exact path of an executed step and a nonempty question.
 
 ```json
 {"status":"needs_decision","decision":{"step":"review","question":"Which release should receive this change?"}}
 ```
 
-As the initiating caller, keep `taube workflow decision RUN --wait` active alongside the permission waiter. This blocking command returns at completion, including after a detached run. A completed engine status can carry a pending decision. A normal result returns `decision: null`. A disconnected waiter can run the same command later. It returns the same ID, step and question until acknowledged. There is no background notification to an idle harness.
+As the initiating caller, keep `taube workflow decision RUN --wait` active alongside completion and any live request waits. This blocking command returns at completion, including after a detached run. A completed engine status can carry a pending decision. A normal result returns `decision: null`. A disconnected waiter can run the same command later. It returns the same ID, step and question until acknowledged. There is no background notification to an idle harness.
 
-Show the user the run ID, step and question. Save the answer as the corresponding input to the next run, then use `taube workflow decision RUN --ack ID` with that decision ID. Only the first acknowledgement reports `acknowledged: true`. The original result remains available through `taube workflow wait RUN`. An answer grants no tool access. Handle pending tool permissions separately with `taube workflow permissions RUN --wait`.
+Show the user the run ID, step and question. Save the answer as the corresponding input to the next run, then use `taube workflow decision RUN --ack ID` with the returned `decision.id`. Only the first acknowledgement reports `acknowledged: true`. The original result remains available through `taube workflow wait RUN`. An answer grants no tool access. Handle pending tool permissions separately with `taube workflow permissions RUN --wait`.
 
 ## Managed Git repositories
 
 ### Check repository access
 
-Use `taube repositories check URL --ref REF --host NAME [--json]` to test the receiver's Git access. The caller's SSH login to the receiver is separate from the receiver's login to the Git server. `hosts check` inspects the launcher and environment. A repository check fetches the requested commit and runs `git push --dry-run --porcelain` against a fresh run branch. It may fill the cache and creates no upstream ref, worktree or session. The receiver reports its own Git identity as `configured`, `missing` or `unknown`. Missing identity never blocks dispatch.
+Use `taube repositories check URL --ref REF --host NAME [--json]` to test the receiver’s Git access. Omitting the host checks the local machine. The caller's SSH login to the receiver is separate from the receiver's login to the Git server. `hosts check` inspects the launcher and environment. A repository check fetches the requested commit and runs `git push --dry-run --porcelain` against a fresh run branch. It may fill the cache and creates no upstream ref, worktree or session. The receiver reports its own Git identity as `configured`, `missing` or `unknown`. Missing identity never blocks dispatch.
 
 URL-backed dispatch runs this check on the selected host before starting the adapter. Automatic placement keeps the chosen host on repository errors. A dry run reports `pushCheck: "dry_run_passed"` when Git accepts the probe. Server hooks, branch protection, quotas and later permission changes can still block delivery. Older receivers report `unsupported` on dispatch and `host_too_old` on an explicit check. For `repo_auth_failed`, check the receiver’s Git credentials. For `repo_ref_not_found`, verify the ref exists upstream. For `repo_fetch_failed` or `repo_push_preflight_failed`, check access from the receiver and review the sanitized error.
 
 ### Worktree setup profiles
 
-On the machine that runs the adapter, define a named profile with
+After reviewing and approving the command, define a named profile on the machine that runs the adapter with
 `taube config set setupProfiles.install '{"argv":["bun","install","--frozen-lockfile","--ignore-scripts"],"timeoutMs":300000,"env":{"CI":"1"}}'`.
 Run `taube dispatch TARGET --worktree --setup install --prompt TEXT`. For a named host, define the profile on that host. Host info lists only its name. Automatic placement is unavailable with setup.
 
-Each fresh worktree runs its profile once after admission. The process receives a filtered PATH and the configured environment. Its private log in `~/.taube/setup-logs/SESSION_ID.log` holds up to 1 MiB and is pruned with the session. The default timeout is five minutes. Follow-ups retain the setup record.
+Each fresh worktree runs its profile once after admission and before adapter startup. A failed setup prevents startup. Check `setup.status`, `setup.exitCode` and `setup.errorCode` in the session record. The process receives a filtered PATH and the configured environment. Its private log in `~/.taube/setup-logs/SESSION_ID.log` holds up to 1 MiB and is pruned with the session. The default timeout is five minutes. Follow-ups retain the setup record.
 
 A profile provides no sandbox. Lifecycle scripts, Git filters and project launchers can execute code with the account's rights even under deny. Use an isolated account for untrusted repositories. Prefer `--ignore-scripts` when possible. Install the tool separately on the executing machine.
+
 ### Repository results
 
 A URL-backed run records the redacted destination in `worktree.repository`. Each runner pins its commit as `refs/taube/results/ID`, including partial results after an interruption or failure. A completed run pushes its branch even without a new commit. Resume and follow-ups keep the branch and destination. Queued prompts only push at the end of the run. Uncommitted files stay on the receiver.
 
-Check `worktree.delivery` on the receipt, completion or `sessions wait`. A failed push returns a nonzero command exit code while preserving the original session status. For `repo_push_rejected`, `repo_push_conflict` or `repo_push_failed`, fix the hook, divergent history or access first, then run `taube sessions push ID --host NAME`. A remote descendant already contains the result. For `repo_result_head_changed`, inspect `headOid` before retrying. An explicit retry publishes the pinned commit, including a partial result. Older records without a stored destination remain resumable and never infer a destination from a path.
+Check `worktree.delivery` after completion. A failed automatic push makes a foreground dispatch exit unsuccessfully while preserving the agent outcome. For detached jobs inspect delivery on the wait record. If the run stalls in the final push, use `taube sessions stop ID --host NAME` and wait again. A completed session can have failed delivery with `repo_push_failed`.
+
+Review the pinned `oid` and any `partial` flag before authorizing publication. For `repo_push_rejected`, `repo_push_conflict` or `repo_push_failed`, fix the hook, divergent history or access first, then run `taube sessions push ID --host NAME`. If the upstream tip already contains the pinned commit, Taube counts the push as delivered. For `repo_result_head_changed`, inspect `headOid` before retrying. An explicit retry publishes the pinned commit, including a partial result. Older records without a stored destination remain resumable and never infer a destination from a path.
 
 ### Transfer an unpushed commit
 
-`taube dispatch TARGET --host NAME --repo-local DIR --request-id NAME --prompt TEXT` resolves HEAD in the caller's repository. Use `--ref REF` for another commit and `--detach` for a background session. This experimental feature requires a named receiver and a complete source history. Choose a trusted account because it receives the committed history. Keep the same request ID and inputs on retry. If omitted, Taube prints the generated ID on stderr.
+`taube dispatch TARGET --host NAME --repo-local DIR --request-id NAME --prompt TEXT` resolves HEAD in the caller's repository. Use `--ref REF` for another commit and `--detach` for a background session. This experimental feature requires a single positional target, a named receiver and a complete source history. Shallow and partial clones fail with `repo_source_incomplete`. Choose a trusted account because it receives the committed history. Keep the same request ID and inputs on retry. If omitted, Taube prints the generated ID on stderr.
 
 Staged, unstaged, ignored and untracked files and stashes stay local. The receiver caches the history without an origin. Submodule repositories and Git LFS objects are excluded. A new commit can reuse the previous upload. Each run has its own result ref, including a saved partial result when available.
 
-After waiting, run `taube sessions fetch ID --host NAME --into DIR --json`. The destination defaults to the current directory and must contain the base commit. The result contains `host`, `sessionId`, `oid` and `localRef`. Repeating a fetch of the same commit is safe. A conflicting local ref stops the fetch. Inspect the ref before merging it with `git merge refs/taube/results/ID`. Fetch leaves the branch, index and working files alone.
+After waiting, run `taube sessions fetch ID --host NAME --into DIR --json`. Pass the original `--dispatcher ID` if needed. If the acknowledgement is lost, repeat the fetch to record delivery on the receiver. The destination defaults to the current directory and must contain the base commit in the same Git object format. The result contains `host`, `sessionId`, `oid` and `localRef`. Repeating a fetch of the same commit is safe. A conflicting local ref stops the fetch. Inspect the ref before merging it with `git merge refs/taube/results/ID`. Fetch leaves the branch, index and working files alone.
 
 ## Repository inventory
 

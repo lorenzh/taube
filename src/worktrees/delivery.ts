@@ -108,7 +108,10 @@ async function pin(tree: Worktree, claim: RepositoryClaim, result: Delivery) {
     "symbolic-ref",
     "-q",
     "HEAD",
-  ]).catch(() => "");
+  ]).catch((error) => {
+    if (error instanceof RepositoryError && error.code === 1) return "";
+    throw error;
+  });
   if (head.trim() !== ref || (await revision(root, ref)) !== oid)
     return failed(result, "repo_result_head_changed");
   return { ...result, status: "ready" as const };
@@ -184,7 +187,11 @@ async function push(
 function pushFailure(error: unknown) {
   if (
     error instanceof RepositoryError &&
-    error.failure.code === "repo_config_unsafe"
+    [
+      "repo_config_unsafe",
+      "repo_transfer_timeout",
+      "repo_transport_denied",
+    ].includes(error.failure.code)
   )
     return error.failure.code;
   return "repo_push_failed";

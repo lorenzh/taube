@@ -173,7 +173,7 @@ export type DispatchFailure =
   | { code: "stop_reason"; stopReason?: string }
   | CodeFailure<"mcp_transport_unsupported" | "mcp_registration_failed">
   | { code: "load_unsupported"; acpErrorCode?: number }
-  | { code: "queue_timeout" | "owner_lost" | "interrupt_timeout" }
+  | CodeFailure<"queue_timeout" | "owner_lost" | "interrupt_timeout">
   | ({
       code: "permission_required" | "permission_rejected";
       acpErrorCode?: number;
@@ -268,7 +268,7 @@ export interface SessionRecord
   host?: string;
   /** Since 0.9.0. Display name of the machine that relayed this run over SSH. */
   origin?: { hostname: string };
-  /** Since 0.6.0. */
+  /** Since 0.9.0. */
   setup?: {
     profile: string;
     status: "pending" | "running" | "completed" | "failed" | "interrupted";
@@ -276,6 +276,7 @@ export interface SessionRecord
     durationMs: number;
     errorCode: string | null;
   };
+  /** Since 0.6.0. */
   worktree?: Worktree;
   /** Since 0.6.0. */
   adapterProcess?: null | "starting" | { pid: number; pgid: number };

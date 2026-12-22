@@ -78,6 +78,40 @@ Accepted kinds are `read`, `edit`, `delete`, `move`, `search`, `execute`, `think
 
 A new run inherits the source record’s `allowances` list. Supplying any `--allow` options replaces that list for the new run. Use `--no-allow` to clear all configured or inherited allowances. A queued message can repeat the running session’s list in the same order.
 
+## Answer a caller question
+
+Check `callerTools` in the session JSON. Each tool has its own availability. An agent can use `progress` to report its current phase, `brief` to reread the instruction and question history after compaction, and `ask_caller` to request a choice or text answer. Repeat `--require-caller-tool NAME` for tools the job needs. If any are unavailable, dispatch fails before prompting with `required_tool_unavailable`.
+
+For example, on a qualified local Codex ACP 2.15.0 registry install, start a fresh session with default model, effort and session mode, no allowances and a live caller channel.
+
+```sh
+taube dispatch codex --installed-only --detach --permission-mode caller --no-allow \
+  --require-caller-tool ask_caller --prompt 'Ask me which format to use before drafting the example.'
+```
+
+This profile supports text and choices only. Native loads can expose `progress` alone. Native `brief` is unavailable. Check capabilities again on each run. [External MCP registrations](configuration.md#connect-external-mcp-servers) are separate.
+
+Use the receipt’s session ID and keep the original caller, dispatcher and Taube home. Run these waits **concurrently**. Handle [permission requests](#answer-a-live-permission-request) separately, even while deciding how to answer a question.
+
+```sh
+taube sessions wait "$ID" --until-question
+taube sessions permissions "$ID" --wait
+```
+
+On `questionPending: true`, read the context, recommendation and consequences. Answer the open `question.id` using one form that matches its kind.
+
+```sh
+taube sessions questions "$ID"
+taube sessions answer "$ID" --question-id "$QID" --choose B --comment "Matches the existing files"
+taube sessions answer "$ID" --question-id "$QID" --text "Use JSON"
+```
+
+Use comma-separated IDs for multiple choices or `--other TEXT` if offered. On attachment-capable routes, fetch a file with `taube sessions attachment "$ID" "$ATT" -o downloads` or repeat `--attach FILE` on an answer. See [attachment limits and inline retrieval](cli.md#answer-a-callee-question).
+
+Repeat the question wait until the run ends, then [collect the result](parallel-jobs.md#wait-and-collect-results) separately. An answer can arrive as a tool result or a follow-up marked `answersQuestionId`. If the receipt is lost, check question history before retrying the identical answer and files.
+
+One question can be open at a time, up to three per session. It [holds an execution slot](configuration.md#limit-concurrent-sessions). By default it expires after five minutes. Set `--question-deadline 30s` on dispatch only if the live runner should apply the recommendation automatically after 30 seconds without an answer.
+
 ## Answer a live permission request
 
 If its policy permits delegation of permission decisions, the calling harness can select `--permission-mode caller`. The harness applies that policy to each request and obtains any required user consent. Taube reads no host approval setting. If the summary gives too little detail for a decision, cancel the request.

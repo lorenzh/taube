@@ -1,7 +1,7 @@
-import type { DispatchDefaults } from "../contract.ts";
-// Relay-only argument handling for a remote session command: attachment
-// framing and the flag combinations the receiver cannot serve.
+// Handles argument and result formats at the caller's end of a remote relay.
 
+import type { DispatchDefaults } from "../contract.ts";
+import { gitMissingDiagnostic } from "../dispatch-error.ts";
 import type { Receive } from "../remote/relay-output.ts";
 import { isRecord } from "../shared/record.ts";
 import type { RemoteOptions as Parsed } from "./remote-options.ts";
@@ -55,8 +55,16 @@ export function format(cmd: string, p: Parsed, d: DispatchDefaults) {
     ? "lines"
     : "json";
 }
-export function repositoryResponse(receive?: Receive): Receive {
+
+export function repositoryResponse(host: string, receive?: Receive): Receive {
   return async (value) => {
+    // Bind the fix to the selected host even for older receivers.
+    if (
+      isRecord(value) &&
+      isRecord(value.failure) &&
+      value.failure.code === "git_missing"
+    )
+      Object.assign(value, gitMissingDiagnostic(host));
     if (
       isRecord(value) &&
       typeof value.sessionId === "string" &&
