@@ -136,6 +136,7 @@ export const outputFields: OutputFields = {
   ],
   "sessions watch": [
     record(
+      "lastActivityAt",
       "acpSessionId",
       "permissionPending",
       "failure.code",

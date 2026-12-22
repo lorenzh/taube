@@ -139,6 +139,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | --- | --- |
 | `sessions.ts` | The session record: its type, its file name, `startSession` with the owner lease and heartbeat, status updates, orphan detection and `listSessions`. |
 | `sessions/brief-store.ts` | Stores the immutable opening brief for the caller tool and session retention. |
+| `sessions/activity.ts` | Coalesces activity-only record writes and continuous watch updates for each run. |
 | `sessions/context-window.ts` | Validates ACP context usage and cumulative cost, and compares context windows for storage and watch events. |
 | `sessions/correlated-reply.ts` | Selects the terminal reply in an attempt’s correlated answer chain. |
 | `sessions/question-pool.ts` | Reserves a per-home question slot until settlement or process exit. |

@@ -115,6 +115,7 @@ test(
     ]);
     const [session] = sessions;
     expect(session).not.toHaveProperty("contextWindow");
+    expect(session).not.toHaveProperty("lastActivityAt");
     const once = [...watch, "--once", "--id", session.id];
     const cases: [string[], string?][] = [
       [once, "owner"],
@@ -288,6 +289,68 @@ test(
       type: "status",
       session: completed,
     });
+  },
+  scaled(25_000),
+);
+
+test(
+  "a text burst without usage or caller events flushes after silence and at finish",
+  async () => {
+    const run = await startCli(dispatch, "owner", "activity burst");
+    await waitForOutput(run, (out) => out === "ready");
+    const watching = await startCli(watch, "owner");
+    const initial = await waitForOutput(watching, (out) =>
+      out.includes('"lastActivityAt"'),
+    );
+    const snapshot = JSON.parse(lines(initial).at(-1) ?? "");
+    const first = snapshot.session ?? snapshot.sessions[0];
+    expect(first.lastActivityAt).toMatch(
+      /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/,
+    );
+    expect(first.lastActivityAt).toBe(first.timing.firstOutputAt);
+    const once = await startCli(
+      [...watch, "--once", "--id", first.id],
+      "owner",
+    );
+    await writeFile(join(workspace, "burst"), "");
+    await waitForOutput(run, (out) => out.endsWith("quiet"));
+    const idle = await waitForOutput(
+      watching,
+      (out) => lines(out).length > lines(initial).length,
+    );
+    const { session } = JSON.parse(lines(idle).at(-1) ?? "");
+    expect(session).toEqual({ ...first, lastActivityAt: expect.any(String) });
+    expect(Date.parse(session.lastActivityAt)).toBeGreaterThan(
+      Date.parse(first.lastActivityAt),
+    );
+    expect(session).not.toHaveProperty("contextWindow");
+    const listed = await result(await startCli(["sessions", "list"], "owner"));
+    expect(JSON.parse(listed.out)).toEqual({ sessions: [session] });
+    expect(await once.stdout.text()).toBe("");
+    await writeFile(join(workspace, "finish-turn"), "");
+    expect((await result(run)).status).toBe(0);
+    const terminal = JSON.parse((await result(once)).out).session;
+    expect(terminal.status).toBe("completed");
+    expect(Date.parse(terminal.lastActivityAt)).toBeGreaterThan(
+      Date.parse(session.lastActivityAt),
+    );
+    const waited = await result(
+      await startCli(["sessions", "wait", first.id], "owner"),
+    );
+    expect(JSON.parse(waited.out).sessions[0].lastActivityAt).toBe(
+      terminal.lastActivityAt,
+    );
+    const completed = await waitForOutput(watching, (out) =>
+      out.includes('"status":"completed"'),
+    );
+    expect(
+      lines(completed)
+        .slice(lines(initial).length)
+        .map((line) => JSON.parse(line)),
+    ).toEqual([
+      { type: "status", session },
+      { type: "status", session: terminal },
+    ]);
   },
   scaled(25_000),
 );
@@ -571,6 +634,13 @@ test.each([
 test("list and watch preserve default and explicit JSON bytes", async () => {
   await saveRecord(saved);
   const projected = { ...saved, promptDelivered: null };
+  const waited = await result(
+    await startCli(["sessions", "wait", saved.id], "owner"),
+  );
+  expect(waited.status, waited.err).toBe(0);
+  expect(JSON.parse(waited.out).sessions[0]).not.toHaveProperty(
+    "lastActivityAt",
+  );
   for (const flags of [[], ["--output", "json"]]) {
     const commands = [
       {

@@ -368,6 +368,15 @@ for await (const line of createInterface({ input: process.stdin })) {
         reportConfigOptions();
         while (!existsSync("release")) await delay(10);
         send({ id, result: { stopReason: "end_turn" } });
+      } else if (instruction === "activity burst") {
+        chunk("ready");
+        while (!existsSync("burst")) await delay(10);
+        for (let i = 0; i < 64; i++) chunk("x");
+        await delay(20);
+        chunk("quiet");
+        while (!existsSync("finish-turn")) await delay(10);
+        chunk("done");
+        send({ id, result: { stopReason: "end_turn" } });
       } else if (instruction === "context window") {
         chunk("ready");
         while (!existsSync("report-context")) await delay(10);

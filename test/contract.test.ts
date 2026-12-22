@@ -138,6 +138,10 @@ export const usage: ContextWindow = { used: 0, size: 128 };
 export const cost: ReportedCost | undefined = usage.cost;
 export const billed: ContextWindow = { ...usage, cost: { amount: 0, currency: "credits" } };
 
+export function lastActivity(record: SessionRecord): string | undefined {
+  return record.lastActivityAt;
+}
+
 export function records(event: SessionEvent): SessionRecord[] {
   if (event.type === "snapshot") return event.sessions;
   if (event.type === "status") return [event.session];
