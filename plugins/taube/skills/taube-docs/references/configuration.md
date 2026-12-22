@@ -60,6 +60,8 @@ For a new local conversation outside workflows, pass one ACP server object per `
 taube dispatch claude --mcp-server '{"name":"docs","type":"http","url":"http://localhost:8787/mcp","headers":[]}' --prompt 'Find the setup guide.'
 ```
 
+With external MCP servers configured, Taube suppresses adapter stderr after initialization, even with `TAUBE_DEBUG=1`, because an adapter can echo credentials.
+
 For recurring access, edit the top-level `mcpServers` array in `config.json`. This example registers an SSE service and a stdio executable. Replace the addresses and paths with your own.
 
 ```json

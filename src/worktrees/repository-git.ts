@@ -1,6 +1,6 @@
 // Controls the Git environment for receiver-managed caches and their checkouts.
 import { spawn } from "node:child_process";
-import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { DispatchError } from "../dispatch-error.ts";
@@ -287,7 +287,13 @@ async function checkConfig(
       error instanceof RepositoryError &&
       error.failure.code === "repo_prepare_failed"
     )
-      throw new RepositoryError("repo_config_unsafe");
+      throw new RepositoryError(
+        "repo_config_unsafe",
+        error.code,
+        error.code === 129
+          ? "The receiver needs Git with config --show-scope support."
+          : "",
+      );
     throw error;
   });
   const fields = output.split("\0");
@@ -326,20 +332,32 @@ async function checkLayout(root: string, cwd: string) {
   if (config && (!config.isFile() || config.size > 1024 * 1024))
     throw new RepositoryError("repo_config_unsafe");
   if (resolve(cwd) === root) return root;
+  return checkCheckout(root, cwd);
+}
+
+async function checkCheckout(root: string, cwd: string) {
   const [dir, name] = relative(root, cwd).split(sep);
   if (dir !== ".worktrees" || !name)
     throw new RepositoryError("repo_config_unsafe");
   const checkout = join(root, dir, name);
   const file = await metadata(join(checkout, ".git"));
+  // Git can canonicalize a parent of the configured home when it writes
+  // either backlink. Only accept paths under the same verified store.
+  const canonical = await realpath(root);
   const admin = file.slice(8);
+  const store = admin.startsWith(join(canonical, "worktrees") + sep)
+    ? canonical
+    : root;
   if (
     !file.startsWith("gitdir: ") ||
     resolve(admin) !== admin ||
-    !/^\w[-.\w]*$/.test(relative(join(root, "worktrees"), admin)) ||
+    !/^\w[-.\w]*$/.test(relative(join(store, "worktrees"), admin)) ||
     !(await lstat(checkout)).isDirectory() ||
     !(await lstat(admin)).isDirectory() ||
-    resolve(admin, await metadata(join(admin, "commondir"))) !== root ||
-    (await metadata(join(admin, "gitdir"))) !== join(checkout, ".git") ||
+    resolve(admin, await metadata(join(admin, "commondir"))) !== store ||
+    ![join(checkout, ".git"), join(canonical, dir, name, ".git")].includes(
+      await metadata(join(admin, "gitdir")),
+    ) ||
     (await lstat(join(admin, "config.worktree")).catch(absent))
   )
     throw new RepositoryError("repo_config_unsafe");
@@ -381,6 +399,7 @@ export async function repositoryGit(
     const settings = [
       `core.hooksPath=${hooks}`,
       "core.fsmonitor=false",
+      "worktree.useRelativePaths=false",
       "filter.lfs.clean=",
       "filter.lfs.smudge=",
       "filter.lfs.process=",

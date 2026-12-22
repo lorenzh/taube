@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hostList } from "../../src/host-status.ts";
@@ -235,3 +242,39 @@ exec "${Bun.which("git")}" "$@"
     ]);
   });
 }
+
+test("managed stores keep absolute links through a symlinked home", async () => {
+  const link = join(home, "linked");
+  await symlink(home, link, "dir");
+  process.env.LOSOFT_TAUBE_HOME = link;
+  await writeFile(global, "[worktree]\n useRelativePaths = true\n");
+  const source = join(home, "source");
+  await repositoryGit(home, ["init", "--template=", "-b", "main", source]);
+  await repositoryGit(source, [
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=t@example.invalid",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "base",
+  ]);
+  const plan = await planRemoteWorktree(source, "main", "linked");
+  await createManaged(plan);
+  expect(
+    (
+      await repositoryGit(plan.cwd, [
+        "config",
+        "--get",
+        "worktree.useRelativePaths",
+      ])
+    ).trim(),
+  ).toBe("false");
+});
+
+test("explain unsupported config scope inspection on older receivers", async () => {
+  await writeFile(join(home, "git"), "#!/bin/sh\nexit 129\n", { mode: 0o700 });
+  process.env.PATH = `${home}:${process.env.PATH}`;
+  await expect(init()).rejects.toThrow("config --show-scope");
+});
