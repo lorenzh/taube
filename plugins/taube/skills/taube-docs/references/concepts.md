@@ -1,10 +1,12 @@
 # Concepts
 
-This page explains the terms the other guides use and how they relate.
+The other guides use a handful of terms. Here is what they mean and how they belong together.
 
 ## The short version
 
-A **caller** asks Taube to send an instruction to a **target**. Taube starts the target's **adapter** and opens a **session**. The session is one **run**. A run holds one or more **turns**. A **dispatcher** scopes the runs that belong together. A **request ID** or an **alias** gives a run or a conversation a name. A **group** sends one instruction to several targets. Taube stores its records in the **Taube home**.
+You work in Claude Code and ask it to get a review from Codex. Claude Code is the **caller**, Codex is the **target**. Taube starts a small program that speaks for Codex, the **adapter**, and opens a **session**. That session is one **run**. Every prompt with its answer is a **turn**, and a run can have several.
+
+To find your jobs again, you can give a run a name, the **request ID**. An **alias** names a whole conversation instead. The **dispatcher** is the set of jobs in which these names count, usually your current conversation. A **group** sends the same prompt to several targets. Everything is stored in the **Taube home**.
 
 ```text
 caller (harness + conversation ID)
@@ -21,7 +23,7 @@ A **target** is an agent Taube can dispatch to, such as Codex or Claude Code. Yo
 
 An **adapter** is the program that speaks the Agent Client Protocol (ACP) for a target. Taube starts the adapter directly and talks to it over ACP. The command Taube uses to start it is the **launcher**. Each run gets its own adapter process.
 
-A **surface** is a target as Taube finds it on this machine. `taube surfaces` lists them in its `targets` array. Each entry shows the target ID, the launcher, the `availability` and the last authentication check. See [Surface discovery](discovery-notes.md).
+A **surface** is a target that Taube finds on this machine. `taube surfaces` lists them in its `targets` array. Each entry shows the target ID, the launcher, the `availability` and the last authentication check. See [Surface discovery](discovery-notes.md).
 
 ## Session, run and turn
 
@@ -37,25 +39,25 @@ A **Taube session** is one **run**: one dispatch from its registration to its en
 
 The filter `finished` matches `completed`, `failed` and `interrupted`.
 
-An **ACP session** is the adapter's native conversation. Its ID is `acpSessionId`. A new dispatch opens a fresh ACP session. A resume or a continue starts a new run, with a new Taube ID, in the same ACP session. So one conversation can span several runs. Each run has its own journal. See [Resume a native session](resume.md).
+An **ACP session** is the adapter's native conversation. Its ID is `acpSessionId`. A new dispatch opens a fresh ACP session. A resume or a continue starts a new run, with a new Taube ID, in the same ACP session. So one conversation can have several runs. Each run has its own journal, the recorded history of its turns. See [Resume a native session](resume.md).
 
 A **turn** is one prompt and its response. A run starts with one turn. A follow-up with `sessions send` adds another turn to the same run. Turn numbers are local to the run.
 
-Two things can be queued. A **queued session** waits for an adapter slot. A **queued message** waits for delivery to an adapter that is already running. Each queued message has a **message ID**, which the turn history shows next to the turn that carried it. See [Follow-ups and interrupts](follow-ups.md).
+The word queued has two meanings. A **queued session** waits until fewer agents are running. A **queued message** waits until the running agent is ready to read it. Each queued message has a **message ID**, which the turn history shows next to the turn that carried it. See [Follow-ups and interrupts](follow-ups.md).
 
 ## Caller and dispatcher
 
-The **caller** is the harness and the conversation that invoked a dispatch, a resume or a continue. Taube detects it from the environment, for example from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`. In a plain shell or in automation you supply it with `--caller-harness NAME --caller-session-id ID`. Taube records it on the run as `caller`. See [Identify the calling conversation](cli.md#identify-the-calling-conversation).
+The **caller** is the conversation that started a job, resumed it or continued it, together with the harness it runs in. A harness is the tool you type into, such as Claude Code. Taube detects it from the environment, for example from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`. In a plain shell or in automation you supply it with `--caller-harness NAME --caller-session-id ID`. Taube records it on the run as `caller`. See [Identify the calling conversation](cli.md#identify-the-calling-conversation).
 
-The **dispatcher** is the scope a run belongs to. It groups jobs and scopes request IDs and session lookups. By default `taube sessions` lists the runs of the current dispatcher. Taube takes the dispatcher from `--dispatcher ID`, then from `TAUBE_DISPATCHER`, then from the detected conversation ID as `codex:ID` or `claude:ID`, then from the manual caller pair as `NAME:ID`. See [Choose the dispatcher](cli.md#choose-the-dispatcher).
+The **dispatcher** is the set of jobs a run belongs to. Request IDs only have to be unique within it, and `taube sessions` lists only the runs of the current one by default. Taube takes the dispatcher from `--dispatcher ID`, then from `TAUBE_DISPATCHER`, then from the detected conversation ID as `codex:ID` or `claude:ID`, then from the manual caller pair as `NAME:ID`. See [Choose the dispatcher](cli.md#choose-the-dispatcher).
 
-The two are different. The caller says who invoked Taube. The dispatcher says which set of jobs a command works on. Two records can share a dispatcher and have different callers.
+The two often look the same but aren't. The caller says who started the job. The dispatcher says which jobs a command can see. Two records can share a dispatcher and have different callers.
 
 A dispatched agent receives its own Taube session ID as `TAUBE_DISPATCHER`. When it dispatches further work, its default list shows its direct children.
 
 ### Read sessions by caller
 
-To find work from one conversation across dispatchers in the same Taube home, supply both caller flags exactly once. Use the full Taube session ID from the list for `ID`.
+One conversation can start jobs in several dispatchers. To find all of them in the same Taube home, supply both caller flags exactly once. Use the full Taube session ID from the list for `ID`.
 
 ```sh
 taube sessions list --caller-harness claude --caller-session-id "$CONVERSATION" --status running
@@ -63,7 +65,7 @@ taube sessions turns "$ID" --caller-harness claude --caller-session-id "$CONVERS
 taube sessions wait "$ID" --caller-harness claude --caller-session-id "$CONVERSATION" --exact
 ```
 
-For these reads omit `--mine`, `--all` and `--dispatcher`. An existing, unambiguous `--request-id NAME` also works for turns and wait. Use dispatcher scope to wait for registration. Aliases still require the matching project. Session watch by ID and control commands use dispatcher scope.
+Leave out `--mine`, `--all` and `--dispatcher` here. An existing, unambiguous `--request-id NAME` also works for turns and wait. Use dispatcher scope to wait for registration. Aliases still require the matching project. Session watch by ID and control commands use dispatcher scope.
 
 An empty scoped JSON list includes `outOfScope.sessions`, the number of records matching the status filter outside your scope, and `outOfScope.remote`, the subset with a recorded remote origin. Both can be zero. Confirm the scope before widening a search.
 
@@ -77,13 +79,13 @@ The short target names such as `codex` are also called aliases. They name a targ
 
 ## Group
 
-A **group** is one detached dispatch that sends the same prompt to two or more targets. Each member is its own run. Group names are unique per dispatcher. Each member gets the request ID `GROUP.LABEL`. Select the members with `--group NAME` on `sessions list`, `wait` and `stop`. See [Send the same brief to a group](parallel-jobs.md#send-the-same-brief-to-a-group).
+A **group** sends the same prompt to two or more targets in the background, with one command. Each member is its own run. Group names are unique per dispatcher. Each member gets the request ID `GROUP.LABEL`. Select the members with `--group NAME` on `sessions list`, `wait` and `stop`. See [Send the same brief to a group](parallel-jobs.md#send-the-same-brief-to-a-group).
 
 ## Taube home
 
 The **Taube home** is the directory where Taube stores session records, turn history, authentication results, `config.json` and `registry.json`. It defaults to `~/.taube`. Set `LOSOFT_TAUBE_HOME` to use another directory. Run `taube --print-home` to see the resolved path. Follow-up commands must use the same Taube home as the dispatch.
 
-Turn history contains the full prompts and the visible replies. It can hold source code or other private material.
+The turn history contains the full prompts and the visible replies. Your source code or other private material can be in there.
 
 ## Which ID goes where?
 

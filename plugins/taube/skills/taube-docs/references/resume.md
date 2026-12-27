@@ -1,19 +1,19 @@
 # Resume a native session
 
-Use the Taube ID of a completed run or its dispatcher-scoped request ID.
+Send another prompt to a run that has completed. Use its Taube ID, or its request ID together with the dispatcher it belongs to.
 
 ```sh
 taube sessions resume "$session_id" --prompt "Run the second check."
 taube sessions resume --dispatcher review --request-id first-check --prompt-file next.txt --output json
 ```
 
-With no prompt flag, Taube reads the instruction from stdin.
+Without a prompt flag, Taube reads the instruction from stdin.
 
-To change the instruction of a run that is still working, use [`sessions send --interrupt`](follow-ups.md#interrupt-the-running-turn) instead. It keeps the run and its context.
+If the run is still working, use [`sessions send --interrupt`](follow-ups.md#interrupt-the-running-turn) to change its instruction. That keeps the run and its context.
 
 ## Continue a failed or interrupted run
 
-Use `sessions continue` when the source has status `failed` or `interrupted` and a recorded ACP session ID. Choose one Taube ID or one request ID.
+Use `sessions continue` when a run has the status `failed` or `interrupted` and a recorded ACP session ID. Select it with one Taube ID or one request ID.
 
 ```sh
 taube sessions continue "$session_id"
@@ -21,36 +21,57 @@ taube sessions continue --request-id first-check --dispatcher review --output js
 taube sessions continue "$session_id" --prompt-file recovery.txt
 ```
 
-On Linux, Taube recognizes a previous boot using the host identifier recorded when a run starts. For older records it checks the local system journal. If the origin cannot be verified, the run keeps its recorded status.
+The first command needs no prompt. At a terminal, it asks the agent right away to check partial work and finish the original task. The same happens if stdin is empty or has only whitespace.
 
-A [forced stop after an interrupt](follow-ups.md#interrupt-the-running-turn) ends the run `interrupted` and prints this command as `next`.
+To give your own instruction, use `--prompt TEXT` or `--prompt-file FILE`, or pipe text to the command. An explicit prompt or file must contain nonblank text.
 
-At a terminal, the command immediately asks the agent to check partial work and finish the original task. Empty or whitespace-only stdin selects the same default. To supply your own instruction, use `--prompt TEXT`, `--prompt-file FILE`, or pipe text to the command. An explicit prompt or file must contain nonblank text.
+After a [forced stop](follow-ups.md#interrupt-the-running-turn), the run is `interrupted` and the output has this command as `next`.
+
+After a reboot on Linux, Taube recognizes runs from the previous boot by the host identifier recorded at their start. For older records it checks the local system journal. If it can't verify where a run came from, the run keeps its recorded status.
 
 ## How both commands load the session
 
-Both commands use the current dispatcher by default. Use `--mine` for that scope or `--dispatcher ID` to select one explicitly. The original working directory must still exist. Restore it first if a reboot removed it.
+Both commands start a fresh adapter for the same target in the same working directory and load the conversation there. The source record and its journal stay as they are. You get a new run:
+
+- `sessionId` is the new Taube ID. Use it for the next follow-up.
+- `resumedFromSessionId` is the Taube ID of the source run.
+- `acpSessionId` is the same for both.
+
+The new journal starts with the new prompt.
+
+### What has to be in place
+
+- **Working directory.** The original one must still exist. Restore it first if a reboot removed it.
+- **Native session.** The adapter must still have it. Taube uses `session/load` if the adapter advertises `loadSession`, otherwise `session/resume` if that is advertised.
+- **Dispatcher.** The default is the current dispatcher, the same as `--mine`. Use `--dispatcher ID` to select another one.
+- **Lock.** Only one resume or continue can run at a time per target and native session ID in a Taube home. The operating system releases the lock when the runner exits, also after a crash. The filesystem must support SQLite locking.
 
 [**Experimental**](remote-hosts.md#remote-hosts). For a run on a remote host, add the `--host NAME` from its receipt. The remote host owns the record and loads the session.
 
-The new record captures the caller and process directory of the follow-up. Read its `caller` and `dispatcherCwd` fields with `taube sessions list`.
+### If Taube can't identify the caller
 
-Try without caller flags first. If Taube returns `caller_required` or `caller_ambiguous`, retry with `--caller-harness NAME --caller-session-id ID`. If the source uses the dispatcher derived from the manual pair, reuse the pair to select that scope. If the source uses a different dispatcher, select it with `--dispatcher ID`. See [caller and dispatcher rules](cli.md#identify-the-calling-conversation).
+Try without caller flags first. If you get `caller_required` or `caller_ambiguous`, retry with `--caller-harness NAME --caller-session-id ID`. If the source run uses the dispatcher derived from such a pair, use the same pair again to select it. If it uses another dispatcher, add `--dispatcher ID`. See [caller and dispatcher rules](cli.md#identify-the-calling-conversation).
 
-Taube starts a fresh adapter for the original target in the original working directory. Taube preserves the source record and journal. The adapter must retain the native session. Taube prefers `session/load` when the adapter advertises `loadSession`. Otherwise it uses `session/resume` if advertised. The JSON result contains the new Taube `sessionId`, the source’s Taube ID in `resumedFromSessionId`, and their shared `acpSessionId`. Its journal starts with the new prompt. Use the new Taube ID for the next follow-up.
+The new record has the caller and process directory of the follow-up. Read `caller` and `dispatcherCwd` with `taube sessions list`.
 
-ACP loads the adapter’s latest state. An earlier Taube ID cannot restore a historical checkpoint. Taube checks its local records and rejects a superseded source. A failed load leaves the source eligible for another attempt. If a run fails after loading the session, use `sessions continue` with that failed run’s Taube ID. A load error ends the attempt without starting a fresh conversation.
+### You always get the latest state
 
-Taube restores the source run’s last confirmed model and effort before it sends the new prompt. It restores the model first because changing it can change which effort values are available. If the adapter cannot restore and confirm a saved value, Taube reports the error and ends the run before sending the prompt.
+The adapter loads its latest state. You can't go back to an earlier point with an older Taube ID: Taube checks its local records and rejects a run that already has a newer continuation.
 
-If Codex emits a recognized model mismatch notice during loading or at the start of the reply, Taube sends it to stderr and records it in `warnings` separately from the answer. Check `selection.confirmed` for the restored selection before interpreting the notice.
+If loading fails, the attempt ends. Taube doesn't start a fresh conversation, and you can try the source run again. If a run fails after the session was loaded, use `sessions continue` with the Taube ID of that failed run.
 
-When Taube records a failed or interrupted restoration, `sessions continue` retries the original goal in `selection.requested`. The record’s `selection.confirmed` shows the values the adapter last reported. After a turn starts, `sessions continue` uses that run’s last confirmed values.
+### Model and effort
 
-When load omits selection metadata, Taube can reuse a configuration option ID previously advertised for the same native session. The setter must confirm the selection in its response or a session update. Older records may lack option IDs. If Taube has neither a usable setter nor confirmation of a saved value, the run ends before the prompt.
+Taube restores the last confirmed model and effort of the source run before it sends the prompt. The model comes first, because it can change which effort values are available. If the adapter can't restore and confirm a saved value, Taube reports the error and ends the run before the prompt. Settings that were never confirmed use the values the adapter loads.
 
-Settings without a prior confirmation use the adapter’s loaded values. The same rules apply to `dispatch --session` and `dispatch --alias` when they load a finished run. See [model and effort selection](cli.md#choose-a-model-and-effort) for the JSON fields.
+If a restoration failed or was interrupted, `sessions continue` tries the original goal in `selection.requested` again. `selection.confirmed` shows what the adapter last reported. Once a turn has started, `sessions continue` uses the last confirmed values of that run.
 
-Taube inherits its ACP permission policy from the source run and defaults to `deny` for older records without a saved mode. Use `--permission-mode deny` or `--permission-mode caller` to override it for the new run.
+Some adapters leave out the selection data on load. Taube can then use a configuration option ID that was advertised earlier for the same native session. The adapter must confirm the selection in its response or in a session update. Older records may have no option IDs. If there is neither a usable setter nor a confirmation of the saved value, the run ends before the prompt.
 
-Each Taube home permits one resume or continue operation at a time for a target and native session ID. The operating system releases the lock when the runner exits, including after a crash. This lock requires a filesystem that supports SQLite locking.
+Codex can report a model mismatch while loading or at the start of the reply. If Taube recognizes the notice, it goes to stderr and to `warnings`, not into the answer. Check `selection.confirmed` before you act on it.
+
+The same rules apply when `dispatch --session` or `dispatch --alias` loads a finished run. See [model and effort selection](cli.md#choose-a-model-and-effort) for the JSON fields.
+
+### Permissions
+
+The new run inherits the permission mode of the source run. Older records without a saved mode use `deny`. Override it with `--permission-mode deny` or `--permission-mode caller`.

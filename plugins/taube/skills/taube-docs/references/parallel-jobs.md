@@ -4,9 +4,7 @@ Start several dispatches in the background, wait for them and collect their answ
 
 ## Coordinate parallel dispatches
 
-Give each job a request ID before launching it. A name stays reserved while its session record exists, including after the job finishes. Named dispatches require a local session store with hard-link support. Run the following dispatches from a caller Taube can detect. Use the same dispatcher for the dispatches and wait.
-
-Tell the dispatched agent to finish its work and collect its background results before ending its turn. Taube provides no automatic wake-up when an internal job finishes. On Linux, Taube terminates background processes that retain the run marker when the dispatch finishes or stops.
+Give each job a request ID, so you can wait for it by name. Run the dispatches and the wait with the same dispatcher, from a caller Taube can detect.
 
 ```sh
 export TAUBE_DISPATCHER="review-$(node -p 'crypto.randomUUID()')"
@@ -15,7 +13,13 @@ taube dispatch codex --detach --request-id tests --prompt-file tests.md
 taube sessions wait --request-id implementation --request-id tests --include-response --timeout-ms 300000
 ```
 
-You can also run different agents in the same batch. This example asks Codex to summarize the changes and Claude Code to review them.
+`--detach` runs a dispatch in the background and prints a JSON receipt. `sessions wait` blocks until both jobs end.
+
+Tell the dispatched agent to finish its work and collect its background results before it ends its turn. Taube doesn't wake it up when an internal job finishes. On Linux, Taube also terminates background processes that keep the run marker when the dispatch finishes or stops.
+
+A request ID stays reserved while its session record exists, also after the job has finished. Named dispatches need a local session store that supports hard links.
+
+You can mix agents in one batch. Here Codex summarizes the changes and Claude Code reviews them.
 
 ```sh
 export TAUBE_DISPATCHER="review-$(node -p 'crypto.randomUUID()')"
@@ -26,29 +30,37 @@ taube sessions wait --request-id implementation --request-id review --include-re
 
 ### Isolate a job in a local worktree
 
-From a Git checkout, choose a new name and an existing commit. Omit `--worktree-base` to start at the current HEAD.
+With `--worktree`, a job works in its own checkout, so its edits stay apart from yours and from those of other jobs. Run the command from a Git checkout and pick a new name.
 
 ```sh
 taube dispatch codex --detach --worktree migration --worktree-base main --prompt 'Draft the migration.'
 taube sessions wait "$ID" --exact --include-result
 ```
 
-Use the receipt’s `sessionId` for `ID`. Taube creates `.worktrees/migration` on branch `taube/migration` and preserves the relative subdirectory of `--cwd`. Check `worktree.base` for the resolved commit. Uncommitted changes stay in the source checkout. `dirtyAtStart` is true only when that checkout was dirty **and** the base resolved to its HEAD, even if named by another ref. A different commit gives false even for a dirty source. See [repository and base errors](troubleshooting.md#dispatch-cannot-create-a-worktree).
+Use the `sessionId` from the receipt for `ID`. Leave out `--worktree-base` to start at the current HEAD.
 
-The receipt starts with `changes: null`. Inspect `worktree.changes` after each turn and at completion for file, line and commit counts. On `changesError` the previous counts can be stale. Follow-ups reuse the checkout and start a new sample sequence.
+Taube creates `.worktrees/migration` on branch `taube/migration`. If you started in a subdirectory, or set one with `--cwd`, the agent starts in the same subdirectory of the worktree. `worktree.base` holds the commit it started from.
+
+Uncommitted changes stay in your checkout and aren't copied. `dirtyAtStart` tells you when the agent may be missing some. It is true only when your checkout was dirty **and** the base resolved to its HEAD, even if you named it by another ref. With a different base commit it is false, even for a dirty checkout.
+
+If the worktree can't be created, see [repository and base errors](troubleshooting.md#dispatch-cannot-create-a-worktree).
+
+The receipt starts with `changes: null`. After each turn and at the end, `worktree.changes` has the file, line and commit counts. If you see `changesError`, the counts can be from an earlier sample. Follow-ups use the same checkout and start a new sample sequence.
 
 #### Prepare a fresh worktree
 
-Review the setup command and obtain consent before running it. It runs with your account’s rights even under `deny`. For example, use a trusted executable installed outside the checkout.
+A setup profile runs a command in the new worktree before the agent starts, for example to install dependencies. It runs with your account's rights, even under `deny`. Review the command and get consent before you run it. Use a trusted executable that lives outside the checkout.
 
 ```sh
 taube config set setupProfiles.prepare '{"argv":["/opt/bin/prepare-project"],"timeoutMs":300000,"env":{"CI":"1"}}'
 taube dispatch codex --worktree --setup prepare --prompt 'Check the prepared project.'
 ```
 
-Setup runs once after admission and before the adapter starts, with a filtered PATH and the configured environment. On failure check `setup` and `setup-logs/SESSION_ID.log` in the Taube home. Follow-ups retain the setup record.
+Setup runs once, after the job gets its slot and before the adapter starts. It sees a filtered PATH and the environment from the profile. If it fails, check `setup` in the session record and `setup-logs/SESSION_ID.log` in the Taube home. Follow-ups keep the setup record and don't run it again.
 
 ### Send the same brief to a group
+
+A group gives several agents the same prompt, for example to compare their answers.
 
 ```sh
 taube dispatch --detach --group compare --prompt-file brief.md --worktree \
@@ -57,21 +69,47 @@ taube dispatch --detach --group compare --prompt-file brief.md --worktree \
 taube sessions wait --group compare --include-result
 ```
 
-Replace each model and effort with values supported by its target. Supply at least two quoted `--target TARGET[,model=ID][,effort=LEVEL][,label=NAME]` options and `--detach`. Values may contain equals signs. Commas delimit fields. Each participant gets the same prompt, including when you supply it on stdin. Positional targets and top-level `--model`, `--effort`, `--session`, `--alias` and `--request-id` belong to single dispatches.
+Replace each `MODEL` and effort with values the target supports. A group needs `--detach` and at least two `--target TARGET[,model=ID][,effort=LEVEL][,label=NAME]` options. Quote each one. Commas separate the fields, and values may contain equals signs. The prompt can also come from stdin.
 
-Group names are unique per dispatcher. Omit `--group` to generate `g-<8 hex>`. Group names and labels start with an ASCII letter or digit and permit up to 64 letters, digits, underscores and hyphens. Labels default to `<one-based index>-<target>` and must be unique ignoring case. Choose another label for `lock` or an overlong default. Each member gets request ID `<group>.<label>`. The receipt gives the group name and one indexed participant per worker. All workers register before any adapter starts. Each takes its own queue slots as capacity permits. A registration failure keeps the name reserved and stops the entire launch.
+These options are for single dispatches and can't be used with a group: a positional target, `--model`, `--effort`, `--session`, `--alias`, `--request-id` and `--result-file`.
 
-Use `sessions list --group NAME` and `sessions stop --group NAME` to select the roots. Use the original dispatcher for lookups. A `sessions wait --group NAME` follows continuations unless you pass `--exact`. It returns members in index order and counts completed, failed and interrupted members. Exit 0 means the results were delivered, including failures. A timeout exits 1 with pending labels on stderr and empty stdout. Use `--any` for partial results. A missing registration has a `registrationError` and no turn. Compare concrete model IDs only when `reportedModelSource` is `adapter`. Use `--result-dir DIR` to save one answer per recorded turn-bearing member.
+#### Names and labels
 
-Use `--group` only once per command. To wait for several groups, run a separate `sessions wait --group NAME` for each one. To wait for selected members across groups, repeat `--request-id` with their member IDs in one call.
+- A group name is unique per dispatcher. Without `--group`, Taube generates `g-<8 hex>`.
+- Names and labels start with an ASCII letter or digit and have up to 64 letters, digits, underscores and hyphens.
+- A label defaults to `<one-based index>-<target>`. Labels must be unique, ignoring case. Choose another one for `lock` or when the default is too long.
+- Each member gets the request ID `<group>.<label>`.
+
+The receipt has the group name and one indexed participant per worker. All workers register before any adapter starts, then each takes its own queue slots as they become free. If one registration fails, the whole launch stops and the group name stays reserved.
+
+#### Permissions and worktrees
+
+Members that may write need a decision from you. Pass `--worktree` to give each member its own branch and directory from the same base, or `--shared-cwd` to let them write to the same directory. Use `--worktree` without a name.
+
+Taube asks for this with `--accept-edits`, `--permission-mode caller`, any requested `--session-mode` or an allowance other than read, search, think or fetch. Configured defaults count too.
+
+To answer permission requests, list them with `sessions permissions --group NAME --wait`. Then answer each with `sessions permission`, using the session ID from the list.
+
+#### Wait for a group
+
+`sessions wait --group NAME` returns the members in index order and counts the completed, failed and interrupted ones. Use the dispatcher that started the group, here and for the other `--group` commands.
+
+- **Exit 0** means that you got the results. Members can still have failed. A timeout exits 1, prints the pending labels on stderr and leaves stdout empty.
+- `--any` returns partial results as soon as one member finishes.
+- `--exact` stays on the original runs. Without it, the wait follows continuations.
+- `--result-dir DIR` saves one answer per member that recorded a turn.
+
+A member that never registered has a `registrationError` and no turn. Compare concrete model IDs only when `reportedModelSource` is `adapter`.
+
+`sessions list --group NAME` and `sessions stop --group NAME` select the original runs.
+
+Use `--group` once per command. For several groups, run one `sessions wait --group NAME` each. To wait for some members of different groups in one call, repeat `--request-id` with their member IDs.
 
 ```sh
 taube sessions wait --request-id compare.first --request-id review.second --include-result
 ```
 
-For write-capable permissions, including `--accept-edits`, `--permission-mode caller` and allowances beyond read, search, think or fetch, pass `--worktree` or explicitly opt into concurrent writes with `--shared-cwd`. A bare `--worktree` creates one branch and directory per member from the same base. Receipts show `changes: null`; wait entries report sampled changes. Inspect pending permission requests with `sessions permissions --group NAME --wait` and answer through `sessions permission` using the listed session ID.
-
-Review each member’s branch before merging or [removing its worktree](#prune-sessions-and-workflows).
+Review each member's branch before you merge it or [remove its worktree](#remove-one-worktree). Receipts show `changes: null`, and wait entries report the sampled changes.
 
 ### Inspect a running job
 
@@ -82,35 +120,74 @@ taube sessions watch --id "$ID"
 taube sessions watch --id "$ID" --status finished --once
 ```
 
-Use JSON (the default) for automation. Continuous watch starts with a snapshot and follows the selected run to completion. The last command waits silently for one terminal event or returns immediately if the run has finished. Check `status` and `exitCode` on the record. `finished` includes completed, failed and interrupted jobs. For an empty list, check [scope counts](concepts.md#read-sessions-by-caller).
+The third command starts with a snapshot and follows the run until it ends. The last one prints nothing until the run finishes, or returns at once if it already has. `finished` covers completed, failed and interrupted jobs, so check `status` and `exitCode` on the record.
 
-- `lastActivityAt` gives the latest UTC time of agent text, tool activity or a permission event in this run. Activity-only updates can be grouped over five seconds and never wake `--once`. A resumed run starts without a timestamp.
-- `contextWindow.used` and `size` measure tokens. Optional `contextWindow.cost` gives the adapter’s cumulative `amount` and `currency`. Use the latest report, never sum snapshots. Missing telemetry means unknown. A later usage update without valid cost keeps the previous cost.
-- `timing` separates waiting for capacity (`slotWaitMs`), queued messages (`queueWaitMs`) and permissions (`permissionWaitMs`). Check `firstOutputAt` for the first output and `progress` for the agent’s reported phase.
+Use JSON, the default, for automation. If the list is empty, check the [scope counts](concepts.md#read-sessions-by-caller).
 
-To inspect the actual replies, [follow the turn stream](follow-ups.md#follow-live-turns). You can also [compact or stop a session](follow-ups.md#compact-or-stop-a-session).
+These fields show what a job is doing:
+
+- `lastActivityAt` is the last time (UTC) the run had agent text, tool activity or a permission event. Updates that change only this field can be grouped over five seconds and never wake `--once`. A resumed run starts without it.
+- `contextWindow.used` and `size` count tokens. `contextWindow.cost`, if present, is the adapter's running total as `amount` and `currency`. Read the latest report and never add up snapshots. No value means unknown. If an update has no valid cost, the previous cost stays.
+- `timing` splits the waiting time into capacity (`slotWaitMs`), queued messages (`queueWaitMs`) and permissions (`permissionWaitMs`). `firstOutputAt` is the time of the first output.
+- `progress` is the phase the agent reported.
+
+To read the replies while they arrive, [follow the turn stream](follow-ups.md#follow-live-turns). You can also [compact or stop a session](follow-ups.md#compact-or-stop-a-session).
 
 ### Wait and collect results
 
-For a dispatch with `--repo-local`, collect the pinned commit after waiting with `taube sessions fetch ID --host NAME --into DIR --json`. Review the returned localRef before merging.
+By default, `sessions wait` returns when all selected jobs have ended, including jobs that ended before you started waiting. Read the `status` and the exit code on each record for the outcome.
 
-To process jobs as they finish, add `--any`.
+| To get | Add |
+| --- | --- |
+| One answer per job as a `result` object | `--include-result` |
+| The full reply of the last turn as `response` | `--include-response` |
+| Only the last message as `finalResponse` | `--include-final-response` |
+| The answer in a file | `--result-file PATH` for one session, `--result-dir DIR` for several |
+| A limit on the wait | `--timeout-ms MS` |
+
+See [Read the final answer](#read-the-final-answer) for how they differ.
+
+#### Collect jobs as they finish
+
+Add `--any` to return as soon as one job has ended.
 
 ```sh
 taube sessions wait --any --request-id implementation --request-id tests
 ```
 
-Run one blocking `sessions wait` command per harness background job when the wait could outlast the harness's foreground limit. Leave shell `&` out of the job so the harness tracks the waiter through completion.
+`sessions` holds all selected jobs that have ended by then. The rest is still pending:
 
-The first qualifying snapshot returns all selected terminal jobs in `sessions`. A running or queued request appears in `pendingSessionIds`, while `pendingRequestIds` holds only scoped names awaiting registration. Successful `--any` JSON also returns `pendingRequests`, with one `{ sessionId, requestId, label }` row per `pendingSessionIds` entry in the same order, including an empty array when none remain. An older remote receiver may omit this field.
+- `pendingSessionIds` lists running and queued sessions.
+- `pendingRequestIds` lists only names that haven't registered yet.
+- `pendingRequests` has one `{ sessionId, requestId, label }` row per `pendingSessionIds` entry, in the same order. It is an empty array when none remain. An older remote receiver may omit it.
 
-For selector waits, `requestId` is the first explicit `--request-id` that resolves to the session, even after following a continuation or deduplicating a UUID or alias. It is `null` when no explicit request selector matches. The label comes from the selected session or its source, or is `null`. Group waits use the claim's label and `<group>.<label>` request ID, including for members awaiting registration. For the next wait, pass only pending selectors so already finished jobs are skipped.
+Pass only the pending selectors to the next wait, so you don't get finished jobs again.
 
-In a dispatcher scope, the wait can start before a named job registers. Use `--timeout-ms` to bound the time spent waiting for registration and completion. A wait by session UUID requires an existing session. To wait for the latest run linked to an alias, pass `--alias NAME` instead of or next to `--request-id`, and repeat it for several aliases. The same caller and project rules apply as for dispatch, and an explicit `--dispatcher ID` must match the alias's dispatcher. The wait resolves an alias when it starts, so the alias must already exist. The wait also returns jobs that finished before it started. Read each record’s `status` and `exitCode` for the outcome. Add `--include-response` to receive the last turn’s answer as `response` on each record. Interrupted turns may contain partial text. An empty recorded reply is `""`. A session without a recorded turn returns `null`. Use `sessions turns` for the complete conversation. A detached `dispatch` prints one JSON receipt with `status: "registered"`, `sessionId`, `requestId`, `target`, and `dispatcher` after the session is registered. For a detached follow-up, it also includes `resumedFromSessionId`, the source run's ID. Inspect its outcome with `sessions wait` and its replies with `sessions turns`. A foreground dispatch writes the answer to its stdout. To send a follow-up to the running implementation job, use `taube sessions send --request-id implementation --prompt 'Include the migration check.'`.
+In `pendingRequests`, `requestId` is the first `--request-id` you passed that resolves to the session, even after Taube followed a continuation or merged it with a UUID or alias. It is `null` when no `--request-id` matches. The label comes from the selected session or its source, or is `null`. A group wait uses the label and the `<group>.<label>` request ID from registration, also for members that haven't registered yet.
+
+If the wait could outlast the foreground limit of your harness, run it as a background job of the harness, one blocking `sessions wait` per job. Leave out the shell `&`, so the harness can track the waiter to the end.
+
+#### Choose what to wait for
+
+- **Request ID.** Within a dispatcher scope, you can start waiting before the job registers. `--timeout-ms` limits the time for registration and completion together.
+- **Taube ID.** The session must already exist.
+- **Alias.** Pass `--alias NAME` instead of or next to `--request-id`, and repeat it for several aliases. Taube looks the alias up when the wait starts, so it must already exist. The caller and project rules are the same as for dispatch, and an explicit `--dispatcher ID` must match the alias's dispatcher.
+
+#### Read the receipt
+
+A detached `dispatch` prints one JSON receipt after the session is registered. It has `status: "registered"`, `sessionId`, `requestId`, `target` and `dispatcher`. A detached follow-up also has `resumedFromSessionId`, the ID of the source run. The receipt doesn't tell you how the job went. Use `sessions wait` for the outcome and `sessions turns` for the full conversation.
+
+A foreground dispatch writes the answer to its stdout.
+
+To send a follow-up to a running job, use `taube sessions send --request-id implementation --prompt 'Include the migration check.'`.
+
+#### Fetch the commit of a `--repo-local` job
+
+[**Experimental**](remote-hosts.md#remote-hosts). After waiting, run `taube sessions fetch ID --host NAME --into DIR --json`. Review the returned localRef before you merge it.
 
 ### Recover a lost receipt
 
-If you lose a detached receipt for an explicit request ID, repeat the dispatch on the same receiver with the same dispatcher and caller identity. The receiver returns the original receipt and session ID, even after the run finishes or the CLI restarts. Concurrent identical requests share one run. For SSH, reuse the named host. For a detached follow-up, reuse the original `--session` argument.
+If you lose the receipt of a detached job, repeat the same dispatch. You get the original receipt and session ID back, even after the run has finished or the CLI was restarted. Identical requests at the same time share one run.
 
 ```bash
 taube dispatch codex --detach --request-id review --prompt 'Review the migration.'
@@ -118,47 +195,82 @@ taube dispatch codex --detach --request-id review --prompt 'Review the migration
 taube sessions wait --request-id review --exact --include-result
 ```
 
-Changing the effective prompt, target, model, execution context, permission settings, or follow-up source under the same ID produces a JSON failure with `failure.code: "request_id_conflict"` and exits 1. Use a fresh request ID for a different job.
+This works when the request ID, dispatcher, caller and receiver are the same as before. For SSH, use the same named host. For a detached follow-up, use the original `--session` argument.
+
+If you change the request under the same ID, you get a JSON failure with `failure.code: "request_id_conflict"` and exit code 1. That covers the effective prompt, target, model, effort, execution context, permission settings, result file, queue timeout and follow-up source. Use a new request ID for a different job. This one fails:
 
 ```bash
 taube dispatch codex --detach --request-id review --prompt 'Write a migration.'
 ```
 
-The guarantee lasts while the receiver retains the original session record. Applying `sessions prune` to that record frees the ID. Records created before receipt replay lack the metadata needed to match a retry and still reserve the ID. If initial setup failed before a receipt was saved, use `sessions wait --request-id` to inspect the recorded failure. Replaying a receipt never restarts a failed or interrupted run.
+#### What a repeated dispatch can't do
 
-Named single-target detached dispatches and named detached follow-ups that start a new runner use receipt replay. This includes URL-backed jobs and jobs placed automatically. Foreground dispatches, unnamed detached dispatches, aliases, group member names, and follow-ups queued on a running session use their existing behavior. A queued follow-up cannot claim an explicit request ID.
+- It never restarts a failed or interrupted run. You get the old receipt.
+- It works only while the receiver has the original session record. Removing the record with `sessions prune --apply` frees the ID.
+- Records from before receipt replay lack the data to match a retry. They still reserve the ID.
+- If setup failed before a receipt was saved, look up the failure with `sessions wait --request-id`.
 
-An authorized retry can resume an unstarted registration when Taube proves the previous worker is dead and still holds a verifiable registration. Once start authorization is durable, a lost connection cannot authorize a second adapter. If Taube cannot verify the original attempt, it returns `request_start_uncertain`. Use the session record to inspect what happened before choosing a new request ID.
+Receipt replay covers named detached dispatches to one target and named detached follow-ups that start a new runner, including URL-backed jobs and jobs placed automatically. It doesn't cover foreground dispatches, unnamed detached dispatches, aliases, group member names or follow-ups queued on a running session. A queued follow-up can't claim a request ID at all.
+
+If the first worker died before it started the adapter, an authorized retry can start the registered job. Taube must be able to prove that the worker is dead and that its registration is intact. Once the start is saved as authorized, a lost connection can't start a second adapter. If Taube can't verify the first attempt, it returns `request_start_uncertain`. Check the session record to see what happened before you choose a new request ID.
 
 ### Read the final answer
 
-On each update, wait follows the selected ID, request ID or alias to the newest run in its conversation, including retries. If that run is outside the selected scope, use a wider scope or pass `--exact` to stay on the initially resolved run. Wait includes queued messages before reporting completion. Each record gives the returned run’s `id` and the run-local `turnNumber` of its latest recorded turn, or `null` before the first turn. When wait follows a continuation, `followedFrom` gives the original session ID.
+Use `--include-result` for the answer. It works with and without `--any` and gives you one `result` object with `text`, `source` and `turnNumber`:
 
-Use `--include-result` with either wait mode for a single `result` object containing `text`, `source` and `turnNumber`. A `final` source identifies the final assistant message. A `transcript` source contains the latest completed turn’s streamed response and can include progress messages. Failed or interrupted sessions, missing journals, and unfinished turns return `result: null`.
+- `source: "final"` means that `text` is the final assistant message.
+- `source: "transcript"` means that `text` is the streamed response of the latest completed turn. It can include progress messages.
 
-When a foreground or detached runner records a failure or interruption, the saved session record includes an `error` string. Taube strips terminal escape sequences and normalizes whitespace and control characters, then limits the message to 1,024 UTF-16 code units. A longer message keeps its start and its end, joined by ` … ` in place of the omitted middle. The field is available in `sessions list`, `sessions watch`, and `sessions wait` with or without `--include-result`. Older records can omit the field or have a null value.
+`result` is `null` for failed or interrupted sessions, missing journals and unfinished turns.
 
-To keep long answers, use `taube dispatch <target> --result-file answer.md`. A relative path starts in the directory where you invoke Taube, even with `--cwd`. Taube writes the latest turn’s final response, falling back to its recorded assistant text, including partial answers from failed or interrupted runs. It writes UTF-8 bytes with no added newline and atomically replaces an existing file without prompting (mode 0600). An empty reply creates an empty file. With no recorded turn, the destination stays untouched.
+The other two options return more or less text:
 
-A detached receipt gives the planned absolute `resultFile` with `resultFileSource: null`. The terminal record and wait entry give the actual path and source (`final` or `transcript`). A write failure leaves the run status intact and sets `resultFile` to null with the reason in `resultFileError`. A wait that only reads this outcome can succeed even if the worker’s write failed.
+- `--include-response` returns the reply of the last turn as `response`. An interrupted turn can have partial text. An empty reply is `""`, and a session without a recorded turn has `null`. Two newlines separate identified assistant messages. Chunks of one message, and text without message identifiers or phase markers, keep their original spacing.
+- `--include-final-response` returns the final assistant text of the latest turn as `finalResponse`. The turn must have completed, and the adapter must mark its final answer or send identifiable messages. Otherwise it is `null`, also for older journals.
 
-After a `sessions send` receipt, use `taube sessions wait ID --result-file answer.md`. For several sessions use `taube sessions wait ID1 ID2 --result-dir answers`. Taube creates the directory and writes one Markdown file per returned session, including with `--any`. It uses the request ID for safe, distinct names and the session UUID otherwise.
+You can combine them. New transcripts leave out text from child agents and history that was replayed on resume. `sessions turns` has the full conversation.
 
-Use `--include-final-response` with either wait mode to receive `finalResponse` separately. It contains the final assistant text of the latest successfully completed turn when the adapter supplies a final-answer marker or identifiable assistant messages. Older journals, incomplete turns and adapters without usable message boundaries return `null`. In `response`, two newline characters separate identified assistant messages. Streamed chunks of one message and text without message identifiers or phase markers keep their original spacing. New transcripts omit child-agent text and history replayed while resuming a session. Combine it with `--include-response` when you need both the full streamed reply and the final message. `sessions turns` retains the full conversation.
+#### Which run you get
+
+A wait follows the selected ID, request ID or alias to the newest run of its conversation, including retries. It also waits for queued messages. If the newest run is outside the selected scope, widen the scope or pass `--exact` to stay on the run you selected.
+
+Each record has the `id` of the returned run and the `turnNumber` of its latest recorded turn, or `null` before the first turn. Turn numbers count within one run. If the wait followed a continuation, `followedFrom` has the original session ID.
+
+#### Read the error of a failed run
+
+A failed or interrupted run has an `error` string in its session record. You see it in `sessions list`, `sessions watch` and `sessions wait`, with or without `--include-result`. Older records can omit it or have a null value.
+
+Taube strips terminal escape sequences, normalizes whitespace and control characters, and limits the message to 1,024 UTF-16 code units. A longer message keeps its start and its end, joined by ` … `.
+
+#### Save answers to files
+
+To keep long answers, use `taube dispatch <target> --result-file answer.md`. A relative path starts in the directory where you run Taube, even with `--cwd`.
+
+Taube writes the final response of the latest turn. If there is none, it writes the recorded assistant text, including partial answers from failed or interrupted runs. The file is UTF-8 without an added newline and has mode 0600. **An existing file is replaced without asking.** An empty reply creates an empty file. If no turn was recorded, Taube leaves the destination alone.
+
+A detached receipt has the planned absolute path as `resultFile`, with `resultFileSource: null`. The finished record and the wait entry have the actual path and source (`final` or `transcript`). If writing fails, the run keeps its status, `resultFile` is null and `resultFileError` has the reason. A wait that only reads this outcome can still succeed.
+
+After a `sessions send` receipt, use `taube sessions wait ID --result-file answer.md`. For several sessions use `taube sessions wait ID1 ID2 --result-dir answers`. Taube creates the directory and writes one Markdown file per returned session, also with `--any`. The file is named after the request ID if that is safe and unique, otherwise after the session UUID.
 
 ## Prune sessions and workflows
 
-Preview removal in the launching dispatcher’s scope. Add `--apply` only after checking the selection. Pruning removes eligible terminal records and their history, including attachments.
+Pruning deletes finished session and workflow records with their history and attachments. Without `--apply` you only get a preview. Check the selection before you add it.
 
 ```sh
 taube sessions prune --mine --older-than 30d
 taube sessions prune --mine --max-bytes 1073741824
 ```
 
-The first preview uses finish time for sessions and the terminal journal event for workflows. The second targets **workflows only**, oldest eligible first, to bring storage down to 1 GiB. You can combine both limits. Active dependents, uncertain ownership, dirty files or an advanced branch can prevent cleanup. Check `keptWorktrees` for reasons.
+The first command previews sessions and workflows that finished more than 30 days ago. For workflows, the terminal journal event counts. The second one covers **workflows only** and selects the oldest eligible ones until storage is down to 1 GiB. You can combine both limits.
 
-To remove one checkout while keeping its session record, preview `taube sessions prune --remove-worktree "$ID"`. **Adding `--apply` discards tracked and untracked changes.** The run branch stays by default. To delete it too, preview again with `--discard-commits` and inspect the commits before applying. This can also discard unsaved detached commits. Check `keptBranches` for retained branches, including those checked out elsewhere. See [worktree removal safeguards](cli.md#remove-a-dispatch-worktree).
+Active dependents, uncertain ownership, dirty files or a branch that has moved on can prevent cleanup. `keptWorktrees` has the reasons.
 
-For a discarded group member, replace ID with its session ID. Preview with `taube sessions prune --remove-worktree ID --discard-commits`. Only after confirming that the checkout and its commits can be discarded, run `taube sessions prune --remove-worktree ID --discard-commits --apply`.
+### Remove one worktree
+
+To remove one checkout and keep its session record, preview `taube sessions prune --remove-worktree "$ID"`. **Adding `--apply` discards tracked and untracked changes.**
+
+The run branch stays by default. To delete it too, preview again with `--discard-commits` and inspect the commits before you apply. This can also discard detached commits that aren't saved anywhere else. `keptBranches` lists the branches that stay, including those checked out elsewhere. See [worktree removal safeguards](cli.md#remove-a-dispatch-worktree).
+
+For a group member whose work you don't want, use its session ID. Preview with `taube sessions prune --remove-worktree ID --discard-commits`. Once you're sure that the checkout and its commits can go, run `taube sessions prune --remove-worktree ID --discard-commits --apply`.
 
 [CLI reference](cli.md) · [Follow-ups and interrupts](follow-ups.md)
