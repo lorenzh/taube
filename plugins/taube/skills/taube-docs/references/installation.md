@@ -1,39 +1,39 @@
 # Installation
 
-You need Node.js 22.13 or later and npm. Sign in to each target agent you plan to use.
+If you use Codex, Claude Code or Grok Build, start with the [plugin for your agent](#install-your-host-plugin). It's all you need there. The other sections are for you if you use Taube from the shell, want only the skills or run jobs on another machine.
 
-The `taube` bin loads command-specific modules from the package’s `dist/` directory. If you copy a build, keep that directory together.
+You need Node.js 22.13 or later with npm. Sign in to every agent you want to hand work to.
 
-Run Taube from a shell or script without a global install.
+## Run it without installing
 
 ```sh
 npx @losoft/taube surfaces
 ```
 
-In scripts, use `npx --yes @losoft/taube` to skip the npm install prompt. See the [CLI reference](cli.md) for dispatch examples and options.
+This lists the agents Taube finds on your machine. In a script, use `npx --yes @losoft/taube`, so that npm doesn't stop to ask. All commands are in the [CLI reference](cli.md).
 
-`@losoft/taube@latest` is the stable version. `@losoft/taube@next` is the most recent prerelease from `main`. The **Release** workflow checks for a new build nightly at 02:17 UTC. Maintainers can run it sooner from `main` with `publish_next` selected.
+`@losoft/taube@latest` is the stable version. `@losoft/taube@next` is the most recent prerelease from `main`, built at night when something changed.
 
 ## Install standalone skills
 
-Codex, Claude Code and Grok Build share these skills.
+For an agent without a Taube plugin, install the skills on their own. The plugins contain the same ones.
 
 | Skill | When to use it |
 | --- | --- |
-| `taube-dispatch` | Starts jobs, handles permission requests and collects results from new or existing runs. |
+| `taube-dispatch` | Start jobs, handle permission requests and collect results from new or existing runs. |
 | `taube-orchestrating` | Split a task among parallel agents and verify their results. |
 | `taube-cross-family-review` | Ask another model family to review a change and recheck fixes. |
-| `taube-workflow` | Authors, validates and runs workflow files. |
+| `taube-workflow` | Write, validate and run workflow files. |
 | `taube-docs` | Look up commands, flags and follow-ups offline. |
 
-List the available skills or install one by name.
+List the skills, or install one by its name.
 
 ```sh
 npx skills add lorenzh/taube --list
 npx skills add lorenzh/taube --skill taube-dispatch
 ```
 
-Choose the host where you want to use the skill. For a project install in Codex without prompts, run the following command.
+The installer asks you which agent the skill is for. To skip the questions, name everything in the command. This example installs all five skills for Codex in the current project.
 
 ```sh
 npx --yes skills add lorenzh/taube --skill taube-dispatch taube-workflow taube-docs taube-orchestrating taube-cross-family-review --agent codex --yes
@@ -48,7 +48,7 @@ taube surfaces
 
 ## Install the CLI from GitHub
 
-You also need Git and Bun 1.4.2 or later. Keep `bun` on your `PATH` during installation. If you use npm 12, add `--allow-git=root` to the install command.
+Use this only if you want the code from `main` before it is published. You also need Git and Bun 1.4.2 or later, and `bun` has to be on your `PATH` during the installation. With npm 12, add `--allow-git=root` to the install command.
 
 ```sh
 npm install --prefix "$HOME/.local/share/taube" github:lorenzh/taube
@@ -56,24 +56,28 @@ export PATH="$HOME/.local/share/taube/node_modules/.bin:$PATH"
 taube surfaces
 ```
 
-Add the `export PATH` line to your shell startup file to use Taube in future sessions.
+Add the `export PATH` line to the startup file of your shell, so that `taube` is still there in the next session. If you copy a build somewhere else, copy the whole `dist/` directory. The command loads its parts from there.
 
 ## Install on a remote host
 
-[**Experimental**](remote-hosts.md#remote-hosts). [Configure the SSH destination](remote-hosts.md#connect-and-check-a-host) and connect in a terminal. For a configured host named `build-a`, first verify the launcher without installing software or starting adapter login checks.
+[**Experimental**](remote-hosts.md#remote-hosts). Taube also has to be installed on the machine that runs the job. [Configure the SSH destination](remote-hosts.md#connect-and-check-a-host) first. Then connect in a terminal and check whether Taube is already there. For a host named `build-a`, these commands install nothing and don't check any sign-in.
 
 ```sh
 taube hosts connect build-a --no-check
 taube hosts check build-a --no-install --skip-auth --json
 ```
 
-With `command` omitted, Taube checks the managed installation for the invoking CLI’s version, then searches the login PATH. It saves the verified launch environment. An explicit command such as `["taube"]` uses the SSH batch environment instead. Recheck after configuration changes. For `taube_missing`, run `taube hosts check build-a --skip-auth` in a terminal to review the installation offer. Only use `--install` with prior approval for that installation. The managed install needs Node.js 22.13+ and npm on the login PATH.
+If the check reports `taube_missing`, run `taube hosts check build-a --skip-auth` in a terminal. Taube then offers to install itself on the host. Use `--install` only if you already have approval for that installation. The host needs Node.js 22.13 or later and npm on its login PATH.
 
-Sign in to the adapter on the receiver. Run `taube auth check codex --host build-a` to refresh Codex, or repeat the host check without `--skip-auth` to probe eligible installed adapters. Inspect `taube hosts --json` for active inventory. [Automatic placement](remote-hosts.md#choose-a-host) needs approval for the connection, compatible read-only inspection, matching labels, an available launcher and free global and target slots. Look for `authenticated: true`, `checkStatus: "ok"` and `authState` of `authenticated` or `not_required`. A legacy boolean alone is insufficient. An unknown check leaves the adapter ineligible. A successful turn on an explicitly requested named host also records a positive observation.
+Taube looks for its own installation in the version of your local CLI first, then on the login PATH of the host. It saves the environment that worked. If you set an explicit command such as `["taube"]` for the host, Taube uses the SSH batch environment instead. Run the check again after you change the configuration.
+
+Now sign in to the agent on that machine and let Taube check it. `taube auth check codex --host build-a` checks Codex only. The host check without `--skip-auth` covers all eligible installed adapters. See the result with `taube hosts --json`.
+
+That is enough to send a job to a host by its name. If Taube should pick the host itself, the adapter must show `authenticated: true`, `checkStatus: "ok"` and an `authState` of `authenticated` or `not_required`. An unknown check or the older boolean alone isn't enough. A successful turn on a host you named also counts as a positive check. The other conditions are in [choose a host](remote-hosts.md#choose-a-host): approval for the connection, compatible read-only inspection, matching labels, an available launcher and free global and target slots.
 
 ## Install your host plugin
 
-Each plugin includes all five skills.
+Every plugin comes with all five skills. Your agent picks one for your prompt, or you start it by its name.
 
 ### Codex
 

@@ -1,19 +1,19 @@
 # Getting started
 
-This guide leads from installation to a first dispatch and its result. A dispatch sends one instruction to another coding agent and brings the answer back.
+In this guide you install Taube and send a first task to another coding agent. Taube calls that a dispatch: one instruction goes out, the answer comes back.
 
-You need Node.js 22.13 or later and npm. Sign in to each agent you want to hand work to. Each agent uses its own sign-in.
+You need Node.js 22.13 or later with npm. Sign in to every agent you want to hand work to. Taube uses that sign-in and has none of its own.
 
-There are two ways to use Taube.
+There are two ways to use Taube. If you're not sure, take the first one.
 
 - [Inside your agent](#use-taube-inside-your-agent): install a plugin and ask in plain words. Your agent runs the commands.
-- [From the CLI](#use-the-cli-directly): run `taube` yourself in a shell or script.
+- [From the shell](#use-the-cli-directly): run `taube` yourself, for example in a script.
 
 ## Use Taube inside your agent
 
 ### 1. Install the plugin
 
-Install Taube where you type your prompts.
+Install Taube in the agent you want to stay in. The others don't need it.
 
 For Codex:
 
@@ -39,23 +39,23 @@ grok plugin install 'lorenzh/taube#plugins/taube' --trust
 
 ### 2. Start a new session
 
-Start a new session in your agent so that it loads the plugin. Each plugin brings five skills. Your agent picks the right one for your prompt.
+Your agent loads the plugin when a session starts, so open a new one. Every plugin comes with the same five skills. You don't have to remember them, your agent picks the one that fits your prompt.
 
 | Skill | What your agent does with it |
 | --- | --- |
 | `taube-dispatch` | Starts jobs, handles permission requests and collects results from new or existing runs. |
 | `taube-orchestrating` | Splits a task among parallel agents and verifies their results. |
-| `taube-cross-family-review` | Asks another model family to review a change and rechecks the fixes. |
+| `taube-cross-family-review` | Asks another model family to review a change and check the fixes. |
 | `taube-workflow` | Authors, validates and runs workflow files. |
 | `taube-docs` | Looks up commands, flags and follow-ups offline. |
 
 ### 3. Ask for a dispatch
 
-Talk to your agent as before. Mention Taube and the agent you want.
+Write your prompt like you always do. Mention Taube and the agent you want to ask.
 
 > Use Taube to ask Claude Code to review my changes for regressions. Give me the findings here with file names and line numbers.
 
-Your agent sends the prompt to Claude Code, waits for the review and reports the findings in your conversation. That is the first dispatch and its result.
+Your agent asks Claude Code, waits for the review and shows you the findings in your chat.
 
 More prompts to try:
 
@@ -69,17 +69,17 @@ More prompts to try:
 
 ### 4. Watch the jobs
 
-Open Taube Monitor in a second terminal to follow the jobs while they run. It needs Bun 1.4.2 or later.
+Open Taube Monitor in a second terminal. It lists your jobs and lets you read along while they run. It needs only Node.js 22.13 or later.
 
 ```sh
 npx @losoft/taube-monitor
 ```
 
-Add `--demo` to try it with sample sessions.
+If you don't have any jobs yet, add `--demo` to look around with sample sessions.
 
 ## Use the CLI directly
 
-The plugins call the `taube` CLI for you. Use it directly in scripts or to check your setup. The examples use `npx`, which needs no install. See [Installation](installation.md#install-the-cli-globally) for a global install.
+Your agent calls the `taube` command for you. You can call it yourself in a script, or to check your setup. The examples use `npx`, so you don't have to install anything first. See [Installation](installation.md#install-the-cli-globally) for a global install.
 
 ### 1. List the targets
 
@@ -87,7 +87,7 @@ The plugins call the `taube` CLI for you. Use it directly in scripts or to check
 npx --yes @losoft/taube surfaces
 ```
 
-The output is JSON. Each entry in `targets` is an agent Taube can see on this machine. Use its `id` as `TARGET` in the next steps.
+The output is JSON. Each entry in `targets` is an agent that Taube can see on this machine. Pick one and use its `id` in place of `TARGET` in the next steps.
 
 ### 2. Check the sign-in
 
@@ -95,35 +95,35 @@ The output is JSON. Each entry in `targets` is an agent Taube can see on this ma
 npx --yes @losoft/taube auth check TARGET
 ```
 
-The check sends no prompt. It exits 0 when the target is signed in or needs no sign-in, and 1 when it is not signed in. To sign in, use the target's own CLI.
+The check doesn't send a prompt. It exits with 0 when the target is signed in or needs no sign-in, and with 1 when it isn't signed in. To sign in, use the agent's own CLI.
 
 ### 3. Send the first dispatch
 
-Run the dispatch from your project directory. In a plain shell, include both caller flags to identify your terminal session. Inside a coding agent that Taube detects, omit both flags to avoid `caller_conflict`.
+Run this from your project directory. In a plain shell, Taube needs both caller flags to know who is asking. Leave both out inside a coding agent that Taube detects, otherwise the command can fail with `caller_conflict`.
 
 ```sh
 npx --yes @losoft/taube dispatch TARGET --prompt 'Summarize this repository.' \
   --caller-harness shell --caller-session-id quick-start
 ```
 
-Taube streams the reply in your terminal. The command exits 0 when the agent finished its turn.
+The reply appears in your terminal while it is written. The command exits with 0 when the agent finished its turn.
 
-By default Taube cancels permission requests of the target, so a task that edits files or runs commands can fail with `permission_required`. See [Authentication and permissions](permissions.md) before you hand over such a task.
+This first prompt only reads. If a task has to edit files or run commands, the agent may ask for permission. By default Taube cancels these requests, and the job can fail with `permission_required`. Read [Authentication and permissions](permissions.md) before you hand over such a task.
 
 ### 4. Read the result as JSON
 
-Add `--output json` to get one JSON object when the dispatch ends.
+For a script, add `--output json`. You then get one JSON object when the dispatch ends.
 
 ```sh
 npx --yes @losoft/taube dispatch TARGET --prompt 'List the changed files.' --output json \
   --caller-harness shell --caller-session-id quick-start
 ```
 
-The object includes `sessionId`, `status`, `exitCode` and the answer in `text`. Keep the `sessionId`. It is the Taube ID for later commands.
+The object includes `sessionId`, `status`, `exitCode` and the answer in `text`. Keep the `sessionId`. Later commands use it to find this job.
 
 ### 5. Run a job in the background
 
-Add `--detach` and give the job a name with `--request-id`. The command prints a receipt and returns. Collect the answer with `sessions wait`.
+If you don't want to wait, add `--detach` and give the job a name with `--request-id`. The command prints a receipt and returns at once. Get the answer later with `sessions wait`.
 
 ```sh
 npx --yes @losoft/taube dispatch TARGET --detach --request-id first --prompt 'Summarize this repository.' \
@@ -131,7 +131,9 @@ npx --yes @losoft/taube dispatch TARGET --detach --request-id first --prompt 'Su
 npx --yes @losoft/taube sessions wait --dispatcher shell:quick-start --request-id first --include-result
 ```
 
-The caller pair gives the job the dispatcher `shell:quick-start`. The wait selects that dispatcher to find the name. Each returned session has a `status`, an `exitCode` and the answer in `result.text`. A request ID stays reserved while its session record exists, so choose a new name for each job.
+Names only have to be unique within one dispatcher. That is the set of jobs that belong together. The two caller flags make it `shell:quick-start`, and `sessions wait` needs it to find the name.
+
+In the output, each session has a `status`, an `exitCode` and the answer in `result.text`. A name stays taken as long as the record of its job exists, so use a new one for each job.
 
 ### 6. Look at the jobs and the conversation
 
@@ -140,11 +142,11 @@ npx --yes @losoft/taube sessions --dispatcher shell:quick-start --output text
 npx --yes @losoft/taube sessions turns --dispatcher shell:quick-start --request-id first
 ```
 
-The first command lists the jobs of that dispatcher. The second prints the prompts and answers of one job.
+The first command lists your jobs. The second prints the prompts and answers of one of them.
 
 ## Try it without an agent
 
-The package installs a local test adapter that echoes the prompt. It uses no model, credentials or network. See [Test with a local ACP adapter](test-adapter.md).
+Taube comes with a test adapter that sends your prompt back as the answer. It uses no model, credentials or network. See [Test with a local ACP adapter](test-adapter.md).
 
 ## Where to go next
 

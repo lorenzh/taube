@@ -8,15 +8,15 @@
 [![CI](https://github.com/lorenzh/taube/actions/workflows/ci.yml/badge.svg)](https://github.com/lorenzh/taube/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/github/license/lorenzh/taube)](LICENSE)
 
-**Taube lets your coding agents hand tasks to each other.**
+**Use one harness to run the others.**
 
-Ask once in Codex, Claude Code or Grok Build. Your agent sends parts of the work to other agents and brings their answers back into the same conversation. *Taube* is German for dove: it carries the messages.
+With Taube, your coding agent can ask other coding agents. You write your prompt in Codex, Claude Code or Grok Build. Your agent hands parts of the work to the others and brings their answers back into your chat. *Taube* is German for pigeon.
 
 ![You ask in Codex; Taube hands the task to Claude Code, Grok Build or another agent and brings the answers back](docs/how-it-works.png)
 
-- **A second opinion.** Let another model family review what your agent wrote.
-- **Parallel work.** Split a task among several agents, each in its own Git worktree.
-- **In plain sight.** Watch every job live in [Taube Monitor](#watch-your-agents-in-taube-monitor).
+- **Get a second opinion.** Another model reviews what your agent wrote.
+- **Split the work.** Several agents work at the same time, each in its own Git worktree.
+- **Watch them.** See what every job is doing in [Taube Monitor](#watch-your-agents-in-taube-monitor).
 
 **Website:** [taube.losoft.dev](https://taube.losoft.dev) has the manual, use cases and best practices.
 
@@ -24,7 +24,7 @@ Ask once in Codex, Claude Code or Grok Build. Your agent sends parts of the work
 
 ## Install in your agent
 
-Install Taube where you type your prompts. You need Node.js 22.13 or later and npm. Sign in to each agent you want to hand work to.
+Install Taube in the agent you want to stay in. The others don't need it. You need Node.js 22.13 or later with npm, and a sign-in for every agent you want to ask.
 
 ### Codex
 
@@ -58,11 +58,11 @@ Install the skills on their own with `npx skills add lorenzh/taube`. See [standa
 
 ## What to ask your agent
 
-With the plugin installed, you talk to your agent as before. Mention Taube and the agent you want.
+Write your prompt like you always do. Mention Taube and the agent you want to ask.
 
 > Use Taube to ask Claude Code to review my changes for regressions. Give me the findings here with file names and line numbers.
 
-Your agent sends the prompt to Claude Code, waits for the review and reports the findings in your conversation. More prompts to try:
+Your agent asks Claude Code, waits for the review and shows you the findings in your chat. More prompts to try:
 
 | You want | Ask your agent |
 | --- | --- |
@@ -72,23 +72,23 @@ Your agent sends the prompt to Claude Code, waits for the review and reports the
 | A follow-up | “Tell the Taube job `review` to also check the migration tests.” |
 | A status | “Which Taube jobs are still running? Collect the finished results.” |
 
-Each plugin brings five skills. Your agent picks the right one for your prompt.
+Every plugin comes with the same five skills. You don't have to remember them, your agent picks the one that fits your prompt.
 
 | Skill | What your agent does with it |
 | --- | --- |
 | `taube-dispatch` | Starts jobs, handles permission requests and collects results from new or existing runs. |
 | `taube-orchestrating` | Splits a task among parallel agents and verifies their results. |
-| `taube-cross-family-review` | Asks another model family to review a change and recheck the fixes. |
+| `taube-cross-family-review` | Asks another model family to review a change and check the fixes. |
 | `taube-workflow` | Authors, validates and runs workflow files. |
 | `taube-docs` | Looks up commands, flags and follow-ups offline. |
 
 ## Watch your agents in Taube Monitor
 
-[Taube Monitor](https://github.com/lorenzh/taube-monitor) shows what your agents are doing while they work. Open it in a second terminal.
+[Taube Monitor](https://github.com/lorenzh/taube-monitor) shows what your agents are doing. Open it in a second terminal.
 
 [![Taube Monitor listing a running group of four agents and finished sessions](docs/monitor.png)](https://github.com/lorenzh/taube-monitor)
 
-Try it with sample sessions. It needs [Bun](https://bun.sh/) 1.4.2 or later and no Taube setup.
+Have a look with sample sessions first. That works without any Taube setup and needs only Node.js 22.13 or later.
 
 ```sh
 npx @losoft/taube-monitor --demo
@@ -100,16 +100,16 @@ Run it without `--demo` to see your own sessions.
 npx @losoft/taube-monitor
 ```
 
-- See which jobs run, wait in the queue or have finished, and in which worktree each agent works.
-- Open a job and read its conversation live, with tool calls, model, effort and context usage.
+- See which jobs are running, waiting or finished, and in which worktree.
+- Open a job and read along, with tool calls, model, effort and context usage.
 - Compare the answers of a group side by side.
-- Reply to an agent, redirect a running turn or stop a job.
+- Reply to an agent, interrupt it or stop the job.
 
 See the [Taube Monitor README](https://github.com/lorenzh/taube-monitor#readme) for screenshots of each view, keys and settings.
 
 ## Supported agents
 
-Your agent can hand work to any of these targets. Each target needs its own sign-in.
+Your agent can hand work to all of these. You need to be signed in to the ones you use.
 
 | Alias | Registry ID |
 | --- | --- |
@@ -126,7 +126,7 @@ You can also use any agent from the Agent Client Protocol (ACP) registry by its 
 
 ## What Taube can do
 
-Your agent runs these features for you. Each link leads to the details.
+Ask your agent for any of this, it knows the commands. The links lead to the details.
 
 ### Delegate and run in parallel
 
@@ -176,24 +176,22 @@ Your agent runs these features for you. Each link leads to the details.
 
 ## Use the CLI yourself
 
-The plugins call the `taube` CLI for you. Use it directly in scripts or to check your setup.
-
-List local targets without probing configured SSH hosts.
+Your agent calls the `taube` command for you. You can call it yourself in a script, or to check your setup. Start with the list of agents Taube finds on your machine. The CLI calls them targets.
 
 ```sh
 npx --yes @losoft/taube surfaces --host local
 ```
 
-Replace `TARGET` with an `id` from your `surfaces` output. To check whether that target is signed in, run `npx --yes @losoft/taube auth check TARGET`.
+Pick an `id` from that output and use it in place of `TARGET`. To see whether that agent is signed in, run `npx --yes @losoft/taube auth check TARGET`.
 
-Run the dispatch from your project directory. In a plain shell, include both caller flags to identify your terminal session. Inside a coding agent that Taube detects, omit both flags to avoid `caller_conflict`.
+Send a prompt from your project directory. In a plain shell, Taube needs both caller flags to know who is asking. Leave both out inside a coding agent that Taube detects, otherwise the command can fail with `caller_conflict`.
 
 ```sh
 npx --yes @losoft/taube dispatch TARGET --prompt 'Summarize this repository.' \
   --caller-harness shell --caller-session-id quick-start
 ```
 
-Taube streams the reply in your terminal. Plain-shell [workflow runs](plugins/taube/skills/taube-docs/references/workflow.md#validate-and-run) need the same caller flags, even with `--stub`. See the [CLI reference](plugins/taube/skills/taube-docs/references/cli.md) for all commands, [dispatch defaults](plugins/taube/skills/taube-docs/references/configuration.md#configure-dispatch-defaults) and the [caller guide](plugins/taube/skills/taube-docs/references/cli.md#identify-the-calling-conversation).
+The reply appears in your terminal while it is written. Plain-shell [workflow runs](plugins/taube/skills/taube-docs/references/workflow.md#validate-and-run) need the same caller flags, even with `--stub`. See the [CLI reference](plugins/taube/skills/taube-docs/references/cli.md) for all commands, [dispatch defaults](plugins/taube/skills/taube-docs/references/configuration.md#configure-dispatch-defaults) and the [caller guide](plugins/taube/skills/taube-docs/references/cli.md#identify-the-calling-conversation).
 
 Programs can import the versioned watch and turn types from `@losoft/taube/contract`. On reconnect, deduplicate sequenced watch events by receiving host, session ID and sequence. Skip unknown event variants and keep reading. Caller question bodies and answers are available through the scoped session commands. [Public stream contract](plugins/taube/skills/taube-docs/references/cli.md#stream-contract)
 
@@ -222,7 +220,7 @@ For contributors: [Development](docs/development/README.md) covers setup, testin
 
 ## Project status
 
-Taube is pre-1.0. Commands and behavior can change between releases.
+Taube is below version 1.0, so commands and behavior can change between releases.
 See the [changelog](CHANGELOG.md) for what changed and [GitHub milestones](https://github.com/lorenzh/taube/milestones) for planned work.
 
 ## Contributing and community

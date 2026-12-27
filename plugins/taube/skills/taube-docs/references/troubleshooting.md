@@ -1,26 +1,37 @@
 # Troubleshooting
 
-This page lists failures you can meet, with the message Taube prints, the cause and the remedy. Taube writes its own errors to stderr with the prefix `taube:`. In the messages below, upper-case words such as `ID`, `NAME`, `TARGET` and `N` stand for your values.
+Search this page for the message you see. Each entry gives the cause and the remedy. Upper-case words such as `ID`, `NAME`, `TARGET` and `N` stand for your values. Taube writes its own errors to stderr with the prefix `taube:`.
 
-For a failed or interrupted run, read the saved `error` and `failure.code` in `taube sessions list`, `taube sessions wait` or `taube sessions watch`. Set `TAUBE_DEBUG=1` to stream the adapter's stderr during a foreground dispatch or an auth check.
+If a run failed or was interrupted, read its saved `error` and `failure.code` in `taube sessions list`, `taube sessions wait` or `taube sessions watch`. To see what the adapter itself prints, set `TAUBE_DEBUG=1` during a foreground dispatch or an auth check.
 
 ## The command or flag is unknown
 
 **Message:** `taube: Unknown option '--FLAG'`
 
-**Cause:** The local `taube` is older than the guide or the plugin that uses the flag. A development symlink can also come from a different release.
+**Cause:** Your local `taube` is older than the guide or the plugin that uses the flag. A development symlink can also point to a different release.
 
-**Remedy:** Run `command -v taube` and `taube --version` to identify the CLI. Check `taube --help` for the command and flags you need. If the feature is missing, check `npx --yes @losoft/taube@latest --help` and use that invocation or update the install. See [Installation](installation.md).
+**Remedy:** Run `command -v taube` and `taube --version` to see which CLI you have, and `taube --help` to see what it can do. If the feature is missing, check `npx --yes @losoft/taube@latest --help`. Then use that invocation or update the install. See [Installation](installation.md).
 
 ## An option appears twice
 
-A message such as `Use --model only once.` means a single-value flag was repeated, even if both values match. Check wrappers and scripts for duplicate flags. Supply one value and set [model, effort and session mode defaults](configuration.md#configure-dispatch-defaults) per target.
+**Message:** `Use --model only once.`, or the same with another flag
 
-Repeat only options that accept multiple entries, such as `--target`, `--allow`, `--mcp-server` and `--require-caller-tool` on dispatch, `--alias` and `--request-id` on wait, `--attach` on answers, and `--input` and `--set` for distinct workflow keys.
+**Cause:** A flag that takes one value was repeated, even if both values match.
+
+**Remedy:** Look for the duplicate in wrappers and scripts and supply one value. For values you always want, set [model, effort and session mode defaults](configuration.md#configure-dispatch-defaults) per target.
+
+These options accept several entries, so you can repeat them:
+
+- On dispatch: `--target`, `--allow`, `--host-label`, `--mcp-server` and `--require-caller-tool`
+- On wait: `--alias` and `--request-id`
+- On answers: `--attach`
+- On workflows: `--input` and `--set`, once per key
 
 ## Caller errors
 
-Caller errors come from `dispatch`, `sessions resume` and `sessions continue`. They exit with code 1 before a session is registered. With `--output json`, the result includes the code as `errorCode`. Run `taube surfaces --caller` to see what Taube detects. See [Identify the calling conversation](cli.md#identify-the-calling-conversation).
+Taube records which conversation started a job. If it can't tell, `dispatch`, `sessions resume` and `sessions continue` exit with code 1 before they register a session. With `--output json`, the result includes the code as `errorCode`. `workflow run` reports the same message under `problems`, without the code, and exits 2.
+
+Run `taube surfaces --caller` to see what Taube detects. See [Identify the calling conversation](cli.md#identify-the-calling-conversation).
 
 | Message | Cause | Remedy |
 | --- | --- | --- |
@@ -35,7 +46,7 @@ Caller errors come from `dispatch`, `sessions resume` and `sessions continue`. T
 
 **Message:** `Unknown target ID. Browse taube surfaces --registry for available IDs.` When a registry entry matches the name, the message ends with `Matches: ID → REGISTRY_ID.` instead.
 
-**Cause:** The name is no registry ID, alias or configured target.
+**Cause:** The name isn't a registry ID, an alias or a configured target.
 
 **Remedy:** Run `taube surfaces` for local targets and `taube surfaces --registry` for the catalog. Use the suggested registry ID. See [Targets and launchers](cli.md#targets-and-launchers).
 
@@ -43,7 +54,7 @@ Caller errors come from `dispatch`, `sessions resume` and `sessions continue`. T
 
 **Message:** `Supply a non-empty instruction with --prompt, --prompt-file or stdin.`
 
-**Cause:** The dispatch received no text.
+**Cause:** The dispatch got no text.
 
 **Remedy:** Pass `--prompt TEXT` or `--prompt-file FILE`, or send a non-empty brief on stdin.
 
@@ -57,7 +68,7 @@ Caller errors come from `dispatch`, `sessions resume` and `sessions continue`. T
 
 ## The run fails with a permission error
 
-A permission failure sets status `failed` and exit code 1. The record has `failure.code` and, when known, the tool kind, title and name. See [Authentication and permissions](permissions.md).
+The agent wanted to use a tool and didn't get permission, or its session mode wasn't available. The run ends with status `failed` and exit code 1. The record has `failure.code` and, when known, the tool kind, title and name. See [Authentication and permissions](permissions.md).
 
 | `failure.code` | Message | Cause | Remedy |
 | --- | --- | --- | --- |
@@ -69,7 +80,7 @@ A permission failure sets status `failed` and exit code 1. The record has `failu
 
 When the message names a tool, it has `Tool: KIND / TITLE.` between the two parts.
 
-A permission answer can fail too.
+Your answer to a permission request can fail too.
 
 | Message | Cause | Remedy |
 | --- | --- | --- |
@@ -148,7 +159,7 @@ A forced stop prints `status: "forced_stop"` and `"next":"taube sessions continu
 
 ## A remote host fails
 
-[**Experimental**](remote-hosts.md#remote-hosts). Ordinary SSH operations run in batch mode. Use `taube hosts connect NAME` for interactive authentication.
+[**Experimental**](remote-hosts.md#remote-hosts). Ordinary SSH operations run in batch mode, so SSH can't ask you for a password or a host key. Use `taube hosts connect NAME` in a terminal for that.
 
 | Message | Cause | Remedy |
 | --- | --- | --- |
@@ -161,23 +172,29 @@ A forced stop prints `status: "forced_stop"` and `"next":"taube sessions continu
 | `max_sessions_mismatch: maxSessions mismatch for NAME. Check the caller and receiver limits.` | The host entry and the receiver set different global limits. | Make both limits agree. |
 | `Unknown host NAME. Add it with: taube config set hosts.NAME '{"ssh":"DESTINATION"}'` | The host is not configured. | Add it with the printed command. |
 | `Remote dispatch requires --permission-mode deny; caller cannot relay across SSH.` | The effective permission mode is `caller`. | Pass `--permission-mode deny`. |
-| `No eligible host.` | No candidate passed every [placement check](remote-hosts.md#choose-a-host). | With `--output json`, look for `errorCode: "no_eligible_host"`. Inspect each entry in `hosts` for its `name`, `reason` and `fix`. See the steps below. |
+| `No eligible host.` | No candidate passed every [placement check](remote-hosts.md#choose-a-host). | With `--output json`, look for `errorCode: "no_eligible_host"`. Inspect each entry in `hosts` for its `name`, `reason` and `fix`. See the reasons below. |
 | `Group dispatch does not support --host auto.` | The dispatch uses multiple `--target` specifications. | Use `--host NAME` for the whole group, or dispatch each job separately with a positional target and `--host auto`. |
 | `--host-label and --host-wait-ms require --host auto` | The flags were used with a named host or without `--host`. | Add `--host auto` or drop the flags. |
 
-For a placement failure, address each rejection separately before retrying.
+If placement fails, look at the `reason` of each host and fix them one by one before you retry.
 
-- For `label_mismatch`, compare requested labels with the host configuration. If `hosts` is empty, check whether you requested labels without configuring any remote hosts. Labels exclude the local machine. For `connection_required`, connect the approved destination in a terminal. Allow future automatic connections only with separate consent.
-- For `adapter_missing`, verify the launcher and installed adapters. For `adapter_auth_unknown` or `adapter_unauthenticated`, check the login with `taube auth check TARGET --host NAME`. Sign in on the receiver if needed and check again. For a local candidate omit `--host NAME`.
-- For `no_free_slot`, inspect global and target capacity in `taube hosts --json`. Use `--host-wait-ms 30000` to wait up to 30 seconds for capacity. Waiting cannot correct a host key error, an incompatible receiver or a missing installation.
+| Reason | What to do |
+| --- | --- |
+| `label_mismatch` | Compare the requested labels with the host configuration. |
+| `connection_required` | Connect the approved destination in a terminal. Allow future automatic connections only with separate consent. |
+| `adapter_missing` | Verify the launcher and the installed adapters on that host. |
+| `adapter_auth_unknown`, `adapter_unauthenticated` | Check the login with `taube auth check TARGET --host NAME`. Sign in on the receiver if needed and check again. For the local machine, omit `--host NAME`. |
+| `no_free_slot` | Look at the global and target capacity in `taube hosts --json`. Use `--host-wait-ms 30000` to wait up to 30 seconds for a slot. |
+
+If `hosts` is empty, check whether you requested labels without any configured remote host. Labels exclude the local machine. Waiting can't fix a host key error, an incompatible receiver or a missing installation.
 
 ## A group does not start
 
 **Message:** `Write-capable group members require --worktree or --shared-cwd.`
 
-**Cause:** The group has caller permissions, write allowances or a requested session mode, and all members would share one directory.
+**Cause:** All members would share one directory, and the group may write: it has caller permissions, write allowances or a requested session mode.
 
-**Remedy:** Pass `--worktree` to give each member its own worktree, or `--shared-cwd` to allow concurrent writes.
+**Remedy:** Pass `--worktree` to give each member its own worktree. If they may write in the same directory at the same time, pass `--shared-cwd`.
 
 ## The adapter does not start or exits
 
