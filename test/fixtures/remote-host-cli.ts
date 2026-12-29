@@ -22,6 +22,32 @@ export const host = (ssh: string) => ({
   labels: ["build", "unix"],
 });
 
+// Runs Git in `cwd` with a fixture identity and without the caller's Git
+// configuration or environment, and returns the trimmed output.
+export function git(cwd: string, ...args: string[]) {
+  const result = Bun.spawnSync(
+    [
+      "git",
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=test@example.invalid",
+      ...args,
+    ],
+    {
+      cwd,
+      env: {
+        PATH: process.env.PATH,
+        HOME: cwd,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+    },
+  );
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  return result.stdout.toString().trim();
+}
+
 // The temporary paths of the current test. The hooks below replace the fields
 // in place, so a test file reads them after its own `beforeEach` has run.
 export type HarnessPaths = { dir: string; home: string };

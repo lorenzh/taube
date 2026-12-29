@@ -1,34 +1,17 @@
 import { expect, test } from "bun:test";
 import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { adapter, json, remoteHostCli } from "../fixtures/remote-host-cli.ts";
+import {
+  adapter,
+  git,
+  json,
+  remoteHostCli,
+} from "../fixtures/remote-host-cli.ts";
 
 import { useCliTestTimeout } from "../fixtures/timeouts.ts";
 
 useCliTestTimeout();
 const { paths, invoke, call, receiver } = remoteHostCli();
-function git(cwd: string, ...args: string[]) {
-  const proc = Bun.spawnSync(
-    [
-      "git",
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=test@example.invalid",
-      ...args,
-    ],
-    {
-      cwd,
-      env: {
-        ...process.env,
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1",
-      },
-    },
-  );
-  expect(proc.exitCode, proc.stderr.toString()).toBe(0);
-  return proc.stdout.toString().trim();
-}
 async function fixture(action: string, fail = false) {
   const scenario = join(paths.dir, "scenario.json");
   const reply = fail

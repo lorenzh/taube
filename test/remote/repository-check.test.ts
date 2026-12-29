@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { host, remoteHostCli } from "../fixtures/remote-host-cli.ts";
+import { git, host, remoteHostCli } from "../fixtures/remote-host-cli.ts";
 
 import { useCliTestTimeout } from "../fixtures/timeouts.ts";
 
@@ -9,33 +9,9 @@ useCliTestTimeout();
 const { paths, invoke, call, localConfig } = remoteHostCli();
 function fixture() {
   const repo = join(paths.dir, "source");
-  function git(...args: string[]) {
-    const result = Bun.spawnSync(["git", ...args], {
-      cwd: paths.dir,
-      env: {
-        ...process.env,
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1",
-      },
-    });
-    expect(result.exitCode, result.stderr.toString()).toBe(0);
-    return result.stdout.toString().trim();
-  }
-  git("init", "-b", "main", repo);
-  git(
-    "-C",
-    repo,
-    "-c",
-    "user.name=Fixture",
-    "-c",
-    "user.email=user@example.invalid",
-    "commit",
-    "--allow-empty",
-    "--no-gpg-sign",
-    "-m",
-    "base",
-  );
-  const branches = () => git("-C", repo, "branch", "--format=%(refname:short)");
+  git(paths.dir, "init", "-b", "main", repo);
+  git(repo, "commit", "--allow-empty", "--no-gpg-sign", "-m", "base");
+  const branches = () => git(repo, "branch", "--format=%(refname:short)");
   return { repo, branches };
 }
 const check = (url: string, ref = "main") => [

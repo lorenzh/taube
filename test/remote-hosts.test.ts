@@ -32,6 +32,7 @@ import { fixtureMuxTransport } from "./fixtures/mux-transport.ts";
 import {
   adapter,
   command,
+  git,
   host,
   json,
   remoteHostCli,
@@ -855,7 +856,7 @@ test.each(["intent.json", "identity.json", "complete.json"])(
 );
 
 test("URL checkout recovery uses the winning base after the upstream ref moves", async () => {
-  await git(dir, "init", "-b", "main", "source");
+  git(dir, "init", "-b", "main", "source");
   const source = join(dir, "source");
   const commit = (text: string) =>
     git(
@@ -871,7 +872,7 @@ test("URL checkout recovery uses the winning base after the upstream ref moves",
       text,
     );
   await commit("initial");
-  const base = await git(source, "rev-parse", "HEAD");
+  const base = git(source, "rev-parse", "HEAD");
   const preload = join(dir, "remote-checkout-crash.cjs");
   await writeFile(
     preload,
@@ -927,7 +928,7 @@ test("URL checkout recovery uses the winning base after the upstream ref moves",
   ]);
   expect(second).toEqual(first);
   expect(first).toMatchObject({ sessionId: session.id, worktree: { base } });
-  expect(await git(first.worktree.path, "rev-parse", "HEAD")).toBe(base);
+  expect(git(first.worktree.path, "rev-parse", "HEAD")).toBe(base);
   const waited = await call(
     "sessions",
     "wait",
@@ -1970,23 +1971,10 @@ test("auto placement on local has no origin", async () => {
   expect(sessions[0]).not.toHaveProperty("origin");
 });
 
-async function git(cwd: string, ...args: string[]) {
-  const p = Bun.spawnSync(["git", ...args], {
-    cwd,
-    env: {
-      ...process.env,
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
-    },
-  });
-  expect(p.exitCode, p.stderr.toString()).toBe(0);
-  return p.stdout.toString().trim();
-}
-
 test("concurrent SSH repository retries share the registered checkout", async () => {
-  await git(dir, "init", "-b", "main", "source");
+  git(dir, "init", "-b", "main", "source");
   const source = join(dir, "source");
-  await git(
+  git(
     source,
     "-c",
     "user.name=Fixture",
@@ -2035,7 +2023,7 @@ test("concurrent SSH repository retries share the registered checkout", async ()
     },
   ]);
   expect(
-    await git(
+    git(
       first.worktree.path,
       "branch",
       "--list",
@@ -2046,7 +2034,7 @@ test("concurrent SSH repository retries share the registered checkout", async ()
 });
 
 async function commit(cwd: string, message: string) {
-  await git(
+  git(
     cwd,
     "-c",
     "user.name=test",
@@ -2066,12 +2054,12 @@ async function pruneFixture() {
     { a: host("pi5"), b: host("vm") },
     { agents: { fixture: { argv: adapter } } },
   );
-  await git(dir, "init", "-b", "main", "source");
+  git(dir, "init", "-b", "main", "source");
   const source = join(dir, "source");
   await writeFile(join(source, "tracked.txt"), "base contents");
-  await git(source, "add", "tracked.txt");
+  git(source, "add", "tracked.txt");
   await commit(source, "base");
-  await git(dir, "clone", "--bare", "source", "origin.git");
+  git(dir, "clone", "--bare", "source", "origin.git");
   const origin = join(dir, "origin.git");
   const repoArgs = ["--repo", origin, "--ref", "main"];
   const { sessionId: id, worktree: tree } = await dispatch(
@@ -2106,7 +2094,7 @@ test("remote age prune selects a clean session only past the finish-time thresho
     expect(await callAgePrune()).toMatchObject({ selectedIds: [] });
     expect(await callAgePrune("--apply")).toMatchObject({ deletedCount: 0 });
     expect(await Bun.file(record).exists()).toBe(true);
-    expect(await git(tree.path, "rev-parse", "HEAD")).toBe(tree.base);
+    expect(git(tree.path, "rev-parse", "HEAD")).toBe(tree.base);
   }
   await ageSessionRecord(record, thirtyDaysMs + 1);
   expect(await callAgePrune()).toMatchObject({
@@ -2114,7 +2102,7 @@ test("remote age prune selects a clean session only past the finish-time thresho
     deletedCount: 0,
   });
   expect(await Bun.file(record).exists()).toBe(true);
-  expect(await git(bare, "rev-parse", ref)).toBe(tree.base);
+  expect(git(bare, "rev-parse", ref)).toBe(tree.base);
   expect(await readFile(join(tree.path, "tracked.txt"), "utf8")).toBe(
     "base contents",
   );
@@ -2124,9 +2112,9 @@ test("remote age prune selects a clean session only past the finish-time thresho
   });
   await expect(stat(tree.path)).rejects.toMatchObject({ code: "ENOENT" });
   expect(await Bun.file(record).exists()).toBe(false);
-  expect(await git(bare, "for-each-ref", "--format=%(refname)", ref)).toBe("");
-  expect(await git(bare, "rev-parse", "--is-bare-repository")).toBe("true");
-  expect(await git(origin, "rev-parse", ref)).toBe(tree.base);
+  expect(git(bare, "for-each-ref", "--format=%(refname)", ref)).toBe("");
+  expect(git(bare, "rev-parse", "--is-bare-repository")).toBe("true");
+  expect(git(origin, "rev-parse", ref)).toBe(tree.base);
 });
 
 test.each([
@@ -2140,7 +2128,7 @@ test.each([
   async (_label, advanced, dirty, detached) => {
     const { id, tree, bare, record, file, ref, origin } = await pruneFixture();
     const tip = advanced ? await commit(tree.path, "unpublished") : tree.base;
-    if (detached) await git(tree.path, "checkout", "--detach");
+    if (detached) git(tree.path, "checkout", "--detach");
     if (dirty) await writeFile(file, "local edits");
     const stored = await ageSessionRecord(record, thirtyDaysMs + 1);
 
@@ -2158,9 +2146,9 @@ test.each([
           },
         ],
       });
-      expect(await git(tree.path, "rev-parse", "HEAD")).toBe(tip);
-      expect(await git(bare, "rev-parse", ref)).toBe(tip);
-      expect(await git(origin, "rev-parse", ref)).toBe(tree.base);
+      expect(git(tree.path, "rev-parse", "HEAD")).toBe(tip);
+      expect(git(bare, "rev-parse", ref)).toBe(tip);
+      expect(git(origin, "rev-parse", ref)).toBe(tree.base);
       expect(await readFile(join(tree.path, "tracked.txt"), "utf8")).toBe(
         "base contents",
       );
@@ -2210,7 +2198,7 @@ test.each([
         );
       expect(await readFile(file, "utf8")).toBe("local edits");
       expect(await readFile(tracked, "utf8")).toBe("tracked edits");
-      expect(await git(bare, "rev-parse", ref)).toBe(tip);
+      expect(git(bare, "rev-parse", ref)).toBe(tip);
       expect(await readFile(record, "utf8")).toBe(stored);
     }
 
@@ -2221,9 +2209,7 @@ test.each([
     await expect(readFile(tracked)).rejects.toMatchObject({ code: "ENOENT" });
     if (discard) {
       expect(applied.keptBranches).toBeUndefined();
-      expect(await git(bare, "for-each-ref", "--format=%(refname)", ref)).toBe(
-        "",
-      );
+      expect(git(bare, "for-each-ref", "--format=%(refname)", ref)).toBe("");
     } else {
       expect(applied.keptBranches).toEqual([
         {
@@ -2232,10 +2218,10 @@ test.each([
           reason: advanced ? "moved" : "at-base",
         },
       ]);
-      expect(await git(bare, "rev-parse", ref)).toBe(tip);
+      expect(git(bare, "rev-parse", ref)).toBe(tip);
     }
-    expect(await git(bare, "rev-parse", "--is-bare-repository")).toBe("true");
-    expect(await git(origin, "rev-parse", ref)).toBe(tree.base);
+    expect(git(bare, "rev-parse", "--is-bare-repository")).toBe("true");
+    expect(git(origin, "rev-parse", ref)).toBe(tree.base);
     expect(await readFile(record, "utf8")).toBe(stored);
   },
 );
@@ -2243,23 +2229,23 @@ test.each([
 test("remote explicit prune protects unsaved detached commits and a branch checked out elsewhere", async () => {
   const { id, tree, bare, record, ref, origin } = await pruneFixture();
   const stored = await readFile(record, "utf8");
-  await git(tree.path, "checkout", "--detach");
+  git(tree.path, "checkout", "--detach");
   const detached = await commit(tree.path, "unsaved detached");
   const args = pruneOnA("--remove-worktree", id, "--dispatcher", "owner");
   for (const flags of [[], ["--apply"]]) {
     expect(await run([...args, ...flags], false)).toContain(
       "pass --discard-commits",
     );
-    expect(await git(tree.path, "rev-parse", "HEAD")).toBe(detached);
-    expect(await git(bare, "rev-parse", ref)).toBe(tree.base);
+    expect(git(tree.path, "rev-parse", "HEAD")).toBe(detached);
+    expect(git(bare, "rev-parse", ref)).toBe(tree.base);
   }
   const other = join(dir, "checked-out");
-  await git(bare, "worktree", "add", other, tree.branch);
+  git(bare, "worktree", "add", other, tree.branch);
   expect(await call(...args, "--discard-commits")).toMatchObject({
     mode: "preview",
     commits: [expect.stringContaining("unsaved detached")],
   });
-  expect(await git(tree.path, "rev-parse", "HEAD")).toBe(detached);
+  expect(git(tree.path, "rev-parse", "HEAD")).toBe(detached);
   expect(await call(...args, "--discard-commits", "--apply")).toMatchObject({
     mode: "applied",
     keptBranches: [
@@ -2267,10 +2253,10 @@ test("remote explicit prune protects unsaved detached commits and a branch check
     ],
   });
   await expect(stat(tree.path)).rejects.toMatchObject({ code: "ENOENT" });
-  expect(await git(bare, "for-each-ref", "--contains", detached)).toBe("");
-  expect(await git(other, "symbolic-ref", "HEAD")).toBe(ref);
-  expect(await git(other, "rev-parse", "HEAD")).toBe(tree.base);
-  expect(await git(origin, "rev-parse", ref)).toBe(tree.base);
+  expect(git(bare, "for-each-ref", "--contains", detached)).toBe("");
+  expect(git(other, "symbolic-ref", "HEAD")).toBe(ref);
+  expect(git(other, "rev-parse", "HEAD")).toBe(tree.base);
+  expect(git(origin, "rev-parse", ref)).toBe(tree.base);
   expect(await readFile(record, "utf8")).toBe(stored);
 });
 
@@ -2317,8 +2303,8 @@ test("remote explicit prune respects host, dispatcher, ownership and active user
       };
     }),
   );
-  const originRefs = await git(origin, "show-ref");
-  const bareRefs = await git(bare, "show-ref");
+  const originRefs = git(origin, "show-ref");
+  const bareRefs = git(bare, "show-ref");
   const contents = await readFile(record, "utf8");
   await writeFile(file, "local edits");
   const remove = ["--remove-worktree", id, "--discard-commits", "--apply"];
@@ -2326,8 +2312,8 @@ test("remote explicit prune respects host, dispatcher, ownership and active user
   async function expectRefused(args: string[], error: string) {
     expect(await run(args, false)).toContain(error);
     expect(await readFile(file, "utf8")).toBe("local edits");
-    expect(await git(bare, "show-ref")).toBe(bareRefs);
-    expect(await git(bare, "rev-parse", "--is-bare-repository")).toBe("true");
+    expect(git(bare, "show-ref")).toBe(bareRefs);
+    expect(git(bare, "rev-parse", "--is-bare-repository")).toBe("true");
     expect(await readFile(record, "utf8")).toBe(contents);
   }
   await expectRefused(
@@ -2339,7 +2325,7 @@ test("remote explicit prune respects host, dispatcher, ownership and active user
     "No worktree for the selected session",
   );
 
-  const admin = await git(tree.path, "rev-parse", "--absolute-git-dir");
+  const admin = git(tree.path, "rev-parse", "--absolute-git-dir");
   const marker = join(admin, "taube.json");
   const original = JSON.parse(await readFile(marker, "utf8"));
   await json(marker, { ...original, rootSessionId: crypto.randomUUID() });
@@ -2418,21 +2404,19 @@ test("remote explicit prune respects host, dispatcher, ownership and active user
   for (const other of otherRecords) {
     expect(await readFile(other.path, "utf8")).toBe(other.contents);
     expect(await readFile(other.file, "utf8")).toBe("other checkout");
-    expect(await git(other.tree.path, "rev-parse", "HEAD")).toBe(
-      other.tree.base,
-    );
-    expect(await git(other.tree.path, "rev-parse", other.tree.branch)).toBe(
+    expect(git(other.tree.path, "rev-parse", "HEAD")).toBe(other.tree.base);
+    expect(git(other.tree.path, "rev-parse", other.tree.branch)).toBe(
       other.tree.base,
     );
   }
-  expect(await git(origin, "show-ref")).toBe(originRefs);
+  expect(git(origin, "show-ref")).toBe(originRefs);
 });
 
 test("repository runs fetch into one bare repo, push fresh branches and report rejection", async () => {
-  await git(dir, "init", "-b", "main", "source");
+  git(dir, "init", "-b", "main", "source");
   const src = join(dir, "source");
   await commit(src, "base");
-  await git(dir, "clone", "--bare", "source", "origin.git");
+  git(dir, "clone", "--bare", "source", "origin.git");
   const repo = join(dir, "origin.git");
   const a = await dispatch("--repo", repo, "--ref", "main");
   const b = await dispatch("--repo", repo, "--ref", a.worktree.base);
@@ -2440,7 +2424,7 @@ test("repository runs fetch into one bare repo, push fresh branches and report r
   expect(b.worktree.dirtyAtStart).toBe(false);
   expect(a.worktree.path).not.toBe(b.worktree.path);
   expect(await readdir(join(dir, "pi5/repositories"))).toHaveLength(1);
-  expect(await git(repo, "rev-parse", b.worktree.branch)).toBe(a.worktree.base);
+  expect(git(repo, "rev-parse", b.worktree.branch)).toBe(a.worktree.base);
   await writeFile(join(repo, "hooks/pre-receive"), "#!/bin/sh\nexit 1\n", {
     mode: 0o755,
   });
@@ -2466,8 +2450,8 @@ test("repository runs fetch into one bare repo, push fresh branches and report r
 });
 async function dirtyCheckout() {
   const checkout = join(dir, "checkout");
-  await git(dir, "init", "-b", "main", checkout);
-  await git(
+  git(dir, "init", "-b", "main", checkout);
+  git(
     checkout,
     "-c",
     "user.name=test",
@@ -2479,7 +2463,7 @@ async function dirtyCheckout() {
     "base",
   );
   await writeFile(join(checkout, "untracked"), "local edit");
-  expect(await git(checkout, "status", "--porcelain")).toBe("?? untracked");
+  expect(git(checkout, "status", "--porcelain")).toBe("?? untracked");
   return checkout;
 }
 test("auto placement on the local host reports a dirty checkout", async () => {
@@ -2528,7 +2512,7 @@ test("SSH worktree preflight uses the receiver's cwd and returns one failure", a
     sessionId: null,
     failure: { code: "worktree_not_a_repository" },
   });
-  await git(remote, "init", "-b", "main");
+  git(remote, "init", "-b", "main");
   const unborn = await invoke(request);
   expect(unborn.code, unborn.err).toBe(1);
   expect(JSON.parse(unborn.out)).toMatchObject({
@@ -2540,7 +2524,7 @@ test("SSH worktree preflight uses the receiver's cwd and returns one failure", a
 });
 test("SSH-forwarded worktrees report false from a dirty receiver checkout", async () => {
   const checkout = await dirtyCheckout();
-  const base = await git(checkout, "rev-parse", "HEAD");
+  const base = git(checkout, "rev-parse", "HEAD");
   const result = await dispatch(
     "--cwd",
     checkout,
@@ -2709,7 +2693,7 @@ test(
 );
 
 test("managed checkouts ignore project launchers until approved, including detached replay", async () => {
-  await git(dir, "init", "-b", "main", "project");
+  git(dir, "init", "-b", "main", "project");
   const project = join(dir, "project");
   const marker = join(dir, "launched");
   const script = join(dir, "marker.mjs");
@@ -2722,9 +2706,9 @@ test("managed checkouts ignore project launchers until approved, including detac
       fixture: { argv: ["node", "--import", script, ...adapter.slice(1)] },
     },
   });
-  await git(project, "add", ".");
+  git(project, "add", ".");
   await commit(project, "override");
-  await git(dir, "clone", "--bare", "project", "origin.git");
+  git(dir, "clone", "--bare", "project", "origin.git");
   const args = [
     "dispatch",
     "fixture",
@@ -2785,7 +2769,7 @@ test("managed checkouts ignore project launchers until approved, including detac
 });
 test("receiver selects latest and the advertised mode in its worktree", async () => {
   await receiver("project-only");
-  await git(dir, "init", "-b", "main", "project");
+  git(dir, "init", "-b", "main", "project");
   const project = join(dir, "project");
   await json(join(project, ".acpxrc.json"), {
     agents: {
@@ -2799,8 +2783,8 @@ test("receiver selects latest and the advertised mode in its worktree", async ()
     },
   });
   await writeFile(join(project, ".fixture-mode"), "selection-modes");
-  await git(project, "add", ".");
-  await git(
+  git(project, "add", ".");
+  git(
     project,
     "-c",
     "user.name=test",
@@ -2810,7 +2794,7 @@ test("receiver selects latest and the advertised mode in its worktree", async ()
     "-m",
     "adapter",
   );
-  await git(dir, "clone", "--bare", "project", "fixture.git");
+  git(dir, "clone", "--bare", "project", "fixture.git");
   await localConfig(
     { a: host("project-only") },
     {
