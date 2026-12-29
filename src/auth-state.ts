@@ -1,24 +1,79 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { taubeHome } from "./home.ts";
+import { withFileLock } from "./session-lease.ts";
+import { publishJson } from "./sessions.ts";
 import type { Target } from "./targets.ts";
 
-type AuthState =
+export type AuthState =
   | "authenticated"
   | "unauthenticated"
   | "not_required"
   | "unknown";
 type AuthMethod = "auth/status" | "session/new" | "dispatch";
-
-async function readCachedAuth(
-  target: Target["id"],
-  registryId?: string,
-): Promise<{
+type Observation = {
   authenticated: boolean | null;
   checkedAt: string | null;
-  state?: string;
-}> {
+  authState: AuthState;
+  method: AuthMethod | null;
+};
+export type AuthEvidence = Observation & {
+  checkStatus: "ok" | "failed" | "never_checked";
+  previous?: Observation;
+  errorCode?: "adapter_auth_required" | "auth_check_failed";
+};
+
+function observation(value: Partial<Observation>): Observation {
+  const { checkedAt, method, authenticated, authState } = value;
+  const valid =
+    typeof checkedAt === "string" && Number.isFinite(Date.parse(checkedAt));
+  const state =
+    valid &&
+    ((authenticated === true &&
+      (authState === "authenticated" || authState === "not_required")) ||
+      (authenticated === false && authState === "unauthenticated"))
+      ? authState
+      : "unknown";
+  return {
+    authState: state,
+    authenticated: state === "unknown" ? null : state !== "unauthenticated",
+    method:
+      method === "auth/status" ||
+      method === "session/new" ||
+      method === "dispatch"
+        ? method
+        : null,
+    checkedAt: valid ? checkedAt : null,
+  };
+}
+
+// Only copy known fields, including when a receiver sends a previous observation.
+export function authEvidence(value: Partial<AuthEvidence>): AuthEvidence {
+  const failed =
+    value.checkStatus !== undefined &&
+    value.checkStatus !== "ok" &&
+    value.checkStatus !== "never_checked";
+  const result = observation(
+    failed || value.checkStatus === "never_checked"
+      ? { ...value, authenticated: null }
+      : value,
+  );
+  const status = result.checkedAt ? "ok" : "never_checked";
+  return {
+    ...result,
+    checkStatus: failed ? "failed" : status,
+    ...(failed && { errorCode: "auth_check_failed" }),
+    ...(result.authenticated === false && {
+      errorCode: "adapter_auth_required",
+    }),
+    ...(value.previous && { previous: observation(value.previous) }),
+  };
+}
+
+async function readCachedAuth(
+  target: string,
+  registryId?: string,
+): Promise<AuthEvidence> {
   const path = join(taubeHome(), "auth", `${target}.json`);
   let contents: string;
   try {
@@ -27,18 +82,28 @@ async function readCachedAuth(
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       if (registryId && registryId !== target)
         return readCachedAuth(registryId);
-      return { authenticated: false, checkedAt: null };
+      return authEvidence({});
     }
     throw error;
   }
   try {
-    const { authenticated, checkedAt, state } = JSON.parse(contents);
+    const { authenticated, checkedAt, state, method, previous, checkStatus } =
+      JSON.parse(contents);
     if (
       (typeof authenticated === "boolean" || authenticated === null) &&
       typeof checkedAt === "string" &&
       Number.isFinite(Date.parse(checkedAt))
-    )
-      return { authenticated, checkedAt, state };
+    ) {
+      const legacy = authenticated ? "authenticated" : "unauthenticated";
+      return authEvidence({
+        authenticated,
+        checkedAt,
+        method,
+        previous,
+        checkStatus,
+        authState: state ?? legacy,
+      });
+    }
   } catch {
     // Report cache damage without printing its contents.
   }
@@ -46,21 +111,26 @@ async function readCachedAuth(
 }
 
 export async function readAuth(target: Target["id"], registryId?: string) {
-  const { authenticated, checkedAt, state } = await readCachedAuth(
-    target,
-    registryId,
-  );
+  const auth = await readCachedAuth(target, registryId);
   return {
-    authenticated: state === "unknown" ? null : authenticated,
-    checkedAt,
+    ...auth,
+    authenticated: auth.checkedAt ? auth.authenticated : false,
   };
+}
+
+export async function invalidateHostStatus() {
+  await rm(join(taubeHome(), "host-status.json"), { force: true });
 }
 
 export async function recordAuth(
   target: Target["id"],
   state: AuthState,
-  method: AuthMethod,
-  registryId?: string,
+  method: AuthMethod | null,
+  {
+    registryId,
+    checkedAt = new Date().toISOString(),
+    failed = false,
+  }: { registryId?: string; checkedAt?: string; failed?: boolean } = {},
 ) {
   const directory = join(taubeHome(), "auth");
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -68,25 +138,26 @@ export async function recordAuth(
     authenticated: state === "unknown" ? null : state !== "unauthenticated",
     state,
     method,
-    checkedAt: new Date().toISOString(),
+    checkedAt,
   };
   const path = join(directory, `${target}.json`);
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  try {
-    // Older readers require a boolean and default to false without a cache.
-    // A damaged previous cache counts as missing, so a check repairs it.
-    const authenticated =
-      result.authenticated ??
-      (await readCachedAuth(target, registryId).catch(() => undefined))
-        ?.authenticated ??
-      false;
-    await writeFile(temporary, JSON.stringify({ ...result, authenticated }), {
-      mode: 0o600,
-      flag: "wx",
+  // Check and dispatch timestamps precede the ACP request, never its teardown.
+  await withFileLock(`${path}.lock`, async () => {
+    const prior = await readCachedAuth(target, registryId).catch(
+      () => undefined,
+    );
+    if (prior?.checkedAt && Date.parse(prior.checkedAt) > Date.parse(checkedAt))
+      return;
+    let previous = prior?.checkedAt ? observation(prior) : undefined;
+    if (prior?.checkStatus === "failed") previous = prior.previous;
+    // Legacy readers require a boolean even for an inconclusive probe.
+    await publishJson(path, {
+      ...result,
+      authenticated:
+        result.authenticated ?? (!failed && (previous?.authenticated ?? false)),
+      ...(failed && { checkStatus: "failed", previous }),
     });
-    await rename(temporary, path);
-  } finally {
-    await rm(temporary, { force: true });
-  }
+    await invalidateHostStatus();
+  });
   return result;
 }

@@ -50,6 +50,26 @@ export const callerOptions = {
 
 export type CallerFlags = Partial<Record<keyof typeof callerOptions, string[]>>;
 
+export function relayCallerEnv(source: NodeJS.ProcessEnv) {
+  const env: Record<string, string> = {};
+  for (const k of [
+    "TAUBE_INHERITED_CALLER_SIGNALS",
+    "TAUBE_DISPATCHER",
+    "CODEX_THREAD_ID",
+    "CODEX_TOOL_CALL_ID",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "GROK_SESSION_ID",
+    "GROK_HOOK_EVENT",
+    "GROK_EVENT",
+  ]) {
+    const v = source[k];
+    if (v) env[k] = v;
+  }
+  return env;
+}
+
 export function adapterCallerBaseline(env: NodeJS.ProcessEnv) {
   return JSON.stringify(signals(env));
 }
@@ -147,4 +167,48 @@ export function resolveCaller(
       "The supplied caller conflicts with the detected caller. Omit --caller-harness and --caller-session-id and retry. Run taube surfaces --caller to see the detected identity.",
     );
   return { ...detected, source: "detected" };
+}
+
+// The caller conversation is the dispatcher scope of a replayable request
+// whose harness supplies none. One spelling keeps producers and readers equal.
+export function callerDispatcher(caller: CallerIdentity) {
+  return `${caller.host}:${caller.conversationId}`;
+}
+
+export function currentDispatcher(
+  explicit?: string,
+  caller?: ResolvedCaller,
+): string | null {
+  if (explicit !== undefined) {
+    if (!explicit.trim())
+      throw new Error("--dispatcher needs a non-empty value");
+    return explicit;
+  }
+  if (process.env.TAUBE_DISPATCHER?.trim()) return process.env.TAUBE_DISPATCHER;
+  const codex = process.env.CODEX_THREAD_ID?.trim();
+  const claude = process.env.CLAUDE_CODE_SESSION_ID?.trim();
+  if (codex && !claude) return `codex:${codex}`;
+  if (claude && !codex) return `claude:${claude}`;
+  if (caller?.source === "provided") return callerDispatcher(caller);
+  return null;
+}
+
+export function callerEnv() {
+  const env: Record<string, string> = {};
+  for (const k of [
+    "TAUBE_INHERITED_CALLER_SIGNALS",
+    "TAUBE_DISPATCHER",
+    "CODEX_THREAD_ID",
+    "CODEX_TOOL_CALL_ID",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "GROK_SESSION_ID",
+    "GROK_HOOK_EVENT",
+    "GROK_EVENT",
+  ]) {
+    const v = process.env[k];
+    if (v) env[k] = v;
+  }
+  return env;
 }

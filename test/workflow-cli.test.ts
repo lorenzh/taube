@@ -79,7 +79,6 @@ test("validates file and stdin and prints one report for input, file and usage f
   expect(await invoke(["-"], source)).toEqual(file);
   for (const args of [
     [],
-    ["--bad"],
     ["flow.json", "--stub"],
 
     ["flow.json", "--input", "n=no"],
@@ -98,6 +97,20 @@ test("validates file and stdin and prints one report for input, file and usage f
     expect(rejected.result.problems[0].message).toContain(hint);
   }
 });
+test("validate distinguishes unknown options from invalid definitions at exit 2", async () => {
+  for (const flag of ["--no-such-flag", "--detach"]) {
+    const option = await invoke([flag]);
+    expect(option.code).toBe(2);
+    expect(option.result.problems[0]).toMatchObject({
+      rule: "usage",
+      message: expect.stringContaining(flag),
+    });
+  }
+  const invalid = await invoke(["-"], graph({ bad: { agent: "fixture" } }));
+  expect(invalid.code).toBe(2);
+  expect(invalid.result.problems[0].rule).not.toBe("usage");
+});
+
 test("uses offline resolver and applies safe off mapping to inherited targets at the effective cwd", async () => {
   const cwd = join(home, "workspace");
   await mkdir(cwd);
@@ -106,7 +119,7 @@ test("uses offline resolver and applies safe off mapping to inherited targets at
     JSON.stringify({ agents: { local: { argv: [node] } } }),
   );
   const { result } = await invoke(
-    ["-", "--cwd", cwd],
+    ["-", "--cwd", cwd, "--accept-edits"],
     graph({
       a: { agent: "local", prompt: "work" },
       b: { continue: "a", readOnly: true, prompt: "review" },
@@ -190,20 +203,21 @@ test("validate applies the invocation's write policy without creating a checkout
   for (const flags of [["--accept-edits"], ["--permission-mode", "caller"]]) {
     const rejected = await invoke(["-", ...flags], graph({ fan }));
     expect(rejected.result.problems[0].message).toContain('true or "shared"');
-    expect(
-      (
-        await invoke(
-          ["-", ...flags],
-          graph({ fan: { ...fan, worktree: "shared" } }),
-        )
-      ).code,
-    ).toBe(0);
+    const placed = await invoke(
+      ["-", ...flags],
+      graph({ fan: { ...fan, worktree: "shared" } }),
+    );
+    if (flags.includes("--accept-edits")) expect(placed.code).toBe(0);
+    else
+      expect(placed.result.problems[0].rule).toBe("readonly-mode-unavailable");
   }
   const isolated = graph({ fan: { ...fan, worktree: true } });
   expect((await invoke(["-"], isolated)).result.problems[0].message).toContain(
     "--worktree",
   );
-  expect((await invoke(["-", "--worktree"], isolated)).code).toBe(0);
+  expect(
+    (await invoke(["-", "--worktree", "--accept-edits"], isolated)).code,
+  ).toBe(0);
 });
 
 test("workflow help is text and file, name and cwd diagnostics are distinct", async () => {

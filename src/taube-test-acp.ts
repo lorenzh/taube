@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 import { readFile } from "node:fs/promises";
 import { Writable } from "node:stream";
-import { parseArgs } from "node:util";
 import { ndJsonStream } from "@agentclientprotocol/sdk";
+import { parseCommandArgs } from "./commands/parse-args.ts";
 import { createTestAgent } from "./test-acp.ts";
 
 const usage = "Usage: taube-test-acp [--scenario <local-json-path>]";
 
 try {
-  const { values } = parseArgs({
+  const { values } = parseCommandArgs({
     options: {
       scenario: { type: "string" },
       help: { type: "boolean", short: "h" },

@@ -33,6 +33,25 @@ The numbered topics below follow the user-supplied excerpts from section (b) of 
 
 Source filenames above refer to src/ and test/ unless a directory is given.
 
+## Conversation ownership walkthrough
+
+These are manual dry walkthroughs of the [workflow skill](../../plugins/taube/skills/taube-workflow/SKILL.md#choose-conversation-ownership). The linked definitions record the selected answers for validation.
+
+| Request | Choices offered | Resulting workflow |
+| --- | --- | --- |
+| Keep the implementer across rounds, use a fresh blind verifier, and send findings back to the original implementer. | Zero questions. Summarize the three choices. | [Implement, verify and repair](../../plugins/taube/skills/taube-docs/references/examples/review-ownership.json) |
+| Run two Claude reviews per round, with conversation policies unspecified. | One question. “Should `firstReview` start fresh each round or continue its own conversation? Should `secondReview` start fresh for an independent opinion, continue its own conversation across rounds, or continue `firstReview` for a recheck?” | Select self-continuation for `firstReview` and an inherited recheck for `secondReview`. See “review and recheck” in the [validation fixtures](../../test/workflow/conversations.test.ts). |
+| Review each file in a spread every round. | Zero questions. `inspectFiles` must start fresh because it is a spread. | See “independent review spread” in the [validation fixtures](../../test/workflow/conversations.test.ts). |
+| Start a fresh Claude review and use Codex to recheck in that same conversation. | Explain that continuation inherits Claude. With Codex still required, ask “Should `secondReview` start fresh each round or keep its own Codex conversation across rounds?” | Select fresh Codex. See “independent second reviewer on a different agent” and “recheck requests a different agent” in the [validation fixtures](../../test/workflow/conversations.test.ts). |
+
+The live authoring check supplied the workflow skill, its cited reference and the bundled review-fix example to a fresh session for each request. Claude Opus 5 produced the explicit implement, verify and repair workflow directly. Codex selected fresh conversations for the spread without asking and asked one combined question for the two unspecified reviews. The configured and confirmed Codex model was Sol 6.2. The adapter did not report a model ID for those turns.
+
+In the incompatible-agent case, the first Claude run offered to drop the required Codex agent and drafted a workflow before the answer. After the skill clarified that explicit agent requirements remain binding and that drafting waits for the answer, a fresh Claude session explained the conflict and asked how Codex should handle its own conversation. A fresh Codex run repeated the combined two-review question. All four resulting definitions passed the candidate CLI validator under their declared filenames and with required model settings supplied. Supplying only the skill while forbidding file access had left the cited reference unavailable and did not exercise the normal authoring path.
+
+The bundled review example also passed the packed CLI stub and the instrumented ACP test over two rounds. The instrumented peer saw five prompts. The first implementation, repair and next implementation used the same conversation. Each blind verifier received the full review prompt in its own conversation.
+
+A separate native run used Codex for a self-continuing owner and Claude for fresh verification in each of two rounds. The journal recorded the opening instruction only once and a short follow-up in round two. Codex returned the random value from the first instruction. Its two receipts had the same ACP conversation ID, while the two Claude receipts had distinct IDs.
+
 ## First reference-only measurement (v1)
 
 All four cases used commit `e02dbbb` and reference SHA-256 `f5072d2f9b8ec3f90603ddf3e447894f573967cd77dfbb32128b77d3ab562763`. All starts include stub and native workflow runs. Elapsed time, dispatches and corrections below refer to the final native run in each case.

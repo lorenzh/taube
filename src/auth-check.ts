@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { client, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
@@ -12,8 +13,10 @@ import {
   PathInitializationError,
   resolveAdapter,
 } from "./adapter.ts";
-import { recordAuth } from "./auth-state.ts";
+import { readAuth, recordAuth } from "./auth-state.ts";
 import { GenericAcpClient } from "./direct-session.ts";
+import { installedAdapter } from "./installed-target.ts";
+import { targetIdPattern } from "./registry-overlay.ts";
 import { findTarget, type Target } from "./targets.ts";
 
 export const DEFAULT_AUTH_PROBE_TIMEOUT_MS = 30_000;
@@ -34,9 +37,10 @@ function finalState(reply: unknown) {
 async function probeAdapter(
   target: Target,
   adapter: Adapter,
-  cwd: string,
   failure: PromiseWithResolvers<never>,
+  attempting?: (method: "auth/status" | "session/new") => void,
 ) {
+  const cwd = process.cwd();
   const id = target.typedId ?? target.id;
   const { child, finishStderr } = spawnAdapter(adapter, cwd);
   let completed = false;
@@ -84,6 +88,7 @@ async function probeAdapter(
         "status" in auth &&
         auth.status != null
       ) {
+        attempting?.("auth/status");
         queryingStatus = true;
         const reply = await connection.agent.request("auth/status", {});
         const state =
@@ -100,6 +105,7 @@ async function probeAdapter(
           ]));
         if (state) return { state, method: "auth/status" } as const;
       }
+      attempting?.("session/new");
       let sessionId: string;
       try {
         ({ sessionId } = await acp.newSession(cwd));
@@ -146,6 +152,7 @@ export async function checkAuth(
   id: string,
   timeoutMs = DEFAULT_AUTH_PROBE_TIMEOUT_MS,
 ) {
+  const checkedAt = new Date().toISOString();
   const cwd = process.cwd();
   const failure = Promise.withResolvers<never>();
   const controller = new AbortController();
@@ -166,8 +173,10 @@ export async function checkAuth(
     failure.reject(error);
   };
   for (const signal of signals) process.on(signal, onSignal);
+  let target: Target | undefined;
+  let attempted: "session/new" | "auth/status" | null = null;
   try {
-    const target = await Promise.race([
+    target = await Promise.race([
       findTarget(id, { required: true }),
       failure.promise,
     ]);
@@ -182,13 +191,104 @@ export async function checkAuth(
     controller.signal.throwIfAborted();
     invocation = [adapter.command, ...adapter.args].join(" ");
     deadline = timeout();
-    const { state, method } = await probeAdapter(target, adapter, cwd, failure);
+    const { state, method } = await probeAdapter(
+      target,
+      adapter,
+      failure,
+      (next) => {
+        attempted = next;
+      },
+    );
     return {
       target: target.id,
-      ...(await recordAuth(target.id, state, method, target.registryId)),
+      ...(await recordAuth(target.id, state, method, {
+        registryId: target.registryId,
+        checkedAt,
+      })),
     };
+  } catch (error) {
+    if (target)
+      await recordAuth(target.id, "unknown", attempted, {
+        registryId: target.registryId,
+        checkedAt,
+        failed: true,
+      });
+    throw error;
   } finally {
     clearTimeout(deadline);
     for (const signal of signals) process.off(signal, onSignal);
   }
+}
+
+// Host refreshes never materialize a package runner. Bound resolution as well
+// as ACP startup, and let probeAdapter reap the child before a worker moves on.
+async function refreshOne(id: string, deadline: number) {
+  if (!targetIdPattern.test(id)) throw new Error("Invalid target ID");
+  const checkedAt = new Date().toISOString();
+  const failure = Promise.withResolvers<never>();
+  const timer = setTimeout(
+    () => failure.reject(new Error("Auth timeout")),
+    Math.max(0, deadline - Date.now()),
+  );
+  let target: Target | undefined;
+  let method: "auth/status" | "session/new" | null = null;
+  let result: Awaited<ReturnType<typeof probeAdapter>> | undefined;
+  try {
+    if (Date.now() >= deadline) throw new Error("Auth timeout");
+    target = await Promise.race([
+      findTarget(id, { required: true }),
+      failure.promise,
+    ]);
+    if (!target) throw new Error("Unknown target");
+    const cwd = process.cwd();
+    const adapter = await Promise.race([
+      installedAdapter(target, cwd),
+      failure.promise,
+    ]);
+    if (Date.now() >= deadline) throw new Error("Auth timeout");
+    // A configured literal argv can name a package runner even with localOnly.
+    if (
+      /^(?:npx|npm|uvx|uv|bunx|pnpm|yarn)(?:\.exe|\.cmd)?$/i.test(
+        basename(adapter.command),
+      )
+    )
+      throw new Error("Package runners are disabled during host checks");
+    adapter.env = {
+      ...adapter.env,
+      npm_config_offline: "true",
+      UV_OFFLINE: "1",
+    };
+    result = await probeAdapter(target, adapter, failure, (next) => {
+      method = next;
+    });
+  } catch {
+    // Persist the failed attempt without retaining adapter diagnostics.
+  } finally {
+    clearTimeout(timer);
+  }
+  const key = target?.id ?? id;
+  await recordAuth(key, result?.state ?? "unknown", method, {
+    registryId: target?.registryId,
+    checkedAt,
+    failed: !result,
+  });
+  return { id: key, ...(await readAuth(key, target?.registryId)) };
+}
+
+export async function refreshAuth(
+  ids: string[],
+  timeoutMs = DEFAULT_AUTH_PROBE_TIMEOUT_MS,
+) {
+  const deadline = Date.now() + timeoutMs;
+  const pending = [...new Set(ids)];
+  const results: Awaited<ReturnType<typeof refreshOne>>[] = [];
+  let index = 0;
+  async function worker() {
+    while (index < pending.length) {
+      const current = index++;
+      results[current] = await refreshOne(pending[current], deadline);
+    }
+  }
+  await Promise.all([worker(), worker()]);
+  return results;
 }

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SessionRecord } from "../src/contract.ts";
+import { membership, planGroup, registerGroup } from "../src/groups.ts";
 import { listSessions, startSession } from "../src/sessions.ts";
 import { waitForSessions } from "../src/sessions-wait.ts";
 import { conversationSnapshot } from "../src/wait-conversation.ts";
@@ -375,6 +376,10 @@ test("--any reports every selected terminal session and each pending selector on
   expect(pending).toEqual({
     pendingSessionIds: [running.id, sibling.id],
     pendingRequestIds: ["late", "other scope"],
+    pendingRequests: [
+      { sessionId: running.id, requestId: "busy", label: null },
+      { sessionId: sibling.id, requestId: "sibling", label: null },
+    ],
   });
   for (const session of sessions)
     expect(session).not.toHaveProperty("response");
@@ -410,6 +415,7 @@ test("--any waits through running and unregistered selections for a scoped compl
     sessions: [expect.objectContaining({ id: late, status: "completed" })],
     pendingSessionIds: [running.id],
     pendingRequestIds: [],
+    pendingRequests: [{ sessionId: running.id, requestId: null, label: null }],
   });
 });
 
@@ -443,6 +449,154 @@ test("--any validates every selector before returning a ready session", async ()
     ],
     pendingSessionIds: [],
     pendingRequestIds: [],
+    pendingRequests: [],
+  });
+});
+
+test.each([null, "selected"])(
+  "--any keeps the first request name across follow-up, UUID and alias selection with selected label %s",
+  async (label) => {
+    const caller = {
+      source: "detected",
+      host: "grok",
+      conversationId: "fixture",
+    } as const;
+    const root = await startSession("codex", home, "mine", undefined, {
+      requestId: "review",
+      requestIdScope: "caller-project",
+      caller,
+      dispatcherProject: resolve(import.meta.dir, ".."),
+    });
+    await root.attach("conversation");
+    await root.finish("completed", 0);
+    const group = { id: "batch", index: 1, label: "worker", size: 2 };
+    const parent = await startSession("codex", home, "mine", undefined, {
+      requestId: "batch.worker",
+      resumedFromSessionId: root.id,
+      caller,
+      dispatcherProject: resolve(import.meta.dir, ".."),
+      group,
+    });
+    await parent.attach("conversation");
+    await parent.finish("completed", 0);
+    const child = await startSession("codex", home, "mine", undefined, {
+      requestId: "follow-up",
+      resumedFromSessionId: parent.id,
+      caller,
+      dispatcherProject: resolve(import.meta.dir, ".."),
+      group: label ? { ...group, label } : undefined,
+    });
+    await completedRequest("ready", "mine");
+    const result = await runWait(
+      [
+        "--any",
+        child.id,
+        "--alias",
+        "review",
+        "--request-id",
+        "ready",
+        "--request-id",
+        "batch.worker",
+        "--request-id",
+        "follow-up",
+      ],
+      detectedCallerEnv,
+    );
+    expect(result).toMatchObject({ code: 0, err: "" });
+    expect(JSON.parse(result.out)).toMatchObject({
+      pendingSessionIds: [child.id],
+      pendingRequests: [
+        {
+          sessionId: child.id,
+          requestId: "batch.worker",
+          label: label ?? "worker",
+        },
+      ],
+    });
+  },
+);
+
+test("--any and --until-question preserve selector pending semantics", async () => {
+  const asking = await startSession("codex", home, "mine");
+  await asking.setQuestions([], true, 0);
+  const claim = planGroup(["codex,label=worker", "codex"], "mine", "batch");
+  const running = await startSession("codex", home, "mine", undefined, {
+    requestId: "stored-name",
+    group: membership(claim, claim.members[0]),
+  });
+  const args = [
+    "--until-question",
+    asking.id,
+    running.id,
+    "--request-id",
+    "late",
+  ];
+  const [any, all] = await Promise.all([
+    runWait(["--any", ...args]),
+    runWait(args),
+  ]);
+  expect(any).toMatchObject({ code: 0, err: "" });
+  expect(all).toMatchObject({ code: 0, err: "" });
+  const expected = {
+    sessions: [
+      expect.objectContaining({ id: asking.id, questionPending: true }),
+    ],
+    pendingSessionIds: [running.id],
+    pendingRequestIds: ["late"],
+  };
+  expect(JSON.parse(all.out)).toEqual(expected);
+  expect(JSON.parse(any.out)).toEqual({
+    ...expected,
+    pendingRequests: [
+      { sessionId: running.id, requestId: null, label: "worker" },
+    ],
+  });
+});
+
+test("group --any retains claim IDs, request names and question semantics during registration", async () => {
+  const claim = planGroup(
+    ["codex,label=ask", "codex,label=late"],
+    "mine",
+    "batch",
+  );
+  const [first, late] = claim.members;
+  await registerGroup(claim, async () => {
+    const asking = await startSession("codex", home, "mine", first.sessionId, {
+      requestId: first.requestId,
+      group: membership(claim, first),
+    });
+    await asking.setQuestions([], true, 0);
+    const args = [
+      "--group",
+      "batch",
+      "--until-question",
+      "--timeout-ms",
+      "5000",
+    ];
+    const [any, all] = await Promise.all([
+      runWait(["--any", ...args]),
+      runWait(args),
+    ]);
+    expect(any).toMatchObject({ code: 0, err: "" });
+    expect(all).toMatchObject({ code: 0, err: "" });
+    expect(JSON.parse(any.out)).toMatchObject({
+      sessions: [{ id: asking.id, questionPending: true }],
+      pendingSessionIds: [asking.id, late.sessionId],
+      pendingRequestIds: [],
+      pendingRequests: [
+        { sessionId: asking.id, requestId: "batch.ask", label: "ask" },
+        { sessionId: late.sessionId, requestId: "batch.late", label: "late" },
+      ],
+    });
+    expect(JSON.parse(all.out)).not.toHaveProperty("pendingRequests");
+    await asking.finish("completed", 0);
+  });
+  const done = await runWait(["--group", "batch", "--any"]);
+  expect(done).toMatchObject({ code: 0, err: "" });
+  expect(JSON.parse(done.out)).toMatchObject({
+    pendingSessionIds: [],
+    pendingRequestIds: [],
+    pendingRequests: [],
   });
 });
 
@@ -933,9 +1087,17 @@ test("wait assigns safe distinct result paths to returned sessions with --any", 
     expect(await Bun.file(path).text()).toBe(ids[i]);
     expect((await Bun.file(path).stat()).mode & 0o777).toBe(0o600);
   }
-  const failure = await runWait([group, "--mine", "--result-file", dir]);
+  const failure = await runWait([
+    group,
+    "--mine",
+    "--any",
+    "--result-file",
+    dir,
+  ]);
   expect(failure.code).toBe(1);
-  const [entry] = JSON.parse(failure.out).sessions;
+  const failedResult = JSON.parse(failure.out);
+  expect(failedResult).not.toHaveProperty("pendingRequests");
+  const [entry] = failedResult.sessions;
   expect(entry.resultFile).toBeNull();
   expect(failure.err).toBe(
     `taube: could not write result file ${dir}: ${entry.resultFileError}\n`,
@@ -997,19 +1159,23 @@ test("a missing request ID fails at once without a dispatcher or with a caller s
   );
 });
 
-test("any returns finished sessions with the pending selectors", async () => {
-  const done = await completedRequest("done", "mine");
-  const running = await startSession("codex", home, "mine");
-  const result = await waitForSessions({
-    ids: [running.id],
-    requestIds: ["done", "late"],
-    dispatcher: "mine",
-    any: true,
-    timeout: "1000",
+test("--any correlates two explicit request selectors", async () => {
+  const done = await completedRequest("A", "mine");
+  const running = await startSession("codex", home, "mine", undefined, {
+    requestId: "B",
   });
-  expect(result).toMatchObject({
+  const result = await runWait([
+    "--any",
+    "--request-id",
+    "A",
+    "--request-id",
+    "B",
+  ]);
+  expect(result).toMatchObject({ code: 0, err: "" });
+  expect(JSON.parse(result.out)).toMatchObject({
     sessions: [{ id: done, status: "completed" }],
     pendingSessionIds: [running.id],
-    pendingRequestIds: ["late"],
+    pendingRequestIds: [],
+    pendingRequests: [{ sessionId: running.id, requestId: "B", label: null }],
   });
 });

@@ -325,6 +325,61 @@ function initial(toolCallId: string): Extract<Observation, { type: "tool" }> {
   };
 }
 
+test("accepted activity is independent of first output and omission writes", async () => {
+  const writer = await openTurnJournal(crypto.randomUUID());
+  await writer.start("prompt");
+  const tool = initial("call");
+  expect(writer.observe(tool)?.activityAt).toBe(tool.at);
+  expect(writer.observe({ ...tool, at: "later" })).toBeUndefined();
+  const update = {
+    ...tool,
+    initial: false,
+    at: "changed",
+    status: "completed" as const,
+  };
+  expect(writer.observe(update)).toMatchObject({
+    firstOutput: false,
+    activityAt: "changed",
+  });
+  expect(
+    writer.observe({ ...update, at: "title", titled: true, title: "file" })
+      ?.activityAt,
+  ).toBe("title");
+  const omitted = writer.observe(initial("x".repeat(257)));
+  expect(omitted?.write).toBeDefined();
+  expect(omitted?.activityAt).toBeUndefined();
+  expect(
+    writer.observe({ type: "selection", at: "selection" })?.activityAt,
+  ).toBeUndefined();
+  expect(
+    writer.observe({ type: "text", text: "", at: "empty" })?.activityAt,
+  ).toBeUndefined();
+  const request: PermissionEvent = {
+    type: "permission",
+    requestId: "id",
+    toolKind: "read",
+    description: "Read",
+    at: "request",
+    expiresAt: null,
+    options: [],
+    outcome: "pending",
+    decidedAt: null,
+    decidedBy: null,
+    optionId: null,
+    optionKind: null,
+  };
+  expect(writer.observe(request)?.activityAt).toBe("request");
+  expect(
+    writer.observe({
+      ...request,
+      outcome: "denied",
+      decidedBy: "deny",
+      decidedAt: "decision",
+    })?.activityAt,
+  ).toBe("decision");
+  await writer.close("completed");
+});
+
 test("UTF-16 boundaries and malformed ids agree in snapshots and deltas", async () => {
   const session = await startSession("codex", home, null);
   const writer = await openTurnJournal(session.id);

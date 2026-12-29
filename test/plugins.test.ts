@@ -124,6 +124,31 @@ test("all shared skills declare discoverable names and descriptions", () => {
   }
 });
 
+const playbooks = [
+  ["taube-dispatch", "Investigate one question"],
+  ["taube-orchestrating", "Work in parallel"],
+  ["taube-orchestrating", "Implement and verify"],
+  ["taube-orchestrating", "Compare independent opinions"],
+  ["taube-workflow", "Save a reusable workflow"],
+] as const;
+
+test.each(["taube-dispatch", "taube-orchestrating"])(
+  "%s links all five playbooks to their owning skills",
+  (entry) => {
+    const skill = (name: string) =>
+      readFileSync(join(plugin, "skills", name, "SKILL.md"), "utf8");
+    const routes = skill(entry)
+      .split("## Find a playbook\n")[1]
+      ?.split("\n## ")[0];
+    for (const [owner, title] of playbooks) {
+      const anchor = title.toLowerCase().replaceAll(" ", "-");
+      const destination = owner === entry ? "" : `../${owner}/SKILL.md`;
+      expect(routes).toContain(`[${title}](${destination}#${anchor})`);
+      expect(skill(owner)).toContain(`## ${title}\n\n> “`);
+    }
+  },
+);
+
 test.each(workflows)(
   "%s coordinates runs exclusively through Taube",
   (name) => {
@@ -146,6 +171,25 @@ test.each(workflows)(
     for (const [, example] of skill.matchAll(/```sh\n([\s\S]*?)\n```/g)) {
       for (const line of example.split("\n")) expect(line).toMatch(/^taube /);
     }
+  },
+);
+
+test.each(["taube-dispatch", ...workflows, "taube-workflow"])(
+  "%s checks the job's requested and applied mode",
+  (name) => {
+    const skill = readFileSync(
+      join(plugin, "skills", name, "SKILL.md"),
+      "utf8",
+    );
+    expect(skill).toContain(
+      "permissions.md#choose-a-session-mode-and-a-permission-mode",
+    );
+    expect(skill).toContain("sessionMode.requested");
+    expect(skill).toContain("sessionMode.applied");
+    expect(skill).toMatch(/Claude `(?:--session-mode )?auto`/);
+    expect(skill).toMatch(/Codex `(?:--session-mode )?agent`/);
+    expect(skill).toContain("Claude `plan`");
+    expect(skill).toContain("Codex `read-only`");
   },
 );
 
@@ -426,4 +470,26 @@ test("Follow-up guide takes the interrupting actor from the environment only", (
   expect(cli).toContain(
     "Caller options such as `--caller-harness` only select the session.",
   );
+});
+
+test("remote discovery and execution require separate decisions", () => {
+  for (const name of ["taube-dispatch", ...workflows]) {
+    const skill = readFileSync(
+      join(plugin, "skills", name, "SKILL.md"),
+      "utf8",
+    );
+    for (const rule of [
+      "hosts[]",
+      'probeStatus: "skipped"',
+      "fix",
+      "Only on explicit request",
+      "Never start a connection",
+      "Obtain consent",
+      "--permission-mode deny",
+      "--repo URL --ref REF",
+      "receipt’s `host`",
+      "Experimental",
+    ])
+      expect(skill).toContain(rule);
+  }
 });

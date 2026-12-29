@@ -12,6 +12,7 @@ import {
   turnHistory,
 } from "../src/turn-history.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
+import { unavailableCallerTools } from "./fixtures/caller-tools.ts";
 import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
@@ -107,6 +108,16 @@ async function snapshot() {
   }))
     return history;
   throw new Error("Missing session history");
+}
+// The record becomes readable before the run publishes tool availability, so a
+// snapshot taken right after the first output can still precede that write.
+async function snapshotWithCallerTools() {
+  const deadline = Date.now() + 6000;
+  for (;;) {
+    const history = await snapshot();
+    if (history.callerTools || Date.now() >= deadline) return history;
+    await Bun.sleep(20);
+  }
 }
 async function waitForText(text: string) {
   const deadline = Date.now() + 6000;
@@ -248,6 +259,23 @@ test(
       { response: "progress\n\n  α🌿1\n\n\ntrailing commentary" },
       { messageId, response: "progress\n\n  α🌿2\n" },
     ]);
+  },
+  scaled(12000),
+);
+
+test(
+  "a chunk arriving with the prompt reply in one read still joins its turn",
+  async () => {
+    const [code, out, err] = await dispatch("burst", "json", barrierPeer);
+    expect(code, err).toBe(0);
+    const envelope = JSON.parse(out);
+    expect(envelope.text).toBe("burst 🌊\n");
+    expect(envelope.timing.firstOutputAt).toEqual(expect.any(String));
+    const [session] = await listSessions();
+    expect((await snapshot()).turns).toMatchObject([
+      { number: 1, response: "burst 🌊\n" },
+    ]);
+    expect(await journalText(session.id)).toContain("burst");
   },
   scaled(12000),
 );
@@ -441,9 +469,12 @@ test(
     ]);
     const id = await waitForText("");
     const messageId = await sendTracked(id, "early follow-up");
-    expect(await snapshot()).toEqual({
+    expect(await snapshotWithCallerTools()).toEqual({
       sessionId: id,
       available: true,
+      // The run publishes availability before it opens the ACP session, so a
+      // queued follow-up already sees it.
+      callerTools: unavailableCallerTools("unverified_profile"),
       turns: [],
       messages: [
         {
@@ -460,9 +491,11 @@ test(
     const [code, , err] = await result;
     expect(code).toBe(1);
     expect(err).toContain("requested permission");
+    expect((await listSessions())[0]).not.toHaveProperty("lastActivityAt");
     expect(await snapshot()).toEqual({
       sessionId: id,
       available: true,
+      callerTools: unavailableCallerTools("unverified_profile"),
       turns: [],
       runEvents: [
         expect.objectContaining({
@@ -617,7 +650,11 @@ test("tool and permission names and descriptions exclude private adapter data", 
   const [, out] = await dispatch("permission by id");
   const journal = await journalText(JSON.parse(out).sessionId);
   expect(journal).not.toContain("PRIVATE");
-  expect((await snapshot()).turns[0].events).toMatchObject([
+  const events = (await snapshot()).turns[0].events;
+  const decision = events?.find((e) => e.type === "permission");
+  if (!decision?.decidedAt) throw new Error("Missing permission decision");
+  expect((await listSessions())[0].lastActivityAt).toBe(decision.decidedAt);
+  expect(events).toMatchObject([
     { type: "tool", toolName: "Bash", title: "Bash" },
     { type: "tool", toolName: "Read" },
     {
@@ -709,6 +746,10 @@ test.each([
     await writeFile(join(home, "updates.json"), JSON.stringify(updates));
     const [code, , err] = await dispatch("updates", "json", barrierPeer);
     expect(code, err).toBe(0);
+    const [session] = await listSessions();
+    if ("turn" in updates)
+      expect(session.lastActivityAt).toEqual(expect.any(String));
+    else expect(session).not.toHaveProperty("lastActivityAt");
     expect((await snapshot()).turns[0].events?.[0]).toMatchObject({
       type: "tool",
       toolCallId: "bash",
@@ -943,6 +984,7 @@ test.each(["capacity", "no-prompt"])(
   async (scenario) => {
     const [code, , err] = await limitsDispatch(scenario);
     expect(code, err).toBe(scenario === "capacity" ? 0 : 1);
+    expect((await listSessions())[0]).not.toHaveProperty("lastActivityAt");
     const history = await snapshot();
     if (scenario === "no-prompt") {
       expect(history.turns).toEqual([]);
@@ -962,6 +1004,7 @@ test.each(["invalid-before", "invalid-after"])(
     const [code, out, err] = await limitsDispatch(scenario);
     expect(code, err).toBe(0);
     expect(JSON.parse(out).timing.firstOutputAt).toBeNull();
+    expect((await listSessions())[0]).not.toHaveProperty("lastActivityAt");
     expect((await snapshot()).turns[0]).toMatchObject({
       firstOutputAt: null,
       omittedEvents: 1,

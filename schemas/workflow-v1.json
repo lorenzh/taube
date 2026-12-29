@@ -201,6 +201,10 @@
         "prompt": {
           "$ref": "#/$defs/lines"
         },
+        "followUpPrompt": {
+          "type": "string",
+          "minLength": 1
+        },
         "when": {
           "$ref": "#/$defs/lines"
         },
@@ -280,6 +284,9 @@
       "required": [
         "prompt"
       ],
+      "dependentRequired": {
+        "followUpPrompt": ["continue"]
+      },
       "additionalProperties": false,
       "if": {
         "not": {

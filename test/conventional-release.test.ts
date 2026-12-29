@@ -11,6 +11,7 @@ import {
   currentChecklist,
   releaseBody,
 } from "../.github/scripts/release-checklist";
+import { releasePullPatch } from "../.github/scripts/release-pr";
 import { useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
@@ -151,6 +152,44 @@ test("body edits re-evaluate the release checklist on the same head", () => {
   head.repo.full_name = "fork/repo";
   pull.body = unchecked;
   expect(validTitles([pull], head.sha, repo)).toBe(true);
+});
+
+const releaseHead = "a".repeat(40);
+const releaseTitle = "chore: release v1.2.0";
+const refreshedBody = releaseBody("minor", "- feature", releaseHead);
+
+test("a same-head refresh keeps edited checklist boxes", () => {
+  const body = refreshedBody.replace("- [ ]", "- [x]");
+  const pr = { title: "Previous title", body };
+
+  expect(
+    releasePullPatch(pr, releaseTitle, refreshedBody, releaseHead),
+  ).toStrictEqual({
+    title: releaseTitle,
+  });
+  expect(
+    releasePullPatch(
+      { ...pr, title: releaseTitle },
+      releaseTitle,
+      refreshedBody,
+      releaseHead,
+    ),
+  ).toBeUndefined();
+});
+
+test.each([
+  ["new head", releaseBody("minor", "- feature", "b".repeat(40))],
+  ["missing marker", "Old body"],
+  ["stale marker", `<!-- release-checklist ${"c".repeat(40)} -->`],
+])("a refresh with %s sends the title and body", (_scenario, body) => {
+  const pr = { title: releaseTitle, body };
+
+  expect(
+    releasePullPatch(pr, releaseTitle, refreshedBody, releaseHead),
+  ).toStrictEqual({
+    title: releaseTitle,
+    body: refreshedBody,
+  });
 });
 
 test("the release guide lists the generated checklist in order", async () => {

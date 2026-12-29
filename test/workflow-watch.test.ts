@@ -24,7 +24,9 @@ import { projection } from "../src/workflow-result.ts";
 import { runWorkflow } from "../src/workflow-run.ts";
 import { validateWorkflow } from "../src/workflow-validate.ts";
 import { watchDetail, watchList } from "../src/workflow-watch.ts";
+import { noCaller } from "./fixtures/caller-env.ts";
 import { useCliTestTimeout } from "./fixtures/timeouts.ts";
+import { installWorkflowAdapter } from "./fixtures/workflow-adapter.ts";
 
 useCliTestTimeout();
 
@@ -117,6 +119,7 @@ test("every writer record kind has an explicit public projection", () => {
     retry: {},
     schema_retry: {},
     permission_pending: {},
+    question_pending: {},
     round_started: {},
     round_finished: {},
     state_changed: {},
@@ -154,6 +157,30 @@ test("every writer record kind has an explicit public projection", () => {
       });
     expect(JSON.stringify(event)).not.toContain("RAW_PRIVATE");
   }
+});
+
+test("a deferred focused message reports its recorded prompt size", () => {
+  const context = { inputs: {}, nodes: [], worktree: null };
+  const started = (data: object) =>
+    publicEvent(
+      {
+        v: 1,
+        runId: id,
+        epoch: 1,
+        seq: 1,
+        at: new Date(0).toISOString(),
+        path: "outer",
+        type: "dispatch_started",
+        data: { requestId: "d0001", target: "fixture", ...data },
+      },
+      context,
+    );
+  // A step that renders before dispatch records the size, not the prompt.
+  expect(started({ promptBytes: 12 })?.data).toMatchObject({ promptBytes: 12 });
+  // A focused message is chosen after the event, so no size is known.
+  expect(started({ promptBytes: null })?.data).toMatchObject({
+    promptBytes: null,
+  });
 });
 
 test("unknown historical budgets are omitted", async () => {
@@ -198,7 +225,7 @@ test.each([
         "watch-limits-test",
       ],
       {
-        env: { ...process.env, TAUBE_DISPATCHER: "shared" },
+        env: { ...process.env, ...noCaller, TAUBE_DISPATCHER: "shared" },
         stdin: new Blob([
           JSON.stringify({
             version: 1,
@@ -339,6 +366,7 @@ test("a reconnect builds a fresh checked tree and journal watermark; public repl
     const opaque = historicalEvents.filter((e) => e.type === "opaque");
     expect(opaque.map((e) => e.data)).toEqual([
       { sourceType: "execution" },
+      { sourceType: "prompt_selected" },
       { sourceType: "request_reserved" },
       { sourceType: "spread_snapshot" },
       { sourceType: "worktree_planned" },
@@ -875,7 +903,7 @@ test("watch expands a running generated spread and reconnects before the next ch
   const inner = {
     steps: {
       fan: {
-        agent: "fixture",
+        agent: "codex",
         prompt: "RAW_PROMPT",
         spread: "[1]",
         worktree: "shared",
@@ -886,7 +914,7 @@ test("watch expands a running generated spread and reconnects before the next ch
   const workflow = {
     version: 1,
     steps: {
-      declared: { agent: "fixture", when: "false", prompt: "unused" },
+      declared: { agent: "codex", when: "false", prompt: "unused" },
       loop: {
         repeat: {
           max: 1,
@@ -896,10 +924,7 @@ test("watch expands a running generated spread and reconnects before the next ch
       },
     },
   };
-  await writeFile(
-    join(home, ".acpxrc.json"),
-    JSON.stringify({ agents: { fixture: { argv: [process.execPath] } } }),
-  );
+  await installWorkflowAdapter(home, "codex-acp");
   const program = await validateWorkflow(JSON.stringify(workflow), home);
   expect(program.result.problems).toEqual([]);
   await createRun(

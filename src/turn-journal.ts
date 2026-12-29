@@ -2,6 +2,7 @@ import { lstat, mkdir, open } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type {
+  CallerEvent,
   DiscardReason,
   InterruptedBy,
   ToolEvent,
@@ -10,6 +11,7 @@ import type {
 import { taubeHome } from "./home.ts";
 
 import { UsageModels } from "./reported-model.ts";
+import type { CallerQuestionAnswer } from "./sessions/question.ts";
 import {
   finishedAt,
   rememberOmission,
@@ -33,6 +35,11 @@ type Entry =
   | {
       type: "queued" | "sending" | "discarded";
       messageId: string;
+      answersQuestionId?: string;
+      answerEvent?: Extract<CallerEvent, { type: "question_answered" }> & {
+        seq: number;
+      };
+      answer?: CallerQuestionAnswer;
       prompt?: string;
       queuedAt?: string;
       promptDelivered?: false;
@@ -44,6 +51,7 @@ type Entry =
       startedAt: string;
       prompt: string;
       messageId?: string;
+      answersQuestionId?: string;
     }
   | {
       type: "text";
@@ -66,6 +74,11 @@ type EndEntry = Extract<Entry, { type: "end" }>;
 
 type JournalFile = Awaited<ReturnType<typeof open>>;
 
+function activityTime(event: Observation) {
+  if (event.type === "text" && event.text.length > 0) return event.at;
+  if (event.type === "permission") return event.decidedAt ?? event.at;
+}
+
 async function writeBatch(file: JournalFile, batch: Entry[]) {
   let lines = "";
   for (const item of batch) {
@@ -82,7 +95,9 @@ async function writeBatch(file: JournalFile, batch: Entry[]) {
       (item) =>
         item.type === "queued" ||
         item.type === "sending" ||
-        item.type === "delivery",
+        item.type === "delivery" ||
+        item.type === "end" ||
+        "seq" in item,
     )
   )
     await file.sync();
@@ -127,6 +142,7 @@ export async function openTurnJournal(id: string, requestId?: string) {
     );
   const file = await open(join(directory, `${id}.ndjson`), "ax", 0o600);
   let number = 0;
+  let callerSeq = 0;
   const calls = new Map<string, ToolEvent>();
   // The latest kind an admitted call reported. `calls` keeps the first one.
   const kinds = new Map<string, ToolEvent["kind"]>();
@@ -231,6 +247,7 @@ export async function openTurnJournal(id: string, requestId?: string) {
       messageId: string,
       prompt?: string,
       queuedAt = new Date().toISOString(),
+      answersQuestionId?: string,
     ) {
       if (closed) throw new Error("Turn journal is already closed.");
       return enqueue({
@@ -238,8 +255,52 @@ export async function openTurnJournal(id: string, requestId?: string) {
         messageId,
         prompt,
         queuedAt,
+        answersQuestionId,
         promptDelivered: false,
       });
+    },
+    answerToolResult(answer: CallerQuestionAnswer, originatingTurn: number) {
+      if (closed) throw new Error("Cannot commit a caller answer.");
+      const seq = ++callerSeq;
+      return enqueue({
+        type: "question_answered",
+        number: active ? number : 0,
+        at: answer.at,
+        questionId: answer.questionId,
+        originatingTurn,
+        delivery: answer.delivery,
+        autoApplied: answer.autoApplied,
+        seq,
+        answer,
+      } as Entry).then(() => seq);
+    },
+    queueAnswer(
+      answer: CallerQuestionAnswer,
+      originatingTurn: number,
+      queuedAt: string,
+    ) {
+      if (closed || !answer.messageId)
+        throw new Error("Cannot queue a caller answer.");
+      const seq = ++callerSeq;
+      const answerEvent = {
+        type: "question_answered" as const,
+        seq,
+        originatingTurn,
+        at: answer.at,
+        questionId: answer.questionId,
+        delivery: answer.delivery,
+        autoApplied: answer.autoApplied,
+      };
+      return enqueue({
+        type: "queued",
+        messageId: answer.messageId,
+        prompt: "Caller answer",
+        queuedAt,
+        answersQuestionId: answer.questionId,
+        promptDelivered: false,
+        answerEvent,
+        answer,
+      }).then(() => seq);
     },
     sending(messageId: string) {
       if (closed) throw new Error("Turn journal is already closed.");
@@ -269,6 +330,7 @@ export async function openTurnJournal(id: string, requestId?: string) {
       prompt: string,
       messageId?: string,
       startedAt = new Date().toISOString(),
+      answersQuestionId?: string,
     ) {
       if (closed || active || held)
         throw new Error("Cannot start a journal turn.");
@@ -284,6 +346,7 @@ export async function openTurnJournal(id: string, requestId?: string) {
         type: "start",
         number,
         startedAt,
+        answersQuestionId,
         prompt,
         messageId,
       });
@@ -307,17 +370,42 @@ export async function openTurnJournal(id: string, requestId?: string) {
     rememberKind(toolCallId: string, kind: ToolEvent["kind"]) {
       if (calls.has(toolCallId)) kinds.set(toolCallId, kind);
     },
+    admitQuestion(
+      question: import("./sessions/question.ts").CallerQuestion,
+      originatingTurn: number,
+    ) {
+      if (closed) throw new Error("Turn journal is already closed.");
+      const seq = ++callerSeq;
+      return enqueue({
+        type: "question_asked",
+        questionId: question.id,
+        at: question.at,
+        originatingTurn,
+        number: active ? number : 0,
+        seq,
+        question,
+      } as Entry).then(() => seq);
+    },
+    callerEvent(event: CallerEvent) {
+      if (closed) throw new Error("Turn journal is already closed.");
+      const seq = ++callerSeq;
+      return enqueue({ ...event, seq, number: active ? number : 0 }).then(
+        () => seq,
+      );
+    },
     observe(event: Observation) {
       checkScope();
       if (event.type !== "tool")
         return {
           write: enqueue({ ...event, number }),
           firstOutput: event.type === "text",
+          activityAt: activityTime(event),
         };
       const previous = calls.get(event.toolCallId);
       const change = toolChange(event, previous?.status, calls.size, omitted);
       const title = toolRetitle(event, previous?.title);
-      if (change === "omitted") return { write: omit(1), firstOutput: false };
+      if (change === "omitted")
+        return { write: omit(1), firstOutput: false, activityAt: undefined };
       if (previous || change) kinds.set(event.toolCallId, event.kind);
       if (change === undefined && title === undefined) return;
       const status = change ?? previous?.status ?? "pending";
@@ -338,6 +426,7 @@ export async function openTurnJournal(id: string, requestId?: string) {
       return {
         write: enqueue({ ...tool, number, at: event.at }),
         firstOutput: event.initial,
+        activityAt: event.at,
       };
     },
     // Permission denial or a process failure can override a normal ACP stop.

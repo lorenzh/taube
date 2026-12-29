@@ -190,7 +190,7 @@ test("global help forms agree and every usage line belongs to exactly one comman
 });
 
 const remoteCommandHelp = [
-  "taube hosts [--json]",
+  "taube hosts [--passive] [--connected] [--json]",
   "taube hosts connect NAME",
   "taube hosts disconnect NAME",
   "taube host-info [--json]",

@@ -24,18 +24,28 @@ No daemon exists. All shared state is in the [Taube home](#taube-home).
 | `shared/errors.ts` | `errorMessage`, the message of a caught value: `Error.message`, the string `message` of a plain object, or the value as a string. |
 | `shared/record.ts` | `isRecord`, the guard for a plain object that is not an array. |
 | `shared/exit-codes.ts` | `exitCodes`, the process exit codes of the CLI keyed by the cause that sets them. `direct-acp.ts`, `sessions.ts`, `session-cli.ts` and `workflow-cli.ts` use it, and the table in the CLI guide names each cause. |
+| `shared/host-fix.ts` | Renders a host fix as text: `fixCommand` quotes its argv, `fixHint` adds the parenthesized run hint and `fixSuffix` appends whichever form a failure carries. `commands/hosts-cli.ts`, `remote-cli.ts` and `placement.ts` use it so that every surface names the same command. |
 
 ### Command line
 
-Put new command modules in `commands/` (see [Code structure](code-structure.md)). Some older entry points still sit directly in `src/`.
+New command modules go into `commands/` (see [Code structure](code-structure.md)).
 
 | File | Owns |
 | --- | --- |
 | `cli.ts` | Entry point. Help texts, the command table, the early flags `--version` and `--print-home`, the internal worker entries, argument parsing for `dispatch` and routing to the other modules. |
+| `commands/parse-args.ts` | Checks canonical argument tokens against the command schema. A second occurrence of a single-value string option fails before execution. |
+| `commands/forwarded-options.ts` | Shares dispatch and surfaces option definitions between the local CLI and remote preflight. |
+| `commands/session-options.ts` | Defines the option schema for each sessions subcommand, including which selectors can repeat. |
 | `commands/dispatch-options.ts` | Data only: the help line of every flag and the rows of the dispatch option table in the CLI guide. `cli.ts` renders its help from it, and `bun run docs:generate` writes the table from it. It imports no other module. |
 | `session-cli.ts` | The `sessions` subcommands: list, watch, wait, turns, send, compact, stop, resume, continue, permissions, permission and prune. Also `runDispatch` and `dispatchToSession`, which decide between a foreground run, a detached run, a queued follow-up and a resume. |
+| `commands/session-questions.ts` | Lists and answers questions and retrieves session attachments. |
 | `config-cli.ts` | The `config` command. |
-| `remote-cli.ts` | The `hosts` and `host-info` commands and every command that carries `--host`, `--repo` or `--ref`. |
+| `remote-cli.ts` | Routes remote operations and handles caller-side dispatch preflight. |
+| `commands/remote-options.ts` | Checks original tokens against the destination and transport schemas before stripping caller-only arguments or requesting a connection. |
+| `commands/remote-admission.ts` | Reads the generation-bound options of a remote command and reports admission refusals. |
+| `commands/remote-relay.ts` | Frames session attachments for the receiver and rejects flag combinations it cannot serve. |
+| `commands/repositories-cli.ts` | Routes explicit repository inventory requests locally or to a named receiver. |
+| `commands/hosts-cli.ts` | Renders active and passive host inventory and diagnostics, and handles `host-info`, connect and disconnect. |
 | `worktree-args.ts` | Rewrites a bare `--worktree` flag so that `parseArgs` accepts it. |
 | `prompt.ts` | Reads the prompt from `--prompt`, `--prompt-file` or stdin. |
 | `home.ts` | Resolves the Taube home and builds the environment for child processes. |
@@ -55,6 +65,7 @@ Put new command modules in `commands/` (see [Code structure](code-structure.md))
 | `commands/workflow-inspect.ts` | Render definition lists and details in text or JSON. |
 | `workflow/definitions.ts` | Discover project and personal definitions, enforce containment and load metadata. |
 | `workflow/selections.ts` | Inspect step fields and resolve typed settings from overrides or a saved snapshot. |
+| `workflow/modes.ts` | Compute effective prompt permissions and carry checked launcher identities into dispatch. |
 | `workflow/targets.ts` | Check effective launcher eligibility and restrict dynamic children to outer targets. |
 | `workflow-schema.ts` | Extract and check structured replies and construct schema stubs. |
 | `workflow-validate.ts` | Walk workflow scopes and compute the dispatch bound before target resolution. |
@@ -66,6 +77,7 @@ Put new command modules in `commands/` (see [Code structure](code-structure.md))
 
 | File | Owns |
 | --- | --- |
+| `workflow/preparation.ts` | Private dispatch acknowledgement for an established ACP conversation. |
 | `workflow-detach.ts` | Start an independent workflow owner and collect its registration receipt. |
 | `workflow-run.ts`, `workflow-dispatch.ts`, `workflow-lifecycle.ts` | Schedule workflow steps and dispatch local conversation turns. |
 | `workflow-replay.ts` | Restore workflow checkpoints and reconcile failed attempts before continuation. |
@@ -82,6 +94,7 @@ Put new command modules in `commands/` (see [Code structure](code-structure.md))
 | `workflow-watch.ts`, `workflow-projection.ts`, `workflow-nodes.ts`, `workflow-public-event.ts` | Stream scoped summaries, step trees and public journal metadata. |
 | `workflow-result.ts` | Derive the terminal result from the journal, publish it for that epoch, and recover it for readers. |
 | `workflow-commands.ts` | Read run details and implement stop. |
+| `workflow-decisions.ts` | Delivers explicit terminal decisions to the initiating caller and records one acknowledgement per run, epoch and event. |
 | `workflow-permissions.ts` | Authorize the initiating caller and list pending requests across a run’s step sessions. |
 
 ### Configuration and caller identity
@@ -118,9 +131,34 @@ Put new command modules in `commands/` (see [Code structure](code-structure.md))
 | File | Owns |
 | --- | --- |
 | `dispatch-error.ts` | Carries a classified dispatch failure alongside its diagnostic. |
+| `dispatch/test-mcp.ts` | Runs the scripted adapter’s stateless discovery and list requests. |
+| `remote/attachment-download.ts` | Verifies remote attachment bytes before publishing the local copy. |
+| `dispatch/stateless-mcp.ts` | Validates and stamps MCP 2026-07-28 requests and results for caller tools. |
+| `dispatch/caller-profile.ts` | Matches per-tool caller qualification evidence to an explicitly enabled installed profile. |
+| `dispatch/question-context.ts` | Collects a bounded diff summary for a caller question. |
+| `dispatch/brief-admission.ts` | Bounds the complete serialized brief tool result before profile registration. |
+| `dispatch/caller-progress.ts` | Coalesces caller progress and flushes the last update on shutdown. |
+| `dispatch/caller-mcp.ts` | Registers and serves the caller tools over MCP on the ACP connection. |
+| `dispatch/mcp-servers.ts` | Validates external MCP registrations and transport support before opening a session. |
+| `dispatch/caller-tools.ts` | Owns open questions, answer delivery and coalesced progress updates. |
 | `direct-acp.ts` | The runner. `runDirectAcp` registers the session, waits for a slot, starts the adapter, runs turns, answers permission requests, accepts follow-ups and interrupts, and finishes the record. |
 | `direct-session.ts` | The `DirectOptions` type of a dispatch and the ACP client steps before the first prompt: initialize, open or load a session, set model, effort and mode and verify them. |
 | `acp-process.ts` | Starts and stops the adapter process and keeps the tail of its stderr. |
+| `commands/release-route-cli.ts` | Request receiver evidence before releasing a caller-side route. |
+| `dispatch/route-release.ts` | Persist receiver-side fences for released route generations. |
+| `worktrees/repository-owner.ts` | Bind managed caches to receiver generations and persist preparation, transfer and delivery claims. |
+| `worktrees/repository-registration.ts` | Create managed checkouts and roll back unchanged worktrees on failed registration. |
+| `worktrees/repository-git.ts` | Enforce transfer limits, credential handling and Git configuration checks for managed caches. |
+| `remote/setup-profile.ts` | Check receiver setup support before forwarding a dispatch. |
+| `worktrees/setup.ts` | Resolve and run receiver-approved worktree setup profiles after queue admission. |
+| `worktrees/recover-checkout.ts` | Verify a winning checkout or create it from its recorded Git store after an interruption. |
+| `config/receiver-home.ts` | Durable receiver-home identity, bootstrap history and verification. |
+| `remote/replay-route.ts` | Caller-side replay routes and receiver negotiation. |
+| `remote/replay-inventory.ts` | Replay capability and registration state for host-info. |
+| `remote/host-diagnostic.ts` | One line of guidance per host failure code. |
+| `remote/placement-policy.ts` | Filters automatic placement candidates by labels and explicit connection authority before probing. |
+| `remote/replay-select.ts` | Host selection, reservation and confirmation for a replayable dispatch. |
+| `dispatch/request-receipt.ts` | Fingerprint explicit detached requests and look up their registration receipts in the dispatcher scope. |
 | `detach.ts` | Detached dispatch: forks the runner, exchanges the registration over IPC and prints the receipt. Also group dispatch with several targets. |
 | `groups.ts` | Plans and registers the members of a dispatch group and loads a group for the session commands. |
 | `interrupt.ts` | The runner's interrupt state: one reserved interrupt at a time, its timeout and its journal entry. |
@@ -135,6 +173,19 @@ Put new command modules in `commands/` (see [Code structure](code-structure.md))
 | File | Owns |
 | --- | --- |
 | `sessions.ts` | The session record: its type, its file name, `startSession` with the owner lease and heartbeat, status updates, orphan detection and `listSessions`. |
+| `sessions/brief-store.ts` | Stores the immutable opening brief for the caller tool and session retention. |
+| `sessions/activity.ts` | Coalesces activity-only record writes and continuous watch updates for each run. |
+| `sessions/context-window.ts` | Validates ACP context usage and cumulative cost, and compares context windows for storage and watch events. |
+| `sessions/correlated-reply.ts` | Selects the terminal reply in an attempt’s correlated answer chain. |
+| `sessions/question-pool.ts` | Reserves a per-home question slot until settlement or process exit. |
+| `sessions/question-recovery.ts` | Commits closure of a pending question after a confirmed terminal session record. |
+| `sessions/answer-submission.ts` | Stages answer attachments outside the control channel and verifies their caller, question and digest. |
+| `sessions/submission-store.ts` | Pins staged attachment directories for writes and cleanup. |
+| `sessions/answer-header.ts` | Authenticates the declared answer frame length before payload admission. |
+| `sessions/question.ts` | Validates questions, answers, progress and question deadlines. |
+| `sessions/attachment-frames.ts` | Encodes and verifies bounded binary SSH submission frames. |
+| `sessions/attachments.ts` | Checks source files, stores attachments by content hash and prepares ACP content. |
+| `sessions/wait-turn.ts` | Reads the result of one specific turn, including cancelled turns. |
 | `session-lease.ts` | File locks. `withFileLock` takes a SQLite lock on a file; `withSessionLock` uses it for one session. |
 | `sqlite.ts` | Loads `node:sqlite` once and hides its experimental warning. |
 | `linux-boot.ts` | A host ID and boot history on Linux, used to tell whether a recorded runner can still be alive. |
@@ -166,6 +217,20 @@ Put new command modules in `commands/` (see [Code structure](code-structure.md))
 
 | File | Owns |
 | --- | --- |
+| `commands/repository-check.ts` | Checks one receiver’s access to a Git ref without starting an adapter. |
+| `worktrees/repository-preflight.ts` | Classifies fetch failures and checks a push with Git’s dry run. |
+| `worktrees/repository-inventory.ts` | Reads lightweight summaries, joins registrations to session records and publishes explicit measurements. |
+| `worktrees/repository-evidence.ts` | Checks result and branch tips against recorded delivery in one generation. |
+| `worktrees/repository-prune.ts` | Recheck receiver ownership, holds, registrations and delivery under the cache lock before retirement. |
+| `worktrees/repository-scan.ts` | Walks managed files within a deadline and counts hard links once. |
+| `worktrees/bundle.ts` | Select commits and stream and verify Git bundles. |
+| `worktrees/local-transfer.ts` | Import local commits and hand claims to registration. |
+| `remote/bundle-relay.ts` | Exchange bundles through the configured SSH launcher. |
+| `commands/local-source.ts` | Validate local sources and check receiver registration before upload. |
+| `commands/local-transfer-cli.ts` | Scope receiver-side uploads, downloads and acknowledgements. |
+| `commands/fetch-cli.ts` | Publish verified results to caller-local refs. |
+| `worktrees/delivery.ts` | Pins per-session results and records push and fetch acknowledgements. |
+| `dispatch/test-git.ts` | Exercises committing, detaching and uncommitted changes in the scripted test adapter. |
 | `worktree.ts` | Plans and creates a Git worktree for a dispatch, locks it and counts its changes. |
 | `worktree-prune.ts` | Decides whether a worktree is still in use and removes it during prune. |
 
@@ -173,7 +238,37 @@ Put new command modules in `commands/` (see [Code structure](code-structure.md))
 
 | File | Owns |
 | --- | --- |
-| `ssh.ts` | Builds the `ssh` command line, relays a remote command and manages the control connections of `hosts connect`. |
+| `remote/qualification-policy.ts` | Records the exact evidenced runtime tuple and the reviewed release gate. |
+| `remote/admission.ts` | Generation token, admission request and classified failure contract. |
+| `remote/mux-reply.ts` | Validates the admitted full-reply form on both ends. |
+| `commands/mux-reply-cli.ts` | Routes an admitted full reply and prints its delivery receipt. |
+| `remote/mux.ts` | Starts the detached master driver and runs guarded probes and streaming relays. |
+| `remote/mux-receiver.ts` | Owns operation-scoped receiver input and cancellation over SSH channel EOF. |
+| `remote/mux-driver.d.ts` | Declares the embedded Python driver import. |
+| `remote/mux-driver-asset.ts` | Embeds the Python driver parts in the Bun bundle and joins them in order. |
+| `remote/mux-driver.py` | Verifies Linux peer identity on the command socket and runs generation-bound requests. |
+| `remote/mux-launch.py` | Starts, approves and supervises a detached master, and holds the driver entry point. |
+| `remote/ssh-errors.ts` | Shares typed SSH failures and channel refusal guidance between transports. |
+| `commands/key-setup.ts` | Requests separate consent for SSH agent retention and public key installation. |
+| `remote/key-copy.ts` | Inspects one public key, delegates installation to ssh-copy-id and verifies fresh public-key authentication. |
+| `remote/key-agent.ts` | Checks the effective SSH agent and verifies an authenticated identity after consent. |
+| `remote/connection.ts` | Opens and closes explicit SSH masters. |
+| `remote/relay-output.ts` | Streams receiver output and tags structured receipts with the host. |
+| `remote/tty.ts` | Resolves the terminal for interactive connect prompts. |
+| `remote/control.ts` | Read-only SSH control inspection and explicit approval records. |
+| `remote/auth.ts` | Runs explicit adapter login checks over the verified SSH route and validates the returned observations. |
+| `ssh.ts` | Prepares SSH transports and runs remote probes and relays. |
+| `remote/environment-probe.ts` | Frames POSIX login environment discovery and candidate verification. |
+| `remote/host-check.ts` | Validates, publishes and revalidates remote launch environments. |
+| `remote/host-setup.ts` | Binds explicit setup consent to a destination transaction and revalidates the resulting launch plan. |
+| `remote/setup-transaction.ts` | Serializes, stages, verifies and publishes an exact-version remote npm installation. |
+| `remote/host-info-reader.ts` | Reads compatible receiver protocol replies. |
+| `remote/inspection.ts` | Establishes the shipped receiver's read-only inspection identity. |
+| `remote/launch-state.ts` | Stores private launch plans and orders check publication. |
+| `remote/mux-probe.ts` | Runs bounded discovery and separately framed setup operations with EOF cancellation on admitted mux channels. |
+| `remote/probe-route.ts` | Routes probes through batch SSH or proven master admission. |
+| `remote/ssh-probe.ts` | Runs bounded SSH subprocesses for remote probes. |
+| `remote/surfaces.ts` | Lists configured hosts separately from local targets, using the placement approval policy. |
 | `host-status.ts` | The status of a host: slots, adapters, repositories and disk. `host-info` and the internal read-only entry `_inspect-host-v1` print it for the local machine; `describe` reads it from a remote host. |
 | `placement.ts` | `--host auto`: chooses a host and holds a reservation for it. |
 | `remote-results.ts` | Receives the result that a remote run relays and writes the local result file. |
@@ -205,7 +300,9 @@ A new dispatch always opens a fresh ACP session.
 2. It reads the prompt and forks the CLI entry as a detached child with the argument `_dispatch-worker` and an IPC channel. It sends the target and the options over IPC.
 3. In the child, `runEarly` in `cli.ts` sees `_dispatch-worker` and calls `runDetachedWorker`, which calls `runDirectAcp` with a registration callback.
 4. The runner registers the session as in a foreground dispatch. When the record, the queue position and the journal exist, it sends the session ID, the worktree and the queue position to the parent.
-5. The parent prints the JSON receipt with `status: "registered"`, sends `start` and exits. The runner disconnects from IPC and continues alone.
+5. The parent prints the JSON receipt with `status: "registered"`. For an explicit request ID, the runner saves the receipt in a private registration associated with the session and continues even if the parent disconnects. Other detached runs wait for the parent's `start` acknowledgement.
+
+Explicit request IDs serialize registration in the receiver's dispatcher scope. The session record claims the ID before worktree creation and adapter launch. A matching retry reads the saved receipt and leaves execution to the original worker.
 
 A group dispatch (`--target` several times) follows the same steps once per member. `groups.ts` claims the group first, and all members register before the parent prints one receipt.
 
@@ -234,7 +331,7 @@ The adapter asks with the ACP request `session/request_permission`. `onPermissio
 1. `main` in `cli.ts` sees `--host`, `--repo` or `--ref` on `dispatch`, `surfaces` or `sessions` and calls `remoteCommand` in `remote-cli.ts`.
 2. `--host local` without a repository runs the command locally. Otherwise `remote-cli.ts` reads the hosts from `config.json` and refuses permission mode `caller`, which cannot cross SSH.
 3. With `--host auto`, `place` in `placement.ts` reads the status of each host (`host-status.ts`), picks one with a free slot and an authenticated adapter and records a reservation in `placement.json`.
-4. `relay` in `ssh.ts` runs `taube` with the forwarded arguments on the host over `ssh` in batch mode. The environment variable `TAUBE_REMOTE_REQUEST` carries the resolved defaults, the repository and the reservation.
+4. `prepareRelay` in `ssh.ts` prepares the transport and prompt file before handing off to `taube` on the host. The environment variable `TAUBE_REMOTE_REQUEST` carries the resolved defaults, the repository and the reservation.
 5. On the host, `cli.ts` reads `TAUBE_REMOTE_REQUEST` and dispatches as usual. For `--repo`, `planRemoteWorktree` in `worktree.ts` fetches the ref into a bare repository under `repositories/` and creates a worktree with the branch `taube/run-ID`. After a completed run the runner pushes that branch to `origin`.
 6. The local process copies the remote output. `remote-results.ts` turns a relayed result into the local result file.
 
@@ -249,7 +346,13 @@ The session record, the journal and the worktree of a remote run live in the Tau
 | `config.json` | Defaults, hosts and session limits. | `dispatch-defaults.ts` |
 | `workflows/` | Personal definition files and private run journals in separate `wf-<uuid>/` directories. | `workflow/definitions.ts`, `workflow-journal.ts` |
 | `sessions/` | One JSON file per run: the session record with its owner. The name is `ID.json`, or `request-HASH.json` for a run with a request ID or alias. | `sessions.ts` |
+| `receiver-identity/` | Private intent, identity and completed bootstrap history. | `config/receiver-home.ts` |
+| `request-registrations/` | Private fingerprints, immutable receipts and start authorization associated with session records. | `dispatch/request-receipt.ts` |
+| `request-routes/` | Caller-side receiver bindings retained independently of placement slots. | `remote/replay-route.ts` |
+| `request-locks/` | Bounded set of SQLite lock files for detached request registration. Receipts stay in `request-registrations/`. | `dispatch/request-receipt.ts` |
 | `leases/` | Per run a lease file that the runner touches every 15 seconds, and its lock file. | `sessions.ts`, `session-lease.ts` |
+| `attachments/ID/` | Stores question and answer attachments under their SHA-256 IDs. | `sessions/attachments.ts` |
+| `submissions/ID/` | Stages private answer manifests and binary payloads until the broker reads them. | `sessions/answer-submission.ts` |
 | `turns/` | `ID.ndjson`, the turn journal of a run. | `turn-journal.ts` |
 | `worktree-changes/` | `ID.ndjson`, the change samples of a run's worktree. | `sessions.ts` |
 | `channels/` | `ID.json`, the descriptor of a live session channel. | `session-channel.ts` |
@@ -258,10 +361,12 @@ The session record, the journal and the worktree of a remote run live in the Tau
 | `slots/local/`, `queue/local/` | Held slots and queue tickets. | `session-queue.ts` |
 | `resume-locks/`, `worktree-locks/`, `adapter-locks/` | Lock files. | `session-resume.ts`, `worktree.ts`, `install.ts` |
 | `repositories/` | Bare repositories and worktrees of `--repo` dispatches. | `worktree.ts` |
+| `repository-sizes.json` | Explicit size estimates tied to each cache directory and generation. | `worktrees/repository-inventory.ts` |
 | `adapters/` | Private adapter installations with `active.json` and `update.json`. | `install.ts`, `adapter-update.ts` |
 | `auth/` | Cached authentication checks per target. | `auth-state.ts` |
 | `registry-v1.json`, `registry.json`, `cache/npm-bins.json` | The cached registry index, the user overlay and the cached npm bin maps. | `registry.ts`, `registry-overlay.ts`, `npm-bins.ts` |
 | `ssh/` | Control sockets of remote hosts. | `ssh.ts` |
+| `hosts/` | `NAME.json`, the private launch plan of a checked host with its `NAME.json.scope` binding and lock. | `remote/launch-state.ts` |
 | `placement.json`, `host-status.json` | Reservations of `--host auto` and cached host status. | `placement.ts`, `host-status.ts` |
 
 A worktree of a local dispatch is not in the home. `worktree.ts` creates it under `.worktrees/` in the repository root.
@@ -280,7 +385,7 @@ For a run with a worktree, the runner appends a sample to `worktree-changes/ID.n
 
 ## Constraints
 
-- **Startup paths.** `--version`, `--print-home`, help and `sessions list`, `watch` and `wait` must not load the ACP SDK, Zod, installation or model discovery. `cli.ts` imports only `caller.ts`, `commands/dispatch-options.ts` (data), `dispatch-defaults.ts`, `home.ts` and `worktree-args.ts` statically; it loads every command module with a dynamic `import()`. Only `direct-acp.ts`, `direct-session.ts`, `auth-check.ts`, `model-discovery.ts`, `test-acp.ts` and `taube-test-acp.ts` import the SDK at run time. Other modules import them with `import type` or dynamically. `test/startup.test.ts` walks the static imports of the built bin and fails when they reach the SDK or Zod. Measure a startup change as described in the [development guide](README.md#measuring-cli-startup).
+- **Startup paths.** `--version`, `--print-home`, help and `sessions list`, `watch` and `wait` must not load the ACP SDK, Zod, installation or model discovery. `cli.ts` loads command handlers dynamically and keeps the shared argument parser and option definitions lightweight. Only `direct-acp.ts`, `direct-session.ts`, `auth-check.ts`, `model-discovery.ts`, `test-acp.ts` and `taube-test-acp.ts` import the SDK at run time. Other modules import them with `import type` or dynamically. `test/startup.test.ts` walks the static imports of the built bin and fails when they reach the SDK or Zod. Measure a startup change as described in the [development guide](README.md#measuring-cli-startup).
 - **Node only.** The published bin runs under Node. `src/` does not use Bun APIs.
 - **One writer per session.** Only the runner that holds the lease writes the session record, the journal and the change samples. Other processes send a request through a channel.
 - **Public contracts.** Other tools read the output of `sessions watch` and `sessions turns`, and the CLI reads records that an older version wrote. `contract.ts` holds the types of both streams and is published as `@losoft/taube/contract`; the producers are typed against it, and `test/contract.test.ts` checks real output against it. The [release checklist](releasing.md#release-checklist) requires a check of downstream consumers when a public contract changes.

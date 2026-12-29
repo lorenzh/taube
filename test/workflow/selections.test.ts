@@ -49,7 +49,7 @@ test("settings and inputs are independent across all eight override combinations
       cwd,
       ["role=data"],
       true,
-      { overrides },
+      { overrides, live: { edits: true } },
     );
     const target = mask & 1 ? "beta" : "alpha";
     expect(program.result.problems).toEqual([]);
@@ -60,7 +60,7 @@ test("settings and inputs are independent across all eight override combinations
     const turns: WorkflowTurn[] = [];
     const run = await runWorkflow(program, {
       cwd,
-      edits: false,
+      edits: true,
       dispatch: async (turn) => {
         turns.push(turn);
         return { native: "native", sessionId: "session", reply: "ok" };
@@ -185,7 +185,7 @@ test("repeat and spread display paths cannot enter stub or execution paths", asy
     cwd,
     [],
     false,
-    { overrides: ["role=beta"] },
+    { overrides: ["role=beta"], live: { edits: true } },
   );
   expect(program.result.problems).toEqual([]);
   for (const path of ["rounds#*.review", "inspectDocs[*]"])
@@ -200,7 +200,7 @@ test("repeat and spread display paths cannot enter stub or execution paths", asy
   const turns: WorkflowTurn[] = [];
   const run = await runWorkflow(program, {
     cwd,
-    edits: false,
+    edits: true,
     dispatch: async (turn) => {
       turns.push(turn);
       return { native: "native", sessionId: "session", reply: "ok" };
@@ -240,7 +240,7 @@ test("generated prompts use the resolved outer allowlist and reject child declar
       cwd,
       [],
       false,
-      { overrides: ["role=beta"] },
+      { overrides: ["role=beta"], planAtRun: true },
     );
     expect(program.result.ok).toBe(true);
     const run = await runWorkflow(program, { cwd, edits: true, stub: {} });

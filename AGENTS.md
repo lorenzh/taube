@@ -13,6 +13,7 @@ Taube provides native plugins for Codex, Claude Code and Grok; its CLI dispatche
 | Build `dist/` | `bun run build` |
 | All tests | `bun test` |
 | Native plugin install tests | `TAUBE_TEST_NATIVE_PLUGINS=1 bun test test/plugins.test.ts` |
+| Mixed-version SSH dispatch | `TAUBE_TEST_PRE_ORIGIN_CLI=/absolute/path/to/older/dist/cli.js bun test test/remote-hosts.test.ts -t 'mixed-version SSH dispatch'` |
 | Claude terminal test (Linux, tmux) | `TAUBE_TEST_CLAUDE_TUI=1 bun test test/detach.test.ts -t 'Claude terminal forwards'` |
 
 Run `bun run build`, `bun run check` and `bun test` before proposing a change.

@@ -1,5 +1,9 @@
 [test]
 # Claude Code runs the native mod tests with its bundled claude-code/testing API.
 root = "./test"
+# The suite often runs inside an agent session. This drops the caller and color
+# variables of that session before any test file spreads `process.env` into a
+# spawned CLI (test/fixtures/clean-env.ts).
+preload = ["./test/fixtures/clean-env.ts"]
 # Bun reads no test timeout from this file. Test files that spawn processes
 # raise the default with useCliTestTimeout() from test/fixtures/timeouts.ts.

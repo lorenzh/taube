@@ -111,6 +111,22 @@ function dispatch(...args: string[]) {
     ...args,
   ]);
 }
+// Like dispatch, but keeps the notices Taube writes to stderr.
+async function dispatchWithStderr(...args: string[]) {
+  const { code, out, err } = await start([
+    "dispatch",
+    "claude",
+    "--cwd",
+    workspace,
+    "--prompt",
+    "first",
+    "--output",
+    "json",
+    ...args,
+  ]).result;
+  if (!out) throw new Error(err || `Empty result for ${args}`);
+  return { code, err, result: JSON.parse(out) };
+}
 function resume(...args: string[]) {
   return ["sessions", "resume", "--output", "json", ...args];
 }
@@ -1920,6 +1936,61 @@ test(
   scaled(15000),
 );
 
+test("detached follow-up retries deliver one turn to the original conversation", async () => {
+  await configure("unique");
+  const source = await dispatch();
+  const args = [
+    "dispatch",
+    "--session",
+    source.sessionId,
+    "--detach",
+    "--request-id",
+    "follow-retry",
+    "--prompt",
+    "one follow-up",
+  ];
+  const retry = async () => {
+    const result = await start(args).result;
+    expect(result.code, result.err).toBe(0);
+    return JSON.parse(result.out);
+  };
+  const [first, second] = await Promise.all([retry(), retry()]);
+  expect(second).toEqual(first);
+  expect(first.resumedFromSessionId).toBe(source.sessionId);
+  const completed = await start(
+    ["sessions", "wait", "--request-id", "follow-retry", "--include-response"],
+    "",
+    cliEnv(true),
+  ).result;
+  expect(completed.code, completed.err).toBe(0);
+  expect(JSON.parse(completed.out).sessions).toMatchObject([
+    {
+      id: first.sessionId,
+      acpSessionId: source.acpSessionId,
+      status: "completed",
+      response: "one follow-up",
+    },
+  ]);
+  expect(await retry()).toEqual(first);
+  await rm(join(state, "sessions", `${source.sessionId}.json`));
+  expect(await retry()).toEqual(first);
+  const events = await trace();
+  expect(events.filter(({ method }) => method === "session/load")).toHaveLength(
+    1,
+  );
+  expect(
+    events.filter(({ method }) => method === "session/prompt"),
+  ).toHaveLength(2);
+  const reuse = await start(
+    args.map((arg) => (arg === source.sessionId ? first.sessionId : arg)),
+  ).result;
+  expect(reuse.code).toBe(1);
+  expect(JSON.parse(reuse.out)).toMatchObject({
+    sessionId: null,
+    failure: { code: "request_id_conflict" },
+  });
+});
+
 test.each(["--request-id", "--alias"])(
   "one wait collects two detached follow-ups by %s",
   async (selector) => {
@@ -2022,7 +2093,7 @@ test("follow-ups reject new-conversation options and alias with request ID", asy
       ["--cwd", "."],
       ["--model", "m"],
       ["--effort", "high"],
-      ["--mode", "act"],
+      ["--session-mode", "act"],
     ]) {
       const result = await start([
         "dispatch",
@@ -2033,7 +2104,7 @@ test("follow-ups reject new-conversation options and alias with request ID", asy
       ]).result;
       expect(result.code).toBe(1);
       expect(result.err.trim()).toBe(
-        "taube: --cwd, --model, --effort and --mode apply only to a new conversation.",
+        "taube: --cwd, --model, --effort and --session-mode apply only to a new conversation.",
       );
     }
   }
@@ -2259,7 +2330,7 @@ test("latest accepts a legacy alias and fails without a current model", async ()
 });
 test("unadvertised mode records the confirmed fallback and conflicts with accept-edits", async () => {
   await configure("selection-modes");
-  const result = await dispatch("--mode", "unknown");
+  const result = await dispatch("--session-mode", "unknown");
   expect(result.sessionMode).toEqual({ requested: "unknown", applied: "plan" });
   expect(result.warnings[0]).toContain("unknown");
   const rejected = await start([
@@ -2270,6 +2341,68 @@ test("unadvertised mode records the confirmed fallback and conflicts with accept
     "--accept-edits",
   ]).result;
   expect(rejected.err).toContain("cannot be combined");
+});
+
+test("--session-mode requests a session mode and --mode still works with a warning", async () => {
+  await configure("selection-modes");
+  const chosen = await dispatchWithStderr("--session-mode", "act");
+  expect(chosen.result.sessionMode).toEqual({
+    requested: "act",
+    applied: "act",
+  });
+  expect(chosen.err).not.toContain("deprecated");
+  const legacy = await dispatchWithStderr("--mode", "act");
+  expect(legacy.result.sessionMode).toEqual({
+    requested: "act",
+    applied: "act",
+  });
+  expect(legacy.err).toContain(
+    "--mode is deprecated. Use --session-mode; --mode stops working in a later release.",
+  );
+  const agreeing = await dispatchWithStderr(
+    "--mode",
+    "act",
+    "--session-mode",
+    "act",
+  );
+  expect(agreeing.result.sessionMode.requested).toBe("act");
+});
+
+test("--mode and --session-mode with different values fail", async () => {
+  const rejected = await start([
+    "dispatch",
+    "claude",
+    "--cwd",
+    workspace,
+    "--mode",
+    "act",
+    "--session-mode",
+    "plan",
+    "--prompt",
+    "first",
+  ]).result;
+  expect(rejected.code).toBe(1);
+  expect(rejected.err).toContain(
+    "--mode and --session-mode must name the same session mode. Use --session-mode.",
+  );
+});
+
+test("a follow-up with the deprecated --mode warns and reports the new name", async () => {
+  const source = await dispatch();
+  const rejected = await start([
+    "dispatch",
+    "--session",
+    source.sessionId,
+    "--mode",
+    "act",
+    "--prompt",
+    "again",
+  ]).result;
+  expect(rejected.code).toBe(1);
+  expect(rejected.err).toContain("--mode is deprecated");
+  expect(rejected.err).toContain(
+    "--cwd, --model, --effort and --session-mode apply only to a new conversation.",
+  );
 });
 
 async function registerModePeer(target: string, initialMode: string) {
@@ -2555,4 +2688,254 @@ test("normalizing a legacy target ID cannot confer edit-mode mapping on a later 
     resume(migrated.sessionId, "--no-accept-edits", "--prompt", "again"),
   );
   expect(refused.failure.code).toBe("mode_unavailable");
+});
+
+test.each(["load", "prompt"])(
+  "Codex follow-up separates the %s model warning from the answer",
+  async (phase) => {
+    await writeFile(
+      join(workspace, ".acpxrc.json"),
+      JSON.stringify({
+        agents: { codex: { argv: [process.execPath, peer, "mode-from-file"] } },
+      }),
+    );
+    await configure("selection");
+    const source = await json([
+      "dispatch",
+      "codex",
+      "--output",
+      "json",
+      "--prompt",
+      "first",
+      ...selectionFlags,
+    ]);
+    expect(source.selection.confirmed).toEqual(savedSelection);
+    await configure(`selection-${phase}-warning`);
+    const answer =
+      "Warning: This session was recorded with model X. Keep this answer.";
+    const follow = await json([
+      "dispatch",
+      "--session",
+      source.sessionId,
+      "--output",
+      "json",
+      "--prompt",
+      answer,
+    ]);
+    expect(follow.status).toBe("completed");
+    expect(follow.text).toBe(answer);
+    expect(follow.finalResponse).toBe(answer);
+    expect(follow.selection.confirmed).toEqual(savedSelection);
+    expect(follow.warnings).toEqual([
+      expect.stringContaining("as it may affect Codex performance"),
+    ]);
+    expect(await journal(follow.sessionId)).not.toContain(
+      "as it may affect Codex performance",
+    );
+  },
+);
+
+const httpServer = {
+  type: "http",
+  name: "assistant",
+  url: "http://localhost:8787/mcp",
+  headers: [{ name: "Authorization", value: "Bearer synthetic-private" }],
+};
+const stdioServer = {
+  name: "tool",
+  command: node,
+  args: ["server.js"],
+  env: [],
+};
+
+test("external MCP servers persist privately through new, load and resume", async () => {
+  await configure("mcp");
+  const source = await dispatch(
+    "--mcp-server",
+    JSON.stringify(httpServer),
+    "--mcp-server",
+    JSON.stringify(stdioServer),
+  );
+  expect(source.status).toBe("completed");
+  const second = await json(resume(source.sessionId, "--prompt", "second"));
+  expect(second.status).toBe("completed");
+  await configure("mcp-resume");
+  const third = await json([
+    "dispatch",
+    "--session",
+    second.sessionId,
+    "--prompt",
+    "third",
+    "--output",
+    "json",
+  ]);
+  expect(third.status).toBe("completed");
+  const opens = (await trace()).filter((e) => e.params?.mcpServers);
+  expect(opens.map((e) => e.method)).toEqual([
+    "session/new",
+    "session/load",
+    "session/resume",
+  ]);
+  for (const e of opens)
+    expect(e.params.mcpServers).toEqual([httpServer, stdioServer]);
+  for (const result of [source, second, third]) {
+    expect(JSON.stringify(result)).not.toContain("synthetic-private");
+    expect(await journal(result.sessionId)).not.toContain("synthetic-private");
+    expect(
+      JSON.parse(await record(result.sessionId)).session,
+    ).not.toHaveProperty("mcpServers");
+  }
+  for (const args of [
+    ["list", "--all"],
+    ["watch", "--once", "--status", "finished", "--id", third.sessionId],
+  ]) {
+    const read = await start(["sessions", ...args, "--output", "json"]).result;
+    expect(read.code, read.err).toBe(0);
+    expect(read.out).toContain(third.sessionId);
+    expect(read.out).not.toContain("synthetic-private");
+  }
+});
+
+test("external MCP defaults and CLI overrides are independent of later config changes", async () => {
+  await mkdir(state, { recursive: true });
+  await writeFile(
+    join(state, "config.json"),
+    JSON.stringify({ mcpServers: [stdioServer] }),
+  );
+  const failed = await failedDispatch();
+  await writeFile(
+    join(state, "config.json"),
+    JSON.stringify({ mcpServers: [httpServer] }),
+  );
+  const listed = await start(["config", "list", "--output", "json"]).result;
+  expect(listed.code).toBe(0);
+  expect(listed.out).not.toContain("synthetic-private");
+  expect((await json(continueRun(failed.sessionId))).status).toBe("completed");
+  expect(
+    (await dispatch("--mcp-server", JSON.stringify(stdioServer))).status,
+  ).toBe("completed");
+  const opens = (await trace()).filter((e) => e.params?.mcpServers);
+  expect(opens.map((e) => e.params.mcpServers)).toEqual([
+    [stdioServer],
+    [stdioServer],
+    [stdioServer],
+  ]);
+});
+
+test("external MCP unsupported transports and rejected parameters fail without exposing headers", async () => {
+  const send = () =>
+    dispatchWithStderr("--mcp-server", JSON.stringify(httpServer));
+  const unsupported = await send();
+  expect(unsupported.result.failure.code).toBe("mcp_transport_unsupported");
+  await configure("mcp-reject");
+  const rejected = await send();
+  expect(rejected.result.failure.code).toBe("mcp_registration_failed");
+  expect(JSON.stringify([unsupported, rejected])).not.toContain(
+    "synthetic-private",
+  );
+  expect((await trace()).map((e) => e.method)).not.toContain("session/prompt");
+});
+
+test.each(["new", "load"])(
+  "external MCP auth failure on session/%s clears cached auth without exposing credentials",
+  async (method) => {
+    await configure("mcp");
+    const flags = ["--mcp-server", JSON.stringify(httpServer)];
+    const source = await dispatch("--request-id", "original", ...flags);
+    expect(source.status).toBe("completed");
+    const cache = async () =>
+      JSON.parse(await readFile(join(state, "auth", "claude.json"), "utf8"));
+    expect((await cache()).authenticated).toBe(true);
+
+    await configure("mcp-auth");
+    const args =
+      method === "load"
+        ? resume("--request-id", "original", "--prompt", "second")
+        : [
+            "dispatch",
+            "claude",
+            "--prompt",
+            "second",
+            "--output",
+            "json",
+            ...flags,
+          ];
+    const { code, out, err } = await start(args, "", {
+      TAUBE_DEBUG: method === "load" ? "1" : undefined,
+    }).result;
+    expect(code).toBe(1);
+    const result = JSON.parse(out);
+    expect(result).toMatchObject({
+      status: "failed",
+      failure: { code: "auth_required", acpErrorCode: -32000 },
+      promptDelivered: false,
+    });
+    expect(await cache()).toMatchObject({
+      authenticated: false,
+      state: "unauthenticated",
+      method: "dispatch",
+    });
+    const calls = (await trace()).filter(
+      (e) => e.dispatcher === result.sessionId,
+    );
+    expect(calls.map((e) => e.method)).toEqual([
+      "initialize",
+      `session/${method}`,
+    ]);
+    const { session } = JSON.parse(await record(result.sessionId));
+    expect(
+      out + err + JSON.stringify(session) + (await journal(result.sessionId)),
+    ).not.toContain("synthetic-private");
+  },
+);
+
+test("external MCP servers stay registered when the adapter rejects optional caller tools", async () => {
+  await configure("mcp-with-caller");
+  const result = await json(
+    [
+      "dispatch",
+      "claude",
+      "--mcp-server",
+      JSON.stringify(httpServer),
+      "--output",
+      "json",
+      "--prompt",
+      "test",
+    ],
+    "",
+    { TAUBE_TEST_CALLER_TOOLS: "1" },
+  );
+  expect(result.status).toBe("completed");
+  const opens = (await trace()).filter((e) => e.method === "session/new");
+  expect(
+    opens.map((e) => e.params.mcpServers.map((s: { name: string }) => s.name)),
+  ).toEqual([["assistant", "taube-caller"], ["assistant"]]);
+});
+
+test("external MCP grants participate in detached replay and stay out of receipts", async () => {
+  await configure("mcp");
+  const send = (name: string) =>
+    start([
+      "dispatch",
+      "claude",
+      "--detach",
+      "--request-id",
+      "retry",
+      "--output",
+      "json",
+      "--prompt",
+      "test",
+      "--mcp-server",
+      JSON.stringify({ ...httpServer, name }),
+    ]).result;
+  const first = await send("original");
+  expect(first.code, first.err).toBe(0);
+  expect(first.out).not.toContain("synthetic-private");
+  const id = JSON.parse(first.out).sessionId;
+  expect((await start(["sessions", "wait", id]).result).code).toBe(0);
+  expect(JSON.parse((await send("original")).out).sessionId).toBe(id);
+  expect((await send("different")).code).toBe(1);
+  expect(
+    (await trace()).filter((e) => e.method === "session/new"),
+  ).toHaveLength(1);
 });

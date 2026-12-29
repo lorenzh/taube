@@ -79,7 +79,16 @@ try {
       submit(normal, 0),
       submit(normal, 1),
     ]);
-    assert.equal(pressure.reason.code, "ERR_WORKER_OUT_OF_MEMORY");
+    assert.equal(
+      pressure.status,
+      "rejected",
+      "heap pressure unexpectedly succeeded",
+    );
+    assert.equal(
+      pressure.reason.code,
+      "ERR_WORKER_OUT_OF_MEMORY",
+      `heap guard: ${pressure.reason.message} (generations: ${generations()})`,
+    );
     assert.deepEqual(queued, { status: "fulfilled", value: 2 });
     assert.equal(generations(), 2);
   } else if (mode === "startup-death" || mode.endsWith("signal")) {

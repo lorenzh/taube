@@ -46,16 +46,23 @@ if (!isMainThread) {
   parentPort.postMessage = (reply) => {
     if (reply.kind === "started" && mode === "handshake-stall" && first)
       pause();
+    // Build a live heap before the one-second evaluation clock starts.
+    // Keep the handshake below the real 256 MiB limit, then cross it
+    // during the first request. Double arrays contain no object pointers.
+    const pressure = first && mode === "heap" && reply.kind === "started";
+    const retained = [];
+    if (pressure) {
+      for (let i = 0; i < 24; i++)
+        retained.push(new Array(1024 * 1024).fill(i + 0.5));
+    }
     post(reply);
     if (reply.kind !== "started") return;
     if (first && mode === "dynamic-restart" && ++started === 3) pause();
     if (first && mode === "stale-start") pause();
     if (mode === "signal") process.kill(process.pid, "SIGINT");
-    if (mode === "heap" && first) {
-      const retained = [];
-      // At most 384 MiB of ordinary V8 array slots, no external buffers.
-      for (let i = 0; i < 48; i++)
-        retained.push(new Array(1024 * 1024).fill(i));
+    if (pressure) {
+      for (let i = 24; i < 48; i++)
+        retained.push(new Array(1024 * 1024).fill(i + 0.5));
       throw Error("heap fixture completed without reaching the worker limit");
     }
   };

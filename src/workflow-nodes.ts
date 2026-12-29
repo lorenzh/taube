@@ -20,8 +20,9 @@ function dependencies(step: Fields, names: Set<string>) {
     fields(fields(step.repeat).state).init,
     fields(fields(step.repeat).state).next,
   ];
-  for (const part of templateParts(lines(step.prompt) ?? "")) {
-    if (typeof part !== "string") sources.push(part.source);
+  for (const template of [step.prompt, step.followUpPrompt]) {
+    for (const part of templateParts(lines(template) ?? ""))
+      if (typeof part !== "string") sources.push(part.source);
   }
   const reads = new Set<string>();
   for (const value of sources) {

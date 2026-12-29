@@ -57,6 +57,7 @@ export type Manifest = Launch & {
 };
 export const internalRecordKinds = [
   "execution",
+  "prompt_selected",
   "request_reserved",
   "spread_snapshot",
   "worktree_planned",

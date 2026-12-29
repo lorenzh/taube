@@ -115,6 +115,7 @@ test(
     ]);
     const [session] = sessions;
     expect(session).not.toHaveProperty("contextWindow");
+    expect(session).not.toHaveProperty("lastActivityAt");
     const once = [...watch, "--once", "--id", session.id];
     const cases: [string[], string?][] = [
       [once, "owner"],
@@ -252,6 +253,24 @@ test(
     const withReportedModel = { ...withEffort, reportedModel: "actual-model" };
     const withAcpId = { ...withReportedModel, acpSessionId: "fixture" };
     const withChangedAcpId = { ...withAcpId, acpSessionId: "fixture-updated" };
+    const withSetup = {
+      ...withChangedAcpId,
+      setup: {
+        profile: "install",
+        status: "running",
+        durationMs: 0,
+        exitCode: null,
+        errorCode: null,
+      },
+    };
+    const withDelivery = {
+      ...withSetup,
+      worktree: {
+        path: workspace,
+        changesSeq: 0,
+        delivery: { mode: "host", status: "ready" },
+      },
+    };
     const expected: unknown[] = [snapshot];
     for (const updated of [
       withModel,
@@ -259,6 +278,15 @@ test(
       withReportedModel,
       withAcpId,
       withChangedAcpId,
+      withSetup,
+      withDelivery,
+      {
+        ...withDelivery,
+        worktree: {
+          ...withDelivery.worktree,
+          delivery: { mode: "host", status: "fetched" },
+        },
+      },
     ]) {
       await writeFile(temporary, JSON.stringify({ session: updated }));
       await rename(temporary, path);
@@ -293,7 +321,69 @@ test(
 );
 
 test(
-  "ACP context usage reaches live list and watch records and the final wait result",
+  "a text burst without usage or caller events flushes after silence and at finish",
+  async () => {
+    const run = await startCli(dispatch, "owner", "activity burst");
+    await waitForOutput(run, (out) => out === "ready");
+    const watching = await startCli(watch, "owner");
+    const initial = await waitForOutput(watching, (out) =>
+      out.includes('"lastActivityAt"'),
+    );
+    const snapshot = JSON.parse(lines(initial).at(-1) ?? "");
+    const first = snapshot.session ?? snapshot.sessions[0];
+    expect(first.lastActivityAt).toMatch(
+      /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/,
+    );
+    expect(first.lastActivityAt).toBe(first.timing.firstOutputAt);
+    const once = await startCli(
+      [...watch, "--once", "--id", first.id],
+      "owner",
+    );
+    await writeFile(join(workspace, "burst"), "");
+    await waitForOutput(run, (out) => out.endsWith("quiet"));
+    const idle = await waitForOutput(
+      watching,
+      (out) => lines(out).length > lines(initial).length,
+    );
+    const { session } = JSON.parse(lines(idle).at(-1) ?? "");
+    expect(session).toEqual({ ...first, lastActivityAt: expect.any(String) });
+    expect(Date.parse(session.lastActivityAt)).toBeGreaterThan(
+      Date.parse(first.lastActivityAt),
+    );
+    expect(session).not.toHaveProperty("contextWindow");
+    const listed = await result(await startCli(["sessions", "list"], "owner"));
+    expect(JSON.parse(listed.out)).toEqual({ sessions: [session] });
+    expect(await once.stdout.text()).toBe("");
+    await writeFile(join(workspace, "finish-turn"), "");
+    expect((await result(run)).status).toBe(0);
+    const terminal = JSON.parse((await result(once)).out).session;
+    expect(terminal.status).toBe("completed");
+    expect(Date.parse(terminal.lastActivityAt)).toBeGreaterThan(
+      Date.parse(session.lastActivityAt),
+    );
+    const waited = await result(
+      await startCli(["sessions", "wait", first.id], "owner"),
+    );
+    expect(JSON.parse(waited.out).sessions[0].lastActivityAt).toBe(
+      terminal.lastActivityAt,
+    );
+    const completed = await waitForOutput(watching, (out) =>
+      out.includes('"status":"completed"'),
+    );
+    expect(
+      lines(completed)
+        .slice(lines(initial).length)
+        .map((line) => JSON.parse(line)),
+    ).toEqual([
+      { type: "status", session },
+      { type: "status", session: terminal },
+    ]);
+  },
+  scaled(25_000),
+);
+
+test(
+  "ACP cost-only changes reach continuous watch, live list and the final wait result",
   async () => {
     const run = await startCli(
       [...dispatch, "--model", "alternate"],
@@ -320,15 +410,27 @@ test(
       "owner",
     );
 
-    await writeFile(join(workspace, "report-context"), "");
-    const live = { ...session, contextWindow: { used: 0, size: 128 } };
-    const changed = await waitForOutput(watching, (out) =>
-      out.includes('"contextWindow":'),
-    );
-    expect(lines(changed).map((line) => JSON.parse(line))).toEqual([
-      ...initialEvents,
-      { type: "status", session: live },
-    ]);
+    const cost = { amount: 0, currency: "credits" };
+    const expected = [...initialEvents];
+    for (const [marker, reported] of [
+      ["report-context", { amount: 1.25, currency: "USD" }],
+      ["change-amount", { amount: 0, currency: "USD" }],
+      ["change-unit", cost],
+    ] as const) {
+      await writeFile(join(workspace, marker), "");
+      expected.push({
+        type: "status",
+        session: {
+          ...session,
+          contextWindow: { used: 0, size: 128, cost: reported },
+        },
+      });
+      const changed = await waitForOutput(watching, (out) =>
+        out.includes(JSON.stringify(reported)),
+      );
+      expect(lines(changed).map((line) => JSON.parse(line))).toEqual(expected);
+    }
+    const live = { ...session, contextWindow: { used: 0, size: 128, cost } };
     const listed = await result(await startCli(["sessions", "list"], "owner"));
     expect(listed.status).toBe(0);
     expect(JSON.parse(listed.out)).toEqual({ sessions: [live] });
@@ -340,7 +442,7 @@ test(
     expect(finished.status).toBe(0);
     const final = {
       ...session,
-      contextWindow: { used: 12, size: 256 },
+      contextWindow: { used: 12, size: 256, cost },
       reportedModelSource: "unavailable",
       status: "completed",
       exitCode: 0,
@@ -559,6 +661,13 @@ test.each([
 test("list and watch preserve default and explicit JSON bytes", async () => {
   await saveRecord(saved);
   const projected = { ...saved, promptDelivered: null };
+  const waited = await result(
+    await startCli(["sessions", "wait", saved.id], "owner"),
+  );
+  expect(waited.status, waited.err).toBe(0);
+  expect(JSON.parse(waited.out).sessions[0]).not.toHaveProperty(
+    "lastActivityAt",
+  );
   for (const flags of [[], ["--output", "json"]]) {
     const commands = [
       {
@@ -615,6 +724,134 @@ test("text list shows filtered rows, legacy records and model fallback order", a
       err: "",
       out: [header, ...selected, ""].join("\n"),
     });
+  }
+});
+
+// Monitor reads only `sessions watch` and `sessions turns`, so the list-only
+// aggregate must stay out of every streamed and grouped result.
+test("the empty-scope aggregate stays out of watch and group output", async () => {
+  await saveRecord({
+    ...saved,
+    id: "foreign",
+    dispatcher: "other",
+    origin: { hostname: "machine-a" },
+  });
+  const list = await result(
+    await startCli(["sessions", "list", "--dispatcher", "absent"], "owner"),
+  );
+  expect(list.status).toBe(0);
+  expect(JSON.parse(list.out)).toEqual({
+    sessions: [],
+    outOfScope: { sessions: 1, remote: 1 },
+  });
+  // `--mine` selects the detected dispatcher, so it reports the aggregate too.
+  const mine = await result(
+    await startCli(["sessions", "list", "--mine"], "owner"),
+  );
+  expect(mine.status).toBe(0);
+  expect(JSON.parse(mine.out)).toEqual({
+    sessions: [],
+    outOfScope: { sessions: 1, remote: 1 },
+  });
+  expect(mine.err.trim()).toBe(
+    "1 sessions of other callers; taube sessions list --all shows them.",
+  );
+  const watching = await startCli(
+    [...watch, "--dispatcher", "absent"],
+    "owner",
+  );
+  const snapshot = await waitForOutput(watching, (value) =>
+    value.endsWith("\n"),
+  );
+  expect(JSON.parse(snapshot)).toEqual({ type: "snapshot", sessions: [] });
+  watching.child.kill("SIGTERM");
+  const group = await result(
+    await startCli(
+      ["sessions", "list", "--group", "missing", "--dispatcher", "absent"],
+      "owner",
+    ),
+  );
+  expect(group).toMatchObject({ status: 1, out: "" });
+  expect(group.err).toContain("Group missing was not found");
+});
+
+test("text list adds the origin header only for visible remote rows", async () => {
+  await saveRecord(saved);
+  await saveRecord({
+    ...saved,
+    id: "remote",
+    status: "failed",
+    origin: { hostname: "build-laptop" },
+  });
+  await saveRecord({
+    ...saved,
+    id: "hidden-id",
+    requestId: "hidden-request",
+    dispatcher: "other",
+    origin: { hostname: "hidden-host" },
+  });
+  const args = ["sessions", "list", "--output", "text"];
+  const header = "TIME ID REQUEST TARGET STATUS MODEL/EFFORT CTX USED/SIZE";
+  const legacy = `${saved.startedAt} 12345678 review codex completed concrete/low ctx 0/128`;
+  const remote = `${saved.startedAt} remote review codex failed concrete/low ctx 0/128 build-laptop`;
+  expect(await result(await startCli(args, "owner"))).toEqual({
+    status: 0,
+    err: "",
+    out: `${header} ORIGIN\n${legacy}\n${remote}\n`,
+  });
+  expect(
+    await result(await startCli([...args, "--status", "completed"], "owner")),
+  ).toEqual({ status: 0, err: "", out: `${header}\n${legacy}\n` });
+  const watched = await result(
+    await startCli(
+      [...watch, "--output", "text", "--id", "remote", "--once"],
+      "owner",
+    ),
+  );
+  expect(watched).toEqual({
+    status: 0,
+    err: "",
+    out: `${watched.out.split(" ")[0]}${remote.slice(saved.startedAt.length)}\n`,
+  });
+});
+
+test("watch emits same-status origin changes and suppresses identical rereads", async () => {
+  await saveRecord(saved);
+  const watching = await startCli(watch, "owner");
+  async function readEvents(lastId: string, count: number) {
+    const out = await waitForOutput(
+      watching,
+      (value) => value.endsWith("\n") && lines(value).length >= count,
+    );
+    const events = lines(out).map((line) => JSON.parse(line));
+    expect(events.at(-1)?.session?.id).toBe(lastId);
+    return events;
+  }
+  const initial = await waitForOutput(watching, (value) =>
+    value.endsWith("\n"),
+  );
+  const projected = { ...saved, promptDelivered: null };
+  const expected: unknown[] = [{ type: "snapshot", sessions: [projected] }];
+  expect(JSON.parse(initial)).toEqual(expected[0]);
+
+  for (const hostname of ["first-laptop", "second-laptop", undefined]) {
+    const origin = hostname ? { hostname } : undefined;
+    await saveRecord({ ...saved, origin });
+    expected.push({
+      type: "status",
+      session: hostname ? { ...projected, origin } : projected,
+    });
+    expect(await readEvents(saved.id, expected.length)).toEqual(expected);
+
+    // The later-sorted record confirms that watch scanned the unchanged record.
+    const marker = { ...saved, id: `scan-${expected.length}` };
+    await saveRecord({ ...saved, origin });
+    await saveRecord(marker);
+    expected.push({
+      type: "status",
+      session: { ...marker, promptDelivered: null },
+    });
+    expect(await readEvents(marker.id, expected.length)).toEqual(expected);
   }
 });
 

@@ -65,7 +65,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
       break;
     case "session/new":
-      log({ method, sessionId, cwd: params.cwd });
+      log({
+        method,
+        sessionId,
+        cwd: params.cwd,
+        ...(params.mcpServers?.length && {
+          servers: params.mcpServers.map(
+            (server: { name: string }) => server.name,
+          ),
+        }),
+      });
       if (mode === "early") {
         commands(["compact"]);
         commands([], "foreign");

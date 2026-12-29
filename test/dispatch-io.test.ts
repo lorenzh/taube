@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
+import { unavailableCallerTools } from "./fixtures/caller-tools.ts";
 import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
@@ -165,6 +166,7 @@ test(
     expect(assistant.sessionId).toEqual(expect.any(String));
     expect(envelope).toEqual({
       promptDelivered: true,
+      callerTools: unavailableCallerTools("unsupported_transport"),
       dispatchDefaults: expect.objectContaining({
         target: "codex",
         sources: expect.objectContaining({ output: "cli" }),
@@ -219,6 +221,7 @@ test(
     expect(cancelled.status).toBe(130);
     expect(JSON.parse(cancelled.out)).toEqual({
       promptDelivered: true,
+      callerTools: unavailableCallerTools("unsupported_transport"),
       dispatchDefaults: expect.any(Object),
       sessionMode: { requested: null, applied: null },
       target: "codex",
@@ -265,6 +268,9 @@ test(
               startedAt: expect.any(String),
               finishedAt: expect.any(String),
               timing: expect.any(Object),
+              // A run that never reached the capability probe reports no
+              // verified profile; a run without a record reports nothing.
+              callerTools: unavailableCallerTools("unverified_profile"),
             }
           : {}),
         acpSessionId: null,
@@ -468,14 +474,18 @@ test(
       ),
       startCli([...jsonDispatch, "--prompt"], { input: "hello" }).then(result),
     ]);
-    for (const [run, option] of [
-      [invalid, "--output"],
-      [malformed, "--prompt"],
-    ] as const) {
-      expect(run.status).toBe(1);
-      expect(run.out).toBe("");
-      expect(run.err).toContain(option);
-    }
+    expect(invalid.status).toBe(1);
+    expect(invalid.out).toBe("");
+    expect(invalid.err).toContain("--output");
+    expect(malformed.status).toBe(1);
+    expect(malformed.err).toContain("--prompt");
+    expect(JSON.parse(malformed.out)).toMatchObject({
+      sessionId: null,
+      status: "failed",
+      promptDelivered: false,
+      errorCode: "invalid_arguments",
+      error: expect.stringContaining("--prompt"),
+    });
     const sessions = await result(await startCli(["sessions", "--all"]));
     expect(sessions.status).toBe(0);
     expect(JSON.parse(sessions.out)).toEqual({ sessions: [] });

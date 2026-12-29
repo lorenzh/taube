@@ -14,6 +14,7 @@ import { join, resolve } from "node:path";
 import type { SessionRecord } from "../src/contract.ts";
 import { sendSessionMessage } from "../src/session-channel.ts";
 import { detectedCallerEnv } from "./fixtures/caller-env.ts";
+import { unavailableCallerTools } from "./fixtures/caller-tools.ts";
 import { scaled, useCliTestTimeout } from "./fixtures/timeouts.ts";
 
 useCliTestTimeout();
@@ -588,6 +589,7 @@ test.each(["text", "json"] as const)(
     if (output === "json") {
       expect(JSON.parse(reply.out)).toEqual({
         promptDelivered: true,
+        callerTools: unavailableCallerTools("unsupported_transport"),
         dispatchDefaults: expect.any(Object),
         resultFile: null,
         resultFileSource: null,
@@ -609,9 +611,11 @@ test.each(["text", "json"] as const)(
       expect(reply.out).toBe(text);
     }
     await expectExchange(session, instructions);
-    expect(await sessions()).toEqual([
+    const completed = await sessions();
+    expect(completed).toEqual([
       {
         ...session,
+        lastActivityAt: expect.any(String),
         timing: {
           firstOutputAt: expect.any(String),
           permissionWaitMs: 0,
@@ -624,6 +628,8 @@ test.each(["text", "json"] as const)(
         finishedAt: expect.any(String),
       },
     ]);
+    const { lastActivityAt } = completed[0];
+    expect(lastActivityAt).toBe(new Date(lastActivityAt ?? "").toISOString());
     await expectNoPromptOutsideJournal(
       initialPrompt,
       explicit,
@@ -666,6 +672,7 @@ test(
     expect(reply.status).toBe(1);
     expect(JSON.parse(reply.out)).toEqual({
       promptDelivered: true,
+      callerTools: unavailableCallerTools("unsupported_transport"),
       dispatchDefaults: expect.any(Object),
       resultFile: null,
       resultFileSource: null,
@@ -811,6 +818,7 @@ test(
     });
     expect(JSON.parse(success.out)).toEqual({
       promptDelivered: true,
+      callerTools: unavailableCallerTools("unsupported_transport"),
       dispatchDefaults: expect.any(Object),
       resultFile: null,
       resultFileSource: null,
@@ -859,8 +867,14 @@ test(
       });
     }
     expect(conflicting.status).toBe(1);
-    expect(conflicting.out).toBe("");
     expect(conflicting.err).toContain("--prompt-file");
+    expect(JSON.parse(conflicting.out)).toMatchObject({
+      sessionId: null,
+      status: "failed",
+      promptDelivered: false,
+      errorCode: "invalid_arguments",
+      error: expect.stringContaining("--prompt-file"),
+    });
     const recorded = await sessions();
     expect(recorded).toHaveLength(1);
     await expectExchange(recorded[0], [prompt]);
@@ -1089,3 +1103,32 @@ test(
   },
   scaled(15_000),
 );
+
+test("external MCP servers stay attached to the runner through sessions send", async () => {
+  const spec = { name: "assistant", command: node, args: [], env: [] };
+  const { running, session } = await startHeldDispatch(
+    "json",
+    "--mcp-server",
+    JSON.stringify(spec),
+  );
+  try {
+    const sent = await runCli(
+      ["sessions", "send", session.id, "--prompt", "second"],
+      { dispatcher: owner },
+    );
+    expect(sent.status, sent.err).toBe(0);
+  } finally {
+    await writeFile(release, "");
+  }
+  expect((await result(running)).status).toBe(0);
+  const events = (await readFile(trace, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(events.filter((e) => e.method === "session/new")).toMatchObject([
+    { servers: ["assistant"], sessionId: session.acpSessionId },
+  ]);
+  expect(
+    events.filter((e) => e.method === "session/prompt").map((e) => e.sessionId),
+  ).toEqual([session.acpSessionId, session.acpSessionId]);
+});

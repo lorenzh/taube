@@ -9,7 +9,12 @@ export const flagHelp = {
   "installed-only":
     "  --installed-only  Require a verified local launcher. Skip downloads and updates.",
   host: "  --host NAME       Experimental. Run on a configured SSH host. Use auto only with a positional dispatch target.",
-  repo: "  --repo URL --ref REF   Experimental. Fetch a committed ref into a fresh worktree.",
+  "repo-local":
+    "  --repo-local DIR [--ref REF]  Experimental. Send a commit (default HEAD) and its history to a named host for one new job.",
+  into: "  --into DIR  Fetch into this local repository.",
+  repo: "  --repo URL --ref REF   Experimental. Fetch a ref into a fresh worktree and push the run branch on completion, even without new commits.",
+  "allow-project-launcher":
+    "  --allow-project-launcher   Trust the managed checkout’s .acpxrc.json adapter command.",
   "host-label":
     "  --host-label LABEL   Experimental. Require this label for placement (repeatable).",
   "host-wait-ms":
@@ -17,6 +22,7 @@ export const flagHelp = {
   "result-file": "  --result-file PATH  Save the latest turn’s answer to PATH.",
   "result-dir":
     "  --result-dir DIR    Save each returned session’s answer in DIR.",
+  setup: "  --setup PROFILE  Run an approved profile in the new worktree.",
   worktree:
     "  --worktree [NAME]  Create an isolated git worktree for this dispatch.",
   "worktree-base": "  --worktree-base REF  Start the worktree at REF.",
@@ -45,8 +51,9 @@ export const flagHelp = {
   allow:
     "  --allow KIND[:PATTERN]  Allow a tool kind or execute command pattern (repeatable).",
   "permission-mode":
-    "  --permission-mode MODE  Cancel ACP permission requests (deny) or wait up to 60s for the caller (caller).\n                   Follow-ups inherit the source run's recorded mode. Defaults to deny without a recorded mode.\n                   Override when starting a new run. Queued prompts use the running session's mode.",
-  mode: "  --mode ID       Request an advertised session mode.",
+    "  --permission-mode MODE  Cancel ACP permission requests (deny) or wait up to 60s for the caller (caller).\n                   Follow-ups inherit the source run's recorded permission mode. Defaults to deny without one.\n                   Override when starting a new run. Queued prompts use the running session's policy.",
+  "session-mode":
+    "  --session-mode ID   Request an advertised session mode. Also accepted as the\n                   deprecated --mode ID, which warns on stderr.",
   "no-allow":
     "  --no-allow  Clear all configured or inherited tool allowances.",
   "no-accept-edits":
@@ -68,7 +75,7 @@ export const flagHelp = {
   "request-id":
     "  --request-id NAME  Identify a dispatch by a caller-chosen name unique to its dispatcher. Repeat with sessions wait.",
   once: "  --once           Wait for one matching status event, print it, then exit.",
-  any: "  --any            Return as soon as any selected session finishes. Include all finished selections, pendingSessionIds for running and queued sessions and pendingRequestIds for requests awaiting registration.",
+  any: "  --any            Return all finished selections as soon as one finishes. Track pendingSessionIds and names awaiting registration in pendingRequestIds.\n                   Successful waits include pendingRequests ({sessionId, requestId, label} per pending session ID). Older receivers can omit it.",
   exact:
     "  --exact            Wait for the resolved run without following continuations.",
   "exact-turn":
@@ -79,6 +86,12 @@ export const flagHelp = {
     "  --discard-queued  With --interrupt, discard the messages already queued.",
   "interrupt-timeout-ms":
     "  --interrupt-timeout-ms MS  Wait MS (default 10000) for the cancelled turn to end before a forced stop.",
+  "mcp-server":
+    "  --mcp-server JSON  Add an ACP MCP server to a new local conversation (repeatable).",
+  "require-caller-tool":
+    "  --require-caller-tool NAME, --require-tool NAME\n                   Require ask_caller, progress or brief before the first prompt (repeatable).",
+  "question-deadline":
+    "  --question-deadline DURATION  Apply the recommendation after this time if nobody answers (for example 30s).",
   "queue-timeout-ms":
     "  --queue-timeout-ms MS  Limit the time a queued session waits for a slot.",
   "timeout-ms":
@@ -129,6 +142,24 @@ export const dispatchOptionRows: OptionRow[] = [
     doc: "Read the entire UTF-8 file as the instruction. Relative paths start in the calling shell’s directory, including when you set `--cwd`. Choose one input flag.",
   },
   {
+    flags: ["mcp-server"],
+    option: "`--mcp-server JSON`",
+    default: "`mcpServers` in config.json",
+    doc: "Supply an HTTP, SSE or stdio MCP server for a new local conversation. Repeat to replace the configured list.",
+  },
+  {
+    flags: ["require-caller-tool"],
+    option: "`--require-caller-tool NAME`",
+    default: "Unset",
+    doc: "Fail before prompting if the adapter did not register the requested caller tool. Repeat to require multiple tools.",
+  },
+  {
+    flags: ["question-deadline"],
+    option: "`--question-deadline DURATION`",
+    default: "Wait for the caller",
+    doc: "Apply the recommendation after the question has been pending for this duration, for example `30s`.",
+  },
+  {
     flags: ["allow"],
     option: "`--allow KIND` or `--allow execute:GLOB`",
     default:
@@ -139,15 +170,15 @@ export const dispatchOptionRows: OptionRow[] = [
     flags: ["permission-mode"],
     option: "`--permission-mode deny\\|caller`",
     default:
-      "Recorded mode for follow-ups, otherwise the configured mode or `deny`",
+      "Recorded permission mode for follow-ups, otherwise the configured permission mode or `deny`",
     doc: "Choose who answers ACP permission requests for the new run. Also available on `sessions resume` and `sessions continue`.",
   },
   {
     flags: ["accept-edits", "no-accept-edits"],
     option: "`--accept-edits` or `--no-accept-edits`",
     default:
-      "Recorded request on resume, otherwise the configured or adapter mode",
-    doc: "Require the adapter to confirm the corresponding mode before sending the prompt. See [Permissions](permissions.md). Running sessions reject both flags.",
+      "Recorded request on resume, otherwise the configured or adapter session mode",
+    doc: "Require the adapter to confirm the corresponding session mode before sending the prompt. See [Permissions](permissions.md). Running sessions reject both flags.",
   },
   {
     flags: ["no-allow"],
@@ -198,16 +229,22 @@ export const dispatchOptionRows: OptionRow[] = [
     doc: "Group dispatches and scope request IDs and session lookups.",
   },
   {
-    flags: ["mode"],
-    option: "`--mode ID`",
-    default: "Configured target mode, otherwise the adapter default",
-    doc: "Request an advertised session mode. Choose one mode flag.",
+    flags: ["session-mode"],
+    option: "`--session-mode ID`",
+    default: "Configured target `sessionMode`, otherwise the adapter default",
+    doc: "Request an advertised session mode, independently of `--permission-mode`. See [Session mode and permission mode](permissions.md#session-mode-and-permission-mode). Choose one of `--session-mode`, `--accept-edits` and `--no-accept-edits`. The deprecated `--mode ID` is still accepted as an alias: it warns on stderr, and a different value next to `--session-mode` fails.",
   },
   {
     flags: ["result-file"],
     option: "`--result-file PATH`",
     default: "Unset",
     doc: "Save the latest turn’s answer to PATH. See [Wait and collect results](parallel-jobs.md#wait-and-collect-results).",
+  },
+  {
+    flags: ["setup"],
+    option: "`--setup PROFILE`",
+    default: "Off",
+    doc: "Run an approved setup profile in each new worktree before launching the adapter.",
   },
   {
     flags: ["worktree"],
@@ -228,10 +265,22 @@ export const dispatchOptionRows: OptionRow[] = [
     doc: "[**Experimental**](remote-hosts.md#remote-hosts). With `--host auto`, require a host label (repeatable) or wait for a free slot.",
   },
   {
+    flags: ["repo-local"],
+    option: "`--repo-local DIR [--ref REF]`",
+    default: "Off",
+    doc: "Send a committed snapshot and its history to a named host. Defaults to HEAD.",
+  },
+  {
     flags: ["repo"],
     option: "`--repo URL --ref REF`",
     default: "Unset",
-    doc: "[**Experimental**](remote-hosts.md#remote-hosts). Fetch a committed ref into a fresh worktree on the receiving host. Use it in place of `--cwd` and `--worktree`.",
+    doc: "[**Experimental**](remote-hosts.md#remote-hosts). Use only with approval to [publish the run branch](remote-hosts.md#deliver-a-branch), even without new commits. Fetch into a fresh worktree in place of `--cwd` and `--worktree`.",
+  },
+  {
+    flags: ["allow-project-launcher"],
+    option: "`--allow-project-launcher`",
+    default: "Off",
+    doc: "[**Experimental**](remote-hosts.md#remote-hosts). Allow `agents.*.argv` in the fetched `.acpxrc.json` to replace the host adapter command for this `--repo` or `--repo-local` dispatch. Use an isolated account for untrusted repositories.",
   },
   {
     flags: ["caller-harness"],

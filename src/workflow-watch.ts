@@ -1,7 +1,8 @@
 import { once as on } from "node:events";
 import { lstat, readdir } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { isDeepStrictEqual, parseArgs } from "node:util";
+import { isDeepStrictEqual } from "node:util";
+import { parseCommandArgs } from "./commands/parse-args.ts";
 import type { RunSummary, WorkflowStreamLine } from "./contract.ts";
 import { sessionScope } from "./session-cli.ts";
 
@@ -284,7 +285,7 @@ function* changes(
     }
 }
 export async function workflowWatch(args: string[]) {
-  const { values } = parseArgs({
+  const { values } = parseCommandArgs({
     args,
     options: {
       once: { type: "boolean" },

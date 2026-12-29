@@ -8,10 +8,15 @@ import { taubeChildEnv } from "./home.ts";
 
 export const shutdownGrace = 300;
 
-export function spawnAdapter(adapter: Adapter, cwd: string, env = adapter.env) {
+export function spawnAdapter(
+  adapter: Adapter,
+  cwd: string,
+  env = adapter.env,
+  bufferStderr = false,
+) {
   const options = { cwd, env, detached: process.platform !== "win32" };
   const child =
-    process.env.TAUBE_DEBUG === "1"
+    !bufferStderr && process.env.TAUBE_DEBUG === "1"
       ? spawn(adapter.command, adapter.args, {
           ...options,
           stdio: ["pipe", "pipe", "inherit"],

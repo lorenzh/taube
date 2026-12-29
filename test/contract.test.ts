@@ -105,6 +105,9 @@ test("the packed package resolves @losoft/taube/contract for a consumer", async 
   workflowStreamVersion, type WorkflowStreamLine, type RunSummary,
   contractVersion,
   sessionStatuses,
+  type ContextWindow,
+  type DispatchFailure,
+  type ReportedCost,
   type SessionEvent,
   type SessionRecord,
   type SessionStatus,
@@ -132,9 +135,34 @@ export const detailSummary: WorkflowStreamLine = {
 };
 export const version: 1 = contractVersion;
 export const statuses: readonly SessionStatus[] = sessionStatuses;
+export const usage: ContextWindow = { used: 0, size: 128 };
+export const cost: ReportedCost | undefined = usage.cost;
+export const billed: ContextWindow = { ...usage, cost: { amount: 0, currency: "credits" } };
+
+type Failure<C extends DispatchFailure["code"]> = Extract<DispatchFailure, { code: C }>;
+export const caller: Failure<"caller_invalid"> = { code: "caller_invalid" };
+export const base: Failure<"worktree_base_unknown"> = { code: "worktree_base_unknown" };
+export const repo: Failure<"repo_wrong_destination"> = { code: "repo_wrong_destination" };
+export const setup: Failure<"setup_timeout"> = { code: "setup_timeout" };
+export const mcp: Failure<"mcp_registration_failed"> = { code: "mcp_registration_failed" };
+export const queued: Failure<"queue_timeout"> = { code: "queue_timeout" };
+export const lost: Failure<"owner_lost"> = { code: "owner_lost" };
+export const interrupted: Failure<"interrupt_timeout"> = { code: "interrupt_timeout" };
+
+export function lastActivity(record: SessionRecord): string | undefined {
+  return record.lastActivityAt;
+}
 
 export function records(event: SessionEvent): SessionRecord[] {
-  return event.type === "snapshot" ? event.sessions : [event.session];
+  if (event.type === "snapshot") return event.sessions;
+  if (event.type === "status") return [event.session];
+  return [];
+}
+
+// Since 0.9.0 a watch line can also carry a caller event for one session.
+export function callerSeq(event: SessionEvent): [string, number] | null {
+  if (event.type === "snapshot" || event.type === "status") return null;
+  return [event.sessionId, event.seq ?? 0];
 }
 
 export function events(line: TurnsSnapshot | TurnDelta): TurnEvent[] {

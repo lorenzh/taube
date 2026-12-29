@@ -244,6 +244,26 @@ export function binaryMember(cmd: unknown) {
   return path;
 }
 
+export function binaryDistribution(entry: Manifest) {
+  const { value } = distribution(entry, "binary");
+  const member = binaryMember(value.cmd);
+  if (typeof value.archive !== "string")
+    throw new Error("Missing archive URL.");
+  const url = new URL(value.archive);
+  if (
+    url.protocol !== "https:" &&
+    !(url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname))
+  )
+    throw new Error("Binary downloads require HTTPS or loopback HTTP.");
+  const { sha256 } = value;
+  if (
+    sha256 !== undefined &&
+    (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(sha256))
+  )
+    throw new Error("Invalid archive SHA-256.");
+  return { sha256, member, url };
+}
+
 export function registryPackage(entry: Manifest, kind: "npx" | "uvx") {
   const { value } = distribution(entry, kind);
   const pkg = value.package;

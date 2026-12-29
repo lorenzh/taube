@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { platformKey } from "../../src/registry.ts";
 import {
   compactAdapter,
   type HostAdapter,
@@ -131,6 +132,76 @@ test.skipIf(process.platform === "win32")(
         const result = guarded(dir, file, cli, command);
         expect(result.exitCode, result.stderr.toString()).toBe(0);
         expect(result.stdout.toString()).toContain('"lab"');
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "host install fixes require an applicable registry route",
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "taube-host-install-"));
+    const registry = join(dir, "registry.json");
+    const binary = {
+      binary: {
+        [platformKey()]: {
+          cmd: "pi-acp",
+          archive: "https://example.invalid/fixture.tar.gz",
+        },
+      },
+    };
+    const cases = [
+      {
+        distribution: binary,
+        expected: {
+          argv: ["taube", "install", "pi-acp", "binary"],
+          runOn: "host",
+        },
+      },
+      {
+        distribution: { binary: { unsupported: binary.binary[platformKey()] } },
+        expected: null,
+      },
+      { distribution: { uvx: { package: "pi-acp==9.9.9" } }, expected: null },
+      { distribution: binary, broken: true, expected: null },
+    ];
+    try {
+      await writeFile(join(dir, "pi"), "", { mode: 0o755 });
+      for (const { distribution, broken, expected } of cases) {
+        await writeFile(
+          registry,
+          JSON.stringify({
+            version: "1.0.0",
+            agents: [
+              {
+                id: "pi-acp",
+                name: "fixture",
+                description: "install evidence",
+                version: "9.9.9",
+                distribution,
+              },
+            ],
+          }),
+        );
+        if (broken)
+          await writeFile(
+            join(dir, ".acpxrc.json"),
+            JSON.stringify({
+              agents: { "pi-acp": { argv: [join(dir, "missing-launcher")] } },
+            }),
+          );
+        const result = guarded(dir, registry, cli, "host-info");
+        expect(result.exitCode, result.stderr.toString()).toBe(0);
+        const adapters = JSON.parse(result.stdout.toString()).status.adapters;
+        const adapter = adapters.find((a: HostAdapter) => a.id === "pi-acp");
+        expect(adapter).toMatchObject({
+          launcherSource: "unavailable",
+          errorCode: "adapter_missing",
+          fix: expected,
+        });
+        if (broken) expect(adapter.launchError).toContain("missing-launcher");
       }
     } finally {
       await rm(dir, { recursive: true, force: true });

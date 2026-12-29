@@ -55,11 +55,26 @@ export function commandKey(words: string[]): string | undefined {
   return words[0] === "sessions" ? "sessions list" : undefined;
 }
 
-// Splits `text` at each mention of the CLI. The flags after a mention belong
-// to the command it names, up to the next mention. Flags before the first
-// mention, and after a mention that names no command, belong to no command.
-// The flags of another tool after `--argv` or a bare `--` are not checked.
+// Shell list and pipeline operators reset ownership, including after forwarding.
+// Quoted and escaped operators and redirections stay in the same command.
+const shellOperator =
+  /'[^']*'|"(?:\\.|[^"\\])*"|\\.|[<>]&|&>>?|(&&|\|\||[;&|])/g;
+
 export function flagUses(text: string): FlagUse[] {
+  const uses: FlagUse[] = [];
+  let from = 0;
+  for (const match of text.matchAll(shellOperator)) {
+    if (!match[1]) continue;
+    uses.push(...commandFlagUses(text.slice(from, match.index), from));
+    from = match.index + match[0].length;
+  }
+  uses.push(...commandFlagUses(text.slice(from), from));
+  return uses;
+}
+
+// Within a shell command, a Taube mention owns flags up to the next mention
+// or the start of forwarded arguments.
+function commandFlagUses(text: string, offset: number): FlagUse[] {
   const starts = [...text.matchAll(mention)];
   const regions = [
     { from: 0, to: starts[0]?.index ?? text.length, command: undefined },
@@ -70,20 +85,39 @@ export function flagUses(text: string): FlagUse[] {
       return { from, to, command: commandKey(words) };
     }),
   ];
-  return regions.flatMap(({ from, to, command }) =>
-    [...checkedPart(text.slice(from, to)).matchAll(flagToken)].map((match) => ({
-      flag: match[0],
-      command,
-      index: from + match.index,
-    })),
-  );
+  const uses: FlagUse[] = [];
+  for (const { from, to, command } of regions) {
+    const region = text.slice(from, to);
+    const checked = checkedPart(region);
+    // A setup profile's JSON argv belongs to the configured tool.
+    const argv =
+      command === "config" && /^\s*config set setupProfiles\./.test(region)
+        ? /"argv"\s*:\s*\[[^\]]*\]/.exec(checked)
+        : null;
+    for (const match of checked.matchAll(flagToken)) {
+      const inArgv =
+        argv &&
+        match.index >= argv.index &&
+        match.index < argv.index + argv[0].length;
+      uses.push({
+        flag: match[0],
+        command: inArgv ? undefined : command,
+        index: offset + from + match.index,
+      });
+    }
+    if (command && checked.length < region.length) break;
+  }
+  return uses;
 }
 
 // Cuts the region where another tool's arguments start: after `--argv`
 // (which stays) and at a bare `--`.
 function checkedPart(region: string): string {
-  const argv = /(?<![\w-])--argv(?![\w-])/.exec(region);
-  const bare = /(?<=\s)--(?=\s|$)/.exec(region);
+  const unquoted = region.replace(shellOperator, (token) =>
+    "x".repeat(token.length),
+  );
+  const argv = /(?<![\w-])--argv(?![\w-])/.exec(unquoted);
+  const bare = /(?<=\s)--(?=\s|$)/.exec(unquoted);
   let end = region.length;
   if (argv) end = Math.min(end, argv.index + argv[0].length);
   if (bare) end = Math.min(end, bare.index);
@@ -93,7 +127,7 @@ function checkedPart(region: string): string {
 export type FlagProblem = { path: string; line: number; message: string };
 
 // Checks every flag token of one file. `other` maps flags of other tools and
-// placeholders to the reason they are fine; `used` collects the ones it needed.
+// placeholders to the reason they are fine; `used` collects commandless uses.
 export function flagProblems(
   file: { path: string; text: string },
   other: Record<string, string>,
@@ -116,7 +150,7 @@ export function flagProblems(
     ),
   ];
   return uses.flatMap(({ flag, command, line }) => {
-    if (flag in other) {
+    if (!command && Object.hasOwn(other, flag)) {
       used.add(flag);
       return [];
     }

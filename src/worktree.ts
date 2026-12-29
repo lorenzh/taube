@@ -14,11 +14,31 @@ import {
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { Worktree, WorktreeChanges } from "./contract.ts";
+import { DispatchError } from "./dispatch-error.ts";
 import { taubeHome } from "./home.ts";
 import { withFileLock } from "./session-lease.ts";
+import { isRecord } from "./shared/record.ts";
+import {
+  RepositoryError,
+  redactRepositoryUrl,
+  repositoryGit,
+  repositoryRoot,
+  validateRepositoryUrl,
+} from "./worktrees/repository-git.ts";
+import {
+  beginRepository,
+  finishClaim,
+  type RepositoryClaim,
+  repositoryId,
+  repositoryPath,
+  verifyClaim,
+} from "./worktrees/repository-owner.ts";
+
+import { dryRunPush, fetchFailure } from "./worktrees/repository-preflight.ts";
 
 const execute = promisify(execFile);
 export async function git(cwd: string, ...args: string[]) {
+  if (repositoryRoot(cwd)) return repositoryGit(cwd, args);
   return (
     await execute("git", args, {
       cwd,
@@ -149,13 +169,59 @@ async function checkout(cwd: string) {
   } catch {}
   throw new Error(mainError);
 }
-async function checkoutHead(cwd: string) {
+// Only these probes interpret Git diagnostics. Keep their language predictable.
+async function probeRevision(cwd: string, ...args: string[]) {
+  if (repositoryRoot(cwd))
+    return (await repositoryGit(cwd, ["rev-parse", ...args])).trim();
+  const { stdout } = await execute("git", ["rev-parse", ...args], {
+    cwd,
+    env: { ...process.env, LC_ALL: "C" },
+    timeout: 10_000,
+  });
+  return stdout.trim();
+}
+async function requireWorktree(cwd: string) {
   try {
-    return (
-      await git(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-    ).trim();
+    if ((await probeRevision(cwd, "--is-inside-work-tree")) === "true") return;
   } catch (error) {
-    if ((error as { code: unknown }).code !== 1) throw error;
+    // Git uses exit 128 for both failed discovery and unrelated fatal errors.
+    if (
+      !isRecord(error) ||
+      error.code !== 128 ||
+      typeof error.stderr !== "string" ||
+      !error.stderr.startsWith("fatal: not a git repository (or any ")
+    )
+      throw error;
+  }
+  throw new DispatchError(
+    "--worktree needs a Git repository; run it inside one or pass --cwd DIR.",
+    { code: "worktree_not_a_repository" },
+  );
+}
+async function resolveCommit(cwd: string, ref: string) {
+  try {
+    return await probeRevision(
+      cwd,
+      "--verify",
+      "--quiet",
+      "--end-of-options",
+      `${ref}^{commit}`,
+    );
+  } catch (error) {
+    if (
+      !isRecord(error) ||
+      error.code !== 1 ||
+      typeof error.stderr !== "string"
+    )
+      throw error;
+    // --quiet is silent for a missing ref, but reports a type mismatch.
+    if (
+      ref !== "HEAD" &&
+      error.stderr.startsWith(`error: ${ref}^{commit}: expected commit type,`)
+    )
+      return undefined;
+    if (error.stderr) throw error;
+    if (ref !== "HEAD") return undefined;
     const branch = await optionalGit(cwd, 1, "symbolic-ref", "-q", "HEAD");
     // Read the raw ref without peeling it. A missing object or a non-commit
     // still has an object ID, unlike an unborn branch.
@@ -179,15 +245,21 @@ export async function worktreeSnapshot(
   ref?: string,
   sshForwarded?: boolean,
 ) {
-  const base = (
-    await git(
-      cwd,
-      "rev-parse",
-      "--verify",
-      "--end-of-options",
-      `${ref ?? "HEAD"}^{commit}`,
-    )
-  ).trim();
+  await requireWorktree(cwd);
+  const useHead = ref === undefined || ref === "HEAD";
+  const base = await resolveCommit(cwd, ref ?? "HEAD");
+  if (!base) {
+    const repo = (await git(cwd, "rev-parse", "--show-toplevel")).trimEnd();
+    const source = ref === undefined ? "HEAD" : `--worktree-base ${ref}`;
+    const advice = useHead ? " Make a commit or pass --worktree-base REF." : "";
+    throw new DispatchError(
+      `${source} does not name a commit in ${repo}.${advice}`.replace(
+        /[\r\n\u2028\u2029]+/gu,
+        " ",
+      ),
+      { code: "worktree_base_unknown" },
+    );
+  }
   const baseRef =
     ref ??
     (
@@ -195,8 +267,7 @@ export async function worktreeSnapshot(
     )?.trimEnd() ??
     null;
   let head: string | undefined;
-  if (!sshForwarded)
-    head = ref === undefined || ref === "HEAD" ? base : await checkoutHead(cwd);
+  if (!sshForwarded) head = useHead ? base : await resolveCommit(cwd, "HEAD");
   return {
     base,
     baseRef,
@@ -259,10 +330,10 @@ export async function planCheckout(
         : `Invalid worktree name: ${name}.`,
     );
   }
-  const { root, common, top } = await checkout(cwd);
   const snapshot =
     snapshotOptions?.snapshot ??
     (await worktreeSnapshot(cwd, ref, snapshotOptions?.sshForwarded));
+  const { root, common, top } = await checkout(cwd);
   const path = join(root, ".worktrees", name);
   const parent = await present(dirname(path));
   if (parent && !parent.isDirectory())
@@ -285,48 +356,90 @@ export async function planCheckout(
 }
 export const repositoriesDirectory = () => join(taubeHome(), "repositories");
 
+export function checkoutPlan(
+  claim: RepositoryClaim,
+  base: string,
+  ref: string | null,
+) {
+  const { id, generation, url, source, sessionId } = claim;
+  const common = repositoryPath(id);
+  const name = `run-${sessionId}`;
+  const path = join(common, ".worktrees", name);
+  const tree = {
+    path,
+    base,
+    branch: `taube/${name}`,
+    baseRef: ref,
+    dirtyAtStart: false,
+    rootSessionId: sessionId,
+    changes: null,
+    changesSeq: 0,
+    repository: {
+      id,
+      generation,
+      source,
+      url: url ? redactRepositoryUrl(url) : null,
+    },
+  };
+  return { tree, common, cwd: path, claim };
+}
 export async function planRemoteWorktree(
   repo: string,
   ref: string,
   id: string,
+  options: {
+    signal?: AbortSignal;
+    check?: (claim: RepositoryClaim, oid: string) => Promise<void>;
+  } = {},
 ) {
-  if (!ref || ref.startsWith("-") || ref.includes(":") || ref.includes("*"))
-    throw new Error("--ref requires a fetchable branch, tag or commit");
-  const common = join(
-    repositoriesDirectory(),
-    createHash("sha256").update(repo).digest("hex"),
-  );
-  return withWorktreeLock(common, async () => {
-    await mkdir(common, { recursive: true, mode: 0o700 });
-    await git(common, "init", "--bare");
-    await git(common, "config", "remote.origin.url", repo);
-    await git(
-      common,
-      "-c",
-      "protocol.ext.allow=never",
-      "fetch",
-      "--no-tags",
-      "--",
-      "origin",
-      ref,
-    );
-    const base = (
-      await git(common, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
-    ).trim();
-    const name = `run-${id}`;
-    const path = join(common, ".worktrees", name);
-    const tree: Worktree = {
-      path,
-      base,
-      branch: `taube/${name}`,
-      baseRef: ref,
-      dirtyAtStart: false,
-      rootSessionId: id,
-      changes: null,
-      changesSeq: 0,
-    };
-    return { tree, common, cwd: path };
+  validateRepositoryUrl(repo);
+  if (
+    !ref ||
+    ref.startsWith("-") ||
+    /[:*\s]/.test(ref) ||
+    !/^[-a-zA-Z0-9_]+$/.test(id)
+  )
+    throw new RepositoryError("repo_prepare_failed");
+  const claim = await beginRepository({
+    id: repositoryId(repo),
+    source: "url",
+    url: repo,
+    kind: "prepare",
+    sessionId: id,
   });
+  const common = repositoryPath(claim.id);
+  const dest = `refs/taube/base/${id}`;
+  try {
+    await verifyClaim(claim);
+    await repositoryGit(
+      common,
+      [
+        "fetch",
+        "--progress",
+        "--no-write-fetch-head",
+        "--no-tags",
+        "--",
+        repo,
+        `${ref}:${dest}`,
+      ],
+      { signal: options.signal, transfer: true },
+    ).catch(fetchFailure);
+    await verifyClaim(claim);
+    const base = (
+      await repositoryGit(common, ["rev-parse", "--verify", `${dest}^{commit}`])
+    ).trim();
+    await options.check?.(claim, base);
+    await dryRunPush(claim, base, options.signal);
+    await verifyClaim(claim);
+    const plan = checkoutPlan(claim, base, ref);
+    return {
+      ...plan,
+      tree: { ...plan.tree, pushCheck: "dry_run_passed" as const },
+    };
+  } catch (error) {
+    await finishClaim(claim);
+    throw error;
+  }
 }
 export async function createWorktree(tree: Worktree, common: string) {
   return createCheckout(tree, common, { rootSessionId: tree.rootSessionId });
@@ -412,6 +525,9 @@ export async function verifyCheckout(cwd: string, tree: CheckoutIdentity) {
     throw Error("Workflow checkout marker or base changed.");
 }
 export function freshWorktree({
+  repository,
+  notes,
+  pushCheck,
   path,
   branch,
   base,
@@ -420,6 +536,9 @@ export function freshWorktree({
   rootSessionId,
 }: Worktree): Worktree {
   return {
+    repository,
+    notes,
+    pushCheck,
     path,
     branch,
     base,
@@ -465,24 +584,43 @@ export async function ownsWorktree(tree: Worktree, requireBranch = false) {
 function records(value: string) {
   return value.split("\0").filter(Boolean);
 }
-async function branchHistory(tree: Worktree, root: string, ref: string) {
+async function branchHistory(
+  tree: Worktree,
+  root: string,
+  ref: string,
+  allowMissingBaseRef: boolean,
+) {
   const branchExists =
     (await optionalGit(root, 1, "show-ref", "--verify", "--quiet", ref)) !==
     undefined;
   const commits = branchExists
     ? Number(await git(root, "rev-list", "--count", `${tree.base}..${ref}`))
     : null;
+  if (commits === null || tree.baseRef === null)
+    return { commits, merged: null };
+  if (commits === 0) return { commits, merged: false };
+  const baseTip = allowMissingBaseRef
+    ? (
+        await optionalGit(
+          root,
+          1,
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          `${tree.baseRef}^{commit}`,
+        )
+      )?.trim()
+    : tree.baseRef;
   const merged =
-    commits === null || tree.baseRef === null
+    baseTip === undefined
       ? null
-      : commits > 0 &&
-        (await optionalGit(
+      : (await optionalGit(
           root,
           1,
           "merge-base",
           "--is-ancestor",
           ref,
-          tree.baseRef,
+          baseTip,
         )) !== undefined;
   return { commits, merged };
 }
@@ -540,13 +678,21 @@ async function diffChanges(tree: Worktree) {
   }
   return { files, added, removed };
 }
-export async function changes(tree: Worktree): Promise<WorktreeChanges> {
+export async function changes(
+  tree: Worktree,
+  { allowMissingBaseRef = false } = {},
+): Promise<WorktreeChanges> {
   const root = mainRoot(tree),
     ref = `refs/heads/${tree.branch}`;
   const exists =
     !!(await present(tree.path)) &&
     (await entries(root)).some((entry) => entry[0] === `worktree ${tree.path}`);
-  const { commits, merged } = await branchHistory(tree, root, ref);
+  const { commits, merged } = await branchHistory(
+    tree,
+    root,
+    ref,
+    allowMissingBaseRef,
+  );
   if (!exists)
     return {
       exists,

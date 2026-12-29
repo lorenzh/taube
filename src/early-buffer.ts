@@ -2,7 +2,7 @@ import type { ToolEvent } from "./contract.ts";
 import { toolChange, toolRetitle } from "./tool-scope.ts";
 import type { Observation } from "./turn-events.ts";
 
-type Entry = { sessionId: string; event: Observation };
+type Entry = { sessionId: string; event: Observation; inTurn: boolean };
 type Item = Entry | { omitted: number };
 // `kind` is the latest kind the call reported, not its first.
 type Call = Pick<ToolEvent, "status" | "title" | "kind">;
@@ -36,9 +36,9 @@ export class EarlyBuffer {
     this.items.push(item);
   }
 
-  push(sessionId: string, event: Observation) {
+  push(sessionId: string, event: Observation, inTurn = false) {
     if (event.type !== "tool") {
-      this.append({ sessionId, event });
+      this.append({ sessionId, event, inTurn });
       return;
     }
     const call = this.calls.get(event.toolCallId);
@@ -64,7 +64,7 @@ export class EarlyBuffer {
       call.title = title;
       // Move the call's refinement to the end of the run.
       this.refinements.delete(event.toolCallId);
-      this.refinements.set(event.toolCallId, { sessionId, event });
+      this.refinements.set(event.toolCallId, { sessionId, event, inTurn });
       return;
     }
     this.calls.set(event.toolCallId, {
@@ -72,12 +72,12 @@ export class EarlyBuffer {
       title: title ?? call?.title ?? event.title,
       kind: event.kind,
     });
-    this.append({ sessionId, event });
+    this.append({ sessionId, event, inTurn });
   }
 
   flush(
     sessionId: string | undefined,
-    write: (event: Observation) => void,
+    write: (event: Observation, inTurn: boolean) => void,
     omit: (count: number) => void,
     remember: (id: string) => void,
     rememberKind?: (id: string, kind: ToolEvent["kind"]) => void,
@@ -85,7 +85,7 @@ export class EarlyBuffer {
     this.commit();
     for (const item of this.items) {
       if ("omitted" in item) omit(item.omitted);
-      else if (item.sessionId === sessionId) write(item.event);
+      else if (item.sessionId === sessionId) write(item.event, item.inTurn);
     }
     for (const id of this.omittedIds) remember(id);
     // A replayed event carries the kind it was observed with. A kind change
