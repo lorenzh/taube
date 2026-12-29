@@ -66,6 +66,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `commands/remote-admission.ts` | Reads the generation-bound options of a remote command and reports admission refusals. |
 | `commands/remote-relay.ts` | Frames session attachments for the receiver and rejects flag combinations it cannot serve. |
 | `commands/repositories-cli.ts` | Routes explicit repository inventory requests locally or to a named receiver. |
+| `commands/repository-relay.ts` | Relays a repositories command to a named host that supports it and returns the receiver's report under that host's name. |
 | `commands/hosts-cli.ts` | Renders active and passive host inventory and diagnostics, and handles `host-info`, connect and disconnect. |
 | `worktree-args.ts` | Rewrites a bare `--worktree` flag so that `parseArgs` accepts it. |
 | `prompt.ts` | Reads the prompt from `--prompt`, `--prompt-file` or stdin. |
