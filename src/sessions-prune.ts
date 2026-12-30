@@ -9,7 +9,6 @@ import {
   openSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   renameSync,
   rmdirSync,
   statSync,
@@ -40,6 +39,11 @@ import {
   sessionWorkerIsGone,
 } from "./sessions.ts";
 import { errorMessage } from "./shared/errors.ts";
+import {
+  DirectoryChanged,
+  inDirectory,
+  type PinnedDirectory,
+} from "./shared/in-directory.ts";
 import { readCallerEvents } from "./turn-history.ts";
 import { neededByWorkflow, pruneWorkflows } from "./workflow-prune.ts";
 import { ownsWorktree, withWorktreeLock } from "./worktree.ts";
@@ -56,7 +60,7 @@ function missing(error: unknown) {
   return (error as NodeJS.ErrnoException).code === "ENOENT";
 }
 
-type Directory = { path: string; dev: bigint; ino: bigint };
+type Directory = PinnedDirectory;
 
 function storeDirectory(path: string): Directory | undefined {
   const parent = dirname(path);
@@ -65,39 +69,15 @@ function storeDirectory(path: string): Directory | undefined {
     const stat = lstatSync(path, { bigint: true });
     if (!stat.isDirectory())
       throw new Error(`Expected a directory without symlinks: ${path}`);
-    return { path, dev: stat.dev, ino: stat.ino };
+    return {
+      path,
+      dev: stat.dev,
+      ino: stat.ino,
+      label: "Session store directory",
+    };
   } catch (error) {
     if (missing(error)) return;
     throw error;
-  }
-}
-
-class DirectoryChanged extends Error {}
-
-// Node has no portable unlinkat. The standalone prune CLI uses the working
-// directory as the directory handle. Verify it after chdir and use only
-// relative names until the synchronous operation returns. A symlink swap
-// cannot redirect an unlink, and no other JS callback runs with this cwd.
-function inDirectory<T>(directory: Directory, operation: () => T): T {
-  const previous = process.cwd();
-  try {
-    process.chdir(directory.path);
-  } catch (error) {
-    if (missing(error))
-      throw new DirectoryChanged("Session store directory disappeared.");
-    throw error;
-  }
-  try {
-    const here = statSync(".", { bigint: true });
-    if (
-      here.dev !== directory.dev ||
-      here.ino !== directory.ino ||
-      realpathSync.native(".") !== directory.path
-    )
-      throw new DirectoryChanged("Session store directory changed.");
-    return operation();
-  } finally {
-    process.chdir(previous);
   }
 }
 

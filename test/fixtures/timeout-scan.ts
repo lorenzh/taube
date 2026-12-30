@@ -110,8 +110,19 @@ function callProblems(call: ts.CallExpression): TimeoutProblem[] {
     found.push(...optionTimeouts(call.arguments.slice(1)));
   } else if (name && spawnCalls.has(name)) {
     found.push(...optionTimeouts(call.arguments));
-  } else if (name === "setTimeout" && second && isBareNumber(second)) {
-    found.push(problem(second, `setTimeout delay ${second.getText()}`));
+  } else if (name === "setTimeout") {
+    // Sockets and servers take the delay first: `socket.setTimeout(ms, fn)`.
+    // `globalThis.setTimeout(fn, ms)` still takes it second.
+    const first = call.arguments[0];
+    const delay =
+      ts.isPropertyAccessExpression(call.expression) &&
+      first &&
+      isBareNumber(first)
+        ? first
+        : second;
+    if (delay && isBareNumber(delay)) {
+      found.push(problem(delay, `setTimeout delay ${delay.getText()}`));
+    }
   }
   return found;
 }
