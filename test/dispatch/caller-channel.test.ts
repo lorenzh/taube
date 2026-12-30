@@ -10,10 +10,11 @@ import {
   sendQuestionAnswer,
 } from "../../src/session-channel.ts";
 import { frameWithAnswerHeader } from "../../src/sessions/answer-header.ts";
+import { scaled } from "../fixtures/timeouts.ts";
 
 async function exchange(port: number, header: Buffer) {
   const socket = connect(port, "127.0.0.1");
-  socket.setTimeout(3000, () =>
+  socket.setTimeout(scaled(3000), () =>
     socket.destroy(new Error("No header response.")),
   );
   socket.once("connect", () => socket.write(header));
