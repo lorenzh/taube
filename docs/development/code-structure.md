@@ -32,6 +32,12 @@ Files that run on their own or form the public API stay directly in `src/`: the 
 - A module owns one concern. If its row in the architecture overview needs a list of unrelated jobs, split it. *Review.*
 - A stateful part (a `create…` function or a closure) holds its state and the wiring, nothing else. A helper that does not need that state is a top-level function, exported and tested on its own. *Review.*
 
+## Trace a behavior
+
+- In review, pick one observable behavior and follow it from the entry point to the decision, the source of truth for state or results, and the output. Name the module that owns each part. *Review.*
+- When splitting a module, name the responsibility or invariant that will have one home after the split. Avoid adding a wrapper that only forwards a call unless it marks a real boundary, adapts a contract, or preserves lazy startup. *Review.*
+- If a change moves ownership or changes the path across modules, update the affected trace in the [architecture overview](architecture.md#where-do-i-change-it) in the same pull request. *Review.*
+
 ## Logic, input and output
 
 - Logic modules take data and return data. They do not print, read `process.argv` or exit.
