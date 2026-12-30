@@ -298,7 +298,8 @@ async function prepareDispatch(
     defaults,
     remoteAnswers: true,
     resolved: id ? d : undefined,
-    // Text dispatch streams stderr directly from the receiver.
+    // Text dispatch streams stderr directly from the receiver, so the
+    // receiver needs the host name to write the git_missing fix itself.
     repository: repo && { ...repo, host },
     ...replayRequest(selected),
   };
