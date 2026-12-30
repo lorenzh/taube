@@ -208,10 +208,6 @@ async function startMaster(
     agent.observe,
   );
 }
-/**
- * Closes the master connection. Without `force`, running sessions finish
- * and the master exits after them; with `force`, they end at once.
- */
 function muxContext(
   config: HostConfig,
   socket: NonNullable<ReturnType<typeof controlSocket>>,
@@ -224,6 +220,10 @@ function muxContext(
     deadline: Date.now() + budget,
   };
 }
+/**
+ * Closes the master connection. Without `force`, running sessions finish
+ * and the master exits after them; with `force`, they end at once.
+ */
 export async function sshDisconnect(config: HostConfig, force = false) {
   if (qualificationBuild() && !muxQualification())
     throw new SshProbeError("admission_unsupported", "admission_unsupported");
