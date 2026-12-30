@@ -1,5 +1,4 @@
 import {
-  type BigIntStats,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -10,36 +9,18 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { taubeHome } from "../home.ts";
+import { inDirectory, type PinnedDirectory } from "../shared/in-directory.ts";
 
 const digest = /^[a-f0-9]{64}$/;
-type Directory = { path: string; identity: BigIntStats };
-
-function identify(path: string, relative = path): Directory {
+function identify(path: string, relative = path): PinnedDirectory {
   const identity = lstatSync(relative, { bigint: true });
   if (!identity.isDirectory()) throw new Error("Unsafe submission directory.");
-  return { path, identity };
-}
-
-// Node does not expose openat. Use only synchronous relative operations while
-// the process is in the checked directory so a parent swap cannot redirect I/O.
-function inDirectory<T>(
-  { path, identity: expected }: Directory,
-  operation: () => T,
-): T {
-  const previous = process.cwd();
-  process.chdir(path);
-  try {
-    const actual = lstatSync(".", { bigint: true });
-    if (
-      actual.dev !== expected.dev ||
-      actual.ino !== expected.ino ||
-      realpathSync.native(".") !== path
-    )
-      throw new Error("Submission directory changed.");
-    return operation();
-  } finally {
-    process.chdir(previous);
-  }
+  return {
+    path,
+    dev: identity.dev,
+    ino: identity.ino,
+    label: "Submission directory",
+  };
 }
 
 function createDirectory(name: string) {
@@ -101,12 +82,15 @@ export function writeSubmission(
   }
 }
 
-function removeDirectory(parent: Directory, directory: Directory, id: string) {
+function removeDirectory(
+  parent: PinnedDirectory,
+  directory: PinnedDirectory,
+  id: string,
+) {
   inDirectory(directory, removeFiles);
   inDirectory(parent, () => {
     const current = lstatSync(id, { bigint: true });
-    const expected = directory.identity;
-    if (current.dev !== expected.dev || current.ino !== expected.ino)
+    if (current.dev !== directory.dev || current.ino !== directory.ino)
       throw new Error("Submission directory changed during cleanup.");
     rmdirSync(id);
   });
