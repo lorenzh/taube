@@ -1,9 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readConfig } from "../dispatch-defaults.ts";
 import { DispatchError, gitMissingDiagnostic } from "../dispatch-error.ts";
-import { describe } from "../host-status.ts";
-import { isRecord } from "../shared/record.ts";
-import { bindSshHost, prepareRelay } from "../ssh.ts";
 import { planRemoteWorktree } from "../worktree.ts";
 import {
   redactRepositoryUrl,
@@ -17,6 +13,7 @@ import {
 } from "../worktrees/repository-owner.ts";
 import { committerIdentity } from "../worktrees/repository-preflight.ts";
 import { parseCommandArgs } from "./parse-args.ts";
+import { relayRepository } from "./repository-relay.ts";
 
 function print(report: Record<string, unknown>, json: boolean) {
   if (json) console.log(JSON.stringify(report));
@@ -69,35 +66,16 @@ async function local(url: string, ref: string) {
     return { ...result, errorCode, error: error.message };
   }
 }
-async function remote(host: string, url: string, ref: string, json: boolean) {
-  const { hosts = {} } = await readConfig();
-  if (!Object.hasOwn(hosts, host)) {
-    print({ host, errorCode: "unknown_host" }, json);
-    return 1;
-  }
-  const config = await bindSshHost(hosts[host]);
-  const info = await describe(host, config);
-  if (!info.status?.repositoryCheck) {
-    print(
-      { host, errorCode: info.errorCode ?? "host_too_old", fix: info.fix },
-      json,
-    );
-    return 1;
-  }
-  const run = await prepareRelay(config, {
-    host,
-    argv: ["repositories", "check", url, "--ref", ref, "--json"],
-    env: {},
-    format: "json",
-    receive: async (value) => {
-      if (!isRecord(value) || value.host !== "local")
-        throw new Error("Invalid repository check response.");
-      const diagnostic =
-        value.errorCode === "git_missing" ? gitMissingDiagnostic(host) : {};
-      print({ ...value, host, ...diagnostic }, json);
-    },
+function remote(host: string, url: string, ref: string, json: boolean) {
+  return relayRepository(host, {
+    capability: "repositoryCheck",
+    argv: ["check", url, "--ref", ref],
+    invalid: "Invalid repository check response.",
+    print: (report) => print(report, json),
+    unsupported: (info) => ({ fix: info.fix }),
+    decorate: (value) =>
+      value.errorCode === "git_missing" ? gitMissingDiagnostic(host) : {},
   });
-  return run();
 }
 
 export async function checkRepository(args: string[]) {

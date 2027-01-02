@@ -91,6 +91,25 @@ test("timeout options of spawn calls and setTimeout literals fail", () => {
   expect(found.every((entry) => entry.includes("scaled(ms)"))).toBe(true);
 });
 
+test("a bare delay of a setTimeout method fails in either position", () => {
+  const found = messages(
+    [
+      `socket.setTimeout(3000, done);`,
+      `server.setTimeout(5_000);`,
+      `socket?.setTimeout(1000, done);`,
+      `globalThis.setTimeout(done, 500);`,
+    ].join("\n"),
+  );
+  expect(found.map((entry) => entry.split(":")[0])).toEqual([
+    "1",
+    "2",
+    "3",
+    "4",
+  ]);
+  expect(found[0]).toStartWith("1: setTimeout delay 3000");
+  expect(found.every((entry) => entry.includes("scaled(ms)"))).toBe(true);
+});
+
 test("scaled values, the default and plain data pass", () => {
   expect(
     messages(
@@ -101,6 +120,7 @@ test("scaled values, the default and plain data pass", () => {
         `beforeAll(fn, cliTestTimeoutMs);`,
         `Bun.spawn(["a"], { timeout: scaled(5000) });`,
         `setTimeout(done, scaled(500));`,
+        `socket.setTimeout(scaled(3000), done);`,
         `const fixture = { timeout: 5000 };`,
         `const hit = /a(b)/.exec("ab");`,
         `foo(fn, 5000);`,

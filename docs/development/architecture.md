@@ -22,6 +22,7 @@ No daemon exists. All shared state is in the [Taube home](#taube-home).
 | File | Owns |
 | --- | --- |
 | `shared/errors.ts` | `errorMessage`, the message of a caught value: `Error.message`, the string `message` of a plain object, or the value as a string. |
+| `shared/in-directory.ts` | `inDirectory`, which runs a synchronous operation inside a directory whose device, inode and resolved path still match. It is the only module of `src/` that calls `process.chdir`. |
 | `shared/record.ts` | `isRecord`, the guard for a plain object that is not an array. |
 | `shared/exit-codes.ts` | `exitCodes`, the process exit codes of the CLI keyed by the cause that sets them. `direct-acp.ts`, `sessions.ts`, `session-cli.ts` and `workflow-cli.ts` use it, and the table in the CLI guide names each cause. |
 | `shared/host-fix.ts` | Renders a host fix as text: `fixCommand` quotes its argv, `fixHint` adds the parenthesized run hint and `fixSuffix` appends whichever form a failure carries. `commands/hosts-cli.ts`, `remote-cli.ts` and `placement.ts` use it so that every surface names the same command. |
@@ -66,6 +67,7 @@ New command modules go into `commands/` (see [Code structure](code-structure.md)
 | `commands/remote-admission.ts` | Reads the generation-bound options of a remote command and reports admission refusals. |
 | `commands/remote-relay.ts` | Frames session attachments for the receiver and rejects flag combinations it cannot serve. |
 | `commands/repositories-cli.ts` | Routes explicit repository inventory requests locally or to a named receiver. |
+| `commands/repository-relay.ts` | Relays a repositories command to a named host that supports it and returns the receiver's report under that host's name. |
 | `commands/hosts-cli.ts` | Renders active and passive host inventory and diagnostics, and handles `host-info`, connect and disconnect. |
 | `worktree-args.ts` | Rewrites a bare `--worktree` flag so that `parseArgs` accepts it. |
 | `prompt.ts` | Reads the prompt from `--prompt`, `--prompt-file` or stdin. |

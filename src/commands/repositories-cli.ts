@@ -1,14 +1,11 @@
 // Sends only the selected repository operation to the named receiver.
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { readConfig } from "../dispatch-defaults.ts";
 import { taubeHome } from "../home.ts";
-import { describe } from "../host-status.ts";
-import { isRecord } from "../shared/record.ts";
-import { bindSshHost, prepareRelay } from "../ssh.ts";
 import { listRepositories } from "../worktrees/repository-inventory.ts";
 import { pruneRepository } from "../worktrees/repository-prune.ts";
 import { parseCommandArgs } from "./parse-args.ts";
+import { relayRepository } from "./repository-relay.ts";
 
 type Report =
   | ({ host: string } & Awaited<ReturnType<typeof pruneRepository>>)
@@ -47,30 +44,13 @@ function print(report: Report, json: boolean) {
     }
   }
 }
-async function forward(host: string, argv: string[], json: boolean) {
-  const { hosts = {} } = await readConfig();
-  if (!Object.hasOwn(hosts, host)) {
-    print({ host, errorCode: "unknown_host" }, json);
-    return 1;
-  }
-  const config = await bindSshHost(hosts[host]);
-  const info = await describe(host, config);
-  if (!info.status?.repositoryDetails) {
-    print({ host, errorCode: info.errorCode ?? "host_too_old" }, json);
-    return 1;
-  }
-  const run = await prepareRelay(config, {
-    host,
-    argv: ["repositories", ...argv, "--json"],
-    env: {},
-    format: "json",
-    receive: async (value) => {
-      if (!isRecord(value) || value.host !== "local")
-        throw Error("Invalid repository response");
-      print({ ...value, host } as Report, json);
-    },
+function forward(host: string, argv: string[], json: boolean) {
+  return relayRepository(host, {
+    capability: "repositoryDetails",
+    argv,
+    invalid: "Invalid repository response",
+    print: (report) => print(report as Report, json),
   });
-  return run();
 }
 
 export async function repositoriesCommand(
