@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.1
+
+<!-- release-pr patch c4c4402641f6b7b70523c609921a9759da5a01e4 611e2cf3bd5061ed59c82e18cd138e80035ef548 -->
+
+## Documentation
+
+- rewrite the user guides in plainer words (#419) (747b8b177072)
+- **remote**: fix two misplaced or unclear comments (#429) (65d3c043faac)
+
+## Refactoring
+
+- **shared**: keep one inDirectory helper for checked directory access (#428) (7e695e8cfec9)
+- **commands**: share the relay flow of the repositories commands (#426) (c4c4402641f6)
+
+## Tests
+
+- **timeouts**: catch bare delays of socket.setTimeout (#427) (9b6a2dfd9e2c)
+
 ## 0.9.0
 
 <!-- release-pr minor 690c0079aa2f3fc1bfc1ea352bb2f31216f2c632 380fcc5edc96836bf062717da662841746e63e64 -->
