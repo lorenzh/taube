@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import {
   adapter,
   command,
+  git,
   host,
   json,
   remoteHostCli,
@@ -14,29 +15,6 @@ import { useCliTestTimeout } from "../fixtures/timeouts.ts";
 
 useCliTestTimeout();
 const { paths, invoke, call, receiver, localConfig } = remoteHostCli();
-function git(cwd: string, ...args: string[]) {
-  const result = Bun.spawnSync(
-    [
-      "git",
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=test@example.invalid",
-      ...args,
-    ],
-    {
-      cwd,
-      env: {
-        PATH: process.env.PATH,
-        HOME: paths.dir,
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1",
-      },
-    },
-  );
-  expect(result.exitCode, result.stderr.toString()).toBe(0);
-  return result.stdout.toString().trim();
-}
 async function repository(name = "Köln's local repository") {
   const src = join(paths.dir, name);
   git(paths.dir, "init", "-b", "main", src);

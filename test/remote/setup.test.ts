@@ -1,10 +1,10 @@
 import { beforeEach, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { chmod, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   adapter,
+  git,
   host,
   json,
   remoteHostCli,
@@ -29,19 +29,8 @@ const setupProfiles = {
   missing: { argv: ["taube-setup-missing-program"] },
 };
 beforeEach(async () => {
-  const git = (...args: string[]) =>
-    execFileSync("git", args, { cwd: cli.paths.dir });
-  git("init", "-q");
-  git(
-    "-c",
-    "user.name=test",
-    "-c",
-    "user.email=test@example.org",
-    "commit",
-    "-qm",
-    "init",
-    "--allow-empty",
-  );
+  git(cli.paths.dir, "init", "-q");
+  git(cli.paths.dir, "commit", "-qm", "init", "--allow-empty");
   await cli.localConfig(
     {},
     { agents: { fixture: { argv: adapter } }, setupProfiles },
